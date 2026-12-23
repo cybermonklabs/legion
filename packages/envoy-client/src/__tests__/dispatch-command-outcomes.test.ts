@@ -13,9 +13,6 @@ import {
   writeOutcomeUnknown,
 } from "../dispatch-http";
 
-// Run commands against a real socket: a dropped connection and a body that breaks off are Bun's
-// own transport/read failures. The requests prove retry and prerequisite behavior, while typed
-// errors distinguish an uncertain write from a refusal or a failed read without pinning prose.
 const makeDirectory = temporaryDirectories("dispatch-command-outcomes");
 
 type Reply =
@@ -24,8 +21,6 @@ type Reply =
   | { readonly status: number; readonly cut: string }
   | "drop";
 
-/** A socket server that reads each request whole, records it and its key, then answers or drops it.
- *  It serves no /healthz, so an extra probe is visible among the recorded requests. */
 async function stubDispatch(options: {
   readonly keyed: boolean;
   readonly reply: (request: string) => Reply;
@@ -110,7 +105,6 @@ function answer(
   );
 }
 
-/** Send headers and only part of the declared body, then reset the connection. */
 function answerCut(socket: Socket, status: number, part: string): void {
   socket.write(
     `HTTP/1.1 ${status} ${REASONS[status] ?? "Status"}\r\n` +
@@ -130,7 +124,6 @@ const writeRetry: DispatchWriteRetry = {
   runWithinMs: 0,
 };
 
-/** Exercise the command's real request path and keep its error available for structured checks. */
 async function failed(
   url: string,
   tool: string,

@@ -10,11 +10,8 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const buildScript = join(packageRoot, "scripts", "build.ts")
-// bin/dispatch runs `exec bun` under a HOME of the row's own, where a version manager's shim of
-// bun exits 1, so the running bun's directory goes first on its PATH.
 const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
-/** Runs scripts/build.ts on the Bun running this test (the pinned one), from outside the repo. */
 async function build(...args: string[]): Promise<{ exitCode: number; stderr: string }> {
   const run = Bun.spawn([process.execPath, buildScript, ...args], {
     cwd: tmpdir(),
@@ -34,8 +31,6 @@ beforeAll(async () => {
   out = join(scratch, "plugin")
   const result = await build("--out", out)
   expect(result).toMatchObject({ exitCode: 0 })
-  // Only the bin/ and dist/ copy Bun loads needs a clean module path; keep the build,
-  // HOME and initial cwd under the ordinary temporary directory.
   copy = await mkdtemp(
     join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
   )
@@ -44,8 +39,6 @@ beforeAll(async () => {
   }
 }, 120_000)
 
-// The build writes a plugin for each role, each with its own copy of its skills, so the removal
-// is of some thousands of files and outlasts Bun's 5 s default on a loaded disk.
 afterAll(async () => {
   for (const directory of [scratch, copy]) {
     await rm(directory, { recursive: true, force: true })
@@ -74,8 +67,6 @@ test("--out keeps bin/dispatch executable, and it runs the built CLI", async () 
   expect(await run.exited).toBe(0)
 }, 30_000)
 
-// A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-// directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
 test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
   const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
     cwd: scratch,

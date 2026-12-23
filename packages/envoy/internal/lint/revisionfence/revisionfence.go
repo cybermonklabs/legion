@@ -56,39 +56,23 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// refsPackage holds the fence and the writer outside it.
-	refsPackage = module + "internal/dispatch/refs"
-	// fenceFile declares the fence's statement and the writer that queues it.
-	fenceFile = "internal/dispatch/refs/block_stand.go"
-	// fenceStatement is the fence's statement, and fenceWriter the method of BlockIndexing that
-	// queues it, as sqltext names a statement's function.
+	module         = report.ModulePath + "/"
+	refsPackage    = module + "internal/dispatch/refs"
+	fenceFile      = "internal/dispatch/refs/block_stand.go"
 	fenceStatement = "RevisionFenceStatement"
 	fenceWriter    = "BlockIndexing.queueStand"
-	// outsideFile declares the writer the fence reads as outside it, outsideWriter.
-	outsideFile   = "internal/dispatch/refs/item_blocks.go"
-	outsideWriter = "IndexOwedItemBlocks"
+	outsideFile    = "internal/dispatch/refs/item_blocks.go"
+	outsideWriter  = "IndexOwedItemBlocks"
 )
 
-// judged are the directories of the module, each with every package below it, whose non-test
-// files the rule reads: the Dispatch tree and the commands that write to it.
 var judged = []string{"internal/dispatch", "cmd"}
 
-// The texts the rule reads, their words apart by \s+ so this source folds to none of them.
 var (
-	// owedRowWrite matches an insert or an update of document_block_versions in a statement's
-	// text, in any case and over any whitespace.
-	owedRowWrite = regexp.MustCompile(`(?is)(?:insert\s+into|update)\s+document_block_versions\b`)
-	// revisionRow matches a statement that names document_block_versions, the row that holds a
-	// document's revision: a read or a write of it is what a revision test is made of.
-	revisionRow = regexp.MustCompile(`\bdocument_block_versions\b`)
-	// sqlInsertAlias is the alias an insert may give its table before its column list.
+	owedRowWrite   = regexp.MustCompile(`(?is)(?:insert\s+into|update)\s+document_block_versions\b`)
+	revisionRow    = regexp.MustCompile(`\bdocument_block_versions\b`)
 	sqlInsertAlias = regexp.MustCompile(`^\s*as\s+\w+`)
 )
 
-// revisionCalls are the calls a revision test is made of beside a statement: the fence that
-// compares a revision, and the pass that runs that fence.
 var revisionCalls = []string{"queueStand", "IndexBlocks"}
 
 func run(pass *analysis.Pass) (any, error) {
@@ -109,13 +93,9 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		files[site.Path] = file.Syntax
 		for _, statement := range file.Statements() {
-			// A declared name is no statement of its own: its value is, read once where it is
-			// written.
 			if name, ok := statement.Expr.(*ast.Ident); ok && pass.TypesInfo.Defs[name] != nil {
 				continue
 			}
-			// A write of the table names it, and the lower-cased text holds the name too. The
-			// needle stops before the s, which owedRowWrite's (?i) also matches as ſ.
 			if !strings.Contains(statement.Text, "document_block_ver") {
 				continue
 			}
@@ -150,7 +130,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// declaration names where a statement is declared, for a message.
 func declaration(statement sqltext.Statement) string {
 	switch {
 	case statement.Function != "":
@@ -161,8 +140,6 @@ func declaration(statement sqltext.Statement) string {
 	return "a package-level declaration"
 }
 
-// namesTheFence is whether expression is a name of the fence's statement, refs'
-// RevisionFenceStatement, bare in refs or qualified by its package.
 func namesTheFence(pass *analysis.Pass, expression ast.Expr) bool {
 	var name *ast.Ident
 	switch node := expression.(type) {
@@ -178,8 +155,6 @@ func namesTheFence(pass *analysis.Pass, expression ast.Expr) bool {
 		variable.Parent() == variable.Pkg().Scope()
 }
 
-// judgeRefs reports, in refs' pass, a fence that queues no statement writing a revision, and a
-// revision test in the writer outside the fence.
 func judgeRefs(pass *analysis.Pass, folded *sqltext.Result, files map[string]*ast.File, fenced bool) {
 	if !fenced {
 		report.Absence(pass, astread.DeclarationOf(files[fenceFile], "queueStand"), "%s queues no statement that writes a revision into document_block_versions, so no pass is fenced: it queues %s, the revision fence's statement, which asserts a revision only where the pass won the fence",
@@ -219,18 +194,6 @@ func judgeRefs(pass *analysis.Pass, folded *sqltext.Result, files map[string]*as
 	})
 }
 
-// writesTheRevision reports whether a statement of document_block_versions, its text from the
-// insert or the update on, writes a revision into its version column, reading each part of the
-// statement on its own; the statement writes one where any part does. version is that column
-// alone: store_version, windows_owed_at and the row's other columns write none.
-//
-//   - An insert writes one where its column list names version, whatever value fills it; its
-//     values and its select list are not read. An insert with no column list, which fills every
-//     column by position, or whose list cannot be read, is held to write one.
-//   - An update's set, and an insert's `on conflict ... do update set`, write one in each
-//     assignment to version of anything but the literal null. A parenthesized target list that
-//     names version writes one whatever it assigns, and a set or an assignment that cannot be read
-//     is held to write one.
 func writesTheRevision(statement string) bool {
 	lowered := strings.ToLower(statement)
 	rest := lowered[strings.Index(lowered, "document_block_versions")+len("document_block_versions"):]
@@ -254,9 +217,6 @@ func writesTheRevision(statement string) bool {
 	return strings.HasPrefix(rest[arm:], "set") && setWritesTheRevision(rest[arm+len("set"):])
 }
 
-// setWritesTheRevision reports whether the assignments of a set, s being the lowered statement
-// after its set and the list running to its from, where or returning, write a revision
-// (writesTheRevision).
 func setWritesTheRevision(s string) bool {
 	for _, assignment := range sqlList(s, "from", "where", "returning") {
 		target, value, found := strings.Cut(assignment, "=")
@@ -278,13 +238,10 @@ func setWritesTheRevision(s string) bool {
 	return false
 }
 
-// isVersionColumn reports whether name, trimmed, is the column version.
 func isVersionColumn(name string) bool {
 	return strings.Trim(name, `"`) == "version"
 }
 
-// sqlParenthesized is the inside of the parenthesis s opens, after any spaces, or false where s
-// opens none or the parenthesis does not close.
 func sqlParenthesized(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "(") {
@@ -297,8 +254,6 @@ func sqlParenthesized(s string) (string, bool) {
 	return s[1 : 1+end], true
 }
 
-// sqlList is the items of the list s begins with, split at its top-level commas and each trimmed.
-// The list runs to the first of ends at its top level, or to where s ends (sqlTopLevel).
 func sqlList(s string, ends ...string) []string {
 	end, _ := sqlTopLevel(s, ends...)
 	s = s[:end]
@@ -313,10 +268,6 @@ func sqlList(s string, ends ...string) []string {
 	}
 }
 
-// sqlTopLevel returns the offset in s of the first of words that stands at the top level of s -
-// outside parentheses, quotes and -- comments, and as a whole word where it is one - and true.
-// Where none does before s ends, at a ;, at a ) that closes a parenthesis opened before s, or at
-// the end of s, it returns the offset of that end and false.
 func sqlTopLevel(s string, words ...string) (int, bool) {
 	depth := 0
 	for i := 0; i < len(s); i++ {
@@ -350,8 +301,6 @@ func sqlTopLevel(s string, words ...string) (int, bool) {
 	return len(s), false
 }
 
-// sqlWordAt reports whether word stands at offset i of s, not run into a word before or after it
-// where word itself starts or ends with a word character.
 func sqlWordAt(s string, i int, word string) bool {
 	if !strings.HasPrefix(s[i:], word) {
 		return false
@@ -363,7 +312,6 @@ func sqlWordAt(s string, i int, word string) bool {
 	return !sqlWordByte(word[len(word)-1]) || end == len(s) || !sqlWordByte(s[end])
 }
 
-// sqlWordByte reports whether c can be part of an SQL word: a letter, a digit, _ or $.
 func sqlWordByte(c byte) bool {
 	return c == '_' || c == '$' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }

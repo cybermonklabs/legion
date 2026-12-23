@@ -147,7 +147,6 @@ var personalPermissions = map[string]string{"contents": "read", githubname.Metad
 // only an installation token reaches take one by liveScope alone.
 func (g *GitHubStand) readerScope(credential string) (githubScope, bool) {
 	if names, personal := g.options.PersonalTokens[credential]; personal {
-		// A copy that is never nil: a token named with no repository is known and reads nothing.
 		return githubScope{permissions: personalPermissions, personal: append([]string{}, names...)}, true
 	}
 	return g.liveScope(credential)

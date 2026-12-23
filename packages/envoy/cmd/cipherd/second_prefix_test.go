@@ -244,7 +244,6 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 	tokenGrant, appGrant := *token.GrantID, *app.GrantID
 
-	// Released through the first broker before the second one starts, or the step proves nothing.
 	if values := m.pods.Values(pod, tokenGrant); values[moveToken] != moveValue(from) {
 		t.Fatalf("the first broker released %v for %s; want %s, the value under %s", values, moveToken, moveValue(from), from)
 	}

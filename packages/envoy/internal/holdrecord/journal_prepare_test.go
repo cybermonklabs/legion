@@ -14,13 +14,11 @@ import (
 // restored released (ReleasedPrepareAbort): hold abort is admitted on that row while the journal
 // shows prepare, its cohort delete is admitted there, and its done entry ends the journal. A
 // released row whose journal shows anything else, or no journal, deletes nothing.
-func prepareAbortRows(t *testing.T) {
+func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cohort := json.RawMessage(`{"raised":["a"]}`)
 
-	// restoredReleased deletes the row and restores it released with holdID, at the gen the
-	// route names, as the operator restores a row lost in prepare from a new process, which has
-	// seen no row (RestoreRow's seen gen).
 	restoredReleased := func(t *testing.T, r rig, holdID string) {
 		t.Helper()
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
@@ -45,8 +43,6 @@ func prepareAbortRows(t *testing.T) {
 	}
 
 	t.Run("after a row lost in prepare is restored released, hold abort deletes the cohort and ends the journal", func(t *testing.T) {
-		// Fails while the released row admits nothing: Admit refuses ErrNotHeld and the cohort
-		// delete 409 hold_mismatch, so the cohort is orphaned and the journal never ends.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-prepare-abort"
@@ -86,8 +82,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row whose journal shows a done hold set deletes no cohort", func(t *testing.T) {
-		// A hold that ran and was released keeps its cohort record; its row is released with its
-		// hold id. Fails while the route deletes on any released row of the hold.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-done"
@@ -107,9 +101,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row with no journal for its hold: hold abort deletes the cohort", func(t *testing.T) {
-		// The row was lost in prepare before the journal was written (ReleasedNoJournalAbort): the
-		// abort has no journal to admit it, and deletes the cohort alone. Fails while the route
-		// refuses a released row with no done record: the cohort stays for good.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-nojournal"
@@ -130,9 +121,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row whose journal a writer deleted, on the replica that wrote it, deletes no cohort", func(t *testing.T) {
-		// The broker wrote the hold's done record, so its record floor saw it; a database writer
-		// deletes it, and the hold reads as one with no journal. Fails while the cohort-delete route
-		// reads a missing journal without the record floor: the no-journal abort deletes the cohort.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-journal-gone"
@@ -160,8 +148,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row whose done record does not verify deletes no cohort", func(t *testing.T) {
-		// A database writer changed the journal's signature. Fails while the route reads a journal
-		// that does not verify as no journal: it deletes the cohort.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-forged"
@@ -189,11 +175,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("after a prepare entry for hold A, a released restore naming hold B, or no hold, is refused 409 and stores nothing", func(t *testing.T) {
-		// The Legion reviewer's N5: a released row under another hold id leaves hold A's cohort
-		// and journal where no command reaches them (Admit and the cohort delete need A's id on the
-		// row, and A cannot be prepared again). Fails while the route stores released after a
-		// prepare entry under any hold id: the row lands released at the restore gen. A's own id
-		// still restores, and abort then ends A.
 		r := newRig(t)
 		c := r.client(t)
 		const holdA = "h-prepare-a"
@@ -213,7 +194,7 @@ func prepareAbortRows(t *testing.T) {
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
 		}
-		operator := r.client(t) // a new process, which has seen no row
+		operator := r.client(t)
 		var mismatch *holdrecord.RestoreGenError
 		if err := operator.Bootstrap(ctx); !errors.As(err, &mismatch) {
 			t.Fatalf("Bootstrap with the row lost answered %v, want a RestoreGenError", err)
@@ -224,8 +205,6 @@ func prepareAbortRows(t *testing.T) {
 			if !errors.As(err, &refusal) || refusal.Status != 409 || refusal.Code != "hold_mismatch" {
 				t.Errorf("RestoreRow of released with hold id %q after hold A's prepare entry answered %+v, %v; want 409 hold_mismatch", other, got, err)
 			} else if refusal.HoldID != holdA {
-				// F6: the hold id to name is in the refusal's typed field, which the client exposes;
-				// it fails while the route carries it only in the message text.
 				t.Errorf("the 409 hold_mismatch carries hold id %q, want %q, the prepared hold's", refusal.HoldID, holdA)
 			}
 			var n int

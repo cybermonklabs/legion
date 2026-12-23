@@ -15,11 +15,7 @@ import (
 // deadline, 10 s, the third.
 func TestWriteQueueBounds(t *testing.T) {
 	t.Parallel()
-	// hocuspocusFramingBytes covers what Hocuspocus's framing adds to a relayed message: the
-	// room's name, a document's UUID, and the two message tags.
 	const hocuspocusFramingBytes = 64
-	// ygoPeerWriteTimeout is the deadline ygo arms on a write when Server.PeerWriteTimeout is
-	// unset (defaultPeerWriteTimeout, provider/websocket/server.go).
 	const ygoPeerWriteTimeout = 10 * time.Second
 
 	if largest := maxMessageBytes + hocuspocusFramingBytes; peerWriteQueueBytes <= largest {

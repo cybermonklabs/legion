@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// lateReportState is the copy's Faults/LateReportTaken.lean lateState, and with completed its currentState: a
-// implements, passed at a1, its own pull request merged; c attests a and waits for attestation at its reviewer's
+// lateReportState sets up a, which implements and passed at a1, its own pull request merged. Task c
+// attests a and waits for attestation at its reviewer's
 // place after the review returned a (its evidence holds c's fail of a), its own pull request open at c1; the
 // reviewer's row requested changes at c1 and is not completed, or with completed is completed at 50 and c waits
 // for nothing.
@@ -39,13 +39,12 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-// Row 7 refuses a current report whose failure names only work on main, and takes a late one as main
-// takes it: the copy's Faults/LateReportTaken.lean controls, case by case. The late report of a
-// failure of merged a is taken (its step is recorded, nothing refused); the same report once the row completed is
-// current and refused FAILED_INPUTS_ON_MAIN, alone; and with a's pull request open the late report is taken. The
-// whole effect list of each is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
+// Row 7 refuses a current report whose failure names only work on main, but takes a late report.
+// The late report of a failure of merged a records its step with no refusal. The same report once
+// the row completed is current and refused with FAILED_INPUTS_ON_MAIN alone. With a's pull request
+// open, the late report is also taken.
 //
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1).
+// The fault it catches is row 7's refusal reaching a late report.
 func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,

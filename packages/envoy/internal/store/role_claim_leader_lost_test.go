@@ -27,7 +27,7 @@ func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound
 		role   = "reviewer"
 	)
 	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket)
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 	relay.RequireLost(t, conn, "the leader read of "+role+"'s claim", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {

@@ -1,0 +1,267 @@
+package sandbox
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// newCertificate is the PEM of a new self-signed certificate, a CA where ca, as the git cache's
+// deploy writes into ca.crt.
+func newCertificate(t *testing.T, ca bool) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "git-cache"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: ca, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// newGitCacheCA is the PEM of a new CA, as the git cache's deploy writes into ca.crt.
+func newGitCacheCA(t *testing.T) []byte {
+	t.Helper()
+	return newCertificate(t, true)
+}
+
+// gitCacheClient is the git-cache-client ConfigMap of the rig's namespace holding data.
+func gitCacheClient(data map[string]string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gitCacheClientConfigMap, Namespace: testNamespace}, Data: data}
+}
+
+// A pod that mounts a virtual workspace is provisioned from the git cache alone: its provisioning
+// Secret holds the lease and ca.crt of the git-cache-client ConfigMap, under gitCacheCASecretKey,
+// and no bearer, and no repository cache is made for it. Where that ConfigMap is missing, holds no
+// ca.crt, or holds anything but one PEM CA certificate there (no certificate, two, or one that is
+// no CA), the provision fails before it writes the pod's provisioning Secret, which fails the
+// launch, with an error that names the ConfigMap: the pod is never made, so it never runs trusting
+// no CA or the system's.
+func TestAVirtualPodIsProvisionedWithTheGitCachesCA(t *testing.T) {
+	t.Parallel()
+	ca := newGitCacheCA(t)
+	for _, tc := range []struct {
+		name      string
+		configMap *corev1.ConfigMap
+		refusal   string
+	}{
+		{"the ConfigMap holds the CA", gitCacheClient(map[string]string{gitCacheCAKey: string(ca)}), ""},
+		{"no ConfigMap", nil, `configmaps "git-cache-client" not found`},
+		{"no ca.crt", gitCacheClient(map[string]string{"tls.crt": string(ca)}), "the ConfigMap holds no such key"},
+		{"no CA in ca.crt", gitCacheClient(map[string]string{gitCacheCAKey: "not a certificate"}), "is not one PEM certificate"},
+		{"two certificates in ca.crt", gitCacheClient(map[string]string{gitCacheCAKey: string(ca) + string(newGitCacheCA(t))}), "is not one PEM certificate"},
+		{"a certificate that is no CA in ca.crt", gitCacheClient(map[string]string{gitCacheCAKey: string(newCertificate(t, false))}), "certificate is no CA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var objects []k8sruntime.Object
+			if tc.configMap != nil {
+				objects = append(objects, tc.configMap)
+			}
+			g := newRig(t, objects)
+			spec := rootSpec(t)
+			l := launchOf(t, g.r, spec)
+			l.virtual = testVirtual()
+			err := issuePod{}.provision(g.ctx, g.r, &l, &sandbox{ObjectMeta: metav1.ObjectMeta{Name: l.name, UID: "uid-sandbox-git-cache"}})
+			if made := g.sandbox(CacheSandboxName(testProject, spec.Repository)); made != nil {
+				t.Errorf("the provision made the repository cache %s for a virtual pod", made.Name)
+			}
+			secret := g.secret(secretName(l.name))
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), "ConfigMap "+gitCacheClientConfigMap) || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("the provision = %v, want a refusal that names ConfigMap %s and says %q", err, gitCacheClientConfigMap, tc.refusal)
+				}
+				if secret != nil {
+					t.Errorf("a refused provision wrote the provisioning Secret %s", secret.Name)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the provision: %v", err)
+			}
+			if secret == nil {
+				t.Fatalf("the provision wrote no Secret %s", secretName(l.name))
+			}
+			if string(secret.Data[gitCacheCASecretKey]) != string(ca) || len(secret.Data[provisionTokenKey]) == 0 {
+				t.Errorf("the provisioning Secret holds the CA %q and the token %q, want the ConfigMap's ca.crt and the lease", secret.Data[gitCacheCASecretKey], secret.Data[provisionTokenKey])
+			}
+			if _, held := secret.Data[cacheTokenKey]; held {
+				t.Errorf("the provisioning Secret holds a repository cache bearer, %q", secret.Data[cacheTokenKey])
+			}
+		})
+	}
+}
+
+// spawnOnGitCache launches issue pods of keys and moves each onto the git cache, as a virtual pod's
+// launch writes it: its workspace-init reads its repository's address on the git cache
+// (workspace.GitCacheURLVariable) in place of a repository cache's, and its Secret holds the CA ca.
+// It answers the pods and their repository once the runtime's store holds them so.
+func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string, ghrepo.Repository) {
+	t.Helper()
+	var pods []string
+	for _, key := range keys {
+		pods = append(pods, spawnIssue(t, g, key))
+	}
+	repo, _ := fetchRepository(g.pod(pods[0]))
+	address := gitCacheRepository(DefaultGitCache, repo)
+	for _, name := range pods {
+		g.update(g.pod(name), func(p *corev1.Pod) {
+			for i, c := range p.Spec.InitContainers {
+				for j, e := range c.Env {
+					if c.Name == initContainer && e.Name == "LEGION_REPOSITORY_CACHE_URL" {
+						p.Spec.InitContainers[i].Env[j] = corev1.EnvVar{Name: workspace.GitCacheURLVariable, Value: address}
+					}
+				}
+			}
+		})
+		editSecret(g, secretName(name), func(s *corev1.Secret) { s.Data[gitCacheCASecretKey] = ca })
+	}
+	g.eventually("the store to hold the pods on the git cache", func() bool {
+		for _, name := range pods {
+			if p := g.r.storedPod(name); p == nil || gitCacheOf(p.Spec) != address {
+				return false
+			}
+		}
+		return true
+	})
+	return pods, repo
+}
+
+// The refresh brings a git cache pod's CA to the git-cache-client ConfigMap's ca.crt on each tick,
+// whatever its Secret held, and so follows each change of that ConfigMap. A ConfigMap gone, or one
+// whose ca.crt is no CA, leaves the CA the Secret holds: a refresh never empties it. The ConfigMap
+// is read once a tick, and again for each later pod whose CA the tick writes, after that pod's
+// Secret read.
+func TestTheRefreshKeepsAGitCachePodsCAAtTheConfigMaps(t *testing.T) {
+	t.Parallel()
+	logs := &logBuffer{}
+	g := newRig(t, nil, withLog(logs))
+	pods, _ := spawnOnGitCache(t, g, newGitCacheCA(t), "LEGION-401", "LEGION-402")
+	configMaps := g.kube.CoreV1().ConfigMaps(testNamespace)
+	tick := func(what string, want []byte, wantReads int) {
+		t.Helper()
+		g.clearActions()
+		refreshTick(g)
+		for _, name := range pods {
+			if got := g.secret(secretName(name)).Data[gitCacheCASecretKey]; string(got) != string(want) {
+				t.Errorf("%s: %s's Secret holds the CA %.60q, want %.60q", what, name, got, want)
+			}
+		}
+		reads := 0
+		for _, request := range g.requests() {
+			if request.resource == "configmaps" {
+				reads++
+			}
+		}
+		if reads != wantReads {
+			t.Errorf("%s: the tick read the ConfigMap %d times, want %d", what, reads, wantReads)
+		}
+	}
+
+	first := newGitCacheCA(t)
+	if _, err := configMaps.Create(g.ctx, gitCacheClient(map[string]string{gitCacheCAKey: string(first)}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tick("the ConfigMap made", first, 2)
+	if n := strings.Count(logs.String(), "sandbox runtime: git cache CA refreshed"); n != len(pods) {
+		t.Errorf("the tick logged %d git cache CA refreshes, want one for each pod: %s", n, logs.String())
+	}
+	tick("the ConfigMap as it was", first, 1)
+
+	second := newGitCacheCA(t)
+	if _, err := configMaps.Update(g.ctx, gitCacheClient(map[string]string{gitCacheCAKey: string(second)}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tick("the ConfigMap's CA changed", second, 2)
+
+	if _, err := configMaps.Update(g.ctx, gitCacheClient(map[string]string{gitCacheCAKey: "not a certificate"}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tick("the ConfigMap's ca.crt no CA", second, 1)
+
+	if err := configMaps.Delete(g.ctx, gitCacheClientConfigMap, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tick("the ConfigMap gone", second, 1)
+	if n := strings.Count(logs.String(), "sandbox runtime: git cache CA read failed"); n != 2 || !strings.Contains(logs.String(), gitCacheClientConfigMap) {
+		t.Errorf("the two ticks with no CA to read logged %d failures, want one each, naming %s: %s", n, gitCacheClientConfigMap, logs.String())
+	}
+}
+
+// A launch can read a newer CA from the ConfigMap and write it into a pod's Secret after the tick
+// has read the ConfigMap for an earlier pod and before it reads that pod's Secret. The tick's read
+// of the Secret then carries the launch's CA, so its update is no conflict, and a CA it took from
+// its earlier read would put the older CA back until the next tick: a workspace-init run again in
+// that minute would trust a CA the cache no longer serves under. The launch here is made at the
+// read of the second pod's Secret; the pod keeps the launch's CA, and the next tick leaves both
+// pods on it.
+func TestTheRefreshNeverWritesAnOlderGitCacheCAOverALaunchsNewerOne(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	older, newer := newGitCacheCA(t), newGitCacheCA(t)
+	pods, _ := spawnOnGitCache(t, g, newGitCacheCA(t), "LEGION-403", "LEGION-404")
+	if _, err := g.kube.CoreV1().ConfigMaps(testNamespace).Create(g.ctx, gitCacheClient(map[string]string{gitCacheCAKey: string(older)}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	boots := []string{secretName(pods[0]), secretName(pods[1])}
+	var bootReads atomic.Int32
+	var launched atomic.Pointer[string]
+	g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		name := a.(k8stesting.GetAction).GetName()
+		if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
+			return false, nil, nil
+		}
+		// The launch: the ConfigMap's CA rotated, and the pod provisioned with it
+		// (issuePod.provision), before the get it answers reads the boot Secret.
+		if err := g.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), gitCacheClient(map[string]string{gitCacheCAKey: string(newer)}), testNamespace); err != nil {
+			t.Error(err)
+		}
+		editSecret(g, name, func(s *corev1.Secret) { s.Data[gitCacheCASecretKey] = newer })
+		launched.Store(&name)
+		return false, nil, nil
+	})
+
+	g.r.refreshGitHubCredentials(g.ctx)
+
+	boot := launched.Load()
+	if boot == nil {
+		t.Fatalf("the walk read the boot Secrets %d times, want each of %v read once", bootReads.Load(), boots)
+	}
+	if got := g.secret(*boot).Data[gitCacheCASecretKey]; string(got) != string(newer) {
+		t.Errorf("%s holds %.60q after the tick, want the launch's newer CA %.60q (the tick's first read was %.60q)", *boot, got, newer, older)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	for _, boot := range boots {
+		if got := g.secret(boot).Data[gitCacheCASecretKey]; string(got) != string(newer) {
+			t.Errorf("%s holds %.60q at the next tick, want the ConfigMap's %.60q", boot, got, newer)
+		}
+	}
+}

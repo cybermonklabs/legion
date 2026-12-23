@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storeFormsRisk is the id of a risk the texts of these tests cite by its store address,
-// `dispatch://risk/<uuid>`, which the release before reads as no reference.
 const storeFormsRisk = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// storeFormsOwedRows is every row of the store forms queue as "kind id", with the enqueued_at each
-// holds (owedRowsOf).
 func storeFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_store_forms_owed")

@@ -50,7 +50,7 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	// does; the seam below makes its leader read the server-written record it is.
 	rig.placeElsewhere(t, foreign, "PRIV")
 	rig.placeElsewhere(t, older, "PRIV")
-	if _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{SessionID: foreign, MachineID: "shared-listener", Role: role}); err != nil {
+	if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{SessionID: foreign, MachineID: "shared-listener", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, foreign, err)
 	}
 	putEdgeLegionAgent(t, rig, issue, roleToken, older, "2026-11-20T00:00:00Z")

@@ -75,15 +75,10 @@ var Analyzer = newAnalyzer(Census{Allowed: embeddedList(), HelperPackages: Helpe
 
 // Census is what the rule judges by: the module's own (sleeps.txt and HelperPackages), or a test's.
 type Census struct {
-	// Allowed is each file the list names, by its path relative to packages/envoy, with the count
-	// of sleeps it allows the file.
-	Allowed map[string]int
-	// HelperPackages is a census in HelperPackages' form: each package whose non-test files the
-	// rule reads as test helpers although no element of its import path ends in "test".
+	Allowed        map[string]int
 	HelperPackages map[string]string
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "testsleep",
@@ -105,25 +100,16 @@ var HelperPackages = map[string]string{
 }
 
 const (
-	// module is the import path of this module, packages/envoy.
-	module = report.ModulePath
-	// testwaitPackage is the package of the tests' shared waits, whose Pause is a sleep.
+	module          = report.ModulePath
 	testwaitPackage = module + "/internal/testwait"
-	// remedy is what each message asks for in place of a sleep.
-	remedy = "wait for the fact the test needs through package testwait (Until, Receive, Eventually), or hold an absence with testwait.Span and its reason"
+	remedy          = "wait for the fact the test needs through package testwait (Until, Receive, Eventually), or hold an absence with testwait.Span and its reason"
 )
 
-// roots are the directories, relative to packages/envoy, whose packages' tests the rule reads.
 var roots = []string{"internal/dispatch", "cmd/dispatch"}
 
-// sleepsTxt is the list as this file's directory holds it.
-//
 //go:embed sleeps.txt
 var sleepsTxt string
 
-// embeddedList is the allowance the module's rule judges against, read from the embedded
-// sleeps.txt: each file it names, by its path relative to packages/envoy, with the count of sleeps
-// it allows the file. A list the rule cannot read stops the tool.
 func embeddedList() map[string]int {
 	parsed, err := parseList(sleepsTxt)
 	if err != nil {
@@ -132,11 +118,6 @@ func embeddedList() map[string]int {
 	return parsed
 }
 
-// parseList reads a list in sleeps.txt's form: a line "<path> <count>" for each file, sorted by
-// path, each path once, a clean slash-separated path of a .go file under internal/dispatch or
-// cmd/dispatch, relative to packages/envoy, and a count of 1 or more written in decimal. A line that
-// starts with # is a comment, and an empty line is skipped. The error names the first line it
-// cannot read, by its number.
 func parseList(text string) (map[string]int, error) {
 	parsed := map[string]int{}
 	previous := ""
@@ -160,8 +141,6 @@ func parseList(text string) (map[string]int, error) {
 	return parsed, nil
 }
 
-// underARoot is whether the directory dir, relative to packages/envoy, is a root or below one, and
-// below no testdata directory.
 func underARoot(dir string) bool {
 	if slices.Contains(strings.Split(dir, "/"), "testdata") {
 		return false
@@ -171,10 +150,6 @@ func underARoot(dir string) bool {
 	})
 }
 
-// reads is whether the rule reads a file of the package whose import path is packagePath: a
-// _test.go file (test) of a package under a root, by its path less a trailing _test, and a non-test
-// file of such a package that is a test helper, whose import path holds an element that ends in
-// "test" or that helperPackages names.
 func reads(packagePath string, test bool, helperPackages map[string]string) bool {
 	dir, ok := strings.CutPrefix(strings.TrimSuffix(packagePath, "_test"), module+"/")
 	if !ok || !underARoot(dir) {
@@ -235,8 +210,6 @@ func run(pass *analysis.Pass, census Census) error {
 	return nil
 }
 
-// judge reports each sleep of file past the count the list, allowed, allows it: each one when the
-// list does not name the file.
 func judge(pass *analysis.Pass, file *ast.File, found []sleep, allowed map[string]int) {
 	if len(found) == 0 {
 		return
@@ -258,21 +231,13 @@ func judge(pass *analysis.Pass, file *ast.File, found []sleep, allowed map[strin
 	}
 }
 
-// sleep is one sleep of a file: where it is, and its form as a message names it ("time.Sleep",
-// "testwait.Pause", "time.Sleep taken as a value", "<-time.After", "<-time.Tick").
 type sleep struct {
 	at   token.Pos
 	form string
 }
 
-// referent answers the package path and the name of the function that expr, a name or a selector,
-// parentheses aside, refers to; ok false for a reference to anything else (a method, a field, a
-// variable, a package) and for any other expression.
 type referent func(expr ast.Expr) (packagePath, name string, ok bool)
 
-// imported reads the function a name or a selector of file refers to on its syntax alone: a
-// selector whose left side is a name file imports a package under, or a bare name of time or
-// testwait that a dot import of file brings in.
 func imported(file *ast.File) referent {
 	named := map[string]string{}
 	var dotted []string
@@ -310,29 +275,19 @@ func imported(file *ast.File) referent {
 	}
 }
 
-// sleepCall is whether the function name of package packagePath sleeps when called.
 func sleepCall(packagePath, name string) bool {
 	return packagePath == "time" && name == "Sleep" || packagePath == testwaitPackage && name == "Pause"
 }
 
-// timerReceive is whether a statement that only receives from a call of the function name of
-// package packagePath sleeps.
 func timerReceive(packagePath, name string) bool {
 	return packagePath == "time" && (name == "After" || name == "Tick")
 }
 
-// sleeps returns the sleeps of file in the order they are written, reading the function each name
-// and selector refers to through referent.
 func sleeps(file *ast.File, referent referent) []sleep {
 	var found []sleep
 	cases := map[ast.Stmt]bool{}
-	// called is each call's function, parentheses aside, and noValue each identifier that
-	// valueless answers, so that a reference counts once, as a call or as a value, and a name
-	// that refers to no value counts not at all.
 	called := map[ast.Expr]bool{}
 	noValue := map[*ast.Ident]bool{}
-	// receive answers the form of a receive from a call of time.After or time.Tick that expr is,
-	// parentheses aside.
 	receive := func(expr ast.Expr) (string, bool) {
 		unary, ok := ast.Unparen(expr).(*ast.UnaryExpr)
 		if !ok || unary.Op != token.ARROW {
@@ -348,8 +303,6 @@ func sleeps(file *ast.File, referent referent) []sleep {
 		}
 		return "<-time." + name, true
 	}
-	// value records expr, a name or a selector that no call calls, where it takes time.Sleep or
-	// testwait.Pause as a value.
 	value := func(expr ast.Expr) {
 		if called[expr] {
 			return
@@ -397,10 +350,6 @@ func sleeps(file *ast.File, referent referent) []sleep {
 	return found
 }
 
-// valueless answers the identifiers of node that refer to no function value: the name a
-// declaration declares, a selector's selected name (the selector itself is the reference), a
-// composite literal's key (a field's name, or a map's key, which no function value can be, since
-// none is comparable) and a label.
 func valueless(node ast.Node) []ast.Expr {
 	switch node := node.(type) {
 	case *ast.SelectorExpr:
@@ -431,7 +380,6 @@ func valueless(node ast.Node) []ast.Expr {
 	return nil
 }
 
-// identifiers answers names as expressions.
 func identifiers(names []*ast.Ident) []ast.Expr {
 	exprs := make([]ast.Expr, len(names))
 	for index, name := range names {
@@ -440,7 +388,6 @@ func identifiers(names []*ast.Ident) []ast.Expr {
 	return exprs
 }
 
-// isNotBlank is whether expr is anything but the blank identifier.
 func isNotBlank(expr ast.Expr) bool {
 	ident, ok := expr.(*ast.Ident)
 	return !ok || ident.Name != "_"
@@ -458,7 +405,6 @@ func Count(dir string) (map[string]int, error) {
 		top := filepath.Join(dir, filepath.FromSlash(root))
 		err := filepath.WalkDir(top, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
-				// A root the module does not hold has nothing to count.
 				if name == top && errors.Is(err, fs.ErrNotExist) {
 					return nil
 				}

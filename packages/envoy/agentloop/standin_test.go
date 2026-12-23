@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // standIn is a provider endpoint that records every request it gets and answers each with the next
@@ -62,6 +64,51 @@ type reply struct {
 	// an endpoint that has not answered when the run's time runs out. The row receives that send
 	// before it moves the run's clock past the run's bound.
 	hold chan<- struct{}
+}
+
+type memoryReply struct {
+	reply reply
+	calls int
+}
+
+func (m *memoryReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	m.calls++
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	status := m.reply.status
+	contentType := "application/json"
+	if status == 0 || status == http.StatusOK {
+		status = http.StatusOK
+		contentType = "text/event-stream"
+	}
+	headers := http.Header{"Content-Type": {contentType}}
+	for k, v := range m.reply.headers {
+		headers.Set(k, v)
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:        headers,
+		Body:          io.NopCloser(bytes.NewReader(m.reply.body)),
+		Request:       req,
+		ContentLength: int64(len(m.reply.body)),
+	}, nil
+}
+
+func memoryRequest(kind Kind, base http.RoundTripper) Request {
+	return Request{
+		Model: Model{
+			ID: "standin",
+			Endpoint: Endpoint{
+				Kind: kind, BaseURL: "http://provider.invalid",
+				Token: func(context.Context) (string, error) { return "standin-token", nil },
+			},
+		},
+		Input:  []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}},
+		Bounds: Bounds{Calls: 1, Time: time.Minute, OutputTokens: 4000},
+		base:   base,
+	}
 }
 
 // noMoreReplies is a stand-in's answer to a request that finds its script spent: a 400, which the

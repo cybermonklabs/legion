@@ -50,8 +50,6 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
 
-			// An update applied straight to the room, as a peer's is, goes through no transact of
-			// Apply's, which then reports no changes of its own.
 			var writeErr error
 			if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 				writeErr = test.write(doc, transact)

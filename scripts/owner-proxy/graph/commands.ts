@@ -14,7 +14,6 @@ interface CaptureOptions {
   stdin?: string;
 }
 
-/** The deadline also closes pipes held open by descendants after the command dies. */
 export async function captureCommand(
   cmd: string[],
   options: CaptureOptions
@@ -32,7 +31,6 @@ export async function captureCommand(
   try {
     child = spawn();
   } catch (error) {
-    // A command that is not installed is a read that failed, never a crash of the caller.
     const why = error instanceof Error ? error.message : String(error);
     return { code: 127, stdout: "", stderr: `${cmd[0]} could not start: ${why}`, timedOut: false };
   }
@@ -71,7 +69,6 @@ export async function captureCommand(
   }
 }
 
-/** A read command's output as a reader's text: its stdout when it exited 0, else its error. */
 export async function captureText(
   cmd: string[],
   timeoutMs: number
@@ -82,12 +79,6 @@ export async function captureText(
   return { ok: r.code === 0, text: r.code === 0 ? r.stdout : (r.stderr || r.stdout).trim() };
 }
 
-/**
- * One guarded insert into a document through `dispatch doc-edit` (`bin`, the dispatch command).
- * The insert goes on stdin, since an entry can be longer than one argument may be. A refused edit
- * answers stdout and stderr together: dispatch prints Dispatch's refusal on stdout, and a warning
- * on stderr must not hide it.
- */
 export async function dispatchDocInsert(
   edit: DocumentInsert,
   timeoutMs: number,
@@ -115,7 +106,6 @@ export async function dispatchDocInsert(
   return { ok: r.code === 0, text: r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`.trim() };
 }
 
-/** How the graph readers turn a command's output into an HTTP-like answer. */
 interface Answer {
   status: number;
   body: unknown;
@@ -127,7 +117,6 @@ const STATUS_OF_CODE: Record<string, number> = {
   NOT_FOUND: 404,
 };
 
-/** `gh api --include` prints the status line and headers, a blank line, then the body. */
 export function ghAnswer(stdout: string, code: number | null): Answer {
   const lines = stdout.split(/\r?\n/);
   const start = lines.findIndex((line) => line.startsWith("HTTP/"));
@@ -152,10 +141,6 @@ export function ghAnswer(stdout: string, code: number | null): Answer {
   }
 }
 
-/**
- * `dispatch api` prints the body of a 2xx and exits 0; any other answer exits non-zero with
- * Dispatch's code first (`NOT_FOUND: not found`), which names its status.
- */
 export function dispatchApiAnswer(code: number | null, stdout: string, stderr: string): Answer {
   if (code === 0) {
     try {

@@ -629,20 +629,34 @@ type unholding struct {
 }
 
 func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
-	if u.retry[subject] {
-		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			issue, err := records.Issue(ctx, tx, subject)
-			if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
-				return err
-			}
-			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
-			return err
-		}); err != nil {
-			return corerun.Result[composed.WorkflowEffect]{}, err
-		}
+	if err := u.unhold(ctx, subject); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
 	}
 	return u.CompletionRunner.Apply(ctx, subject, key, e)
+}
+
+func (u unholding) ApplyJudged(ctx context.Context, subject, key string, e composed.WorkflowEvent,
+	keeps func([]composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := u.unhold(ctx, subject); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return u.CompletionRunner.ApplyJudged(ctx, subject, key, e, keeps)
+}
+
+// unhold gives subject, where the seam names it and it stands held, the phase it was held from.
+func (u unholding) unhold(ctx context.Context, subject string) error {
+	if !u.retry[subject] {
+		return nil
+	}
+	return store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, subject)
+		if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+			return err
+		}
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+		return err
+	})
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.

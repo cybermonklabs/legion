@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The history of a TypeScript carry over a move. B holds roving.ts under the moved
-// directory, peer.ts beside it and main.ts, which imports roving.ts; U is the move of
-// web/src/features/shell to web/src/lib/shell, made as a move pull request makes it; the branch H
-// adds pane.ts, an importer of roving.ts, adds added.ts under the moved directory, which imports
-// peer.ts and roving.ts, adds an import of pane.ts to main.ts beside its import of roving.ts, and
-// adds outside/branch-importer.ts, which no reads pattern selects and which does not move.
 const (
 	tsMoveID       = "20261210120000-shell"
 	tsRoving       = "export const roving = () => \"roving ok\";\n"
@@ -41,8 +35,6 @@ func tsShellMap(reads []string) manifest.Manifest {
 	}
 }
 
-// newTSHistory builds the history with the move m in a git repository, with main at U and the
-// branch checked out at H.
 func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 	t.Helper()
 	dir := testrepo.Init(t, map[string]string{
@@ -64,9 +56,6 @@ func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
 }
 
-// tsCarried is the carried tree's files with reads web/src/**: every importer of a moved file and
-// every moved file with its specifiers at the new paths, and the file outside reads as the branch
-// wrote it.
 func tsCarried() map[string]string {
 	return map[string]string{
 		"web/src/features/inbox/pane.ts": tsPaneCarried,
@@ -77,8 +66,6 @@ func tsCarried() map[string]string {
 	}
 }
 
-// tsRequireCarried holds the tree of rev to want, file by file and byte for byte, with nothing
-// left under the moved directory's old path.
 func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -138,8 +125,6 @@ func TestCarryTypeScript(t *testing.T) {
 		}
 	})
 
-	// reads selects no file: added.ts is read because it moves, and pane.ts and main.ts, which
-	// reads does not select and which do not move, are as the branch wrote them.
 	t.Run("git_empty_reads", func(t *testing.T) {
 		h := newTSHistory(t, tsShellMap(nil))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})

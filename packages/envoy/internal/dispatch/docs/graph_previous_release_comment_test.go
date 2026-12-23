@@ -39,7 +39,6 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	const slug = "commented"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, so the census can pass only on agreement.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -56,8 +55,6 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	drainBlockIndex(t, service, "the backfill's mark")
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark")
 
-	// A process of the release before joins, takes every period of the lease, writes a comment
-	// and a reply to it, and leaves.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	person := model.Actor{Kind: "user", ID: "Bob"}
@@ -78,7 +75,6 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	}
 	previousLeaves()
 
-	// This build's next tick, serving alone again.
 	tick := awaitedBlockIndexTick(t, service)
 	t.Logf("the first tick after the previous release left read %d event(s), gave %d comment(s) their nodes, another build %t",
 		tick.Events, tick.Comments, tick.AnotherBuild)
@@ -113,12 +109,6 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 	requireCensusReadsZero(t, database, "after the previous release, which wrote a comment and a reply after the backfill, left, with no second backfill")
 }
 
-// commentAsThePreviousRelease has the stand-in for the release before this one write a comment by
-// author on issue CORE-1, a reply to comment replyTo where that is not empty, as that release's API
-// writes one: the comments row, which names no node, and in the same transaction the event that
-// stores it, comment.created for a comment and comment.answered for a reply, whose payload is the
-// comment (model.CommentEventPayload) and whose seq it takes off the issue's own counter as that
-// release's events.Append does. It answers the comment and the event.
 func commentAsThePreviousRelease(t *testing.T, database *store.Store, author model.Actor, replyTo, body string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -160,7 +150,6 @@ func commentAsThePreviousRelease(t *testing.T, database *store.Store, author mod
 	return written.ID, event
 }
 
-// commentNamesItsNode is whether comment's row names its node.
 func commentNamesItsNode(t *testing.T, database *store.Store, comment string) bool {
 	t.Helper()
 	var named bool

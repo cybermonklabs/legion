@@ -245,7 +245,6 @@ def _merge_batches(items, existing, adjudicate, cache, *, match_only=False):
     first = state(items[:middle])
     split_of = ('half of', full_path.stem) if full_path is not None else None
     first_path = _answer_path(cache, adjudicate, MERGE_PURPOSE, prompt, first, split_of)
-    # A saved first half resumes the split path, not the call that was too large.
     if first_path is None or not first_path.exists():
         try:
             result = call(full, full_path)
@@ -300,10 +299,6 @@ def _merge(kinds, records, adjudicate, cache=None):
         return kinds, {'items': [], 'assignments': [], 'new_kinds': []}
     if any(not _bounded_text(item['description'], MAX_LABEL_BYTES) for item in items):
         raise SourceError('supported failure description exceeded the bounded merge input')
-    # A small round can compare to every existing kind in one call. A larger
-    # round first groups the raw failures, then compares full definitions and
-    # tests in bounded pages. Unmatched groups stay distinct; a first match
-    # wins in stable catalog order without changing any prior kind ID.
     existing = tuple(kinds.values()) if len(items) + len(kinds) <= MERGE_WIDTH else ()
     merged = dict(kinds)
     models, assigned = set(), {}
@@ -311,8 +306,6 @@ def _merge(kinds, records, adjudicate, cache=None):
         for local, additions, model in _merge_batches(items[start:start + MERGE_WIDTH], existing, adjudicate, cache):
             models.add(model)
             if additions:
-                # This leaf already compared its items to `existing`. Compare
-                # its new groups only to kinds not visible in that leaf call.
                 prior = list(merged.values())[len(existing):]
                 canonical = _reconcile(additions, prior, merged, adjudicate, cache, models)
             else:

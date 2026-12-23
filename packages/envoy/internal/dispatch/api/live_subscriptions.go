@@ -228,7 +228,19 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		if s.deliveryHub.Subscribe(socket, deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}) {
+		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}
+		if kind == legionBoardView {
+			// A board is held to the projects its caller sees now (deliveryLiveSpec.seenBy), read
+			// as every route reads them (viewerOf), on the socket's own context.
+			viewer, err := s.viewerOf(poolguard.WithTransactionTracking(socket.ctx), socket.caller)
+			if err != nil {
+				slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
+				socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
+				return
+			}
+			subscription.Visible, subscription.Caller = viewer.Sees, socket.caller
+		}
+		if s.deliveryHub.Subscribe(socket, subscription) {
 			socket.subs[sub] = &liveSub{}
 		}
 		return

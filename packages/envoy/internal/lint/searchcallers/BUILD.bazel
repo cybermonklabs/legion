@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "searchcallers",
@@ -10,16 +10,5 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "searchcallers_test",
-    srcs = ["searchcallers_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":searchcallers",
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

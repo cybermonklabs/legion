@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -714,6 +715,52 @@ func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing
 		t.Errorf("the row in server_process_version_forms of a process prune kept = (registered %t, version_forms %d), want (true, %d)",
 			registered, forms, VersionForms)
 	}
+}
+
+// The registry notifies MembershipChannel when a process joins it (Register's insert), when a
+// process whose heartbeat had lapsed rejoins it (renew, whose upsert inserts no row), and when one
+// leaves it (a prune's delete, as Deregister's), and not on the heartbeat of a live process, which
+// changes no member: a loop that reads the members (the build announcer) is woken by a change of
+// them alone. The registration's heartbeat runs on a fake clock no one moves, so each heartbeat is
+// the test's own (renew), and a notification on a marker channel sent after it, which the test's
+// one listener hub connection (hubtest.Wakes) delivers in commit order, says that the heartbeat's
+// commit sent nothing.
+func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	wakes := hubtest.Wakes(t, database, MembershipChannel, "processes_membership_test_marker")
+	members, marker := wakes[0], wakes[1]
+	testwait.Receive(t, "the membership wake once its LISTEN stands", members)
+	testwait.Receive(t, "the marker wake once its LISTEN stands", marker)
+
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
+	testwait.Receive(t, "the membership wake after a process joined", members)
+
+	ctx := testwait.Context(t)
+	if refusal, err := registration.renew(ctx); refusal != nil || err != nil {
+		t.Fatalf("heartbeat: refusal=%v error=%v", refusal, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('processes_membership_test_marker', '')`); err != nil {
+		t.Fatalf("notify the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker after the heartbeat", marker)
+	select {
+	case <-members:
+		t.Fatal("a live process's heartbeat signalled the membership wake, want no notification: it changes no member")
+	default:
+	}
+
+	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Second)
+	if refusal, err := registration.renew(ctx); refusal != nil || err != nil {
+		t.Fatalf("the heartbeat of the lapsed process: refusal=%v error=%v", refusal, err)
+	}
+	testwait.Receive(t, "the membership wake after the lapsed process rejoined", members)
+
+	ageHeartbeat(t, database, registration.ID, PruneAge+time.Minute)
+	if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
+		t.Fatalf("prune = %d, %v; want the one aged row", pruned, err)
+	}
+	testwait.Receive(t, "the membership wake after a prune", members)
 }
 
 // A live process refuses a newcomer whose key set does not share its own both ways, each way on

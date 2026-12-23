@@ -1,2 +1,0 @@
-packages/proof-editor/src/
-packages/dispatch/web/src/features/agent-view/

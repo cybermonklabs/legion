@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs, but for the rows of inputs on main and of a revoked input done
-// again, which attester_done_inputs_test.go holds.
+// These cases exercise revocation, except for inputs on main and revoked inputs done again,
+// which attester_done_inputs_test.go covers.
 
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
@@ -133,8 +132,8 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 	wantWaiting(t, got, effects, "t", 1)
 }
 
-// revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state
-// aPull, and d, which implements, needs a, and runs at its implementation step.
+// revokeWithD is integrationOverDone with a's own pull request in state aPull and a running
+// implementer task d that needs a.
 func revokeWithD(aPull string) State {
 	s := integrationOverDone(TaskDone)
 	s.Tasks[0].PullState = aPull
@@ -144,9 +143,8 @@ func revokeWithD(aPull string) State {
 	return s
 }
 
-// Main9982.lean merged_input_told_to_nobody, its row 12: t fails a and c, both done; a's own pull
-// request merged to main. c goes back; d, which needs a, is told nothing: merged work failed is told
-// to nobody.
+// t fails a and c, both done. Because a's own pull request merged to main, c goes back but d,
+// which needs a, is told nothing.
 func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	start := revokeWithD(PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
@@ -164,8 +162,7 @@ func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	}
 }
 
-// Main9982.lean unmerged_input_told, the control: a's pull request open: d is told a's failed head, and
-// both inputs go back.
+// With a's pull request open, d is told about a's failed head and both inputs go back.
 func TestRevokeTable_UnmergedInputTold(t *testing.T) {
 	_, effects := Step(revokeWithD(PullRequestOpen), NewReport(200, failsAC()))
 	want := []EffectKind{EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep}

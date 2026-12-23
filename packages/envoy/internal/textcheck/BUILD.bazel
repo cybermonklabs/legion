@@ -42,6 +42,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 

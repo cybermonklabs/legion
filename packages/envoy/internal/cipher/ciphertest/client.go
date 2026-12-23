@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/client.go
-
 package ciphertest
 
 import (
@@ -22,14 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// A Client's requests have one bound, the test binary's deadline less testwait's margin
-// (testwait.Context): a broker a loaded machine slows is waited for, and one that never answers
-// fails its test there, with the wait's own line. No span of its own stands between them, since
-// such a span says only how fast the machine was: the broker's own request deadline
-// (cmd/cipherd's requestDeadline, 45 s), or a route's shorter bound (wire.ReleaseDeadline,
-// wire.RelayedDeadline, wire.OAuthDeadline), is what bounds a handler, and a dial that cannot
-// connect fails at once whatever the deadline.
 
 // Client drives one broker over genuine HTTP: every URL it builds, signs and sends names
 // PublicURL, while every connection it opens goes to one process's real bound address. It is what
@@ -82,12 +72,6 @@ type Client struct {
 func NewClient(t *testing.T, publicURL, addr string) *Client {
 	t.Helper()
 	transport := &http.Transport{
-		// Proxy is deliberately nil rather than http.ProxyFromEnvironment: a proxy variable in
-		// the environment would send these requests somewhere other than the one process this
-		// client exists to be pinned to, and publicURL resolves nowhere, so the failure would be
-		// a DNS error naming a host no test chose.
-		// The dial takes the request's own context, and no span of its own: a connection refused
-		// fails at once, and one the machine is slow to make is waited for.
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},

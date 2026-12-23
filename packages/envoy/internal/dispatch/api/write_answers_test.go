@@ -45,7 +45,7 @@ func newWriteAnswersFixture(t *testing.T) writeAnswersFixture {
 }
 
 // mentioningComment posts alice's comment of input on the issue, mentioning role:reviewer, and
-// waits until its attempt has settled, so no write below races the mention sender.
+// waits until its attempt has settled, so no write below races the relay.
 func (f writeAnswersFixture) mentioningComment(t *testing.T, issueKey string, input map[string]any) string {
 	t.Helper()
 	input["mentions"] = []map[string]any{{"target": "role:reviewer"}}

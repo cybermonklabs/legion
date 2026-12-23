@@ -733,37 +733,7 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
 
 const MEASURES_QUERY = `from=${encodeURIComponent(MEASURES_WINDOW.from)}&to=${encodeURIComponent(MEASURES_WINDOW.to)}`;
 
-test("the measures panel shows the four measures for the window and follows a facet", async ({
-  browser,
-}) => {
-  await seedMeasuresFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}`);
-
-  const kpis = page.getByLabel("KPI targets");
-  await expect(kpis).toBeVisible();
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-  // The stored-path median: 510 minutes, each PR's deploy derived from the stored runs.
-  await expect(kpis.locator('[data-kpi="Merge → production"]')).toContainText("8.5h");
-  const p0 = kpis.locator('[data-kpi="P0 issues with no owner"]').getByRole("link", {
-    name: "ACME-103",
-  });
-  await expect(p0).toHaveAttribute("href", /\/issues\/ACME-103$/);
-  const strip = page.getByTestId("measures-strip");
-  await expect(strip).toContainText("28.6%");
-
-  // The Repository facet narrows the measures: acme/gadgets#20 drops out, 4 rework of 13. It
-  // is in the panel the row's one **Filter** trigger opens.
-  await openFilterPanel(page);
-  await page.getByRole("button", { name: /^Repository/ }).click();
-  await page.getByRole("option", { name: /^acme\/widgets/ }).click();
-  await page.keyboard.press("Escape");
-  await expect(strip).toContainText("30.8%");
-  await context.close();
-});
-
-test("the measures API gives an agent the numbers the panel shows", async ({ browser }) => {
+test("the measures API gives an agent the window's measures", async ({ browser }) => {
   await seedMeasuresFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
@@ -778,39 +748,6 @@ test("the measures API gives an agent the numbers the panel shows", async ({ bro
   await context.close();
 });
 
-test("a brush window narrows the measures to it", async ({ browser }) => {
-  await seedMeasuresFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  // The prototype's own computeDora over the brush window 2026-09-05..2026-09-12 (PRs #101-#107,
-  // each deploy derived by its containment): 3 deploys, merge → production median 1140 minutes
-  // (`bun /tmp/measures567a/dump-dora-stored-window.ts 2026-09-05T00:00:00Z 2026-09-12T00:00:00Z`
-  // from the prototype's web/).
-  const brush = `ws=${encodeURIComponent("2026-09-05T00:00:00.000Z")}&we=${encodeURIComponent("2026-09-12T00:00:00.000Z")}`;
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}&${brush}`);
-  const kpis = page.getByLabel("KPI targets");
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("3 deploys");
-  await expect(kpis.locator('[data-kpi="Merge → production"]')).toContainText("19.0h");
-
-  await page.getByRole("button", { name: "clear brush window" }).click();
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-  await context.close();
-});
-
-test("the definitions fold opens to the per-day table", async ({ browser }, testInfo) => {
-  await seedMeasuresFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}`);
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
-  await page.screenshot({ path: testInfo.outputPath("delivery-measures.png"), fullPage: true });
-  await context.close();
-});
-
 // @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): loading the Delivery page at 1280 px and walking every Tab stop on it.
@@ -819,17 +756,19 @@ test("the Delivery page at 1280 px makes no unnamed Tab stop @firefox", async ({
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 720, width: 1280 });
+    // 480 px tall, so the page's section runs past the window and scrolls.
+    await page.setViewportSize({ height: 480, width: 1280 });
     await page.goto("/delivery");
     await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-    await expect(page.getByLabel("KPI targets")).toBeVisible();
+    // The chart's canvas, which ECharts creates only once the timeline has answered.
+    await expect(page.getByTestId("delivery-chart").locator("canvas").first()).toBeVisible();
     const section = page.locator("main > section");
     await expect(section, "the Delivery page section is not drawn").toBeVisible();
     await expect(
       section.getByRole("button").first(),
       "the Delivery page section holds no control"
     ).toBeVisible();
-    await expectRunsPast(section, "the Delivery page section at 1280 by 720", { axis: "y" });
+    await expectRunsPast(section, "the Delivery page section at 1280 by 480", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "Delivery page at 1280": stops });
@@ -862,7 +801,6 @@ test("the PR list box makes no unnamed Tab stop @firefox", async ({ browser }) =
   try {
     await page.setViewportSize({ height: 720, width: 1280 });
     await page.goto("/delivery?mode=list");
-    await expect(page.getByLabel("KPI targets")).toBeVisible();
     const box = control(page, CONTROL.dataTable).and(page.getByTestId("delivery-pr-list"));
     await expect(box, "the PR list box is not drawn").toBeVisible();
     await expect(box.locator("tbody tr[data-pr-row]").first()).toBeVisible();

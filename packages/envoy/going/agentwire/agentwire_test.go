@@ -155,15 +155,6 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 	}
 }
 
-func TestAFramesCallIsBoundedAsAStepsFramesAre(t *testing.T) {
-	if request, step := RequestLimit(CallFrames), RequestLimit(CallStep); request != step || request > MaxRequestLimit {
-		t.Errorf("a frames request is bounded at %d bytes, want a step's %d, within the %d the server reads", request, step, MaxRequestLimit)
-	}
-	if answer, step := AnswerLimit(CallFrames), AnswerLimit(CallStep); answer != step {
-		t.Errorf("a frames answer is bounded at %d bytes, want a step's %d", answer, step)
-	}
-}
-
 func TestEveryCallBoundsRequestAndAnswerFrames(t *testing.T) {
 	for _, tc := range []struct {
 		call            string

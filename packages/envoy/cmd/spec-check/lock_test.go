@@ -23,7 +23,7 @@ func TestReleaseEndsTheLockWhileACopyOfItsDescriptorIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		copy string // "", "dir" or "new": the descriptor that a child holds a copy of
+		copy string
 	}{
 		{"the control: no copy", ""},
 		{"a copy of the descriptor of the directory", "dir"},

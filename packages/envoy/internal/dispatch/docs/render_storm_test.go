@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// stormDocument is a document holding every kind of top-level block the schema carries, with a
-// rule that is not first, tables with and without spans, footnote definitions and references,
-// asks, callouts, nested lists of both markers, empty-looking paragraphs between lists, and code.
 func stormDocument() string {
 	var b strings.Builder
 	b.WriteString("# Storm specification\n\n")
@@ -37,10 +34,8 @@ func stormDocument() string {
 	return b.String()
 }
 
-// stormWords are the words the storm types.
 var stormWords = strings.Fields("one two three four five six seven eight nine ten alpha beta gamma delta")
 
-// stormBlocks are the markdown blocks the storm inserts.
 var stormBlocks = []string{
 	"A plain inserted paragraph.\n",
 	"## An inserted heading\n",
@@ -123,14 +118,14 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 		p.sync()
 		kind := rng.IntN(12)
 		switch kind {
-		case 0, 1, 2: // type into a text node
+		case 0, 1, 2:
 			text := pickText(p)
 			if text == nil {
 				continue
 			}
 			typeInto(p, text)
 			kinds["type"]++
-		case 3: // delete characters
+		case 3:
 			text := pickText(p)
 			if text == nil || text.Len() < 3 {
 				continue
@@ -138,7 +133,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			at := rng.IntN(text.Len() - 2)
 			p.send(func(txn *crdt.Transaction) { text.Delete(txn, at, 1+rng.IntN(2)) })
 			kinds["delete"]++
-		case 4: // mark or unmark a run
+		case 4:
 			text := pickMarkable(p)
 			if text == nil || text.Len() < 4 {
 				continue
@@ -148,8 +143,6 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 			mark := stormMarks[rng.IntN(len(stormMarks))]
 			var value any = map[string]any{}
 			if mark == "proofComment" {
-				// An anchor mark: the rendering carries none of it, so the update changes no
-				// content while it does touch the block.
 				value = map[string]any{"id": fmt.Sprintf("c-%d-%d", seed, edit)}
 			} else if rng.IntN(3) == 0 {
 				value = nil
@@ -158,7 +151,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				text.Format(txn, at, length, crdt.Attributes{mark: value})
 			})
 			kinds["format"]++
-		case 5: // several blocks in one transaction
+		case 5:
 			texts := p.texts()
 			if len(texts) < 4 {
 				continue
@@ -173,7 +166,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				}
 			})
 			kinds["multi"]++
-		case 6: // insert top-level blocks
+		case 6:
 			source := stormBlocks[rng.IntN(len(stormBlocks))]
 			parsed, err := pmdoc.Parse(source)
 			if err != nil {
@@ -186,7 +179,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["insert"]++
-		case 7: // delete a top-level block
+		case 7:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				if len(tree.Children) < 4 {
 					return nil
@@ -196,7 +189,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["dropBlock"]++
-		case 8: // move a top-level block
+		case 8:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				if len(tree.Children) < 4 {
 					return nil
@@ -209,7 +202,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["moveBlock"]++
-		case 9: // replace a top-level block with another kind
+		case 9:
 			source := stormBlocks[rng.IntN(len(stormBlocks))]
 			parsed, err := pmdoc.Parse(source)
 			if err != nil {
@@ -225,7 +218,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["replaceBlock"]++
-		case 10: // change a heading's level, a top-level attribute change
+		case 10:
 			p.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				headings := []int{}
 				for index, block := range tree.Children {
@@ -243,7 +236,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 				return tree
 			})
 			kinds["heading"]++
-		case 11: // a margin write and two concurrent edits on one state
+		case 11:
 			marks := p.doc.GetMap(marksMapName)
 			p.send(func(txn *crdt.Transaction) {
 				marks.Set(txn, fmt.Sprintf("c-storm-%d", edit), map[string]any{"kind": "comment", "by": "user:bob", "text": word()})

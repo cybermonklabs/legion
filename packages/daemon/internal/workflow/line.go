@@ -18,7 +18,7 @@ import (
 // Walk is the line of phases one task of an issue's run walks, and where that task stands on it. A
 // run with plan rows (record.Store.Plan at the issue's generation) walks the line of each of its
 // tasks' steps (walkLine, on record.Line): each step runs as the phase of its role, step for a role
-// the deployment defines, then, where the task is the one that merges (Merges), Legion's own merge,
+// the issue's plan defines, then, where the task is the one that merges (Merges), Legion's own merge,
 // with the retro beside it as a task of no phase, for a run whose record says it walks the retro
 // beside the merge (RetroBesideMerge), and Legion's own retro and merge otherwise: a run whose row
 // of run_retros holds retro_beside_merge false, as migration 20261201090000 wrote it on every row
@@ -162,7 +162,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
 // that merges is merging (record.StoredPlan.MergingTask), "" for none, on the line its run's record
 // says the run walks (record.StoredPlan.RetroBesideMerge, walkLine). Each step runs as the phase
-// of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
+// of its role (plan.RunsAs), so two steps of roles the issue's plan defines both run as step, at two
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
@@ -384,7 +384,7 @@ func (w Walk) workPhase(issue record.Issue) phase.Phase {
 //
 //  1. Each task is done or left: done, with no hold.
 //  2. A task runs: the phase of the running task whose phase comes first in today's order
-//     (phase.Order), a step of a role the deployment defines at the place of implementing, with
+//     (phase.Order), a step of a role the issue's plan defines at the place of implementing, with
 //     no hold. The slot (record.KeepsSlot), the Dispatch status (PhaseStatus) and the issue's work
 //     (record.AtWork) each read the issue's phase as one value, and each reads the least finished
 //     work: one task implementing and one in review keeps the slot and shows in_progress.
@@ -467,7 +467,7 @@ func heldForVerifyingAsPassed(tasks []Walk) []Walk {
 }
 
 // orderRank is where p stands in today's order (phase.Order), from 1, for issuePhaseOfTasks's rule:
-// a step of a role the deployment defines at the place of implementing, and 0 for a phase before
+// a step of a role the issue's plan defines at the place of implementing, and 0 for a phase before
 // that order, the admitted of a task at no act, and for the no phase of a hold whose origin is
 // unknown.
 func orderRank(p phase.Phase) int {
@@ -758,7 +758,7 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 // returnTarget is the place the failed step of w's task standing at at returns the work to when
 // the completion names none: the first step before it whose recorded type is implementation
 // (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
-// the task then stops (stopUnreturned). A step of a role the deployment defines may stand before
+// the task then stops (stopUnreturned). A step of a role the issue's plan defines may stand before
 // its task's implementer, a task with no step of the type implementation, which needs other tasks
 // and whose steps read the pull request Legion opens for it, has none, and a stored type that no
 // plan gives may stand anywhere; each reaches that answer.
@@ -868,24 +868,18 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 }
 
 // lostWork says whether the step of w's task at place is lost to d, and why, in the words the
-// task's stop gives (lostStop), with the role the stop's notice names: a step whose role nobody
-// defines for the issue (lostRole over d and the roles the plan in force defines,
-// Walk.deployment), a role the deployment lost, whose step no role may start (stopLostRole); or a
-// step whose role the plan in force defines (plan.RoleOf) with a model d does not list
-// (plan.Deployment.Lists), a model the deployment no longer lists. Legion's own roles are in every
-// deployment (config.Config.Deployment, and New's default), and a role of the plan is kept with
-// the version that defines it, so only a role of a deployment's own can be lost. register_plan
-// judged a plan role's model against the models listed then, and the role, carried into each
-// later generation (record.Store.CarryPlan), keeps it while the settings change under it.
+// task's stop gives (lostStop), with the role the stop's notice names: a step whose role the plan
+// in force defines (plan.RoleOf) with a model d does not list (plan.Deployment.Lists), a model the
+// deployment no longer lists. register_plan judged a plan role's model against the models listed
+// then, and the role, carried into each later generation (record.Store.CarryPlan), keeps it while
+// the settings change under it. A role of the plan is kept with the version that defines it, and
+// Legion's own roles are in every deployment, so no step loses its role.
 func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role string, lost bool) {
 	step, ok := record.StepAt(w.Steps, place)
 	if !w.Stored || !ok {
 		return "", "", false
 	}
 	planned := w.planRole(step.Role)
-	if planned == nil && lostRole(claim.Role(step.Role), d) {
-		return fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", place.Position, step.Role), step.Role, true
-	}
 	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
 		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
 			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
@@ -904,24 +898,7 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 	return &defined
 }
 
-// deployment is d as w's issue reads it: the roles d defines and each role the plan in force of
-// the issue defines (planDeployment), so a step of a role of the plan is no step of a role the
-// deployment lost, and a message to its role reaches it (lostRole).
-func (w Walk) deployment(d plan.Deployment) plan.Deployment {
-	return planDeployment(record.PlanRoles(w.Roles), d)
-}
-
-// planDeployment is d with each role of roles, the roles a plan in force defines, as a role a step
-// can name (plan.RolesOf, which reads a role of the plan before the deployment's of its name).
-func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
-	if len(roles) == 0 {
-		return d
-	}
-	d.Roles = plan.RolesOf(plan.Plan{Roles: roles}, d)
-	return d
-}
-
-// lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
+// lostStep is the first step w's task still has to run whose role uses an unlisted model: the step it
 // stands at and each after it, or every step of a task at no act; none for a task at its retro or
 // its merge, done, left or stopped. A held task (record.TaskHeld) still has the step it stands at
 // to run: a failed claim or its escalation holds it there, and a retry or a person's todo starts
@@ -940,7 +917,7 @@ func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	return w.lostFrom(first, d)
 }
 
-// lostFrom is the first step of w's task from step first on whose role d lost (lostAt).
+// lostFrom finds the first step at or after first whose role uses an unlisted model.
 func (w Walk) lostFrom(first int, d plan.Deployment) (record.TaskPlace, bool) {
 	for n := first; n <= len(w.Steps); n++ {
 		if lost, ok := w.lostAt(record.TaskPlace{Kind: record.PlaceStep, Position: n}, d); ok {

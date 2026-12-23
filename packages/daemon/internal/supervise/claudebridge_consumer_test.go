@@ -81,29 +81,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 		_ = json.NewEncoder(w).Encode(claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
 	}))
 	t.Cleanup(api.Close)
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return h.token, generation, false, token == "consumer-test-boot", nil
-	}, stream.Options{RPCTimeout: helperWait(t), Log: h.deps.Log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer, err := net.DialTimeout("tcp", strings.TrimPrefix(listener.Addr(), "tcp://"), helperWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = peer.Close() })
-	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.Hello2{BootToken: "consumer-test-boot"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.ReceiveWithin(t, helperWait(t), "stream hello", "the stream did not register", listener.Events())
-	conn, err := listener.Await(ctx, h.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(h.token, conn)
+	listener, _, peer := registerShim(t, ctx, h, helperWait(t), "consumer-test-boot")
 	gate, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -841,11 +819,19 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 	for {
 		event := testwait.ReceiveWithin(t, helperWait(t), "bridge consumer event "+boundary, "no frame reached "+boundary, listener.Events())
 		t.Logf("stream (%s): %T", boundary, event)
+		if step, ok := event.(stream.ToolStep); ok {
+			if step.Tool != boundary {
+				t.Fatalf("unexpected tool step %q, want %q", step.Tool, boundary)
+			}
+			return seen
+		}
+		mapped, ok := superviseEventOf(event)
+		if !ok {
+			t.Fatalf("unexpected bridge event %T: %+v", event, event)
+		}
+		h.mustQuiet(mapped)
 		switch ev := event.(type) {
-		case stream.TurnStart:
-			h.mustQuiet(StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID})
 		case stream.TurnEnd:
-			h.mustQuiet(StreamTurnEnd{Claim: ev.Claim})
 			seen.afterTurnEnd = nil
 			if p := h.claim().Pending; p != nil {
 				kept := *p
@@ -854,20 +840,8 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 		case stream.PromptResult:
 			seen.promptResults++
 			seen.promptStatus, seen.promptError = ev.Status, ev.Error
-			h.mustQuiet(StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, AgentInvoked: ev.AgentInvoked,
-				Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable, HTTPStatus: ev.HTTPStatus,
-				Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome, TurnSequence: ev.TurnSequence})
 		case stream.LateRefusal:
 			seen.lateRefusal = true
-			h.mustQuiet(StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error,
-				Outcome: ev.Outcome, Replayed: ev.Replayed, ConnSequence: ev.ConnSequence})
-		case stream.ToolStep:
-			if ev.Tool != boundary {
-				t.Fatalf("unexpected tool step %q, want %q", ev.Tool, boundary)
-			}
-			return seen
-		default:
-			t.Fatalf("unexpected bridge event %T: %+v", event, event)
 		}
 	}
 }

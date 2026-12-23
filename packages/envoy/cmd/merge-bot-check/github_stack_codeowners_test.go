@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// stackRunPaths are a two-layer run's files as its record names them: under one
-// merge-bot-stack-<nonce>/, the group's plain pull request and layers, each negative case's two
-// layers, and moved-head's moved file.
 var stackRunPaths = []any{
 	"merge-bot-stack-0123456789abcdef/group/plain.txt",
 	"merge-bot-stack-0123456789abcdef/group/layer-1.txt",
@@ -24,8 +21,6 @@ var stackRunPaths = []any{
 	"merge-bot-stack-0123456789abcdef/moved-head/moved.txt",
 }
 
-// ownersFile is one place's answer to the run's read of CODEOWNERS: its HTTP status, and its text
-// when GitHub found it.
 func ownersFile(path string, status int, text string) map[string]any {
 	file := map[string]any{"path": path, "http_status": status}
 	if status == 200 {
@@ -34,11 +29,8 @@ func ownersFile(path string, status int, text string) map[string]any {
 	return file
 }
 
-// noOwnersFile is a place where GitHub found no CODEOWNERS.
 func noOwnersFile(path string) map[string]any { return ownersFile(path, 404, "") }
 
-// requireCodeOwners gives pass.json, whose pull_request rule requires a code owner's review as
-// ruleset 12331919 does, a read of CODEOWNERS at its tested main that names paths and holds files.
 func requireCodeOwners(r map[string]any, paths []any, files ...map[string]any) {
 	list := make([]any, len(files))
 	for i, file := range files {
@@ -47,7 +39,6 @@ func requireCodeOwners(r map[string]any, paths []any, files ...map[string]any) {
 	stackSet(r, map[string]any{"main": "9e912699fe48a2cd47264225fed164d082ba2d2b", "paths": paths, "files": list}, "code_owners")
 }
 
-// replayChangedPass replays pass.json after change, with the probe's --layers.
 func replayChangedPass(t *testing.T, change func(map[string]any), code int, names ...string) {
 	t.Helper()
 	r := readFixture[map[string]any](t, "github-stack", "pass")

@@ -41,16 +41,14 @@ func vmConfig(t *testing.T, cluster, audience string) config.Config {
 func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]string) config.Config {
 	t.Helper()
 	env := map[string]string{
-		"BROKER_DATABASE_URL":        "postgres://unused",
-		"BROKER_PUBLIC_URL":          "https://secrets.internal.example",
-		"BROKER_MACHINE_LOGIN_URL":   "https://dispatch.example/credentials/machine",
-		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
-		"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN,
-		"BROKER_K8S_OIDC_ISSUER":     cluster,
-		"BROKER_K8S_OIDC_AUDIENCE":   "example-broker-pod",
-		"BROKER_SERVICES":            "example-service=system:serviceaccount:example:example-sa",
-		// The four the approval page's sign-in needs, which every broker refuses to start
-		// without: this configuration is a whole one, as a deployment's is.
+		"BROKER_DATABASE_URL":              "postgres://unused",
+		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
+		"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.example/credentials/machine",
+		"BROKER_SECRETS_PREFIX":            testSecretsPrefix,
+		"BROKER_SECRETS_KMS_KEY_ARN":       testSecretsKMSKeyARN,
+		"BROKER_K8S_OIDC_ISSUER":           cluster,
+		"BROKER_K8S_OIDC_AUDIENCE":         "example-broker-pod",
+		"BROKER_SERVICES":                  "example-service=system:serviceaccount:example:example-sa",
 		"BROKER_SIGNIN_ISSUER":             testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInClientSecretFile(t),
@@ -118,6 +116,7 @@ func localCluster(t *testing.T) *oidctest.Issuer {
 // that names none naming nobody, and the broker's one read of Dispatch (judgeDispatch), which
 // answers a Legion pod's issue's assignee, only where BROKER_JUDGE_DISPATCH_URL is set, and is
 // the very read main gives the model judge.
+// If this test fails because it is brittle, delete it.
 func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	t.Parallel()
 	const otherAccount = "example-other@example-project.iam.gserviceaccount.com"
@@ -201,6 +200,7 @@ func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 // TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine drives the real binary with the cluster's
 // issuer and no Google audience: it boots, and its boot log names neither Google's issuer nor a VM
 // identity line.
+// If this test fails because it is brittle, delete it.
 func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

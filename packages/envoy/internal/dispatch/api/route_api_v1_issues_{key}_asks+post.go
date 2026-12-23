@@ -25,6 +25,6 @@ var _ = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: scopeProject,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: shapedAsk{}, Request: createAskInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
 })

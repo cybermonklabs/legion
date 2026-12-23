@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
-// permissionFlags is --installation-permissions: what the App's installation on each owner holds,
-// by owner, which replaces the stand-in package's own map (standInGitHubPermissions) for that
-// owner alone. Each value is <owner>=<permission>:<level>[,<permission>:<level>...], and an owner
-// followed by nothing holds no permission at all.
 type permissionFlags struct {
 	held map[string]map[string]string
 }
@@ -64,16 +60,11 @@ func (f permissionFlags) Set(value string) error {
 	return nil
 }
 
-// fullRepositoryName reports whether full is OWNER/REPO: a GitHub login, "/", and a name GitHub
-// can hold, as a repository is named on the stand's routes.
 func fullRepositoryName(full string) bool {
 	owner, name, ok := githubname.SplitEntry(full)
 	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
 }
 
-// repositoryFlags is --repository: each repository's id, by its full name, OWNER/REPO, which GET
-// /repositories/{id} answers and a node id on /graphql names the repository by
-// (proxyrulestest.GitHubOptions.RepositoryIDs).
 type repositoryFlags struct {
 	ids map[string]int64
 }
@@ -104,10 +95,6 @@ func (f repositoryFlags) Set(value string) error {
 	return nil
 }
 
-// personalTokenFlags is --personal-token: a token GitHub knows that no installation of the App
-// minted - the personal access token a stored GitHub secret holds - and a repository it reads, by
-// the token (proxyrulestest.GitHubOptions.PersonalTokens). One token reads several repositories by
-// one flag each.
 type personalTokenFlags struct {
 	tokens map[string][]string
 }

@@ -159,7 +159,7 @@ await_role_claim() {
   local deadline=$((SECONDS + 30))
   local holder
   while ((SECONDS < deadline)); do
-    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.session_id // empty' || true)"
+    holder="$(curl --silent --show-error --fail "$ENVOY_URL/v1/roles/$role" 2>/dev/null | jq -r '.holder // empty' || true)"
     if [[ "$holder" == "$session_id" ]]; then
       return 0
     fi

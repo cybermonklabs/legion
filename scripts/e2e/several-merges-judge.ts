@@ -1,7 +1,3 @@
-// Judges a single-node run of the two-merges plan from its own records: Dispatch's steps, results
-// and issue as the shared runner captured them, and GitHub's pull requests of the issue. The plan
-// is single-node-acceptance.sh's: `left` merges by itself, `right` merges with `combine`, and
-// `combine` needs both. docs/several-merges-judge.md says what each rule reads.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -30,8 +26,6 @@ export type Merge = {
   head: string;
 };
 
-// A check of the issue's Verification document: whether its pass stands, and the time of the
-// result its standing pass names (pass_stands.results), unset where the record lacks that result.
 export type Check = { check: string; stands: boolean; passedAt: string | undefined };
 
 export type Evidence = {
@@ -41,27 +35,17 @@ export type Evidence = {
   doneAt: string;
   steps: Step[];
   merges: Merge[];
-  // Whether a merged head holds a merge commit, keyed `<merge commit>..<head>`: GitHub's compare of
-  // each default-branch merge with each other's head. A pair not read has no key.
   ancestry: Record<string, boolean>;
-  // The merge commits GitHub records as merges onto the default branch (its pr_merge activity), or
-  // undefined where that record was not read.
   mergedOnDefault: string[] | undefined;
   checks: Check[];
 };
 
-// The tasks of the plan and the roles each must pass: every task has an implementer and a
-// reviewer.
 const required = ["left", "right", "combine"].flatMap((task) =>
   ["implementer", "reviewer"].map((role) => ({ task, role }))
 );
 
-// The capture's files the judge reads, beside the inventory they are read from.
 const judged = ["inventory.json", "issue.json", "steps.json", "results.json", "prs.json"];
 
-// requireWholeCapture throws Unknown when the capture's index (index.json) is missing, or names an
-// error for the run's inventory or for a file the judge reads: a file read from a part of the run's
-// pull requests reads like the whole.
 export function requireWholeCapture(index: { errors?: Record<string, string> } | undefined) {
   if (!index) throw new Unknown("the capture has no readable index.json");
   const gaps = judged.filter((name) => index.errors?.[name] !== undefined);
@@ -78,8 +62,6 @@ function check(ok: unknown, message: string): asserts ok {
 const sameFiles = (a: string[], b: string[]) =>
   a.length === b.length && [...a].sort().every((path, i) => path === [...b].sort()[i]);
 
-// judge throws Unknown where a record it needs is missing, and Error naming the first rule the run
-// broke; it returns the lines a passing run prints.
 export function judge(e: Evidence): string[] {
   if (!e.steps.length) throw new Unknown("no Dispatch step records");
   if (!e.defaultBranch) throw new Unknown("no default branch");
@@ -87,13 +69,6 @@ export function judge(e: Evidence): string[] {
   if (e.mergedOnDefault === undefined)
     throw new Unknown(`GitHub's record of the merges onto ${e.defaultBranch} was not read`);
   const recorded = new Set(e.mergedOnDefault);
-  // GitHub closes a pull request as merged when another merge brings its merge commit onto the
-  // default branch: the daemon joins right's head into combine's branch, so combine's merge carries
-  // that join, and right's pull request reads as merged at that time. GitHub's record of the merges
-  // onto the default branch names only the merges made there. A pull request whose merge commit it
-  // does not name, and which a merge it names holds in its head, is carried by that merge when it
-  // reads as merged at or after it, and is a merge of its own, landed earlier by a queue or a push,
-  // when it reads as merged before. One that no recorded merge holds is UNKNOWN.
   const merged = onDefault.filter((m) => recorded.has(m.mergeCommit));
   const holder = (m: Merge) =>
     onDefault.find(
@@ -158,7 +133,6 @@ export function judge(e: Evidence): string[] {
   const done = clock(e.doneAt, "the issue's close");
   for (const m of merged)
     check(clock(m.mergedAt, `#${m.number}`) <= done, `the issue closed before #${m.number} merged`);
-  // Legion opens a retro at the close of a run that had none, so a retro may end after it.
   for (const s of e.steps.filter((step) => step.kind !== "retro"))
     check(
       clock(s.ended_at, `${s.task} ${s.role}`) <= done,
@@ -193,9 +167,6 @@ type ResultsRecord = {
   }[];
 };
 
-// checksOf reads each check of a results.json: whether its pass stands, and the time of the result
-// its standing pass names, which Dispatch picks (the newest result that counts), not the newest
-// raw pass.
 export function checksOf(record: ResultsRecord): Check[] {
   return (record.checks ?? []).map((c) => {
     const stands = c.pass_stands?.answer === "yes";
@@ -228,10 +199,6 @@ type Pull = {
   base: { ref: string };
 };
 
-// evidence reads the runner's capture: steps.json, issue.json (its status and closed_at),
-// results.json and prs.json; and from GitHub each merged pull request's files and whether
-// combine's merged head holds left's merge commit (a compare of the two). A pull request is a
-// task's by the step records that name it.
 async function evidence(repo: string, capture: string): Promise<Evidence> {
   const read = async <T>(name: string): Promise<T> => {
     try {
@@ -272,9 +239,6 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
       head: pull.head.sha,
     });
   }
-  // Each default-branch merge's merge commit against each other default-branch merge's head: the
-  // judge reads from them whether combine's head holds left's merge, and which merge carried a
-  // carried one.
   const ancestry: Record<string, boolean> = {};
   const onDefault = merges.filter((m) => m.base === default_branch);
   for (const m of onDefault.filter((pull) => pull.mergeCommit))
@@ -299,10 +263,6 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
 
 type Activity = { after: string; timestamp: string };
 
-// mergesOnto is the merge commits GitHub's activity of branch records as merges made there, a pull
-// request's merge (pr_merge) or a merge queue's (merge_queue_merge), each read newest first through
-// the counter's pager (daemon-writes.ts readPages, ghPage) until a page ends a minute before the
-// earliest of MERGES, or undefined where a page cannot be read or a record runs past 100 pages.
 async function mergesOnto(
   repo: string,
   branch: string,

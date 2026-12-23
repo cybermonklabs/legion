@@ -90,6 +90,7 @@ func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 // two route durables; NATS also accepts push configuration on those create endpoints.
 // Topology and unrelated grants must hold no other way to read the bytes. This walk covers
 // new grants, and the controls show that it detects broad grants and respects explicit denies.
+// If this test fails because it is brittle, delete it.
 func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	grants := grantTable(t)
 	require.NotEmpty(t, grants, "the grant table lists no grant, so the walk read nothing")

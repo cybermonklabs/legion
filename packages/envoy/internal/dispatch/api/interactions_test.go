@@ -543,20 +543,23 @@ func TestInteractionCapsAndAnswerValidation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Caps", "A spec")
-	// A question of several paragraphs is accepted; a question and options that together pass
-	// the ask bound are refused by name, whichever part carries the text.
-	twoParagraphs := strings.Repeat("a", 1000) + "\n\n" + strings.Repeat("b", 1000)
+	// Paragraph breaks count toward the question limit. The combined limit still applies
+	// when the question fits and an option carries the rest.
+	twoParagraphs := strings.Repeat("a", 499) + "\n\n" + strings.Repeat("b", 499)
 	atBound := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": twoParagraphs, "actor": sessionActor(),
 	})
 	if atBound.Code != http.StatusCreated {
-		t.Fatalf("question of two 1,000-unit paragraphs: status=%d body=%s", atBound.Code, atBound.Body.String())
+		t.Fatalf("1,000-unit question with a paragraph break: status=%d body=%s", atBound.Code, atBound.Body.String())
 	}
 	const label = "Ship"
+	const question = "Ready?"
 	tooLong := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": strings.Repeat("a", contracts.DispatchEventBodyMax+1-len(label)),
-		"options":  []map[string]string{{"label": label}},
-		"actor":    sessionActor(),
+		"question": question,
+		"options": []map[string]string{{
+			"label": label, "description": strings.Repeat("a", contracts.DispatchEventBodyMax+1-len(label)-len(question)),
+		}},
+		"actor": sessionActor(),
 	})
 	assertCapExceeded(t, "ask wording", tooLong, "question and options", contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 	tooManyOptions := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{

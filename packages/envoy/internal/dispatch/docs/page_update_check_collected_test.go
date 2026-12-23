@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// collectedDeletedBlockUpdate is what a Yjs client sends a room that lacks a paragraph the client
-// holds as added and then deleted: the client's state from the room's state vector on, as a
-// provider's SyncStep2 answers a room's SyncStep1. A document that collects deleted content (gc,
-// on by default in Yjs and in ygo) carries that paragraph as deleted content with no type
-// (crdt.ContentDeleted); one that does not carries it as a deleted element. parent names the
-// element the paragraph was added to, "" for the document fragment.
 func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc bool) []byte {
 	t.Helper()
 	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
@@ -46,10 +40,6 @@ func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc b
 	return crdt.EncodeStateAsUpdateV1(writer, roomState)
 }
 
-// collectedAttributeUpdate is what a Yjs client sends a room that lacks two values the client set
-// in turn on the attribute urgency of the document's ask: the first value, which the second
-// replaced, is deleted, and a document that collects deleted content carries it as deleted content
-// (crdt.ContentDeleted) under that key.
 func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 	t.Helper()
 	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
@@ -65,9 +55,6 @@ func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 	return crdt.EncodeStateAsUpdateV1(writer, roomState)
 }
 
-// insertedUnder applies update in a judged apply to a copy of state, and answers the content of
-// each item the apply inserted directly under the node of type parent ("" for the fragment), as
-// the page update check's view (crdt.ApplyView.Inserted) gives it.
 func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
 	t.Helper()
 	items := insertedItemsUnder(t, state, update, func(scratch *crdt.Doc) crdt.SharedType {
@@ -87,8 +74,6 @@ func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
 	return contents
 }
 
-// insertedItemsUnder answers the items a judged apply of update inserts directly under the
-// shared type targetOf finds in a copy of state, as crdt.ApplyView.Inserted gives them.
 func insertedItemsUnder(t *testing.T, state, update []byte, targetOf func(*crdt.Doc) crdt.SharedType) []crdt.InsertedItem {
 	t.Helper()
 	scratch := newDocumentCopy(crdt.WithClientID(831))
@@ -126,10 +111,8 @@ func TestAPageUpdateCarryingACollectedDeletedBlockApplies(t *testing.T) {
 		{name: "collected paragraph at the top level in a SyncStep2", gc: true, step2: true},
 		{name: "collected paragraph in a requirement in an Update", parent: "requirement", gc: true},
 		{name: "collected paragraph in an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true},
-		// The same paragraph, not collected, arrives as a deleted element, which the check skips.
 		{name: "uncollected paragraph at the top level in an Update"},
 		{name: "uncollected paragraph in a requirement in a SyncStep2", parent: "requirement", step2: true},
-		// An ask's urgency set twice: the replaced value is deleted, and collected where gc is on.
 		{name: "collected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true, value: true},
 		{name: "uncollected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", step2: true, value: true},
 	} {

@@ -161,8 +161,6 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 	residentPublic, err := resident.PublicKey()
 	require.NoError(t, err)
 
-	// Prime resident's shared key and hold a reference across a map clear to confirm the returned
-	// shared key object is immutable and remains valid after eviction.
 	initialShared, err := service.sharedWith(residentPublic)
 	require.NoError(t, err)
 	initialCopy := *initialShared
@@ -184,8 +182,6 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 	accountPublic, err := account.PublicKey()
 	require.NoError(t, err)
 
-	// Drive concurrent Open/Seal on the resident server alongside churn across more than curveSharedBound
-	// distinct servers so repeated clear(k.shared) events overlap with in-flight encryption/decryption.
 	const workers = 8
 	const rounds = 20
 	errs := make(chan error, workers)
@@ -241,7 +237,6 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 					return
 				}
 
-				// Concurrent issuer signing and public key reads.
 				pub, err := issuer.PublicKey()
 				if err != nil || pub != accountPublic {
 					errs <- fmt.Errorf("issuer public key: %q (%v)", pub, err)
@@ -271,7 +266,6 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 	service.mu.Unlock()
 	require.LessOrEqual(t, cacheLen, curveSharedBound, "shared key cache exceeded curveSharedBound")
 
-	// Reuse resident after eviction past curveSharedBound.
 	reused, err := service.Seal([]byte("after-eviction"), residentPublic)
 	require.NoError(t, err)
 	opened, err := resident.Open(reused, servicePublic)
@@ -314,7 +308,6 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	strangerPublic, err := stranger.PublicKey()
 	require.NoError(t, err)
 
-	// Deterministic nonce produces identical wire bytes (xkv1 + nonce + nacl box) as nkeys.
 	nonce := bytes.Repeat([]byte{0x42}, curveNonceBytes)
 	plaintext := []byte("deterministic-callout-response")
 	wantWire, err := curve.SealWithRand(plaintext, serverPublic, bytes.NewReader(nonce))
@@ -323,13 +316,11 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantWire, gotWire, "SealWithRand must produce byte-identical xkv1 output to nkeys")
 
-	// Nonce-reader errors propagate like nkeys.
 	boom := errors.New("entropy failed")
 	_, err = service.SealWithRand(plaintext, serverPublic, &failingReader{err: boom})
 	require.ErrorIs(t, err, boom)
 	_, err = service.SealWithRand(plaintext, serverPublic, &failingReader{prefix: []byte{1, 2, 3}, err: io.EOF})
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	// A nil reader is crypto/rand's, as nkeys' own SealWithRand takes it: the server opens the box.
 	_, err = curve.SealWithRand(plaintext, serverPublic, nil)
 	require.NoError(t, err, "nkeys' SealWithRand refused a nil reader")
 	sealed, err := service.SealWithRand(plaintext, serverPublic, nil)
@@ -338,7 +329,6 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, plaintext, opened)
 
-	// Malformed recipient/sender keys match nkeys' error classification.
 	badCRC := []byte(serverPublic)
 	if badCRC[len(badCRC)-1] == 'A' {
 		badCRC[len(badCRC)-1] = 'B'
@@ -373,8 +363,6 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 		require.Equal(t, want, err, "Open refused malformed sender %q otherwise than nkeys", badKey)
 	}
 
-	// Malformed boxes and a wrong sender: the service's key answers nkeys' own Open error for each,
-	// in nkeys' order of checks.
 	headerLen := len(nkeys.XKeyVersionV1) + curveNonceBytes
 	badVersion := append([]byte(nil), validRequest...)
 	badVersion[0] = 'y'
@@ -400,7 +388,6 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 		require.Equal(t, want, err, "the service's key opened %s otherwise than nkeys", box.name)
 	}
 
-	// Delegated nkeys.KeyPair methods remain compatible on both wrappers.
 	gotSeed, err := service.Seed()
 	require.NoError(t, err)
 	wantSeed, err := curve.Seed()

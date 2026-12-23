@@ -57,9 +57,6 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 		t.Fatalf("with Dispatch down the edge listener was answered %d %v, want 503 REPOSITORIES_UNKNOWN", status, answer)
 	}
 
-	// Without BROKER_PROJECT_ACCESS_URL or beside it, a broker's policy configuration can be another
-	// one than the head's, which the broker before it committed, so each starts at the next profile
-	// generation, as a deployment's must.
 	generation := int64(0)
 	for name, settings := range map[string][]string{"no Dispatch at all": nil, "BROKER_PROJECT_ACCESS_URL alone": rig.access} {
 		generation++
@@ -129,7 +126,6 @@ func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T)
 	googleKey := google.PublishKey(t, "google-key")
 	rig := newEdgeRig(t)
 	live := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(rig.repositories, []string{
-		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_NATS_SERVICES=edge-listener/edge-g/PRIV=google:" + edgeGoogleAccount + " edge-listener/edge-a/PRIV=" + edgeListenerAccount,
 		"BROKER_GOOGLE_OIDC_ISSUER=" + google.URL(), "BROKER_GOOGLE_OIDC_AUDIENCE=" + machineAudience,
@@ -185,8 +181,6 @@ func newEdgeRig(t *testing.T) edgeRig {
 	cluster := oidctest.New(t)
 	rig := edgeRig{
 		dispatch: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-			// The membership answer's own list is not part of the repository answer: a broker
-			// that relayed it would answer acme/member.
 			"PRIV": {Visibility: "private", Repositories: []string{"acme/member"}, Resolved: []string{"acme/pub", "acme/two"}},
 		}, nil),
 		cluster: cluster,
@@ -244,8 +238,6 @@ func natsCalloutEnv(t *testing.T, services string) []string {
 		}
 		return path
 	}
-	// A port the test holds and nothing listens on, so nothing answers there: a closed listener's
-	// port is any process's to take.
 	hub := "nats://" + testport.Refused(t)
 	return []string{
 		"BROKER_NATS_URLS=" + hub,

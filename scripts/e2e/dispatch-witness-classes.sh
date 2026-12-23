@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Runs the witness classes on one process, two processes, or two exact builds, keeping loss
-# records even when their preservation assertion fails. This is a Job's command, not a Job
-# launcher. Needs a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU
-# coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system
-# libraries, network access to the public origin and package/browser downloads, and disk for the
-# reconstructed source, caches and both builds; the caller selects source, harness and optional
-# build-B commits. --source-commit selects the actual runtime source. Only the approved
-# harness/fixture set is overlaid from --harness-commit. See docs/dispatch-witness-classes.md.
 set -euo pipefail
 
 dispatch_witness_usage() {
@@ -56,9 +48,6 @@ dispatch_witness_check() {
   if ((rc != 0 && failed == 0)); then failed=$rc; fi
   return 0
 }
-# dispatch_witness_ensure_commit <commit>: fetches the commit from origin when the checkout lacks
-# it. The fetch takes no depth, since a depth would make a developer's whole clone shallow, and
-# leaves file contents out; git fetches each file from origin as a later read names it.
 dispatch_witness_ensure_commit() {
   git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null || git -C "$root" fetch --quiet --filter=blob:none origin "$1"
 }
@@ -88,7 +77,6 @@ dispatch_witness_resolve_overlay() {
       return 2
     }
   done
-  # Match the approved patterns against the harness tree, never the checkout's files.
   {
     LC_ALL=C grep -xE "$(IFS='|'; printf '%s' "${patterns[*]}")" "$work/harness-files.txt" || (($? == 1))
     printf '%s\n' "${explicit[@]}"
@@ -114,10 +102,7 @@ dispatch_witness_prepare_source() {
 }
 src=$work/source
 dispatch_witness_check source dispatch_witness_prepare_source
-# A failed source reconstruction cannot produce a correctly labelled build.
 if ((failed != 0)); then exit "$failed"; fi
-# The argument `packages/dispatch` is the directory under $src that dispatch_driver_playwright runs
-# the witness spec in, against which the harness's relative file reads resolve.
 dispatch_witness_check overlay-closure env DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit" \
   bun "$root/scripts/e2e/lib/witness-closure.ts" "$src" "$work/harness-files.txt" "$out/overlay-files.txt" "$out" \
   packages/dispatch "${entry_patterns[@]}"
@@ -126,7 +111,7 @@ export DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$source_commit"
 export DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit"
 dispatch_witness_check install dispatch_driver_in_dir "$src" bun install --frozen-lockfile
 dispatch_witness_check build-contracts dispatch_driver_in_dir "$src/packages/dispatch" bun run build:contracts
-dispatch_witness_check build-web dispatch_driver_in_dir "$src/packages/dispatch" env DISPATCH_BUILD="$source_commit" bun run build:web
+dispatch_witness_check build-web dispatch_driver_in_dir "$src/packages/dispatch" env DISPATCH_BUILD="$source_commit" bun --bun run build:web
 dispatch_witness_check build-server dispatch_driver_in_dir "$src/packages/envoy" go build -tags testhooks -ldflags "-X main.buildCommit=$source_commit" -o "$work/envoy-dispatch" ./cmd/dispatch
 export DISPATCH_E2E_SERVER_BIN="$work/envoy-dispatch"
 dispatch_witness_check browsers dispatch_driver_in_dir "$src/packages/dispatch" bunx playwright install chromium

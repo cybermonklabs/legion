@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { useIssueUpdateCli } from "./issue-update-cli";
 
-// `dispatch issue-update --clear-parent` takes an issue out from under its parent: the command
-// derives the flag from the nullable `parent` field of the spec, the executor sends the JSON null
-// the server reads as "no parent", and the report says the parent the server's answer names. The
-// fake Dispatch of `issue-update-cli.ts` records what the real CLI sent, as it does for
-// `--clear-assignee` in `dispatch-asked-of.test.ts`; its DSP-1 sits under DSP-9 here.
-
 const { run, calls, patchBody } = useIssueUpdateCli("dispatch-clear-parent", { parent: "DSP-9" });
 
 const kept = useIssueUpdateCli(

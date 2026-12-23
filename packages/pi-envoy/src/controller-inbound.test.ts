@@ -25,7 +25,6 @@ function classify(raw: Envelope) {
   return controllerInbound(renderInbound(JSON.stringify(raw), SESSION));
 }
 
-/** A session's Envoy message, as the listener stores it: it names the session that sent it. */
 function sessionMessage(topic: string, payload = "please review ACME-7 first"): Envelope {
   return envelope({
     source_session: "ses_architect",
@@ -62,8 +61,6 @@ function dispatchEvent(
   });
 }
 
-/** An agent's comment that mentions the controller, as Dispatch delivers it to the controller's
- *  session: a targeted frame whose delivery line names the attempt the session answers. */
 function targetedAgentComment(): Envelope {
   const actor = { kind: "session", id: "ses_architect" };
   return envelope({
@@ -132,7 +129,6 @@ function slackEvent(fields: Record<string, string>): Envelope {
 
 const person = { kind: "user", id: "alice" };
 const agent = { kind: "session", id: "ses_architect" };
-/** A person's credential used by an agent (`act`): Dispatch counts its writes as the agent's. */
 const acting = { kind: "user", id: "alice", act: { session: "ses_architect", token_id: "tok" } };
 
 describe("what a Legion controller is told", () => {
@@ -283,8 +279,6 @@ describe("what a Legion controller is told", () => {
     expect(classify(targetedAgentComment())).toEqual({ kind: "deliver" });
   });
 
-  // A targeted frame the renderer cannot read (`rejectedDelivery`) still names its attempt: it
-  // reaches the Envoy entry, which refuses it by name as every session does.
   test("a targeted Dispatch frame the renderer cannot read is delivered", () => {
     const unreadable = envelope({
       event_id: "dispatch-unreadable-1",

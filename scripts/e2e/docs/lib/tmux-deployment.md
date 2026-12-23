@@ -10,7 +10,7 @@ drop_role_environment
 It defines functions alone, so a proof sources it before anything else and calls `drop_role_environment` at once.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
 The file's header lists the variables the proof sets and those the functions set.
-Each proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, since those are where the two differ: the Claude Code proof puts its implementer on Claude Code, and the multi-task proof builds every binary from the release under test.
+A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while the proofs whose every agent is an Oh My Pi pane, [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`workflow-production.sh`](../workflow-production.md#workflow-productionsh), share those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
 
 Each item below names a function, then what it does.
 

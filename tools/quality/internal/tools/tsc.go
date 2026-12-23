@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// tscTriggers select tsc, dependency-cruiser and Knip beside their classes: a change to what
-// decides how the tree resolves and compiles.
 var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 
-// tscExcluded holds each tracked tsconfig*.json that is not a program of the report, with the
-// reason. packages/dispatch/tsconfig.json is no entry: it is a solution, which the report reads as
-// one and checks nothing of (tscConfig).
 var tscExcluded = map[string]string{
 	"docs/site/tsconfig.json":                                                   "it includes .astro/types.d.ts, which `astro sync` writes and git does not track, so the program does not compile from the tree alone",
 	"packages/dispatch/tsconfig.base.json":                                      "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
@@ -35,55 +30,30 @@ var tscExcluded = map[string]string{
 	"tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json": "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
 }
 
-// tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
-// while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones. --noErrorTruncation keeps a printed type's
-// length from depending on the root of the tree that tsc checks. A side is checked again at a
-// twin root to distinguish compiler paths from source values (tscIdentity).
 var tscFlags = []string{
 	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
-// tscCompositeFlags are tscFlags without `--incremental false`, which tsc refuses for a composite
-// program (TS6379): a composite program is incremental, so its check writes its .tsbuildinfo,
-// which Run's clean deletes (tscSteps).
 var tscCompositeFlags = func() []string {
 	i := slices.Index(tscFlags, "--incremental")
 	return slices.Delete(slices.Clone(tscFlags), i, i+2)
 }()
 
-// tscParallel is how many tsc processes run at once.
 const tscParallel = 4
 
-// tscCleanTimeout bounds both roots' final cleans and removal of the twin, which share it. Cleanup
-// runs under a context the side's deadline does not end, so a side cut short still attempts to
-// delete its outputs. `tsc -b --clean` deletes files and compiles nothing, which takes seconds, so
-// run.CleanupAfterContext's minute is ample.
 const tscCleanTimeout = run.CleanupAfterContext
 
 var (
-	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
-	// ["typescript@5.9.3", ...]`. A nested copy is keyed `"<dependent>/typescript"`.
-	tscLockEntry = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
-	// tscFileLine is a diagnostic of one file: `PATH(LINE,COL): error TSNNNN: MESSAGE`.
-	tscFileLine = regexp.MustCompile(`^(.+)\((\d+),(\d+)\): (?:error|warning|message) (TS\d+): (.*)$`)
-	// tscGlobalLine is a diagnostic of no file: `error TSNNNN: MESSAGE`.
+	tscLockEntry  = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
+	tscFileLine   = regexp.MustCompile(`^(.+)\((\d+),(\d+)\): (?:error|warning|message) (TS\d+): (.*)$`)
 	tscGlobalLine = regexp.MustCompile(`^(?:error|warning|message) (TS\d+): (.*)$`)
 )
 
-// tsc is the TypeScript compiler of the head's node_modules, run over each program the change
-// reaches with the flags of tscFlags, or tscCompositeFlags for a composite program, after one
-// build of the programs the composite ones reference (tscSteps). It keeps the configurations its
-// last Plan read (tscDiscovery), so that Run does not start `tsc --showConfig` again for each
-// program of a root Plan already read.
 type tsc struct {
 	discovery [2]tscDiscovery
 }
 
-// tscDiscovery is the configuration of each program of one root, as Plan read it there with one
-// compiler. Plan clears both discoveries before it reads anything, and keeps its own only when it
-// returns a plan, so a Plan that fails leaves none for a Run to read. Run saves none.
 type tscDiscovery struct {
 	root, compiler string
 	configs        map[string]tscConfig
@@ -215,8 +185,6 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	if len(steps.Check) == 0 {
 		return run.Result{Version: version}, nil
 	}
-	// Snapshot the prepared tree, not its commit: Run also accepts fixture directories, and the
-	// original may read dirty, untracked or generated files. No install runs in the twin.
 	twin, snapshotErr := tscSnapshot(ctx, side.Root)
 	roots := []string{side.Root}
 	if twin != "" {
@@ -241,12 +209,9 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 			result, err = run.Result{}, cleanErr
 		}
 	}()
-	// A snapshot the side's context ended holds cp's error and tails; the original could only
-	// fail to start under that context.
 	if snapshotErr != nil && ctx.Err() != nil {
 		return run.Result{}, snapshotErr
 	}
-	// Run the original even if the snapshot failed. Its own failure remains authoritative.
 	original, err := tscRunAt(ctx, compiler, side.Root, steps)
 	if err != nil {
 		return run.Result{}, err
@@ -269,10 +234,6 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired)}, nil
 }
 
-// configs returns the configuration of each program in root: the one the last Plan read there
-// with compiler (tscDiscovery), else one `tsc --showConfig` reads now. Plan reads the
-// configurations of only the programs a side tracks, and only on a side with a changed file, so
-// a Run of a whole-tree plan, or of a program only the other side tracks, reads some here.
 func (t *tsc) configs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
 	var planned map[string]tscConfig
 	for _, d := range t.discovery {
@@ -301,14 +262,11 @@ func (t *tsc) configs(ctx context.Context, compiler, root string, programs []str
 	return configs, nil
 }
 
-// tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.
 type tscDiagnostic struct {
 	diag.Finding
 	Column int
 }
 
-// tscUnique deduplicates only after each diagnostic has been paired with its same-side twin.
-// Programs whose file lists overlap can print the same file, line, column, code and message.
 func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	seen := map[string]bool{}
 	var findings []diag.Finding
@@ -325,12 +283,10 @@ func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	return findings
 }
 
-// tscCompiler is the head's TypeScript compiler, which both sides run.
 func tscCompiler(env run.Env) string {
 	return filepath.Join(env.HeadRoot, "node_modules", "typescript", "lib", "tsc.js")
 }
 
-// tscLockVersion is the version a root bun.lock resolves for its top-level typescript package.
 func tscLockVersion(lock []byte) (string, error) {
 	m := tscLockEntry.FindSubmatch(lock)
 	if m == nil {
@@ -339,8 +295,6 @@ func tscLockVersion(lock []byte) (string, error) {
 	return string(m[1]), nil
 }
 
-// tscPrograms lists the programs of the tree at root: every tracked tsconfig*.json but those of
-// tscExcluded, sorted.
 func tscPrograms(ctx context.Context, root string) ([]string, error) {
 	out, err := gitx.Run(ctx, root, nil, "ls-files", "-z", "--", ":(glob)**/tsconfig*.json")
 	if err != nil {
@@ -356,36 +310,18 @@ func tscPrograms(ctx context.Context, root string) ([]string, error) {
 	return programs, nil
 }
 
-// tscConfig is what the report reads of one program's configuration, from what
-// `tsc --showConfig -p <program>` prints (tscConfigParse).
 type tscConfig struct {
-	// Composite is compilerOptions.composite, through every extends.
-	Composite bool
-	// References is each program it references, as a repository-relative config path.
+	Composite  bool
 	References []string
-	// Solution is a config that names neither a file nor an include pattern, such as one of
-	// `"files": []` that only references other programs. It holds no root file: its
-	// --listFilesOnly prints nothing, which tscListParse refuses as a cut capture, and its check
-	// reads nothing. tsc prints a program of its default include with the files that include
-	// matches, so such a program is no solution.
-	Solution bool
+	Solution   bool
 }
 
-// tscConfigs runs `tsc --showConfig -p <program>` in root for each program and reads each
-// configuration. The capture is a file (command): --showConfig prints a program's files, and a
-// pipe would cut a long list.
 func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
 	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
 		return []string{"--showConfig", "-p", program}
 	}, tscConfigParse)
 }
 
-// tscConfigParse reads what `tsc --showConfig -p <program>` printed for the repository-relative
-// program: one JSON object, whose compilerOptions hold the options of every extends, whose
-// references each hold a path as the config writes it, relative to the config's directory, and
-// whose files and include are left out when they hold nothing. A reference to a directory names
-// the tsconfig.json in it, as tsc reads it. Output that is no such object, as a capture cut short
-// is not, is refused.
 func tscConfigParse(program string, stdout []byte) (tscConfig, error) {
 	var shown struct {
 		CompilerOptions *struct {
@@ -414,7 +350,6 @@ func tscConfigParse(program string, stdout []byte) (tscConfig, error) {
 	return config, nil
 }
 
-// tscChecked returns, in their order, the programs tsc lists and checks: each but the solutions.
 func tscChecked(programs []string, configs map[string]tscConfig) []string {
 	var checked []string
 	for _, p := range programs {
@@ -425,18 +360,12 @@ func tscChecked(programs []string, configs map[string]tscConfig) []string {
 	return checked
 }
 
-// tscListFiles runs `tsc -p <program> --listFilesOnly` in root for each program and returns each
-// program's files as tsc prints them: absolute paths.
 func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
 	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
 		return []string{"-p", program, "--listFilesOnly"}
 	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
 }
 
-// tscListParse reads a --listFilesOnly list. tsc prints each file as an absolute path on a line
-// of its own, ending in a newline, and the list holds at least the program's default library; a
-// capture cut short (as a pipe was, when Bun exited before it drained) ends inside a line, or
-// holds no file, and is refused rather than read as a shorter list.
 func tscListParse(stdout []byte) ([]string, error) {
 	text := string(stdout)
 	if text == "" || !strings.HasSuffix(text, "\n") {
@@ -451,8 +380,6 @@ func tscListParse(stdout []byte) ([]string, error) {
 	return files, nil
 }
 
-// tscSelect returns, sorted, each program whose list (absolute paths under root) holds one of the
-// changed repository-relative files.
 func tscSelect(lists map[string][]string, root string, changed []string) []string {
 	want := make(map[string]bool, len(changed))
 	for _, f := range changed {
@@ -471,11 +398,6 @@ func tscSelect(lists map[string][]string, root string, changed []string) []strin
 	return programs
 }
 
-// tscReferrers returns, sorted, the selected programs and each program of configs that references
-// one of them, directly or through other programs, but no solution. A composite program lists
-// only its own root files, never the sources of a program it references, so a changed file selects
-// its own program alone, and the change can still break the types of each program that reads it
-// through a reference.
 func tscReferrers(configs map[string]tscConfig, selected []string) []string {
 	reaches := make(map[string]bool, len(configs))
 	for _, p := range selected {
@@ -499,8 +421,6 @@ func tscReferrers(configs map[string]tscConfig, selected []string) []string {
 	return programs
 }
 
-// tscUnlisted returns, sorted, each changed repository-relative file that no program's list
-// (absolute paths under root) holds: a file tsc never reads.
 func tscUnlisted(lists map[string][]string, root string, changed []string) []string {
 	listed := map[string]bool{}
 	for _, files := range lists {
@@ -520,7 +440,6 @@ func tscUnlisted(lists map[string][]string, root string, changed []string) []str
 	return unlisted
 }
 
-// tscUnion is the sorted union of two program lists.
 func tscUnion(a, b []string) []string {
 	seen := make(map[string]bool, len(a)+len(b))
 	var all []string
@@ -534,8 +453,6 @@ func tscUnion(a, b []string) []string {
 	return all
 }
 
-// tscEach calls fn for each item, tscParallel at a time, and returns the first error in the order
-// of items.
 func tscEach[T any](items []T, fn func(i int, item T) error) error {
 	errs := make([]error, len(items))
 	slots := make(chan struct{}, tscParallel)
@@ -558,9 +475,6 @@ func tscEach[T any](items []T, fn func(i int, item T) error) error {
 	return nil
 }
 
-// tscReadEach runs `tsc <args(program)>` in root for each program, through tscEach, and reads
-// each capture with parse. An exit other than 0, or a capture parse refuses, makes the program
-// unreadable, named with the command and, for an exit, with its last lines.
 func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
 	read := make([]T, len(programs))
 	err := tscEach(programs, func(i int, program string) error {
@@ -590,44 +504,17 @@ func tscReadEach[T any](ctx context.Context, compiler, root string, programs []s
 	return byProgram, nil
 }
 
-// tscSteps is what Run does on one side, read from each program's configuration: Build, then
-// Check, between two cleans of Clean.
 type tscSteps struct {
-	// Build is each program that a composite program of Check references, which one `tsc -b
-	// --noCheck` builds before any check: a check reads a referenced program through the
-	// declarations its build writes, and reports TS6305 for each import of one that is not built.
-	// Run reads no diagnostic of the build, only its exit, and every finding comes from a check,
-	// so the build writes those declarations and checks no type. One process builds them all, so
-	// no two compilers write one output.
-	//
-	// tsc prints a literal union in the order it created the union's types. A check creates them
-	// in the order it checks the source, and `--noCheck` in the order the declaration emit asks
-	// for them, so a program that reads an inferred export through these declarations can print
-	// the union in another order than a check of the export's source. A finding is keyed by its
-	// message, so a report whose base reads a program from source and whose head reads it through
-	// these declarations, or the reverse, can count an untouched error that prints such a union as
-	// one new and one fixed finding. Where both sides read it through these declarations, a change
-	// that leaves the order of that program's declaration emit as it was leaves the error
-	// unchanged (TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged), as a
-	// change that leaves the order of a check leaves a checked program's message.
 	Build []string
-	// Check is each program but the solutions, with the flags of its `tsc -p`.
 	Check []tscCheck
-	// Clean is each composite program built or checked, whose declarations and .tsbuildinfo files
-	// `tsc -b --clean` deletes before the build, so that it reads none an earlier run left, and
-	// after the checks: dependency-cruiser and Knip read the same worktree after tsc.
 	Clean []string
 }
 
-// tscCheck is one program's check: `tsc -p <Program> <Flags>`.
 type tscCheck struct {
 	Program string
 	Flags   []string
 }
 
-// tscStepsFor returns the steps of programs, whose configurations configs holds. A composite
-// program is checked with tscCompositeFlags, and adds its references to Build and itself to
-// Clean; any other program is checked with tscFlags, and adds nothing to either.
 func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 	var steps tscSteps
 	var references, composite []string
@@ -646,11 +533,6 @@ func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 	return steps
 }
 
-// tscBuild runs `tsc -b --noCheck <programs>` in root, or with clean `tsc -b --clean <programs>`,
-// and with no program runs nothing. Run reads none of the build's output, so an exit of 0, 1 or 2
-// is a build that ran, whatever it printed, such as a declaration-emit error. Any other exit (3, a
-// project it could not read; 4, a reference cycle) is a build that could not run, named with its
-// last lines.
 func tscBuild(ctx context.Context, compiler, root string, clean bool, programs []string) error {
 	if len(programs) == 0 {
 		return nil
@@ -672,10 +554,6 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 	return nil
 }
 
-// tscParse reads one program's tsc run. Exit 0, 1 and 2 are results; each diagnostic line is a
-// finding, and each indented line after it continues its message. A diagnostic of TS2307 (a
-// module not found) or of TS5000 to TS6999 (options and configuration) means the program was not
-// read, as is any other exit, a line of no known form, or a failing exit with no diagnostic.
 func tscParse(out output) ([]tscDiagnostic, error) {
 	if out.Exit < 0 || out.Exit > 2 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d: %s", out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
@@ -718,8 +596,6 @@ func tscParse(out output) ([]tscDiagnostic, error) {
 	return findings, nil
 }
 
-// tscCannotRead reports whether a diagnostic code means tsc could not read its program: TS2307,
-// or a code from TS5000 to TS6999.
 func tscCannotRead(code string) bool {
 	n, err := strconv.Atoi(strings.TrimPrefix(code, "TS"))
 	return err == nil && (n == 2307 || (n >= 5000 && n <= 6999))

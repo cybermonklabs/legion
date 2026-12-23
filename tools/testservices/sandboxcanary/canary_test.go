@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// The bound on each attempt to reach something outside: in the sandbox each fails at once, since
-// its namespace has no route, and a host whose firewall drops the packets fails no later than this.
 const reachTimeout = 5 * time.Second
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {

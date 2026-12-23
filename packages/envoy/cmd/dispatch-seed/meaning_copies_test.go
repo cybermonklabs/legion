@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// countPerRowCopies makes the store's per-row copy of a vector into meaning_vectors,
-// meaning_vectors_sync (migration 20261212052520), which the trigger meaning_vectors_update runs
-// for each vector written, count each of its calls in a table of the test's own, as the store's
-// bulk removal tests count them (internal/dispatch/store/meaning_vectors_bulk_delete_test.go), and
-// answers a read of the count.
 func countPerRowCopies(t *testing.T, database *store.Store) func() int {
 	t.Helper()
 	ctx := context.Background()
@@ -51,11 +46,6 @@ func countPerRowCopies(t *testing.T, database *store.Store) func() int {
 	}
 }
 
-// countCopyStatements makes each insert statement into meaning_vectors count itself in a table of
-// the test's own, through a statement trigger of the test's own on the partitioned table, and
-// answers a read of the count. A statement trigger fires once for each statement, however many
-// rows the statement writes, so the count is of statements, not rows: meaning_vectors_sync makes
-// one for each vector it copies, and the seed one for each batch (meaningVectorCopies).
 func countCopyStatements(t *testing.T, database *store.Store) func() int {
 	t.Helper()
 	ctx := context.Background()
@@ -80,11 +70,6 @@ func countCopyStatements(t *testing.T, database *store.Store) func() int {
 	}
 }
 
-// deleteCommentAsWritten makes the comment id a deleted one from the moment the seed writes it: a
-// trigger of the test's own sets the row's deleted_at and deleted_by as it goes in, and the seed
-// writes the comment's windows as it writes any comment's. meaning_vectors_owner finds no owner for
-// a window of a deleted comment, so a vector the seed writes on one is a vector whose owner does
-// not resolve: meaning_vectors_sync writes it no copy and queues its owner's repair.
 func deleteCommentAsWritten(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -107,9 +92,6 @@ func deleteCommentAsWritten(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// ownedRepairs answers how many queued owner repairs name an owner meaning_vectors_owner finds,
-// probed as meaning_vectors_repair_owner probes it: an issue by its key, any other owner by the
-// key its windows' ids begin with. Such a repair is work a server's repair pass would redo.
 func ownedRepairs(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var repairs int
@@ -122,8 +104,6 @@ func ownedRepairs(t *testing.T, database *store.Store) int {
 	return repairs
 }
 
-// defaultCopies is every row of the default partition of meaning_vectors in key order, each as
-// JSON, every column in it.
 func defaultCopies(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -138,13 +118,8 @@ func defaultCopies(t *testing.T, database *store.Store) []string {
 	return lines
 }
 
-// copyScale is the scale the seeds of these tests run at: more vectors than embeddingBatch, so
-// the vector step writes them in more than one batch, and a later batch that does not do as the
-// first does fails them. At minScale the step writes 29 vectors, one batch.
 const copyScale = 0.001
 
-// requirePerRowCopyEnabled fails t unless the trigger meaning_vectors_update stands on embeddings
-// as migration 20261212052521 made it, enabled for every ordinary session (pg_trigger's 'O').
 func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	t.Helper()
 	var enabled string
@@ -157,8 +132,6 @@ func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	}
 }
 
-// vectorsAndCopies answers how many rows of embeddings hold a vector and how many rows
-// meaning_vectors holds.
 func vectorsAndCopies(t *testing.T, database *store.Store) (vectors, copies int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `select
@@ -197,8 +170,6 @@ func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	if n := statements(); n != batches {
 		t.Fatalf("the seed copied its %d vectors in %d insert statements into meaning_vectors; want one for each of its %d batches of up to %d", vectors, n, batches, embeddingBatch)
 	}
-	// Nothing of the copies is left for a server to redo: its fill reads done, no owner repair is
-	// queued, and the default partition, whose rows a partition pass would move, holds none.
 	var filled bool
 	var repairs, unplaced int
 	if err := database.Pool.QueryRow(ctx, `select
@@ -212,7 +183,6 @@ func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	}
 	requirePerRowCopyEnabled(t, database)
 
-	// A vector written after the seed goes through the trigger and replaces its row's copy.
 	var kind, id string
 	if err := database.Pool.QueryRow(ctx, `select kind, id from meaning_vectors order by kind, id limit 1`).Scan(&kind, &id); err != nil {
 		t.Fatal(err)
@@ -234,10 +204,6 @@ func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	}
 }
 
-// meaningCopies is every row of meaning_vectors in key order, each as the partition that holds it
-// and the row as JSON, every column in it, then every queued owner repair by kind and owner key,
-// duplicates kept. The order is the outer statement's, since an ORDER BY inside an operand of a
-// UNION ALL binds no order to what the union answers.
 func meaningCopies(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -336,8 +302,6 @@ func TestSeedCopiesItsVectorsAsThePerRowCopyDoes(t *testing.T) {
 				w = want[index]
 			}
 			if g != w {
-				// A line holds a 1,536-dimension vector, so it is quoted from a little before
-				// the first byte the two lines differ in.
 				at := 0
 				for at < min(len(g), len(w)) && g[at] == w[at] {
 					at++
@@ -376,12 +340,6 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 	}
 }
 
-// unownedVectors are one vector of each kind meaning_vectors_sync copies, each naming an owner no
-// row holds (an issue key no issue has, a window of a document, a comment, a message or an ask
-// that does not exist), and one of a kind it copies none of. meaning_vectors_owner finds no owner
-// for any of them, so the per-row copy writes none of them a copy, queues the owner repair of each
-// of the five kinds, by the issue's key or the owner key the window's id begins with, and returns
-// at once for the sixth.
 var unownedVectors = []struct{ kind, id string }{
 	{"issue", "SEEDNOOWNER-1"},
 	{"document_block", "00000000-0000-4000-8000-000000000001#b1"},
@@ -479,10 +437,6 @@ func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 	t.Logf("both copies queued %q and wrote no copy", want)
 }
 
-// afterSteps is a writer a seed prints its progress to (seedRun.out) that runs a hook at the end
-// of a step of seedRun.do: as the seed prints the line "<step>: done in …" that ends the step, it
-// runs the hook named for that step, before the next step starts, and records the step. The steps
-// of a seed run one after another, and the seed prints each line in one Write.
 type afterSteps struct {
 	hooks map[string]func()
 	ran   []string
@@ -498,23 +452,10 @@ func (a *afterSteps) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
-// copyKinds matches the list of the kinds meaningVectorCopies tests, the five meaning_vectors_sync
-// copies, wherever the statement tests it, so the control tests the statement's own list.
 var copyKinds = regexp.MustCompile(`\bkind in (\('[^)]*\))`)
 
-// keyedByKindAndID matches an index condition that keys both columns of embeddings_pkey, as a
-// probe of one row of the batch spells it: `((kind = k.kind) AND (id = k.id))`.
 var keyedByKindAndID = [2]*regexp.Regexp{regexp.MustCompile(`\(kind = `), regexp.MustCompile(`\(id = `)}
 
-// requireEmbeddingsProbedByTheBatch fails tb unless plan, one "Plan" node of EXPLAIN (ANALYZE,
-// FORMAT JSON), reads embeddings, and reads it only by probes of embeddings_pkey keyed on both its
-// columns by a row of the batch: each read of embeddings an index scan or index-only scan of
-// embeddings_pkey, or a bitmap heap scan whose bitmap is one bitmap index scan of it, whose index
-// condition names kind and id, and the batch's arrays (the function scan of unnest) read once. A
-// read of any other index, a scan of embeddings_pkey whose condition keys kind alone or nothing and
-// leaves the rest to a filter or a join filter, a sequential scan, and a batch read again for each
-// row of what drives it all fail, each named with its condition, as does a plan that reads
-// embeddings nowhere, which says nothing of how the statement reads it.
 func requireEmbeddingsProbedByTheBatch(tb testing.TB, subject string, plan json.RawMessage) {
 	tb.Helper()
 	var reads int
@@ -551,8 +492,6 @@ func requireEmbeddingsProbedByTheBatch(tb testing.TB, subject string, plan json.
 	}
 }
 
-// readsEmbeddingsThrough reports whether plan reads embeddings through index anywhere, a bitmap
-// index scan of it included (explaintest.ScanReads).
 func readsEmbeddingsThrough(tb testing.TB, plan json.RawMessage, index string) bool {
 	tb.Helper()
 	for _, read := range explaintest.ScanReads(tb, plan) {
@@ -595,6 +534,7 @@ func readsEmbeddingsThrough(tb testing.TB, plan json.RawMessage, index string) b
 // check. Both are checked before the plan under test. The kinds are added after the conditions the
 // read of embeddings tests, so the control is a statement other than the one under test whatever
 // that one tests.
+// If this test fails because it is brittle, delete it.
 func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

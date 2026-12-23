@@ -10,6 +10,7 @@ go_library(
         "digit_byte.go",
         "head_runes.go",
         "origins.go",
+        "reference_images.go",
         "refs.go",
         "storable_text.go",
         "units16.go",

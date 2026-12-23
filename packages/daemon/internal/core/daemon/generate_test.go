@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
 )
 
-// The fixed seeds of the comparison; each draws its own limits and 400 events.
+// Each fixed seed draws its own limits and 400 events.
 var comparisonSeeds = []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 
 // The tables each fixed sequence starts from: the empty one, and one at the edge of its counters,
@@ -41,9 +41,8 @@ func sequence(seed uint64, start daemon.Table) (daemon.Limits, []daemon.TableEve
 	return l, genEvents(r, rand.New(rand.NewPCG(seed, seed^0x6533)), l, start, sequenceLength)
 }
 
-// genLimits draws the composed step's limits: the defaults, or small values (zero and odd ones, so
-// s/2 truncates), now and then a negative or a huge one, so the copy's int64 arithmetic, its
-// division and its wrap-around are compared too.
+// genLimits draws zero and odd limits to exercise truncation, and sometimes
+// draws negative or large limits to exercise wraparound.
 func genLimits(r *rand.Rand) daemon.Limits {
 	if r.IntN(3) == 0 {
 		return daemon.DefaultLimits()
@@ -203,8 +202,7 @@ func pick[T any](r *rand.Rand, xs []T) T {
 	return xs[r.IntN(len(xs))]
 }
 
-// The fixed sequences reach every input of the table and every rule's outcome; a generator that
-// stopped drawing one fails here, before the comparison could pass without it.
+// The fixed sequences must reach every input of the table and every rule's outcome.
 func TestFixedSeedsReachEveryInput(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}

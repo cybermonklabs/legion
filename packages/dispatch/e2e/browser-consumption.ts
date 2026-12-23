@@ -92,7 +92,7 @@ interface RuntimeInsertion {
 
 /** Raw served bytes and the build component they contain. Only the document can have the
  *  harness's runtime insertion; an entry's component hash is always its raw response hash. */
-export interface BrowserBodyMeasurement {
+interface BrowserBodyMeasurement {
   readonly url: string;
   readonly status: number;
   readonly body_bytes: number;
@@ -107,7 +107,7 @@ export interface BrowserBodyMeasurement {
   readonly proxy_request: ProxiedRequest | null;
 }
 
-export interface BrowserResponseExpectation {
+interface BrowserResponseExpectation {
   readonly component: string;
   readonly sha256: string | undefined;
   readonly process: DispatchProcess;
@@ -176,9 +176,8 @@ function compiledDocument(bytes: Buffer): {
 }
 
 /** Both the hash and attribution are read from this browser response, never from a second fetch.
- *  A fresh proxy log id is required: a cached or locally fulfilled response is not served evidence.
- *  Exported so the byte, runtime-insertion and attribution refusals have narrow controls. */
-export async function measureBrowserResponse(
+ *  A fresh proxy log id is required: a cached or locally fulfilled response is not served evidence. */
+async function measureBrowserResponse(
   response: Pick<Response, "body" | "headerValue" | "url" | "status" | "fromServiceWorker">,
   {
     component,

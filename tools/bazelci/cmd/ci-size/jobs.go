@@ -14,14 +14,6 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// R5's count: for each event of ci.yaml's on:, the jobs of ci.yaml and of the workflows it calls
-// whose condition can be true on that event, each matrix leg at its largest count, and on a
-// dispatch the largest over the combinations of inputs it can carry and of its ref. A computed
-// matrix counts at the count that ci.yaml's workflow-level CI_LARGEST_LEGS declares for its job;
-// CI_EXEMPT_RIG_JOB names the one job whose legs do not count on a group-route run or the daily
-// run.
-
-// statusFunction says whether a condition runs a job whose needed job was skipped.
 func statusFunction(raw string) bool {
 	return strings.Contains(raw, "always()") || strings.Contains(raw, "failure()") || strings.Contains(raw, "cancelled()")
 }
@@ -39,12 +31,8 @@ type jobsLine struct {
 	unresolved []string
 }
 
-// A dispatch's ref is main or a force-march/ ref, the train's: ci-route.sh refuses a dispatch of
-// another ref that names neither a job nor two-builds-previous.
 var dispatchRefs = []string{"refs/heads/main", "refs/heads/force-march/train"}
 
-// dispatchCombos gives each combination of the dispatch's boolean and choice inputs, with each
-// string input "" or some other text, on each of dispatchRefs.
 func dispatchCombos(g *ciruns.Graph) []map[string]any {
 	var combos []map[string]any
 	for _, ref := range dispatchRefs {
@@ -80,9 +68,6 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 	return combos
 }
 
-// groupRoute says whether a run tests a group or is the daily run, where the named rig job's legs
-// do not count: a merge group, the merge bot's staging push, the schedule, and a dispatch of a
-// force-march/ ref that names neither a job nor two-builds-previous.
 func groupRoute(g *ciruns.Graph, event string, combo map[string]any) bool {
 	switch event {
 	case "merge_group", "schedule":
@@ -98,8 +83,6 @@ func groupRoute(g *ciruns.Graph, event string, combo map[string]any) bool {
 	return false
 }
 
-// stagingPush says whether ci.yaml's push runs are the merge bot's staging pushes alone: its
-// on.push names automation/merge-bot/ branches and nothing else.
 func stagingPush(g *ciruns.Graph) bool {
 	push, ok := ciruns.Map(g.Doc(ciYAML)["on"])["push"].(map[string]any)
 	if !ok || push["tags"] != nil || push["branches-ignore"] != nil || push["tags-ignore"] != nil {
@@ -114,8 +97,6 @@ func stagingPush(g *ciruns.Graph) bool {
 	return len(branches) > 0
 }
 
-// countJobs gives each event's line, and each declaration of CI_LARGEST_LEGS or CI_EXEMPT_RIG_JOB
-// that it refuses.
 func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
 	c := &jobCounter{g: g}
 	if !g.Tracked[ciYAML] {
@@ -152,8 +133,6 @@ func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
 	return lines, c.refused
 }
 
-// workflow counts the jobs of the workflow that cl calls on an event; outer is the calling job's
-// condition, which must be able to hold too.
 func (c *jobCounter) workflow(cl call, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
 	doc := c.g.Doc(cl.file)
 	wenv := ciruns.Map(doc["env"])
@@ -179,8 +158,6 @@ func (c *jobCounter) workflow(cl call, event string, combo map[string]any, outer
 		if n, _, err := sc.trace(raw); err == nil {
 			r := eval(n, event, combo)
 			ok = r.truth != 0
-			// A matrix reference here is a calling leg's value that no file fixes: whether the job
-			// runs can differ from leg to leg, which the declared count cannot say.
 			if r.truth < 0 && readsMatrix(n) {
 				unresolved = append(unresolved, id)
 			}
@@ -215,24 +192,18 @@ func (c *jobCounter) workflow(cl call, event string, combo map[string]any, outer
 		case !fixed:
 			n, computed = c.declaredLegs(id, event)
 		case n == 0:
-			// R5's count is an upper bound, and whether GitHub lists a job for a matrix with no
-			// leg is not known: it counts as one leg whose values are unknown.
 			n = 1
 		}
 		switch {
 		case !called:
 			total += n
 		case len(values) == 0:
-			// No leg's values are known, so matrix.<key> stays a reference: a called job whose
-			// condition reads it is unresolved.
 			k, u := c.call(job, sc, event, combo, outer)
 			unresolved = append(unresolved, u...)
 			total += n * k
 		default:
-			// Each leg runs the called workflow with its own values as the inputs it passes.
 			for _, leg := range values {
 				lsc := sc
-				// A value that JSON cannot hold (.inf, .nan) leaves matrix.<key> a reference.
 				if b, err := json.Marshal(leg); err == nil {
 					lsc.matrix = map[string]string{"*": "fromJSON('" + strings.ReplaceAll(string(b), "'", "''") + "')"}
 				}
@@ -248,8 +219,6 @@ func (c *jobCounter) workflow(cl call, event string, combo map[string]any, outer
 	return total, unresolved
 }
 
-// call counts the jobs of the workflow that job calls, with the inputs and the condition that job
-// gives it in scope sc.
 func (c *jobCounter) call(job map[string]any, sc scope, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
 	cl, _ := callOf(c.g, job, sc)
 	cond := outer
@@ -261,7 +230,6 @@ func (c *jobCounter) call(job map[string]any, sc scope, event string, combo map[
 	return c.workflow(cl, event, combo, cond)
 }
 
-// readsMatrix says whether an expression reads the matrix context.
 func readsMatrix(n actionlint.ExprNode) bool {
 	found := false
 	actionlint.VisitExprNode(n, func(node, _ actionlint.ExprNode, _ bool) {
@@ -286,9 +254,6 @@ func needsOf(job map[string]any) []string {
 	return nil
 }
 
-// matrixLegs gives the legs of a job's matrix on an event, each as its values. fixed is false
-// where a position of the matrix is not a literal once its expressions are evaluated, or the
-// matrix is not of the form GitHub expands; the count is then CI_LARGEST_LEGS's.
 func matrixLegs(job map[string]any, sc scope, event string, combo map[string]any) (legs []map[string]any, fixed bool) {
 	m := ciruns.Map(job["strategy"])["matrix"]
 	if m == nil {
@@ -296,18 +261,12 @@ func matrixLegs(job map[string]any, sc scope, event string, combo map[string]any
 	}
 	v, ok := literal(m, sc, event, combo)
 	axes, isMap := v.(map[string]any)
-	// A ${{ still in the matrix is an expression that no pattern took, or the text of one that an
-	// expression gave. Neither is a value the files fix, so a form the patterns miss fails safe.
 	if !ok || !isMap || ciruns.HoldsExpr(v) {
 		return nil, false
 	}
 	return ciruns.MatrixLegs(axes)
 }
 
-// literal is a matrix value with each expression in it evaluated for the event and the dispatch
-// inputs, as a condition is: a whole ${{ }} gives its value, and a string with ${{ }} inside gives
-// the text it makes. ok is false where an expression's value is not known. A value that an
-// expression gives is not read for expressions again, as GitHub does not.
 func literal(v any, sc scope, event string, combo map[string]any) (any, bool) {
 	value := func(src string) (any, bool) {
 		n, _, err := sc.trace(src)
@@ -354,7 +313,6 @@ func literal(v any, sc scope, event string, combo map[string]any) (any, bool) {
 	return v, true
 }
 
-// declaredLegs is a computed matrix's declared largest count on an event.
 func (c *jobCounter) declaredLegs(id, event string) (int, bool) {
 	d, ok := c.declared[id]
 	if !ok {
@@ -386,7 +344,6 @@ func wholeLegs(v float64) bool {
 
 var largestArg = map[string]bool{`"$CI_LARGEST_LEGS"`: true, `"${CI_LARGEST_LEGS}"`: true}
 
-// largestWords gives each --largest argument of a step's run text, as the text writes it.
 func largestWords(run string) []string {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(ghHole(run)), "")
 	if err != nil {
@@ -418,9 +375,6 @@ func ghHole(t string) string {
 	return someExpr.ReplaceAllString(t, ciruns.Hole)
 }
 
-// checkLargest refuses a job-level or step-level CI_LARGEST_LEGS, any --largest argument but
-// "$CI_LARGEST_LEGS", and, where ci.yaml declares it, a planning step that writes a computed
-// matrix without it.
 func (c *jobCounter) checkLargest() {
 	files := []string{ciYAML}
 	for _, f := range c.g.Workflows {
@@ -486,9 +440,6 @@ func (c *jobCounter) checkLargest() {
 	}
 }
 
-// checkExempt refuses a CI_EXEMPT_RIG_JOB that names more than one job or no job of ci.yaml, a job
-// with a name: key, a job whose legs lack a timeout of at most 23 minutes, and a job with no needs
-// on a job that counts.
 func (c *jobCounter) checkExempt() {
 	if c.exempt == "" {
 		return

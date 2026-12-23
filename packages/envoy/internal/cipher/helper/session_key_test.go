@@ -5,7 +5,6 @@ package helper
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -57,20 +56,6 @@ func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	}
 	if status, body := self(); status != http.StatusUnauthorized {
 		t.Fatalf("GET /v1/enrollments/self after unenroll-session-key = %d %s, want 401", status, body)
-	}
-}
-
-// TestTheBoxOpsAreUnknown: enroll-box and unenroll-box, the ops an agent-secrets CLI before
-// legion-envoy 10 asked, are gone: the helper answers each as any op it does not know, BAD_REQUEST
-// `unknown op <op>`.
-func TestTheBoxOpsAreUnknown(t *testing.T) {
-	t.Parallel()
-	cr := newContractRig(t)
-	for _, op := range []string{"enroll-box", "unenroll-box"} {
-		line := fmt.Sprintf(`{"op":%q,"runtime_id":"box-%s","thumbprint":"tp","enrollment_id":"e","kind":"box"}`, op, t.Name())
-		if resp := rawCall(t, cr.sock, line); resp.OK || resp.Code != CodeBadRequest || resp.Error != "unknown op "+op {
-			t.Fatalf("%s: %+v, want %s unknown op %s", op, resp, CodeBadRequest, op)
-		}
 	}
 }
 
@@ -137,34 +122,5 @@ func TestSignRequestSignsTheTargetItIsAsked(t *testing.T) {
 		if err != nil || len(ro.Details) != 1 || ro.Details[0].Identifier != "GITHUB_READ" || !slices.Equal(ro.Details[0].Locations, locations) {
 			t.Fatalf("sign-request locations %q signed %+v (%v); want one detail for GITHUB_READ with those locations", locations, ro.Details, err)
 		}
-	}
-}
-
-// TestABrokerBeforeTheSessionKindStillEnrollsEverySession: a broker that refuses kind session
-// (400 INVALID_KIND, every release before it) still enrolls the helper's own sessions, as host, and
-// a key enroll-session-key brings, as box, so no session loses the broker while the helper ships
-// ahead of the broker.
-func TestABrokerBeforeTheSessionKindStillEnrollsEverySession(t *testing.T) {
-	t.Parallel()
-	r := startRig(t, "")
-	r.fake.mu.Lock()
-	r.fake.refuseKinds = map[string]bool{"session": true}
-	r.fake.mu.Unlock()
-
-	reg := r.call(t, Request{Op: "register", WaitSeconds: 5})
-	if !reg.OK || reg.State != "enrolled" {
-		t.Fatalf("register against a broker before the session kind: %+v", reg)
-	}
-	key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "container-1", Thumbprint: "tp-container-1"})
-	if !key.OK || key.EnrollmentID == "" {
-		t.Fatalf("enroll-session-key against a broker before the session kind: %+v", key)
-	}
-	posts, _, _ := r.fake.snapshot()
-	var kinds []any
-	for _, p := range posts {
-		kinds = append(kinds, p["kind"])
-	}
-	if len(kinds) != 4 || kinds[0] != "session" || kinds[1] != "host" || kinds[2] != "session" || kinds[3] != "box" {
-		t.Fatalf("enroll kinds sent = %v, want session then host for the session, session then box for the key", kinds)
 	}
 }

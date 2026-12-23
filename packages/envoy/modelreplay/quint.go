@@ -21,7 +21,7 @@ import (
 )
 
 // pinFiles are the files the Quint pins are read from, each relative to the repository's root, in
-// the order repoRoot looks for them: under Bazel a test's runfiles hold this package's :quint_rows,
+// the order RepoRoot looks for them: under Bazel a test's runfiles hold this package's :quint_rows,
 // the Quint rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of the
 // tests that replay a model; a plain go test reads the checkout's whole manifest.
 var pinFiles = []string{
@@ -56,7 +56,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, pins, err := repoRoot()
+	root, pins, err := RepoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -146,7 +146,7 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-// repoRoot is the repository's root, the first directory walking up from the test's working
+// RepoRoot is the repository's root, the first directory walking up from the test's working
 // directory that holds one of pinFiles, and the path of the first of them it holds. Under Bazel,
 // whose go_test starts in its runfiles (TEST_SRCDIR), the walk stops at their root: above it, a
 // test run outside the sandbox reaches the execroot's links into the live checkout, whose manifest
@@ -154,7 +154,7 @@ func executableDigest(path string) (string, error) {
 // test whose working directory is outside the runfiles walks up to the file system's root: a plain
 // go test, and one a program starts in a tree of its own while TEST_SRCDIR is still set, as the
 // models command starts a model's Go test in its scratch tree, which holds the manifest.
-func repoRoot() (root, pins string, err error) {
+func RepoRoot() (root, pins string, err error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", "", err

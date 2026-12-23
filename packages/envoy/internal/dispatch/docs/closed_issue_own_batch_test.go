@@ -48,13 +48,8 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 		t.Fatalf("alice's browser loaded no room of %s that lists an instance, so the keystrokes below are recorded on none", artifactID)
 	}
 	head := storedHead(t, database, artifactID)
-	// No room sync runs here, so nothing tells the room its issue closed: the gate is what
-	// notices.
 	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 
-	// What the room's update observer records for a browser's keystroke (classifyDrained): its
-	// position among the instance's commits, a content change credited to alice, the one browser
-	// connected, and when the room took it, listed on the instance until its append returns.
 	browser := &browserOrigin{}
 	record := func(seq uint64, update []byte, observed time.Time) *queuedClass {
 		class := service.queueUpdateClass(artifactID, update, documentUpdateClass{
@@ -76,8 +71,6 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	b := record(2, late, now)
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 
-	// ygo hands B over first. Its call's batch runs through B and stores the updates the room
-	// recorded before it, so A is in its run.
 	if err := adapter.StoreUpdateContext(ctx, artifactID, late); err != nil {
 		t.Fatalf("B's call = %v, want nil: a closed issue's refusal fails no room", err)
 	}
@@ -88,7 +81,6 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 		t.Fatal("B's call marked B stored: the gate admitted the keystroke the room took after the close margin was out")
 	}
 	refused := instance.issueCloseStarted.Load()
-	// A's own call comes next, as ygo's worker hands it over, and finds A stored.
 	if err := adapter.StoreUpdateContext(ctx, artifactID, inTime); err != nil {
 		t.Fatalf("A's call = %v, want nil: B's call stored A", err)
 	}

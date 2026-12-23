@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
-  The `legion` tool's text names the refusal `HANDOFF_RUN_SUPERSEDED`: a later start of the
-  worker's step, whose role or model the deployment no longer defines, supersedes the run the
-  completion is read against, nothing is recorded, and the worker ends its turn without completing
-  and tells the architect, the same words the daemon's refusal ends with.
+  The `legion` tool names `HANDOFF_RUN_SUPERSEDED`: when a later refused start supersedes the
+  run a worker is completing, the daemon records nothing. The worker ends its turn without
+  completing and tells the architect.
 time: 2026-12-19T12:26:49Z
 custom:
     Issue: INFRA-3570

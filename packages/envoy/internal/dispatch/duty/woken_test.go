@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -548,4 +549,63 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	}
 	fake.Set(retry)
 	testwait.Receive(t, "the woken pass after the lease was released", ran)
+}
+
+// A signal of the wake reaches the flagged wake only once every flag is set, so a pass that takes
+// the flagged signal reads each flag set.
+//
+// Control: a forwarder that sets only the first flag fails it.
+func TestFlagOnWakeSetsEveryFlagBeforeItSignals(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var first, second atomic.Bool
+	wake := make(chan struct{}, 1)
+	flagged := duty.FlagOnWake(ctx, wake, &first, &second)
+	signal(wake)
+	testwait.Receive(t, "the flagged wake after a signal", flagged)
+	if !first.Load() || !second.Load() {
+		t.Fatalf("the flagged wake was signalled with the flags %t and %t, want both set", first.Load(), second.Load())
+	}
+}
+
+// Signals that arrive while nothing reads the flagged wake fold into one, as a pglisten.Hub wake's
+// do: the flagged wake keeps a buffer of one and a send that never blocks. Once the one signal is
+// read, the bubble waits for every goroutine to block (synctest.Wait), so a forwarder whose send
+// blocked has delivered the signal it held, and the second read finds it.
+//
+// Control: a forwarder whose send blocks leaves a second signal, and the test fails there.
+func TestFlagOnWakeFoldsSignalsIntoOne(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var flag atomic.Bool
+		wake := make(chan struct{}, 1)
+		flagged := duty.FlagOnWake(ctx, wake, &flag)
+		for range 3 {
+			signal(wake)
+			synctest.Wait()
+		}
+		if held := len(flagged); held != 1 {
+			t.Fatalf("after three signals nobody read, the flagged wake holds %d signals, want 1", held)
+		}
+		<-flagged
+		synctest.Wait()
+		select {
+		case <-flagged:
+			t.Fatal("the flagged wake held a second signal")
+		default:
+		}
+	})
+}
+
+// A nil wake, which a loop that is not to be woken is given, answers nil: a WokenLoop on it runs at
+// its start and at its due times alone, and no goroutine is started.
+func TestFlagOnWakeOfANilWakeIsNil(t *testing.T) {
+	t.Parallel()
+	var flag atomic.Bool
+	if flagged := duty.FlagOnWake(context.Background(), nil, &flag); flagged != nil {
+		t.Fatalf("FlagOnWake of a nil wake answered %v, want nil", flagged)
+	}
 }

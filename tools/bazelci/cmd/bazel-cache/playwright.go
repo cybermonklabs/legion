@@ -6,17 +6,8 @@ import (
 	"strings"
 )
 
-// playwrightReport is the reference name of a browser target's Playwright JSON report in its
-// TestResult: the target writes it as playwright-report.json at the top of its undeclared outputs
-// ($TEST_UNDECLARED_OUTPUTS_DIR), which the build events name test.outputs/<path>, as
-// tools/bazelci/testdata/capture-ws's reports_test and browser_retry_test do. A browser target's
-// Playwright configuration retries a failed row once on CI inside the one Bazel action
-// (packages/dispatch/e2e/playwright.config.ts, retries), so the target exits 0 and Bazel records a
-// pass: the report is where the retry shows.
 const playwrightReport = "test.outputs/playwright-report.json"
 
-// The parts of Playwright's JSON reporter's output (--reporter=json) the upload reads: suites
-// hold suites and specs, a spec's tests hold the results of each try, retries included.
 type pwSuite struct {
 	Title  string    `json:"title"`
 	Suites []pwSuite `json:"suites"`
@@ -38,9 +29,6 @@ type pwResult struct {
 	Retry  int    `json:"retry"`
 }
 
-// retriedRows reads a Playwright JSON report and names each row whose results hold a try that
-// neither passed nor was skipped: a row that failed (or timed out, or was interrupted) on a try,
-// whatever its last try did. A target whose report names one failed for its digest.
 func retriedRows(report []byte) ([]string, error) {
 	var r struct {
 		Suites []pwSuite `json:"suites"`

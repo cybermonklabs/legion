@@ -1,29 +1,6 @@
 #!/usr/bin/env bash
-# The declared Bun install, @bun_checkout: the one form of its archive, and its one publisher.
-#
-#   bun-checkout.sh archive DIR OUT MEMBER...
-#     Writes the trees MEMBER... of DIR to OUT ("-" for stdout) in the canonical form. The
-#     repository rule (repositories.bzl) makes install.tar with it, and publish verifies an
-#     existing install with it, so the two cannot drift.
-#
-#   bun-checkout.sh publish INSTALL [ROOT]
-#     Publishes @bun_checkout's INSTALL (its install.tar, beside members.txt, workspaces.txt and
-#     install.sha256) into the checkout ROOT. ROOT defaults to the checkout `bazel run` was called
-#     from, and INSTALL may be a runfiles path, so a workflow step publishes with
-#       bazel run //bazel/tools:publish_bun_checkout
-#     and with-tools.sh calls the same function before it runs a test that declares bun_checkout.
-#     Under one lock per checkout it refuses a workspace node_modules that no member declares,
-#     moves into place only the members that are missing (it never replaces one), and, where any
-#     member was already there, re-archives every member in the canonical form and refuses a
-#     digest other than install.sha256. It exits 2 on a refusal and leaves every member that
-#     existed before it ran untouched; members it filled before such a refusal stay in place.
 set -euo pipefail
 
-# GNU tar records a directory's setgid bit, which a directory inherits from the volume it sits on:
-# a group-owned build volume sets it on every new directory, a CI runner's checkout does not. This
-# filter clears that one bit on directory headers and changes nothing else, so every file mode,
-# executable bits included, stays as tar recorded it, and an altered mode is still refused. It
-# fails on an entry type the canonical form does not hold.
 clear_directory_setgid() {
   python3 -c '
 import sys
@@ -66,7 +43,6 @@ while True:
 '
 }
 
-# The canonical form, on stdout.
 canonical_archive() {
   local dir=$1
   shift
@@ -106,8 +82,6 @@ publish() {
   local members=()
   mapfile -t members < "$deps/members.txt"
 
-  # Serialize publication and verification per checkout. The lock and the staging directory sit
-  # beside the checkout, so no walk of its sources reads them.
   local lock
   lock=$(printf '%s' "$root" | sha256sum)
   exec 9>"$root/../.bun-checkout-${lock%% *}.lock"
@@ -135,7 +109,6 @@ publish() {
     fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
-    # Not local: the EXIT trap runs after this function's locals are gone.
     staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
     LC_ALL=C TAR_OPTIONS= tar -xpf "$install" -C "$staged"
@@ -147,9 +120,6 @@ publish() {
     echo "bun-checkout.sh: published ${#missing[@]} of ${#members[@]} member(s) of the declared Bun install into $root" >&2
   fi
   if [ "$existing" = true ]; then
-    # A marker cannot prove an existing install's contents. Re-archive every declared tree in the
-    # canonical form, extra entries, links, modes and bytes included; a stale or modified install
-    # is never executed.
     local actual digest
     actual=$(archive "$root" - "${members[@]}" | sha256sum)
     read -r digest < "$deps/install.sha256"

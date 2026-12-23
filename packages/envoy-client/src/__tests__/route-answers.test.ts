@@ -1,8 +1,3 @@
-// The answers a test's fake Dispatch serves (`routeAnswer`) and the answers the keyed-write table
-// drives each write against (`instance`), both read from the OpenAPI documents the server
-// generates (`test/route-answers.ts`): a stub's answer is one its route declares, and the table's
-// answers leave no branch of a route's answer untried. `dispatch-write-rows.test.ts` drives every
-// keyed write with them.
 import { describe, expect, test } from "bun:test";
 import { answerErrors, instance, routeAnswer } from "../../test/route-answers";
 
@@ -16,9 +11,6 @@ describe("a stub's answer names only members its route declares (routeAnswer)", 
     ).toThrow("names artifact.sha, which the route does not declare");
   });
 
-  // A reply route answers the reply it made or the delivery it settled (`oneOf`), so a member of
-  // either branch is the route's, and an answer is one branch: a member no branch declares, or
-  // members of two branches together, is no answer the route gives.
   test("a member a union's second branch declares is the route's, and a member no branch declares is refused", () => {
     const reply = "POST /api/v1/messages/{id}/reply";
     const delivery = routeAnswer(reply, { message_id: "message-1", state: "accepted" }, 200);
@@ -34,9 +26,6 @@ describe("a stub's answer names only members its route declares (routeAnswer)", 
 });
 
 describe("the answers the table drives each write against (instance)", () => {
-  // The table drives each branch of an answer's union apart (`answersOf` splits the top), and
-  // `instance` writes one answer, so a union of two branches below the top would leave one branch
-  // untried by every row: it is refused, naming it, and a member that is a value or null is not.
   test("a union of two branches below an answer's top is refused, and a nullable member is not", () => {
     const answer = (target: Record<string, unknown>) => ({
       type: "object",

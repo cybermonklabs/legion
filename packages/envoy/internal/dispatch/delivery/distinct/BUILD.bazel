@@ -13,7 +13,7 @@ go_test(
     srcs = ["distinct_test.go"],
     # Its counting test runs a child `go test` of this package with coverage, with the declared go
     # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this
-    # package's sources and tests and testcheckout's, which the test imports.
+    # package's sources and tests and those of testcheckout and testgo, which the test imports.
     data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
     deadline = 1800,  # keep
     embed = [":distinct"],
@@ -22,10 +22,13 @@ go_test(
         "go",
         "source_tree",
     ],  # keep
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
-# The sources the counting child's `go test` compiles: this package's and the test's import.
+# The sources the counting child's `go test` compiles: this package's and the test's imports.
 # keep
 go_srcs(
     name = "counted_go_srcs",
@@ -33,5 +36,6 @@ go_srcs(
     deps = [
         ":distinct",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )

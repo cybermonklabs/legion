@@ -39,10 +39,9 @@ func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 // route's rules, and the run refuses before its first write.
 func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		set     func(*stackStandIn)
-		message string
-		// repoOnly needs the refusal to follow the read of the repository and no other request.
+		name     string
+		set      func(*stackStandIn)
+		message  string
 		repoOnly bool
 	}{
 		{"an old name that resolves to legion", func(s *stackStandIn) { s.fullName, s.repoID = productionRepo, productionRepoID }, "the production repository is refused", true},
@@ -60,7 +59,7 @@ func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
 			wantWrites := 0
 			if s.redirectWrite {
-				wantWrites = 1 // the write GitHub answered 307, never sent on
+				wantWrites = 1
 			}
 			if code != 3 || replay != 3 || len(writes) != wantWrites || s.legionHits != 0 || len(s.prs) != 0 || !strings.Contains(out, tc.message) {
 				t.Fatalf("live exit %d, replay exit %d, writes %v, %d requests reaching legion, %d pull requests; want UNKNOWN naming %q: %s", code, replay, writes, s.legionHits, len(s.prs), tc.message, out)

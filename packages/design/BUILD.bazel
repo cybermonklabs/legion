@@ -1,78 +1,81 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
-# consumer page's import test (consumer/imports.test.ts) and design-rule test
-# (consumer/design.test.ts).
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
 bun_test(
     name = "bun_test",
-    srcs = glob([
-        "**/*.test.ts",
-        "**/*.test.tsx",
-    ]),
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
     data = glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "**/*.test.tsx",
+        [
+            "checks/**",
+            "consumer/**",
+            "src/**",
+            "test/**",
         ],
-    ),
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob([
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "tsconfig.json",
+    ],
 )
 
-# The command consumer_browser runs from this directory of the checkout, after the tool wrapper:
-# scripts/consumer-browser.sh, the consumer page's production build in Chromium and WebKit.
-sh_binary(
-    name = "consumer_browser_command",
-    testonly = True,
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = glob([
-        "consumer/**",
-        "src/**",
-    ]) + [
+# Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
+# The WebKit project launches from its own declared tree, with its own libraries and fonts.
+bun_script_test(
+    name = "consumer_browser",
+    size = "small",
+    command = [
+        "scripts/consumer-browser.sh",
+        "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+    ],
+    data = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
         "package.json",
         "playwright.config.ts",
         "scripts/consumer-browser.sh",
         "scripts/row-lists.ts",
         "tsconfig.json",
-        "//:bazel_pins",
-        # The browser image's recipe, the image and tool pins and the setup actions the
-        # test-browser job runs around the target, as Dispatch's browser groups hold them, so a
-        # change to the browsers or their runtime selects it.
-        "//:dispatch_browser_runtime_inputs",
+        "@playwright_webkit_linux_amd64//:browsers",
+        "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
-    tags = ["manual"],
-)
-
-# Job test-browser: the consumer page's browser rows, placed as packages/dispatch/BUILD.bazel places
-# its stub browser group: the declared Bun and install (bun_checkout); browser, the browser image's
-# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive-if-local with cpu:16,
-# alone in its leg.
-# e2e-lane and e2e-shard: the identity ci-ok's browser row reader owes the records under,
-# design-consumer-shard-1, a lane of this one target. It stays external, never served from the
-# cache: it runs outside the sandbox and reads browsers no input declares (INFRA-8839 plan v36).
-# It runs on every route that selects it, pull requests and every merge group alike.
-with_tools_test(
-    name = "consumer_browser",
-    timeout = "moderate",
-    args = [
-        "--in",
-        "packages/design",
-        "--",
-        "scripts/consumer-browser.sh",
-    ],
+    directory = "packages/design",
     env_inherit = [
         "LANG",
         "LC_ALL",
-        "PLAYWRIGHT_BROWSERS_PATH",
     ],
     tags = [
         "browser",
@@ -80,13 +83,9 @@ with_tools_test(
         "e2e-lane:design-consumer",
         "e2e-shard:1",
         "exclusive-if-local",
-        "no-sandbox",
+        "x86_64",
     ],
-    test = ":consumer_browser_command",
-    tools = [
-        "bun",
-        "bun_checkout",
-    ],
+    tools = ["playwright_chromium"],
 )
 
 # The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
@@ -108,6 +107,15 @@ filegroup(
         "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

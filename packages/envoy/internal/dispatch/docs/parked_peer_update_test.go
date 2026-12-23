@@ -25,8 +25,6 @@ import (
 func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// No settlement writes the room between the load of its stored rows and the read of the room
-	// that load is compared with.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Seed.\n")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -38,8 +36,6 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "Seed." && b == "Seed."
 	})
 
-	// Two keystrokes of one writer, the second typed after the first, so the second parks in a
-	// document that lacks the first.
 	writer := crdt.New()
 	if err := crdt.ApplyUpdateV1(writer, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
@@ -77,8 +73,6 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	}
 }
 
-// requireStoredRowsFoldToTheRoom loads the room's stored rows as a cold read folds them and requires
-// the document they make to be the room's: the same rendering and the same state vector.
 func requireStoredRowsFoldToTheRoom(t *testing.T, service *Service, artifactID, when string) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)

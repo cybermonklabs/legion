@@ -21,7 +21,7 @@ type serverQuestionsState struct {
 	// zero value holds none, so every server, each test's own among them, starts with an empty
 	// one of its own.
 	owedVersionTexts refs.VersionTexts
-	// questionMapHooks holds test-only synchronization hooks inside readSourceQuestionMap; nil in
+	// questionMapHooks holds test-only synchronization hooks inside sourceQuestionMapIn; nil in
 	// production.
 	questionMapHooks *questionMapReadHooks
 	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments

@@ -58,11 +58,8 @@ var Exempt = map[string]string{
 	"outbox/publisher.go payloadSummary":                "an envelope's one-line summary, which an agent's notification carries",
 }
 
-// dispatchDirectory is the directory, within the module, whose packages the rule reads, and the
-// prefix of each Exempt file.
 const dispatchDirectory = "internal/dispatch"
 
-// plain is each plain cut, by the name a call qualifies it with and its own name.
 var plain = map[string]map[string]bool{
 	"text":      {"HeadRunes": true, "HeadWords": true},
 	"contracts": {"OneLineSummary": true},

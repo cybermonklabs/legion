@@ -61,8 +61,6 @@ func newStoppedLoopRig(t *testing.T, first *stopAnswer) *stoppedLoopRig {
 		t.Fatal(err)
 	}
 	trader := http.NewServeMux()
-	// The helper reads each credential's expiry on its clock, the expiry watch's fake once
-	// installExpiryTimers has set it, so the stand-in mints each on that clock too.
 	r.trades = serveTokenExchange(t, r.broker, trader, thumbprint, func() time.Time { return r.expiry.fake.Now() })
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, request *http.Request) {

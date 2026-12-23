@@ -98,6 +98,7 @@ func newHoldRig(t *testing.T) *holdRig {
 // broker's words, approve and deny alike, and decides nothing, while the record's own page is
 // served to her; bob's decision is made. While Dispatch refuses the broker's own account every
 // decision is the page's 503 refusal and decides nothing.
+// If this test fails because it is brittle, delete it.
 func TestHeldApproverDecisionIsRefused(t *testing.T) {
 	r := newHoldRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")

@@ -54,7 +54,7 @@ type Change struct {
 type Field string
 
 // The fields Dispatch observes of an issue, named as the state route serves them. stepRole is
-// the role of the running step of an issue at step or held from it, a role the deployment defines.
+// the built-in or plan-defined role of the running step of an issue at step or held from it.
 //
 // designGate is a field Dispatch does not observe: whether one step of the issue's
 // design gate stands open (record.GateOpen), the answer the daemon holds the tree's work on. The

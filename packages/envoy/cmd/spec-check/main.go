@@ -263,12 +263,8 @@ const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <fi
        spec-check citations --dir <dir> --repo <root> --workflow <file>
            --reports <dir> --needs <file> [--json <file>] [--allow-empty]`
 
-// prefix is the fixed text that starts every line the command prints but the usage, the JSON of
-// checks and of state, the blocks of print, and the statement, check and wait lines of state.
 const prefix = "spec-check: "
 
-// subcommands is each subcommand by its name: it takes the arguments after the name and answers
-// the exit status.
 var subcommands = map[string]func(args []string, stdout, stderr io.Writer) int{
 	"tree":      runTree,
 	"changes":   runChanges,
@@ -284,10 +280,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run runs the subcommand args name and answers its exit status, or 2 with the usage for no
-// subcommand or one it does not know. The subcommand writes its standard output through output,
-// so a write to stdout that fails, or takes part of its text, is one line on stderr and exit 2. A
-// write to a pipe whose reader has gone does not return: SIGPIPE ends the process.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
@@ -308,20 +300,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// say writes one line through runnerlog.Say with the command's prefix.
 func say(w io.Writer, format string, args ...any) {
 	runnerlog.Say(w, prefix, format, args...)
 }
 
-// counts is the count line's "3 statements, 4 checks, 2 components, 1 interface, 1 term": the
-// nodes the tree holds, where components counts the components other than interfaces and
-// interfaces the components of kind interface, each noun in the singular for one.
 func counts(statements, checks, components, interfaces, terms int) string {
 	return fmt.Sprintf("%s, %s, %s, %s, %s", count(statements, "statement"), count(checks, "check"),
 		count(components, "component"), count(interfaces, "interface"), count(terms, "term"))
 }
 
-// count is "<n> <noun>s", with the noun alone for one.
 func count(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
@@ -329,11 +316,6 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// parse reads args into flags, the flags of one subcommand, and answers whether the subcommand
-// goes on and, when it does not, its exit status: 0 for -h, and 2 for a flag it does not take, an
-// argument besides the flags or a required flag left empty, each with one line naming the case,
-// then the usage. The flag package would print a parse error with the argument in it as it is, so
-// parse prints nothing through it and writes the error through runnerlog.Say.
 func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...string) (int, bool) {
 	flags.SetOutput(io.Discard)
 	err := flags.Parse(args)
@@ -356,8 +338,6 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	return 2, false
 }
 
-// absolute returns path as an absolute path, as the command prints every path, and whether it
-// could; when it could not, it has written the line that names the path.
 func absolute(stderr io.Writer, path string) (string, bool) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -367,7 +347,6 @@ func absolute(stderr io.Writer, path string) (string, bool) {
 	return abs, true
 }
 
-// isDirectory is whether path is a directory; when not, it has written the line that says why.
 func isDirectory(stderr io.Writer, path string) bool {
 	switch info, err := os.Stat(path); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -382,9 +361,6 @@ func isDirectory(stderr io.Writer, path string) bool {
 	return false
 }
 
-// judged is one directory of spec files, read and judged: its tree, every problem of Parse and,
-// for judge, of Validate in one list, sorted by file, line, node, rule and detail, how many files
-// it held, and for judgeFiles each file above the size bound, in place of the problems.
 type judged struct {
 	dir      string
 	tree     specgraph.Tree
@@ -393,8 +369,6 @@ type judged struct {
 	oversize []error
 }
 
-// judge reads dir with readFiles and judges its files with judgeFiles, as every reader of spec
-// files judges them (specgraph.Judge).
 func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 	files, err := readFiles(stderr, dir)
 	if err != nil {
@@ -403,11 +377,6 @@ func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 	return judgeFiles(dir, files, o), nil
 }
 
-// judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, then the
-// one reading of spec files that each of their readers shares, Parse and Validate with o, its
-// problems sorted (specgraph.Judge). A file above the bound is in oversize, and then no file is
-// parsed, as the importer refuses a set before it parses any. print judges the files that a run
-// would leave with it, so print and tree judge by one rule.
 func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged {
 	j := judged{dir: dir, files: len(files)}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -422,7 +391,6 @@ func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged
 	return j
 }
 
-// read reads dir with readFiles and parses the files it read, with no rule of Validate.
 func read(stderr io.Writer, dir string) (judged, error) {
 	files, err := readFiles(stderr, dir)
 	if err != nil {
@@ -432,18 +400,11 @@ func read(stderr io.Writer, dir string) (judged, error) {
 	return judged{dir: dir, tree: tree, problems: problems, files: len(files)}, nil
 }
 
-// readFiles reads the spec files of dir with readSet, and answers them, by name.
 func readFiles(stderr io.Writer, dir string) (map[string][]byte, error) {
 	set, err := readSet(stderr, dir)
 	return set.Files, err
 }
 
-// readSet reads the spec files of dir with notes.ReadSet and specgraph.IsFile, and warns on stderr
-// of each entry that is not a spec file; for a file, the warning says what a spec file is. It opens
-// dir one time (os.OpenRoot) and reads each file through it, so a read while print exchanges dir
-// reads the files as they were or as the run leaves them, never a mix. The error is ReadSet's:
-// notes.ErrNoDirectory for a directory that does not exist, a *notes.SizeRefusal for a file above
-// the bound, and an error naming the path for any other failure to read.
 func readSet(stderr io.Writer, dir string) (notes.Set, error) {
 	root, err := os.OpenRoot(dir)
 	switch {
@@ -464,15 +425,12 @@ func readSet(stderr io.Writer, dir string) (notes.Set, error) {
 	return set, err
 }
 
-// sayProblems writes one line of stderr for each problem: "<dir>/<file>:<line>: <node>: <detail>",
-// each value of the input in it cut (Problem.Text).
 func (j judged) sayProblems(stderr io.Writer) {
 	for _, p := range j.problems {
 		say(stderr, "%s:%d: %s", filepath.Join(j.dir, p.Pos.File), p.Pos.Line, p.Text())
 	}
 }
 
-// counts is the count line's counts of the nodes the tree holds.
 func (j judged) counts() string {
 	interfaces := 0
 	for _, c := range j.tree.Components {
@@ -483,8 +441,6 @@ func (j judged) counts() string {
 	return counts(len(j.tree.Statements), len(j.tree.Checks), len(j.tree.Components)-interfaces, interfaces, len(j.tree.Terms))
 }
 
-// cannotJudge writes why judge could not read dir, one line for each file a size refusal names
-// and one line naming the directory for any other error, and answers exit 2.
 func cannotJudge(stderr io.Writer, dir string, err error) int {
 	var refused *notes.SizeRefusal
 	if errors.As(err, &refused) {
@@ -497,10 +453,6 @@ func cannotJudge(stderr io.Writer, dir string, err error) int {
 	return 2
 }
 
-// noSpecFile reports whether read, which answered j and err, found no spec file in its directory,
-// and the words that name the case: "does not exist" for notes.ErrNoDirectory, and "holds no spec
-// file" for a directory with none. tree, compare and citations refuse such a directory without
-// --allow-empty, and read it as the empty tree with it.
 func noSpecFile(j judged, err error) (string, bool) {
 	switch {
 	case errors.Is(err, notes.ErrNoDirectory):

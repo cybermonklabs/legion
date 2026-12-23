@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/projects_test.go
 //go:build linux
 
 // A session's Dispatch projects: named at its first register, stated by every enrollment the
@@ -43,8 +42,6 @@ func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 	if other.OK || other.Code != CodeBadRequest || !strings.Contains(other.Error, "fixed at its first register") {
 		t.Fatalf("a register naming other projects for the session = %+v; want BAD_REQUEST saying the projects are fixed", other)
 	}
-	// A key that is no project key is where a credential pasted into the wrong place shows up,
-	// so the refusal names the rule and never the value.
 	const pasted = "hunter2pw-helper-projects"
 	malformed := r.call(t, Request{Op: "register", SessionID: &id, Projects: []string{pasted}})
 	if malformed.OK || malformed.Code != CodeBadRequest || strings.Contains(malformed.Error, pasted) || !strings.Contains(malformed.Error, "not a list of project keys") {
@@ -61,11 +58,6 @@ func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 		t.Fatalf("the session's record = %+v; want it to keep the projects PRIV PUB", recs)
 	}
 
-	// The helper restarts while the session's process lives: the record re-pins it, and the
-	// restarted helper's enrollment states the same projects. The first helper stops first, as a
-	// restarted one has: its registry writes nothing more to the records file (Close), so its own
-	// saves cannot race the records this test writes for the next helper on the file's one
-	// temporary name, which failed one run in five with "chmod: no such file or directory".
 	r.srv.Registry.Close()
 	key := recordNamed(t, state, os.Getpid(), mustTicks(t), testSessionID, resp.EnrollmentID)
 	recs, _ = LoadRecords(state)

@@ -36,16 +36,24 @@ const ciPublishBound = 2 * time.Second
 // the stream. A duplicate is no error: it comes back Duplicate. topology.CIEventsStream discards its
 // oldest messages at its byte limit, so a full stream refuses nothing.
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	return c.publishOnOwnID(ctx, item, topology.CIEventsStream, ciPublishBound)
+}
+
+// publishOnOwnID publishes item on its own topic to stream under its own message id
+// (item.SourceEventID), expecting stream (nats.go's expected-stream header), within bound of ctx:
+// the body of PublishCI and PublishGithubRate. It refuses an envelope whose payload alone is past
+// the connected server's max payload with ErrTooLarge before anything is sent.
+func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, ciPublishBound)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, bound)
 	defer cancel()
 	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
 		return StoredAck{}, fmt.Errorf("%w: a payload of %d bytes against the server's max payload of %d bytes",
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
-	header := nats.Header{nats.ExpectedStreamHdr: []string{topology.CIEventsStream}}
+	header := nats.Header{nats.ExpectedStreamHdr: []string{stream}}
 	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
 }
 

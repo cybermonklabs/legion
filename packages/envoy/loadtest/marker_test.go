@@ -14,12 +14,12 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 		t.Fatalf("parseMarker(%q, 42) = %d, %t; want 17", tag, n, ok)
 	}
 	for _, s := range []string{
-		markerTag(43, 17),  // another run
-		"lgm17x",           // a marker without a nonce
-		"lgm000000042x",    // the nonce alone
-		"lgm000000042017x", // a counter with a leading zero, which markerTag never writes
-		"lgm000000042abcx", // not digits
-		"lgm00000004217",   // no closing x
+		markerTag(43, 17),
+		"lgm17x",
+		"lgm000000042x",
+		"lgm000000042017x",
+		"lgm000000042abcx",
+		"lgm00000004217",
 	} {
 		if _, ok := parseMarker(s, 42); ok {
 			t.Errorf("parseMarker(%q, 42) accepted it", s)
@@ -30,8 +30,6 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 	}
 }
 
-// Two runs on one database without a reset: each wrote counters 1 and 2. The second run counts
-// only its own commit rows.
 func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 	const first, second = 111111111, 222222222
 	const millis = int64(time.Millisecond)

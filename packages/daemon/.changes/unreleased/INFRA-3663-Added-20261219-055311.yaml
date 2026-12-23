@@ -1,0 +1,19 @@
+kind: Added
+body: >-
+  The daemon publishes its GitHub API use on Envoy's notification stream at each whole minute: one github_rate
+  message for each installation of its set, each of its Apps and its own none scope, quiet minutes
+  included, with the installation's live rate windows, the daemon's calls since the last message by
+  caller kind, rate resource and status class, and each secondary limit it met as a hold of cause
+  secondary_limit. Its subjects are notifications.envoy.github_rate.<account>._,
+  notifications.envoy.github_rate._app.<app id> and notifications.envoy.github_rate._none.legion-daemon,
+  published on the daemon's own NATS connection, whose grant now publishes
+  notifications.envoy.github_rate.>. For an App on token_command the set is the installations its
+  command released a token for in the last 7 days: each release writes them to the new table
+  github_rate_installations (migration 20261222162000, whose header carries its way back), and an
+  installation whose last release is older gets one last message with leaving true. At a stop the
+  daemon publishes its last messages, leaving true, once its API has drained and its workflow's
+  loops have ended, so the calls they make are counted; its wait for the durable and its sends end
+  by the end of its stop budget.
+time: 2026-12-19T05:53:11Z
+custom:
+    Issue: INFRA-3663

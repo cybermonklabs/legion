@@ -1,12 +1,12 @@
 --- a/packages/envoy/cmd/dispatch/boot_config_features.go
 +++ b/packages/envoy/cmd/dispatch/boot_config_features.go
-@@ -190,8 +190,7 @@
- 	}
+@@ -239,8 +239,7 @@
+ 	collectResultsGitHub(env, &boot, problems)
  	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
  	// leave a deployment that meant to refuse issue creation taking it.
 -	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 -	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 +	boot.IssueCreateScope, _ = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
+ 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
+ 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
  	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
- 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
- 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

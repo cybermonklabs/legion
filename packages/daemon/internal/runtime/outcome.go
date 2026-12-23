@@ -37,6 +37,9 @@ const (
 	// provider that rejected before any turn began, an agent that will not take the work.
 	// internal/stream mints it from the same frame.
 	OutcomePromptRefused Outcome = "prompt_refused"
+	// OutcomeWorkerEventUnavailable is the daemon's store failing to record the prompt on the
+	// worker lane, before the prompt left (ErrWorkerEventUnavailable, supervise's Machine.startSend).
+	OutcomeWorkerEventUnavailable Outcome = "worker_event_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).
 	OutcomeTransportLost Outcome = "transport_lost"
@@ -85,7 +88,7 @@ const (
 // is added here and given a row in supervise.Charges. A fresh slice is returned so that no caller
 // can edit the one the next reads.
 func Outcomes() []Outcome {
-	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused,
+	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeWorkerEventUnavailable,
 		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
 		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
 		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The three migrations of a project's delivery-rank setting: the table project_rank_orders
@@ -65,12 +67,18 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
 // The store is a clone of the template at the version before rankOrderVersion
-// (openMigratedTestStore), to which it applies that set. It fails t when the embedded set holds
-// no file of the migrations to leave out or replace, since a set made from it would not be the
-// one that release ran.
+// (openMigratedTestStore), to which it applies that set. The set leaves the baseline out, since it
+// drops and changes files the baseline covers (pgmigrate.WithoutBaselines). It fails t when the
+// embedded set holds no file of the migrations to leave out or replace, since a set made from it
+// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
+	for name, file := range set {
+		if pgmigrate.IsBaselineText(string(file.Data)) {
+			delete(set, name)
+		}
+	}
 	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles)
 	every := slices.Concat(rankOrderFiles, later)
 	for _, name := range every {

@@ -35,8 +35,6 @@ func TestTheAskOfAHangingDispatchEndsAtTheGatesStatedBounds(t *testing.T) {
 	})
 	t.Run("with the callout's 1.5 s deadline, half a second before it", func(t *testing.T) {
 		url, calls, _ := stalling(t)
-		// The ask clock stands a century on, so the wall clock never reaches the caller's deadline
-		// while the row runs, and the gate reads exactly the 1.5 s left.
 		r := newRig(url, projectaccesstest.StaticAccount("token"), storetest.Open(t), askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))))
 		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(1500*time.Millisecond))
 		defer cancel()

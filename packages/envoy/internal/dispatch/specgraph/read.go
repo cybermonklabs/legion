@@ -26,13 +26,8 @@ import (
 )
 
 // schemaJSON is the schema of one node: the data of one YAML document of a spec file. It is the
-// contract of the files: the reader checks each document against it, the TypeScript test of the
-// schema reads it, and a person's editor can check a document against it.
-// The TypeScript test of the schema, packages/dispatch/e2e/__tests__/spec-node-schema.test.ts,
-// holds ajv and the TypeScript yaml library to the readings of the Go side over
-// testdata/schema-cases.json (TestSchemaCases), testdata/nodes (TestNodesDecodeToTheirData) and
-// each YAML fixture of testdata, whose data testdata/fixtures.decoded.json holds
-// (TestEachYAMLFixtureDecodesAsItsData). The package embeds the file of the schema, so the reader
+// contract of the files: the reader checks each document against it, and a person's editor can
+// check a document against it. The package embeds the file of the schema, so the reader
 // opens no file to read it.
 //
 //go:embed schema/spec-node.schema.json

@@ -1,3 +1,4 @@
+import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
@@ -30,7 +31,6 @@ import {
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
-import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";

@@ -41,7 +41,6 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 		t.Fatalf("an App operation whose upstream echoed its token in the status line = %v; want ErrAppUnanswered", err)
 	}
 	if strings.Contains(err.Error(), jwt) {
-		// The error is not printed: it holds the token.
 		t.Fatal("an App operation's error quotes the App JSON Web Token its upstream echoed")
 	}
 	if !strings.Contains(err.Error(), "GET /app") {
@@ -55,6 +54,7 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 // the attempt as ErrAppUnanswered, and one that begins it and never ends its body fails the read
 // of that body, each after the one request. Named revert: send with the caller's context alone,
 // and each row waits on GitHub until the test gives up on it.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()

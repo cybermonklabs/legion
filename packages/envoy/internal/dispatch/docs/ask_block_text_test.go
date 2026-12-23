@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// flipDecision is a decision block whose question holds a link and a picture, as a Legion
-// finding's does.
 const flipDecision = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
 	"Should the audit run first? See [the run](https://ci.test/runs/7) ![Flip rate](https://ci.test/flip.png)\n\n" +
 	"- Ship: Release it\n- Hold: Wait for review\n:::\n"

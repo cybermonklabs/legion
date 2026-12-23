@@ -67,10 +67,3 @@ The script exits 0 when it measured every route or found it pending, and 2 when 
 It exits 2 too, before it reads anything, for a run without exactly two arguments or with an unset or empty `LOGGING_PROJECT`.
 It judges no bound: the check compares each route's 90th percentile with 100 ms.
 A `gcloud` read that succeeds passes its error output, such as a warning, through to stderr.
-
-## Its test
-
-`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the log lines a row gives each route's query and records the arguments it was given.
-Its rows check nearest-rank percentiles, including when some lines omit database values; incomplete reads at the entry limit; `gcloud` failures; and lines without a numeric elapsed time.
-One row also checks that each query uses its route's window and project, and that the output matches the earlier format.
-`bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.

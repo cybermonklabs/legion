@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+--- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
++++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+@@ -566,10 +566,8 @@
+       // refusal (`holdHandOff`). So Move, which its own press leaves held with no epic staged,
+       // keeps that press live no longer, since a hold that only says there is nothing to do keeps
+       // no press live, and a live update that then empties the bar is no doing of the reader's.
+-      const answered = holdHandOff();
+-      setNotice({ kind: "error", text: `Only open issues can change epic.${skipped}` });
+-      answered();
+-      return;
++      setNotice({ kind: "error", text: `Only open issues can change epic.${skipped}` });
++      return;
+     }
+     const said =
+       (epic === null

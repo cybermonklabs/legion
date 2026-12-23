@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// providerTree is a tree of one identity provider, example, whose package builds the
-// NoAccountError literals given, and an API package whose handlers write a refusal from a
-// declared *identity.NoAccountError's Reason (none) and from another type's Reason (other).
 func providerTree(literals string) map[string]string {
 	return map[string]string{
 		identityRegistryDir + "/boot.go":    "package boot\n",

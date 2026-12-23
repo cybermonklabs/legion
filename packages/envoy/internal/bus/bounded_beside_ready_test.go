@@ -64,7 +64,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 // A call whose answer is the error its ctx ended with and nothing else is not answered: answered
 // false, with ctx's bare error, whichever of the answer and ctx's end the select takes. Such a call
 // was handed ctx and ended because ctx did, as the store's claim read from the role bucket stream's
-// leader does (store.Registry's roleClaimToWrite, KeyValue.ReadFromLeader): cmd/listener's
+// leader does (store.Registry's readRoleRecordFromLeader, KeyValue.ReadFromLeader): cmd/listener's
 // TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget holds its refusal to `read role
 // role-store-read's claim: context deadline exceeded` at the route's deadline, and in some runs
 // it read `read role role-store-read's claim: read key role-store-read of KV bucket envoy_roles

@@ -103,7 +103,7 @@ func (r SlotRule) OrMain() SlotRule {
 // MainRule's list, the daemon's own, starts with admitted, where a root's architect writes its
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
-// step, where a role of the deployment or of the issue's plan works; and held, which is reached
+// step, where a role of the issue's plan works; and held, which is reached
 // here only where the record names no earlier phase for the hold (StandsAt): a hold an earlier
 // release left with no phase, whose origin the step-run upgrade keeps unknown
 // (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,

@@ -1,7 +1,3 @@
-// The channel server's process ends by exitProcess once its run returns (bin/envoy-channel.ts): a
-// handle nothing will use can outlive the run, such as a dial a stop ended. What it already wrote
-// to stdout (an MCP reply, which Claude Code reads there) and to stderr must reach the reader all
-// the same, even when the reader is slow and the pipe is full.
 import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -12,8 +8,6 @@ const MIB = 1024 * 1024
 const makeDirectory = temporaryDirectories("claude-envoy-process-exit")
 
 test("a process ended by exitProcess first writes out everything queued on stdout and stderr", async () => {
-  // Written once the child has queued both writes and asked to exit: from then on the pipe is full
-  // and the rest waits in the writer until a reader takes it.
   const exiting = join(makeDirectory(), "exiting")
   const script = `
     import { writeFileSync } from "node:fs"
@@ -27,7 +21,6 @@ test("a process ended by exitProcess first writes out everything queued on stdou
     writeFileSync(${JSON.stringify(exiting)}, "")
     await exited
   `
-  // This process's own Bun, by its path: PATH need not name a `bun` at all.
   const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
   while (!existsSync(exiting) && child.exitCode === null && child.signalCode === null) {
     await Bun.sleep(10)

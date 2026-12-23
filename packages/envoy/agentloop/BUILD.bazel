@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags modellive
-
 go_library(
     name = "agentloop",
     srcs = [
@@ -34,12 +32,12 @@ go_library(
 
 go_test(
     name = "agentloop_test",
+    size = "small",
     srcs = [
         "cache_test.go",
         "convert_test.go",
         "decide_test.go",
         "kinds_test.go",
-        "live_test.go",
         "partial_test.go",
         "run_test.go",
         "sdks_test.go",
@@ -47,7 +45,7 @@ go_test(
         "strict_test.go",
         "transport_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = ["testdata/gateway-claude-opus-5-5-messages.sse"],
     embed = [":agentloop"],
     deps = [
         "//packages/envoy/agentloop/anthropicsdk",

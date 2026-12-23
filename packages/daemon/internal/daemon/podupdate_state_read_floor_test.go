@@ -17,7 +17,6 @@ package daemon
 // refuses.
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,8 +49,8 @@ func olderPodRig(t *testing.T, state supervise.ClaimState, made int, contracts s
 	t.Helper()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: state, session: true, inPod: true, contract: made})
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
-	if exempt, err := noPluginInstall(context.Background(), rig.s.cfg, nil, rig.claimOf(claim.RoleImplementer)); err != nil || !exempt {
-		t.Fatalf("noPluginInstall of the Claude Code implementer = %t, %v; want true: no relaunch reaches its pod's plugin", exempt, err)
+	if !noPluginInstall(rig.s.cfg)(rig.claimOf(claim.RoleImplementer)) {
+		t.Fatal("noPluginInstall of the Claude Code implementer = false, want true: no relaunch reaches its pod's plugin")
 	}
 	reasons := []runtime.DriftReason{{Kind: runtime.DriftImage, Text: podUpdateTwoReasons}}
 	if floor, below := contracts.Below(sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(made), Present: true}); below {

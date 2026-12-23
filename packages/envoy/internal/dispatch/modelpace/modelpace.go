@@ -170,8 +170,21 @@ func (p *Pacer) Join(share Share) *Caller {
 // long the call waited first. A refused or abandoned call gives back the tokens it took and
 // leaves the lines.
 func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Reservation, error) {
+	return c.ReserveBy(ctx, time.Time{}, promptRunes, replyBound)
+}
+
+// ReserveBy is Reserve of a call whose deadline is deadline as well as ctx's own: it weighs the
+// call against the earlier of deadline, where it is not zero, and the deadline ctx reports, where
+// it reports one. A caller whose deadline runs on a clock of its own passes it here, since a
+// deadline context on a fake clock reports none (clocktest's Fake), so a call the pacer cannot
+// serve in time is refused rather than waited on there too.
+func (c *Caller) ReserveBy(ctx context.Context, deadline time.Time, promptRunes, replyBound int) (*Reservation, error) {
 	p := c.pacer
 	tokens := Charge(promptRunes, replyBound)
+	bounded := !deadline.IsZero()
+	if reported, ok := ctx.Deadline(); ok && (!bounded || reported.Before(deadline)) {
+		deadline, bounded = reported, true
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	start := p.now()
@@ -209,7 +222,7 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 		if len(w.owed) == 0 {
 			return &Reservation{caller: c, tokens: tokens, waited: now.Sub(start)}, nil
 		}
-		if deadline, ok := ctx.Deadline(); ok && now.Add(longest).After(deadline) {
+		if bounded && now.Add(longest).After(deadline) {
 			c.leave(w)
 			return refuse(ErrPastDeadline)
 		}

@@ -51,13 +51,17 @@ type writePathCount struct {
 // requestViewer), and the check of the issue or the ask that the comment, the ask's reply, answer
 // and decline, the inbox dismissal and the thread's read mark name (withinSeenTarget,
 // markHiddenTargets, through requestViewer), which reads nothing more for this caller, who sees
-// every row (viewerSeesEveryRow). Each task of the write path that changes a write lowers
+// every row (viewerSeesEveryRow). A resolve sent inside a transaction is no gate's: it is the read
+// of what the caller sees that a snapshot holds its rows to (snapshotViewerOf), which the creates'
+// related check makes in its keyword stage's transaction once it has picked a term, and it counts
+// as a statement and a round trip of the write's own; that read raised each create's row by one
+// of each. Each task of the write path that changes a write lowers
 // its row here in its own pull request, which states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {44, 67},
-		"create-spec":    {48, 83},
+		"create-title":   {45, 68},
+		"create-spec":    {49, 84},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},
@@ -392,7 +396,9 @@ type writePathTraceKey struct{}
 
 // writePathTrace is what one measured request sent on its own context: the round trips and
 // statements it counts, and apart from them each resolve of the caller's viewer sent as a query of
-// its own (isViewerResolve). A resolve in a batch counts both ways, and fails the measure anyway.
+// its own outside a transaction (isViewerResolve), the gate's. A resolve inside a transaction is a
+// snapshot's read (snapshotViewerOf) and counts as any other statement. A resolve in a batch counts
+// both ways, and fails the measure anyway.
 type writePathTrace struct {
 	mu       sync.Mutex
 	counted  writePathCount
@@ -440,9 +446,11 @@ func writePathTraceOf(ctx context.Context) *writePathTrace {
 	return trace
 }
 
-func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (writePathTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		if isViewerResolve(data.SQL) {
+		// pgx's status of the connection is the one its last statement left: 'I' outside a
+		// transaction, so a resolve on any other is the read a snapshot makes in its own.
+		if isViewerResolve(data.SQL) && (conn == nil || conn.PgConn().TxStatus() == 'I') {
 			trace.resolved()
 		} else {
 			trace.sent(1, 0)

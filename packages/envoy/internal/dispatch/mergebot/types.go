@@ -317,16 +317,15 @@ type Staging struct {
 	Commits        []string       // one per member, in order
 	Pushes         []StagingPush  // ascending by N
 	Cancels        map[string]int // observed cancels by work
-	Retried        []string       // targets retried once
+	Retried        []string       // historical target names, displayed in the staging report
 	Verdict        StagingVerdict
-	Halves         [][]int        // split halves by member number
-	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
-	FirstFailure   FailureContext // written once, unchanged across retries
-	StartedAt      time.Time      // database time
-	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
-	EndedAt        time.Time      // database time; zero while in flight
-	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
-	TestedAt       time.Time      // database time the run passed; zero for none
+	Halves         [][]int   // split halves by member number
+	ConsumedHalves []int     // one-based half ordinals retired or staged, persisted atomically
+	StartedAt      time.Time // database time
+	StartedMode    string    // the mode it started under; empty for a row from before the mode was recorded
+	EndedAt        time.Time // database time; zero while in flight
+	EndedMode      string    // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
+	TestedAt       time.Time // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }
 
@@ -351,22 +350,21 @@ type StagingPush struct {
 	N           int
 	Ref         string // automation/merge-bot/<ID>/<N>
 	Reason      string
-	IntendedAt  time.Time // database time
-	SentAt      time.Time // database time; zero before the worker answers
-	CompletedAt time.Time // database time of the first observed attempt-1 completion
-	Run         int64     // zero until found
-	Retry       []RetryPair
+	IntendedAt  time.Time   // database time
+	SentAt      time.Time   // database time; zero before the worker answers
+	CompletedAt time.Time   // database time of the first observed attempt-1 completion
+	Run         int64       // zero until found
+	HasRetry    bool        // older rows can carry retry pairs; the live bot does not load them
+	Retry       []RetryPair // only the historical staging report loads the pairs
 }
 
-// RetryPair is a failed target confirmed flaky at its complete input key, with its members.
-// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
+func (p StagingPush) isKeyedRetry() bool {
+	return p.Reason == PushRetry || p.HasRetry
+}
+
 type RetryPair struct {
-	Target  string `json:"Target"`
-	Key     string `json:"Key"`
-	Members []int  `json:"Members"`
-	// PassedRun supplied an executed pass at this key on an earlier push of
-	// this same staging. Zero (including older JSON rows) proves nothing.
-	PassedRun int64 `json:"PassedRun,omitempty"`
+	Target string `json:"Target"`
+	Key    string `json:"Key"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
@@ -392,17 +390,4 @@ type StagingLeftTold struct {
 	StagingLeft
 	Told      bool
 	CommentID string
-}
-
-// ExecutedTarget is a test target's status and spawns in an executed-target file.
-type ExecutedTarget struct {
-	Label  string
-	Status string
-	Spawns []ExecutedSpawn
-}
-
-// ExecutedSpawn is one TestRunner spawn at its complete input key.
-type ExecutedSpawn struct {
-	Key      string
-	CacheHit bool
 }

@@ -25,16 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The background passes' test of the admission by the stored schema version: each pass that
-// parses a stored version admits it by the schema version it declares before the parse, and
-// answers a version that declares one this build does not read as it answers an element this
-// build does not know. The test reaches each pass through the package's API and writes each
-// declaration by SQL, in the version's form row, making the table of the versions' forms where the
-// database lacks it (addDeclaredTable).
-
-// backgroundVariant is one row of what a stored version holds and declares: known elements alone,
-// or beside an element this build does not know (UnknownElementForTest), and the schema version
-// the row declares, 0 for none. newer is whether a pass answers it as unknown content.
 type backgroundVariant struct {
 	name     string
 	unknown  bool
@@ -42,10 +32,6 @@ type backgroundVariant struct {
 	newer    bool
 }
 
-// backgroundVariants is the five rows each pass is walked with: known elements declaring nothing
-// and declaring this build's schema version, which each pass reads; known elements declaring the
-// version after it, which only the admission refuses; and an unknown element declaring nothing and
-// this build's version, which the parse refuses either way.
 func backgroundVariants() []backgroundVariant {
 	reads := pmdoc.SchemaVersion()
 	return []backgroundVariant{
@@ -57,12 +43,8 @@ func backgroundVariants() []backgroundVariant {
 	}
 }
 
-// unknownBlock is a typed block this build's manifest does not know, as a newer build writes one.
 const unknownBlock = "\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
-// addDeclaredTable makes the table of the versions' forms, artifact_version_forms, with its
-// columns and its key and no other constraint, where the database lacks it. Where the migrations
-// have run the table is there, so the statement changes nothing.
 func addDeclaredTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -79,10 +61,6 @@ func addDeclaredTable(t *testing.T, database *store.Store) {
 	}
 }
 
-// declareVersion writes version number of artifactID as v holds it, by SQL, in one statement: the
-// markdown it stores now, with unknownBlock after it where v holds an unknown element, and in its
-// form row the schema version v declares (null for none). Its other columns stay. It answers the
-// markdown stored.
 func declareVersion(t *testing.T, database *store.Store, artifactID string, number int, v backgroundVariant) string {
 	t.Helper()
 	addDeclaredTable(t, database)
@@ -115,7 +93,6 @@ func declareVersion(t *testing.T, database *store.Store, artifactID string, numb
 	return stored
 }
 
-// newestVersionNumber is the number of artifactID's newest version.
 func newestVersionNumber(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var newest int
@@ -184,17 +161,7 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 	}
 }
 
-// declaredCIOKBaseline is the settlement's repair of a check's ci_check (reconcileCICheckBlocks), as
-// TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd builds it: version 1 of
-// a document, holding check c1 with ci_check go-test, is written before contracts.CIOKEvidenceEnd,
-// and a browser's write gives c1 the ci_check ci-ok. The repair reads that version as its baseline
-// (ciOKBaseline). Over a version this build reads, the baseline shows the browser introduced ci-ok,
-// so settlement deletes it and emits one block.invalid of c1. Over a version this build cannot
-// read, settlement cannot tell a browser's ci-ok from one the document held: it leaves the
-// ci_check as it is, emits nothing and logs that the baseline does not read back.
 func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
-	// blockIndexService seeds the database the ci_check tests share; settlement runs on a service of
-	// the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
@@ -229,14 +196,7 @@ func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredWindowPass is the block index's window pass (closedVersionBlocks), as
-// TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead builds it: a document whose
-// live text is ahead of its latest version, owed its windows, which the window pass writes from
-// that version's own rendering (heldVersionBlocks). Over a version this build cannot read the pass
-// writes nothing, leaves the document owed its windows and logs it.
 func declaredWindowPass(t *testing.T, v backgroundVariant) {
-	// blockIndexService seeds the database the block index's tests share; the pass runs on a
-	// service of the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
@@ -287,11 +247,6 @@ func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredSettlementCarry is a settlement's carry: alice approved the version a settlement wrote
-// of a document holding a decision block, and a browser's edit then changes its paragraph. The
-// settlement of that edit runs the carry, which reads the approved version for its cases
-// (approvedVersion): over a version this build cannot read the settlement writes no version and
-// leaves the document owed, for a build that reads it.
 func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
@@ -328,13 +283,6 @@ func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredClosedIssueFollow is the follow of a closed issue's version (followVersion) as the
-// reopen and the ask repair after a reopen run it: a closed issue's document gains version 2 while
-// alice's approval of version 1 stands, and the follow of the issue's versions
-// (ClosedIssueVersions, FollowClosedIssueVersions), in a transaction holding the issue's owner
-// lock, reads version 2 for the carry. Over a version this build cannot read it refuses with
-// ErrDocNewerContent, which the reopen answers 409 and the repair logs, keeping the issue for its
-// next pass.
 func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	database := storetest.Open(t)
 	artifactID := createIssueDocument(t, database, 1, "Context.\n")
@@ -385,12 +333,6 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredEditNoticeOver is the edit notices' judgement of server state (serverStateOnly), over a
-// declaration on version number of the two it compares: a person's version 2 differs from version
-// 1 in the server-owned attributes of a decision block alone, and its notice is due. The sweep
-// drops such a notice as server state; over a version this build cannot read, the earlier one or
-// the later one, it does not judge the change and sends the notice, artifact.human_edited with the
-// two versions' raw diff.
 func declaredEditNoticeOver(number int) func(t *testing.T, v backgroundVariant) {
 	return func(t *testing.T, v backgroundVariant) { declaredEditNotice(t, v, number) }
 }
@@ -418,11 +360,6 @@ func declaredEditNotice(t *testing.T, v backgroundVariant, number int) {
 	}
 }
 
-// declaredStoredOrder is the stored-order check (judgeRespelledVersions), as
-// TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells builds it: a version
-// another renderer version stored in its spelling of the fold's tree, which the check reads as the
-// fold's render and reports clean; over a version this build cannot read the check renders
-// nothing, and the version's mismatch stays in its report.
 func declaredStoredOrder(t *testing.T, v backgroundVariant) {
 	another := pmdoc.RendererVersion - 1
 	history := newCraftedHistory(t, looseList)
@@ -446,13 +383,6 @@ func declaredStoredOrder(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredBlockTextSince is the block index's dating of a block's text across the versions one
-// pass covers (refs' textSince, versionBlockTexts), as TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand
-// builds its versions: CORE-1's spec, indexed at version 1, gains two versions an older build
-// writes, which no pass indexes: version 2 rewrites the callout, and version 3 the paragraph after
-// it. The tick indexes version 3 alone and dates the callout's text to version 2, the earliest of
-// the versions it covers from which every version holds that text; over a version 2 this build
-// cannot read it dates the text to version 3, as over a version that holds no such block.
 func declaredBlockTextSince(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	spec := indexedSpec(t, database, service)
@@ -477,14 +407,6 @@ func declaredBlockTextSince(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredKeptAcrossRenderers is the decisions step's conversion of a Keep recorded on a section
-// before a renderer change (issueRestore.keptAcrossRenderers), as
-// TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled builds it: the version the
-// Keep names, stamped as another renderer version stored it, holds the section's loose list in
-// another spelling, and the Keep holds the sum of the section's text in that spelling. The
-// conversion reads that version and carries the Keep: the decision holds alice's kept_by and a
-// kept_text_sum. Over a version this build cannot read it carries the kept_by alone, and the
-// decision holds no kept_text_sum, as over a version this renderer version stored.
 func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
@@ -546,13 +468,6 @@ func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredSpecRemoval is the decisions step's restore of an answered ask whose block left the spec
-// (readSpecRemoval), as TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone builds it: alice
-// answers q-b, and the release before's agent writes the spec again without its block. The
-// restore reads the spec's versions newest first, through the reader the approval carry reads
-// (approvedVersion), for the one that left the block out, reads that version as no person's and
-// writes the block back in a version of the spec. Over a newest version this build cannot read the
-// issue fails in the step's pass on newer content, and its transaction writes nothing.
 func declaredSpecRemoval(t *testing.T, v backgroundVariant) {
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
 	issue := newRestoreIssue(t, head+"\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -583,18 +498,6 @@ func declaredSpecRemoval(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredRollbackSettlement is the decisions step's settlement of a retired decisions document's
-// rollback edits (SettleVersion), a version write that moves the open approval request naming the
-// document (moveApprovalAsk): the document holds an open ask block outside every section, whose row
-// names it, and a plain section, as TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts
-// builds one; a request waits on the person over its latest version (openStoredApprovalAsk); the
-// document is retired, and the release before's agent then edits its section, writing no version.
-// The pass takes the document out of its retirement and settles the edit into a version whose ask
-// block agrees with its node, so the request's keep-turn rule (changesAskAttributesAlone) reads the
-// version the request names (approvedVersion); the request moves to the new version, and the pass
-// moves the ask block into the spec and retires the document again. Over a named version this
-// build cannot read the issue fails in the step's pass on newer content, and its transaction
-// writes nothing: the document stays retired at that version, and the request names it still.
 func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	ctx := context.Background()
 	const ask = ":::ask{#q-loose urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
@@ -641,11 +544,6 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredDecisionsCensus is the decisions census (ReadDecisionsCensus), as the census of
-// `census --store` reads it: a standing decisions document whose newest version holds two
-// sections, each one a section no rule has converted yet. The census counts both; over a version
-// this build cannot read it counts one unconverted section, as over a version outside the Proof
-// schema.
 func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
 	issue := newRestoreIssue(t, "# Spec\n\nThe spec.\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
@@ -665,11 +563,6 @@ func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredRespelledDocument is a settled document of CORE-1 whose live text is a loose list and
-// whose version 1, which another renderer version stored (respellLatestVersion), spells that list
-// another way and holds and declares what v names: the version a pass reads holds the live
-// rendering only by reading it as markdown (holdsRendering, readsAs). It answers the document and
-// the live rendering.
 func declaredRespelledDocument(t *testing.T, database *store.Store, service *Service, slug string, v backgroundVariant) (string, string) {
 	t.Helper()
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, looseList, "")
@@ -687,10 +580,6 @@ func declaredRespelledDocument(t *testing.T, database *store.Store, service *Ser
 	return document, live
 }
 
-// declaredOwedDocumentIndex is the block index's owed-document pass (indexOwedDocument) with no
-// settlement pending: the latest version another renderer version stored is compared with the
-// live rendering (holdsRendering). The pass indexes the document at that version; over a version
-// this build cannot read it indexes nothing, and the document stays owed for a later pass.
 func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, _ := declaredRespelledDocument(t, database, service, "owed-respelled", v)
@@ -712,10 +601,6 @@ func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredExcerptRecord is the excerpt reconciliation's record (recordReconciledExcerpts) of a cut,
-// the live rendering, held against the listed version that another renderer version stored
-// (holdsRendering). The record commits and moves the document's freshness to that version; over a
-// version this build cannot read it answers a read mismatch and writes nothing.
 func declaredExcerptRecord(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, live := declaredRespelledDocument(t, database, service, "excerpt-respelled", v)

@@ -478,10 +478,10 @@ func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, p
 	return holder, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	kept, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
 	p.cancel()
-	return kept, err
+	return kept, holder, err
 }
 
 // A daemon stop that cancels the lane while its row is in a delivered publish still leaves the

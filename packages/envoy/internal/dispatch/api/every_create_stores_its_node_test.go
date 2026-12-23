@@ -117,6 +117,9 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
 		"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The rig runs no relay beside its server, so this mention's intent is settled through a
+	// relay of its own before the attempt is read (dispatch://INFRA-7343).
+	rig.settleIntents(t, mentioned.ID)
 	settledCommentDeliveries(t, rig.database, mentioned.ID)
 	fixture.comment = mentioned.ID
 	suggested := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
@@ -134,6 +137,9 @@ func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
 		t.Fatalf("send the direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	fixture.message = decodeBody[model.Message](t, direct).ID
+	// Its intent is settled the same way: a reply is refused while the attempt names no session,
+	// and the relay's send is what names it (dispatch://INFRA-7343).
+	rig.settleIntents(t, fixture.message)
 	// The rebuild route takes only a document whose history does not load, so one is uploaded and
 	// its stored history corrupted, as the close's tests corrupt one (makeDocumentUnloadable).
 	documents, ok := rig.direct.deps.Docs.(*docs.Service)

@@ -57,8 +57,6 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 		}
 		return compact
 	}
-	// claimsWith is a request for one agent secret with every stored field filled, text set into
-	// the field set chooses.
 	claimsWith := func(set func(*requestClaims, string), text string) requestClaims {
 		c := requestClaims{
 			Issuer: thumbprint, Audience: audience, JTI: uuid.NewString(), IssuedAt: now.Unix(),
@@ -94,7 +92,6 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 		{"a detail's action", func(c *requestClaims, s string) { c.AuthorizationDetails[0].Actions[0] = s }, "an authorization detail's action contains a refused rune category"},
 	}
 
-	// The control: the object every row edits verifies as it is.
 	if _, err := verify(t, claimsWith(nil, "")); err != nil {
 		t.Fatalf("the object the rows edit is refused before any edit: %v", err)
 	}
@@ -104,6 +101,8 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 			_, err := verify(t, claimsWith(f.set, "a\u0000b"))
 			if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), f.refusal) {
 				t.Errorf("a NUL in %s = %v, want ErrRequestInvalid naming %q", f.name, err, f.refusal)
+			} else if strings.ContainsRune(err.Error(), '\x00') {
+				t.Errorf("the refusal of a NUL in %s quotes the rune: %q", f.name, err)
 			}
 		}
 	})
@@ -121,11 +120,13 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 		} {
 			for _, f := range fields {
 				if f.name == "a detail's type" {
-					continue // refused by the details check whatever it holds
+					continue
 				}
 				_, err := verify(t, claimsWith(f.set, "a"+string(row.r)+"b"))
 				if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), f.refusal) {
 					t.Errorf("%U (%s) in %s = %v, want ErrRequestInvalid naming %q", row.r, row.category, f.name, err, f.refusal)
+				} else if strings.ContainsRune(err.Error(), row.r) {
+					t.Errorf("the refusal of %U in %s quotes the rune: %q", row.r, f.name, err)
 				}
 			}
 		}

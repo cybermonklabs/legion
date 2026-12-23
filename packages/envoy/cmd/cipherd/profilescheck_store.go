@@ -144,9 +144,6 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		}
 		refused = append(refused, text)
 	}
-	// sources is each listed secret as the load reads its tags; refusedReason and refusedDetail
-	// the refusal the load gives each listed secret it refuses; and narrowed each profile the
-	// narrowed rule refuses.
 	sources, narrowed := map[string]policy.Secret{}, map[string]policy.ProfileFault{}
 	refusedReason, refusedDetail := map[string]string{}, map[string]string{}
 	if tags != nil {
@@ -192,8 +189,6 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		var held *policy.Secret
 		if read {
 			held = &source
-			// The load serves no profile whose dotted name its source's owner does not hold, and
-			// reaches none of the rules of its blocks or its proxy for it.
 			if f := now.NamespaceFault(p, source); f.Reason != "" {
 				fault("profile", name, f)
 				continue

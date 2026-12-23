@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/credential_installed_test.go
 //go:build linux
 
 package helper
@@ -38,7 +37,6 @@ func TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt(t *testing.T) {
 		after = b.CredentialInstalled()
 	}
 	install("lcred-first")
-	// A replacement stops the previous expiry watch. Stop the last one when the test ends.
 	defer func() { close(b.cred.Load().gone) }()
 	testwait.Receive(t, "the install to wake the subscriber that took its channel before it", pre)
 

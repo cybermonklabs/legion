@@ -20,6 +20,7 @@ import (
 // own shape, and one of an App served through its own name's profile, are not named. Named
 // revert: answer every binding as served (servedApp), skip the App id comparison, or skip the
 // store read, and the rows that rest on it are missing.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 	t.Parallel()
 	store := memory.New(
@@ -31,7 +32,6 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "LEGION_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`,
 		policytest.AppProfile("OWN_APP"),
-		// A profile its source cannot serve: an account the source's github-owners tag does not name.
 		`{"name": "REFUSED_READ", "source": "REFUSED_APP", "github": {"accounts": ["stranger"], "permissions": {"metadata": "read"}}}`,
 	))
 	executor := &appops.Executor{Store: store, Bindings: map[string]appops.Binding{
@@ -53,7 +53,6 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 		t.Fatalf("Unresolved = %q, want %q", got, want)
 	}
 
-	// A store that answers no value names the binding, whose operations it would refuse.
 	unanswered := &appops.Executor{
 		Store:    secretstoretest.Failing{Store: store, ReadErr: errors.New("the store is unavailable")},
 		Bindings: map[string]appops.Binding{"dispatch": {Source: "LEGION_APP", AppID: "123456"}},

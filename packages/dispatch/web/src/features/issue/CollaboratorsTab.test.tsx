@@ -264,10 +264,10 @@ test("collaboratorSections groups the server's list into the three sections the 
   expect(sections.people.map((person) => person.login)).toEqual(["alice"]);
 });
 
-// A role the deployment defines is a Legion role too: its agents get a section of their own, after
+// A role the issue's plan defines is a Legion role too: its agents get a section of their own, after
 // the six in the order of the default steps, each such role by name, which is the order the server lists them in.
 // None is left among the other agents.
-test("collaboratorSections puts a deployment role's agents in a Legion section after the six", async () => {
+test("collaboratorSections puts a plan role's agents in a Legion section after the six", async () => {
   const collaborators: IssueCollaborators = {
     agents: [
       legionAgent("checker", "checker", "2026-10-26T03:00:00Z"),

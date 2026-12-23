@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cadenceTick is what a fake tick of runEvery reports: when it started, the shared value it read
-// at its start, and when it returned.
 type cadenceTick struct {
 	start, end time.Time
 	read       int64
 }
 
-// startRunEvery runs runEvery over tick, every interval, on a goroutine of its own until the test
-// ends.
 func startRunEvery(t *testing.T, interval time.Duration, tick func(context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -33,7 +29,6 @@ func startRunEvery(t *testing.T, interval time.Duration, tick func(context.Conte
 	})
 }
 
-// holdCadenceTick holds a fake tick until at, or until ctx ends.
 func holdCadenceTick(ctx context.Context, at time.Time) {
 	timer := time.NewTimer(time.Until(at))
 	defer timer.Stop()
@@ -43,8 +38,6 @@ func holdCadenceTick(ctx context.Context, at time.Time) {
 	}
 }
 
-// reportCadenceTick hands tick to the test through ticks, or drops it where the test has stopped
-// taking them, so a fake tick never waits on the test.
 func reportCadenceTick(ticks chan<- cadenceTick, tick cadenceTick) {
 	select {
 	case ticks <- tick:
@@ -150,8 +143,6 @@ func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 		})
 	}()
 	testwait.Receive(t, "the first tick", ticked)
-	// runEvery reads ctx once a tick returns and then waits for the next tick; this span lets it
-	// reach that wait, an hour off, so the context ends during the wait.
 	testwait.Quiet(t, "a second tick", ticked, 100*time.Millisecond,
 		"runEvery's wait for its next tick changes no state the test can read, so only a span lets it reach that wait")
 	cancel()

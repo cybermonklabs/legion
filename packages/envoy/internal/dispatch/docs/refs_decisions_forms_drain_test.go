@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// decisionsFormsOwedRows is every row of the live decisions forms queue as "kind id", with the
-// enqueued_at each holds, and decisionsFormsSeedOwedRows the same for its bootstrap half.
 func decisionsFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_decisions_forms_owed")
@@ -22,8 +20,6 @@ func decisionsFormsSeedOwedRows(t *testing.T, database *store.Store) map[string]
 	return owedRowsOf(t, database, "refs_decisions_forms_seed_owed")
 }
 
-// reconcileDecisionsForms runs one pass of the decisions queue's drain from the start of the queue,
-// as a loop that has found no document live ahead before runs its first.
 func reconcileDecisionsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
 	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsDecisionsFormsOwed, refs.Owed{}, newFormsLiveAhead())
@@ -33,9 +29,6 @@ func reconcileDecisionsForms(t *testing.T, service *Service) RefsFormsTick {
 	return tick
 }
 
-// settleTheFormsQueueAsTheReleaseBeforeDoes settles every row of the forms queue with the one
-// statement the release before this one settles a row with once it has indexed the text itself,
-// and which this release's trigger relays to the decisions queue.
 func settleTheFormsQueueAsTheReleaseBeforeDoes(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `delete from refs_forms_owed`); err != nil {
@@ -64,8 +57,6 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 	if forms := formsOwedRows(t, database); len(forms) != 0 {
 		t.Fatalf("the forms queue holds %v after the settle, want it empty", forms)
 	}
-	// What the release before wrote for the link: the retired document's edge, to the document and
-	// to the block that holds the link.
 	page := holderOf(t, service, notes, "https://dispatch.example/issues/CORE-1/decisions")
 	for _, statement := range []struct {
 		sql  string
@@ -232,7 +223,6 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
 		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'artifact', 'CORE-1/decisions-md', 1)`, []any{notes, page}},
 		{`insert into refs_decisions_forms_seed_owed (kind, id) values ('comment', $1::uuid), ('artifact', $2::uuid)`, []any{comment, notes}},
-		// The settle of the release before that lands while the seed runs.
 		{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, []any{comment}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {

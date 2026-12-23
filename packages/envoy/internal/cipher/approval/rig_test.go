@@ -148,9 +148,6 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	}
 
 	mux := http.NewServeMux()
-	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
-	// withRequestDeadline, so every answer of the page a test reads is the one a deployment sends,
-	// its answer id included.
 	srv := httptest.NewTLSServer(answer.Middleware(mux, nil))
 	t.Cleanup(srv.Close)
 
@@ -168,8 +165,6 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Audience: srv.URL, Skew: time.Minute, Replay: enr.Replay, Projects: setup.projects,
 		Groups: setup.groups,
 	}
-	// As cmd/cipherd builds it: the verifier holds a judge's approvals to the judge tags of the
-	// live policy the machine holds (requests.NewChainVerifier).
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = setup.groups
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
@@ -202,8 +197,6 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		accountToken: issuer.Mint(t, key, claims),
 	}
 }
-
-// --- the broker's machine and session side, which makes the records a person decides ---
 
 // retag puts changed into the rig's secret store, replacing each secret of the same name, and
 // reloads the policy, as the broker's next refresh does after someone edits a secret in Secrets
@@ -430,8 +423,6 @@ func (r *rig) benSession(t *testing.T, host string) (string, *ecdsa.PrivateKey) 
 	return r.enroll(t, host, host+"-session", "")
 }
 
-// --- reading the broker's own state ---
-
 // state is the record's state as the broker reads it.
 func (r *rig) state(t *testing.T, recordID string) string {
 	t.Helper()
@@ -475,8 +466,6 @@ func (r *rig) requirePending(t *testing.T, recordID string) {
 	}
 }
 
-// --- reading what the broker logged, through a logtest.Recorder the test made the default ---
-
 // logFields is a logged record's attributes by key.
 func logFields(line slog.Record) map[string]any {
 	fields := map[string]any{}
@@ -495,8 +484,6 @@ func requireNoErrorLine(t *testing.T, what string, lines []slog.Record) {
 		}
 	}
 }
-
-// --- the browser: ciphertest.Browser, every answer of the broker held to the page's headers ---
 
 // browser is a person's browser on the rig's broker, trusting its TLS test server.
 func (r *rig) browser(t *testing.T) *ciphertest.Browser {
@@ -542,8 +529,6 @@ func requireSignInLink(t *testing.T, res ciphertest.Response, recordID string) {
 			res.Status, recordID, res.Body)
 	}
 }
-
-// --- reading the page ---
 
 var (
 	person       = ciphertest.Person

@@ -9,15 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A browser session is a person signed in to the broker's approval page (0022's browser_sessions).
-// Each function takes the SHA-256 of the session's cookie secret, never the secret itself, and
-// the caller's now: a session is live while its expires_at is after now, so the lookup and the
-// sweep draw the same line, as the sweeper's other expiries do on the time it passes them. Each
-// session records the Google account that signed in (0047's issuer and subject, none on a row
-// from before), which is what the revoke of an account that no longer holds the person's address
-// ends it by (DeleteSubjectBrowserSessionsTx). A decision made under a session reads it again in
-// its own transaction, under the person's lock (HoldBrowserSessionTx).
-
 // ErrBrowserSessionEnded is a decision whose approval-page session is no longer live when its
 // transaction reads it under the person's lock (HoldBrowserSessionTx): signed out, ended by
 // `broker end-sessions`, expired, or deleted by the revoke of the account that signed it in.

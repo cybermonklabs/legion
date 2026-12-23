@@ -97,7 +97,7 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 		h.conns.Register(testToken, c)
 		h.must(tc.start)
 		h.advance(testRPC)
-		c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
+		c.agent(shimwire.Response{ID: c.sendID(1), Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 		if moved {
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 		}

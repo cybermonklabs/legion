@@ -22,8 +22,6 @@ import (
 //go:embed testdata
 var planted embed.FS
 
-// storedSuffix ends the stored name of a planted shell file: the repository adds no shell file
-// (no .sh name, no execute bit), so Files strips it and Write makes the file executable.
 const storedSuffix = ".planted"
 
 // Files returns each planted file's repository path and its bytes.

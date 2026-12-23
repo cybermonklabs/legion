@@ -15,6 +15,7 @@ go_library(
 
 go_analysis_test(
     name = "appendonly_test",
+    size = "small",
     srcs = ["appendonly_test.go"],
     data = glob(["testdata/**"]),
     deps = [

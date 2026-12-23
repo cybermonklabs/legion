@@ -105,28 +105,3 @@ func lowerHex(value string, size int) bool {
 	}
 	return true
 }
-
-// Confirmed admits only a whole target at its exact input key, established by the
-// original failure's start. Case-level confirmations never authorize a target.
-func (r MainRecord) Confirmed(repo, target, key string, failureRun int64, failedAt time.Time) (bool, error) {
-	if failureRun <= 0 || failedAt.IsZero() || !lowerHex(key, 64) {
-		return false, errors.New("retry has no original run, start or complete key")
-	}
-	if err := r.validate(repo); err != nil {
-		return false, err
-	}
-	found := false
-	for _, row := range r.ConfirmedFlaky {
-		if row.Target != target || row.InputKey != key {
-			continue
-		}
-		if row.Confirmation.At.After(failedAt) {
-			return false, nil
-		}
-		if slices.Contains(row.ExcludedRuns, failureRun) {
-			return false, nil
-		}
-		found = true
-	}
-	return found, nil
-}

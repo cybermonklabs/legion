@@ -5,14 +5,10 @@
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
-    "e2e/block-places.e2e.ts",
     "e2e/conversation-large.e2e.ts",
     "e2e/deep-documents.e2e.ts",
     "e2e/heavy-bodies.e2e.ts",
-    "e2e/inbox-dismissed-timing.e2e.ts",
     "e2e/nested-directive.e2e.ts",
-    "e2e/priority-page-lab.e2e.ts",
-    "e2e/selection-in-view-cost.e2e.ts",
     "e2e/textarea-list-newline-timing.e2e.ts",
 ]
 

@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+--- a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
++++ b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+@@ -554,7 +554,7 @@
+     }
+     return value;
+   };
+-  const chosen: FilterChip[] = FACETS.flatMap(({ key, label }) =>
++  const chosen: FilterChip[] = FACETS.filter(({ key }) => key !== "repo").flatMap(({ key, label }) =>
+     filters[key].map((value) => ({
+       key: `${key}:${value}`,
+       label: `${label}: ${valueLabel(key, value)}`,

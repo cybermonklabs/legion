@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// queueProbe makes the table the queue's tests write their steps' rows to, so what a commit left is
-// read back from the database rather than taken on the steps' word.
 func queueProbe(t *testing.T, service *Service) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `create table ledger_queue_probe (step int primary key)`); err != nil {
@@ -24,7 +22,6 @@ func queueProbe(t *testing.T, service *Service) {
 	}
 }
 
-// probedSteps is what the probe table holds, in step order.
 func probedSteps(t *testing.T, service *Service) []int {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `select step from ledger_queue_probe order by step`)
@@ -38,8 +35,6 @@ func probedSteps(t *testing.T, service *Service) []int {
 	return steps
 }
 
-// probeStep is a step that queues the insert of n into the probe table and records n in ran once
-// the statement has run, as the batch reads its result.
 func probeStep(n int, ran *[]int) WriteStep {
 	return func(b *store.WriteBatch) error {
 		b.Queue("probe", `insert into ledger_queue_probe (step) values ($1)`, n).Exec(func(pgconn.CommandTag) error {
@@ -50,7 +45,6 @@ func probeStep(n int, ran *[]int) WriteStep {
 	}
 }
 
-// joinProbe begins a transaction on service's pool and joins it, for a test of the queue itself.
 func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -138,8 +132,6 @@ func TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack(t *testing.T) {
 	}
 }
 
-// refusingStep queues a statement whose callback refuses its result with refused, as a guarded
-// update refuses the row count it finds (an accept's ALREADY_ACTIONED, an edit-notice claim).
 func refusingStep(refused error) WriteStep {
 	return func(b *store.WriteBatch) error {
 		b.Queue("refused probe", `update ledger_queue_probe set step = step where step < 0`).Exec(func(pgconn.CommandTag) error {
@@ -283,7 +275,6 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox\n")
-	// The room is resident, so its cursor gates the transaction's appends.
 	if _, err := service.Text(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}

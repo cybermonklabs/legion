@@ -101,10 +101,10 @@
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
 //     its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
-//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
-//     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
-//     model a registered plan uses. AgentHeldByChildren says the issue's children
-//     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
+//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The
+//     core reads a stored step as written; the engine refuses to start a step that needs a model
+//     the deployment no longer lists. AgentHeldByChildren says the issue's children wait holds the
+//     task's current start (record.StartHeldByChildren). ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
 //     loader sets them where the record names them under that read's digest (record.ReadCompared:
 //     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
@@ -148,7 +148,6 @@
 //     from a pure caller that did not supply this snapshot; the latter derives reservations from
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
-//   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
 //   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
 //     other than the own pull request of the task the event names, in the order of the links
 //     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
@@ -460,11 +459,18 @@
 // its step). Rule 8 reads it.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
-// role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
-// the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// role, else 0. place, where r is judged on T, is r.Place, the step the route resolved for r (the
+// step of the run whose start raised the entry r's claim serves), where r.Task is T and that place
+// is a step place of T whose role is r.Role: Runs holds each place's run of the highest entry alone,
+// so a later run of that step can hide the run of r's entry, which the route still finds. Else it is
+// the place of r's own run, the first run in Runs' order of r.Claim and r.Role at r.Entry where
+// r.Claim is named and r.Entry is above 0, where that run is of T at another place whose role is
+// r.Role: entries count per issue and role, so the entry a claim still serves can be its run of
+// another step of T. Otherwise place is rolePlace(T, role).
+// row is role's row at place, the zero row where none is kept, and entry the run there of role with
+// the highest Entry, the zero run where none is; where place is 0, T giving role no place, entry is
+// role's run of its highest entry on the issue, of the later task and then the later place where
+// entries are equal, and row is role's row at entry's task and place, the step that run ran.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -489,13 +495,13 @@
 //     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
 //  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
-//     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
-//     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409
+//     claim of the step at place (OwnArchitect at the retro of a task whose owner does it), or none
+//     at place 0. A worker that is not r.Claim, both named: refuse 409
 //     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
 //     each role, so the engine holds none of its claims to a worker.
-//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
-//     entry's run is superseded by a start whose run the record does not hold (its role or model
-//     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
+//     7a. Owed holds a start of T at place and r.Role whose Entry is above entry's:
+//     entry's run is superseded by a start whose run the record does not hold (its model is
+//     unlisted, so the start was refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
 //  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
 //     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
@@ -511,12 +517,15 @@
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
-//     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
+//     says place is rolePlace(T, role), so r is no report of a step T left, and reported is
+//     phase(T). 9a: reported is phase(T) and r is not Placed (below): refuse 409
+//     HANDOFF_NOT_CURRENT_STEP; unspent.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
 //     both cases r ran unreported: r.Claim named, row not completed, entry given and not
-//     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
+//     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE, its words naming the step at place
+//     and T's place where place is not rolePlace(T, role); spent. So a late report of a run
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
@@ -599,8 +608,9 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. A Rating refuses nothing: r ends the retro (current at retro) with one or with none, and
 //     any other r's Rating is taken and dropped, since rule 17 writes it only where r ends the retro.
-//  17. Taken: before row is written, found is the review round of T as r found it, and row's
-//     history credits a head it holds from before the history (Reviews, below). Applied gains
+//  17. Taken: before row is written, found is the review round of T as r found it. If the row for
+//     a non-built-in step has ReviewedHead but no Reviews, the row credits it to the highest-entry
+//     given run of that task, role and place whose recorded Reviewed head matches. Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
@@ -631,12 +641,10 @@
 //     takes Deferred (the PullRequest's Repo, Number and Head, and row's Record and Version), the
 //     round tells no review-stuck notice for it, and the step ends with read_merge_state of the
 //     pull request.
-//     Current at step, before the task moves, where entry, the run r reports on, is given, is of
-//     entry r.Entry and kept the type review at its start, row keeps the commit r read: for a role
-//     neither Legion's own (plan.IsLegionName) nor in PlanRoles, a nonempty r.Commit becomes row's
-//     ReviewedHead; for any other role, an r.Commit spelled as a head (forty lower-case hexadecimal
-//     characters) is filed in row's Reviews under entry's Claim and Entry, replacing that claim's,
-//     and becomes row's ReviewedHead.
+//     Current at step, before the task moves, if entry is of r's Role, was given, matches r.Entry
+//     and kept the type review, a commit spelled as a head (forty lower-case hexadecimal
+//     characters) goes into Reviews under entry's Claim and Entry, replacing that claim's review,
+//     and becomes ReviewedHead.
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
@@ -721,12 +729,11 @@
 // notice follows; no entry rises and no task is owed until the agent is free.
 // To enter a place, where the move holds no start there: its role's row there loses its completion
 // (Commit, Verdict, Summary, Record, Version, Report, Session, Completed, FailedTasks, Decision,
-// Rating, Reason) and keeps its Claim, ReviewedHead and Reviews; where the issue's key is an issue
-// key and the role keeps a history of each agent's reviews (not keepsOneCommit: Legion's roles and
-// the plan's), a head from before the history is credited, and for a task of the plan the row names
-// the head of the newest review the place's claim read on the task, at any place of its role
-// (Reviews gains it at this place), "" where the row holds only other claims' history; a place with
-// no row gains one only where that names a head or a history. Its role's entry rises to one above
+// Rating, Reason) and keeps its Claim, ReviewedHead and Reviews. Where the issue has an issue key,
+// a carried head without history is credited to a proven run as in rule 17. With a task ID and a
+// step claim, the row names that claim's newest review on this task in this role, at any place;
+// Reviews gains that review here. ReviewedHead is empty where only other claims have reviewed. A
+// place with no row gains one only where that names a head or a history. Its role's entry rises to one above
 // the highest that role holds on any run of the issue or in Entries; a run of the place's role and
 // claim at that entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does
 // it); a reviewer's start drops every linked pull request's decision; every task still owed for that
@@ -992,11 +999,13 @@
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an
 // active place of T and of T's own current run there. T's active places are, today, its place on its
 // own line, never 0; a T whose own place is no active place (it stands at no place of its line) is
-// outside rule 9a, which leaves its report to the rules after it. r is Placed where rolePlace(T,
-// r.Role) is an active place, T runs the step its line has there, if any (runsStep at that place:
-// T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
-// active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
-// StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
+// outside rule 9a, which leaves its report to the rules after it. r is Placed where place, the place
+// r is judged at on T (above), is an active place, T runs the step its line has there, if any
+// (runsStep at that place: T waiting for its agent has no current run there), and r's run, where it
+// is of r.Role, is at an active place of T (ReportPlaced, which the owed route reads with rule 7a's
+// Superseded through StepStands, so a claim of a plan's task that either rule refuses owes nothing).
+// So a report of T's phase of an earlier step of T that the route resolved is refused, though Runs
+// no longer holds the run of its entry and its own run reads as the claim's newest. Every place rule
 // 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
 // once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
 // Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,

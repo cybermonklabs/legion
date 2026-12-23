@@ -6,36 +6,18 @@ import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { Subprocess } from "bun";
 
-// What a session does with its role claims when its process stops (R16 of
-// dispatch://INFRA-3589): on SIGTERM, and on any clean stop, it gives back each role claim it
-// holds before it deletes its record, so the session's next process claims the role at once. Each
-// instance of the extension runs in an OS process of its own (`test/stopping-session.ts`), which
-// this file sends a real SIGTERM: Oh My Pi's own signal handler (`postmortem` of
-// `@oh-my-pi/pi-utils`) runs the exit callbacks, waits for them, and ends the process with 143.
-// A Legion pane runs Oh My Pi in RPC mode, whose exit disposes no session, so there the SIGTERM
-// emits no `session_shutdown`; the interactive mode disposes the session from an exit callback
-// of its own, so there both reach the extension. The listener is a fake that models a role claim
-// the way the listener weighs one under a single session id (`store.Registry.SetRoleWithPrevious`,
-// `roleHeldByAnotherProcess` in `packages/envoy/cmd/listener/role_holder.go`): a soft claim of a
-// role held under the claimant's own session id by another process is refused while that claim
-// stands, and the release that names the process holding it frees it.
-
 const CHILD = join(import.meta.dir, "..", "test", "stopping-session.ts");
 const HOST_STUB = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
 const SESSION = "ses_stopping_session";
 const ROLE = "stopping-session-controller";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
-/** The grace a Legion pane's shim gives Oh My Pi between its SIGTERM and its SIGKILL
- *  (`DefaultGrace`, `packages/daemon/internal/shim`). */
 const SHIM_GRACE_MS = 5_000;
 
-/** The claim standing for a role: the session it is held under, and the process that made it. */
 interface Claim {
   readonly session: string;
   readonly instance: string | undefined;
 }
 
-/** One call the fake listener took, in the order it arrived. */
 type Call =
   | { readonly kind: "register"; readonly session: string; readonly instance: string | undefined }
   | {
@@ -61,7 +43,6 @@ interface FakeListener {
   readonly stop: () => void;
 }
 
-/** The process each registration from the `from`th call on named, in the order they came. */
 function registeredInstances(listener: FakeListener, from = 0): (string | undefined)[] {
   return listener.calls
     .slice(from)
@@ -69,11 +50,6 @@ function registeredInstances(listener: FakeListener, from = 0): (string | undefi
     .map((call) => call.instance);
 }
 
-/**
- * A listener over HTTP that answers what a session's start, claim and stop send. With
- * `releaseAnswers` false it takes a release and never answers it, and frees nothing: the stop
- * whose release runs out of time.
- */
 function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListener {
   const calls: Call[] = [];
   const claims = new Map<string, Claim>();
@@ -102,8 +78,6 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
         const role = typeof body.role === "string" ? body.role : "";
         const soft = body.soft === true;
         const standing = claims.get(role);
-        // Every claim here stands renewed: the process that made it answered for it inside the
-        // live window, as one that stopped a moment ago did.
         const refused =
           soft &&
           standing !== undefined &&
@@ -136,8 +110,6 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
           await unanswered.promise;
           return Response.json({ removed: [] });
         }
-        // The release frees the claims naming this session and the process that asks, and no
-        // other (`store.RoleReleaseAuthority`).
         for (const topic of topics) {
           if (!topic.startsWith(ROLE_TOPIC_PREFIX)) continue;
           const role = topic.slice(ROLE_TOPIC_PREFIX.length);
@@ -196,12 +168,9 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
   };
 }
 
-/** One extension instance in a process of its own, once its session started. */
 interface Instance {
   readonly child: Subprocess<"ignore", "pipe", "pipe">;
-  /** The transcript the session wrote, which its relaunch carries. */
   readonly entries: readonly unknown[];
-  /** What `envoy_role_set` answered, where the instance claimed a role. */
   readonly claim: string | undefined;
 }
 
@@ -227,7 +196,6 @@ function startListener(options: { readonly releaseAnswers: boolean }): FakeListe
   return listener;
 }
 
-/** Reads the instance's first line, which it writes once its session started. */
 async function readyLine(
   child: Subprocess<"ignore", "pipe", "pipe">,
   stderr: Promise<string>
@@ -251,7 +219,6 @@ async function readyLine(
   );
 }
 
-/** Starts one instance of the extension on `listener`, in a process and a home of its own. */
 async function startInstance(
   listener: FakeListener,
   options: {
@@ -263,7 +230,6 @@ async function startInstance(
   const scratch = mkdtempSync(join(tmpdir(), "envoy-stopping-session-"));
   scratches.add(scratch);
   const configFile = join(scratch, "envoy.json");
-  // No Dispatch or Envoy section: Envoy comes from the variables below alone.
   writeFileSync(configFile, "{}\n");
   const child = Bun.spawn([process.execPath, "--preload", HOST_STUB, CHILD], {
     cwd: scratch,
@@ -277,7 +243,6 @@ async function startInstance(
       DISPATCH_STATE_DIR: join(scratch, "dispatch-state"),
       ENVOY_CONFIG_FILE: configFile,
       ENVOY_URL: listener.url,
-      // Never dialled: the instance's NATS connection is its own stand-in.
       ENVOY_NATS_URL: "nats://nats-under-test:4222",
       ENVOY_TMUX_PLACE_CACHE_MS: "2147483647",
       STOPPING_SESSION_ID: SESSION,
@@ -290,7 +255,6 @@ async function startInstance(
     stderr: "pipe",
   });
   children.add(child);
-  // Read from the start, so a process that writes much to it never blocks on a full pipe.
   const stderr = new Response(child.stderr).text();
   const ready = JSON.parse(await readyLine(child, stderr)) as {
     readonly entries: readonly unknown[];
@@ -299,7 +263,6 @@ async function startInstance(
   return { child, entries: ready.entries, claim: ready.claim };
 }
 
-/** Sends the instance SIGTERM and waits for it to end: its status, and how long it took. */
 async function stopWithSigterm(
   instance: Instance
 ): Promise<{ readonly status: number; readonly ms: number }> {
@@ -330,8 +293,6 @@ describe("a stopping session gives back its role claims before it deletes its re
       ]);
       expect(listener.claims.has(ROLE)).toBe(false);
 
-      // The relaunch: a new process of the same session, carrying its transcript, whose start
-      // claims the role the transcript records, softly, as every pass does.
       const relaunched = listener.calls.length;
       const second = await startInstance(listener, { mode, transcript: first.entries });
       const [secondInstance] = registeredInstances(listener, relaunched);
@@ -363,14 +324,10 @@ describe("a stopping session gives back its role claims before it deletes its re
     const stopped = await stopWithSigterm(first);
     expect(stopped.status).toBe(143);
     expect(stopped.ms).toBeLessThan(SHIM_GRACE_MS);
-    // One release, never answered and never sent again, and the DELETE after it. The DELETE goes
-    // all the same, because it is what lets a message to the stopped session wake it.
     expect(listener.calls.slice(signalled)).toEqual([
       { kind: "release", topics: [ROLE_TOPIC], session: SESSION, instance: firstInstance },
       { kind: "delete", session: SESSION, instance: firstInstance ?? null },
     ]);
-    // The stopped process's claim stands until its last renewal is older than the listener's
-    // live window, so the session's next process is refused it here.
     expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: firstInstance });
     const relaunched = listener.calls.length;
     const second = await startInstance(listener, { mode: "rpc", transcript: first.entries });
