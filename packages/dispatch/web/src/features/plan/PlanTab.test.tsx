@@ -99,6 +99,31 @@ afterEach(() => {
   restore = undefined;
 });
 
+test("the Plan tab requests each task and pointer name once without reading graphs", async () => {
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({ ref, kind: "block", name: BLOCK_TEXT[ref], gone: false })),
+  }));
+  const { getArtifactBlocks, getReferences, view } = renderTab(plan());
+  try {
+    await screen.findByRole("link", { name: "Draw the panel." });
+    expect(names.mock.calls).toEqual([
+      [
+        [
+          "dispatch://CORE-1/artifact/plan-md#b-t0",
+          "dispatch://CORE-1/artifact/plan-md#b-t1",
+          "dispatch://CORE-1/spec#b-r1",
+        ],
+      ],
+    ]);
+    expect(getReferences).not.toHaveBeenCalled();
+  } finally {
+    names.mockRestore();
+    getArtifactBlocks.mockRestore();
+    getReferences.mockRestore();
+    view.unmount();
+  }
+});
+
 test("a plan task shows the requirements it serves and the tasks it needs", async () => {
   const { getArtifactBlocks, getReferences, view } = renderTab(plan());
   restore = () => {

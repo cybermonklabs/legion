@@ -3,7 +3,7 @@
  *  answer, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
-import { expect } from "@playwright/test";
+import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
 import { stubbed } from "./stub/stub-test";
@@ -43,6 +43,18 @@ test("the Plan tab shows each plan task with the requirements it serves and the 
   page,
   scene,
 }, testInfo) => {
+  const pointerReads: Response[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (
+      (url.pathname === "/api/v1/references" &&
+        url.searchParams.get("to")?.startsWith(`dispatch://${scene.issue}/`)) ||
+      (url.pathname === "/api/v1/reference-targets" &&
+        url.searchParams.getAll("ref").some((ref) => ref.startsWith(`dispatch://${scene.issue}/`)))
+    ) {
+      pointerReads.push(response);
+    }
+  });
   await page.goto(`/issues/${scene.issue}/plan`);
   await expect(page.getByTestId("plan-tab")).toBeVisible();
 
@@ -70,5 +82,12 @@ test("the Plan tab shows each plan task with the requirements it serves and the 
   await expect(
     panel.getByTestId("plan-task-needs").getByRole("link", { name: "Add the routes." })
   ).toHaveAttribute("href", `/issues/${scene.issue}/artifacts/plan-md#b-t0`);
+  const readBytes = (
+    await Promise.all(pointerReads.map(async (r) => (await r.body()).length))
+  ).reduce((sum, bytes) => sum + bytes, 0);
+  console.log(`Plan names: ${pointerReads.length} requests, ${readBytes} decoded body bytes`);
+  expect(pointerReads.map((response) => new URL(response.url()).pathname)).toEqual([
+    "/api/v1/reference-targets",
+  ]);
   await page.screenshot({ path: testInfo.outputPath("plan-tasks.png") });
 });
