@@ -21,6 +21,7 @@ inductive Variant where
   | restartsWorkerProgressOnHeartbeat
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
+  | acceptsSelfPass
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where

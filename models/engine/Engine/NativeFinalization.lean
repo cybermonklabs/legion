@@ -52,6 +52,14 @@ def State.independentEvidence (s : State) (key : DeliveryKey) : Prop :=
     ∀ task, s.required key task → ∃ verifier, s.hasPass key task verifier ∧
       ¬ s.isImplementer key task verifier
 
+def State.approvalEvidence (s : State) (key : DeliveryKey) (allowSelfPass : Bool) : Prop :=
+  (∃ task, s.required key task) ∧
+    ∀ task, s.required key task → ∃ verifier, s.hasPass key task verifier ∧
+      (allowSelfPass = true ∨ ¬ s.isImplementer key task verifier)
+
+@[simp] theorem State.originalApprovalEvidence (s : State) (key : DeliveryKey) :
+    s.approvalEvidence key false ↔ s.independentEvidence key := by
+  simp [State.approvalEvidence, State.independentEvidence]
 abbrev issueAt (fleet : TimedFleet.State) (issue : IssueId) : Option V6.Issue :=
   fleet.fleet.engine.world.dispatch.issues issue
 
@@ -104,45 +112,48 @@ inductive Event where
 /-- `CONTRACTS.md`, row 05: Dispatch accepts exact task evidence; it does not
     authorize the external train. A durable record is owed publication even
     when the outcome does not deliver the selected revision. -/
-inductive Step : State → TimedFleet.State → Part → Event → State → TimedFleet.State → Prop where
+inductive StepWith (allowSelfPass : Bool) :
+    State → TimedFleet.State → Part → Event → State → TimedFleet.State → Prop where
   | implementation (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (task author : Nat)
       (unsealed : s.approvals key = none) (fresh : ¬ s.isImplementer key task author) :
-      Step s fleet .dispatch (.implementation key task author) (s.addImplementer key task author) fleet
+      StepWith allowSelfPass s fleet .dispatch (.implementation key task author) (s.addImplementer key task author) fleet
   | pass (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (task verifier : Nat)
       (required : s.required key task) (fresh : ¬ s.hasPass key task verifier) :
-      Step s fleet .dispatch (.pass key task verifier) (s.setPass key task verifier (some ())) fleet
+      StepWith allowSelfPass s fleet .dispatch (.pass key task verifier) (s.setPass key task verifier (some ())) fleet
   | retract (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (task verifier : Nat)
       (live : s.hasPass key task verifier) :
-      Step s fleet .dispatch (.retract key task verifier) (s.setPass key task verifier none) fleet
+      StepWith allowSelfPass s fleet .dispatch (.retract key task verifier) (s.setPass key task verifier none) fleet
   | candidate (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (check : Nat)
       (fresh : s.candidates key = none) :
-      Step s fleet .dispatch (.candidate key check)
+      StepWith allowSelfPass s fleet .dispatch (.candidate key check)
         { s with candidates := put s.candidates key (some check) } fleet
   | select (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (x : V6.Issue)
       (found : issueAt fleet key.issue = some x) (changed : ¬ s.Selected key) :
-      Step s fleet .dispatch (.select key)
+      StepWith allowSelfPass s fleet .dispatch (.select key)
         { s with selected := put s.selected (key.issue, key.pr) (some key.revision) }
         (withDelivery fleet key x (s.recorded key))
   | outcome (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (result : Result)
       (fresh : s.outcomes key = none) :
-      Step s fleet .agent (.outcome key result)
+      StepWith allowSelfPass s fleet .agent (.outcome key result)
         { s with outcomes := put s.outcomes key (some result) } fleet
   | approve (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (check : Nat) (x : V6.Issue)
       (found : issueAt fleet key.issue = some x) (candidate : s.candidates key = some check)
       (fresh : s.approvals key = none) (pending : s.outcomes key = none)
       (unchecked : x.closeBasis.results ⟨check, key.revision⟩ ≠ some .holds)
-      (evidence : s.independentEvidence key) :
-      Step s fleet .dispatch (.approve key check)
+      (evidence : s.approvalEvidence key allowSelfPass) :
+      StepWith allowSelfPass s fleet .dispatch (.approve key check)
         { s with approvals := put s.approvals key (some check) } (approveFleet fleet key x check)
   | record (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (result : Result) (x : V6.Issue)
       (found : issueAt fleet key.issue = some x) (outcome : s.outcomes key = some result)
       (fresh : s.recorded key = none) :
-      Step s fleet .dispatch (.record key result)
+      StepWith allowSelfPass s fleet .dispatch (.record key result)
         { s with recorded := put s.recorded key (some result) } (recordFleet s fleet key x result)
   | publish (s : State) (fleet : TimedFleet.State) (key : DeliveryKey) (result : Result)
       (recorded : s.recorded key = some result) (fresh : s.published key = none) :
-      Step s fleet .dispatch (.publish key result)
+      StepWith allowSelfPass s fleet .dispatch (.publish key result)
         { s with published := put s.published key (some result) } fleet
+
+abbrev Step := StepWith false
 
 private def Added (rows next : Table K V) (key : K) (value : V) : Prop :=
   rows key = none ∧ next key = some value
@@ -181,7 +192,8 @@ def PublishedAt (s t : State) (key : DeliveryKey) (result : Result) : Prop :=
 variable {s t : State} {fleet next : TimedFleet.State} {p : Part} {e : Event}
 
 /-- These projections describe new effects, not the later presence of a row. -/
-theorem Step.approvalAt_iff (move : Step s fleet p e t next) (key : DeliveryKey) (check : Nat) :
+theorem StepWith.approvalAt_iff {allowSelfPass : Bool} (move : StepWith allowSelfPass s fleet p e t next)
+    (key : DeliveryKey) (check : Nat) :
     ApprovalAt s t key check ↔ Event.approve key check = e := by
   cases move <;> simp_all [ApprovalAt, State.addImplementer, State.setPass, added_put_iff]
 
@@ -193,7 +205,8 @@ theorem Step.recordedAt_iff (move : Step s fleet p e t next) (key : DeliveryKey)
     RecordedAt s t key result ↔ Event.record key result = e := by
   cases move <;> simp_all [RecordedAt, State.addImplementer, State.setPass, added_put_iff]
 
-theorem Step.publishedAt_iff (move : Step s fleet p e t next) (key : DeliveryKey) (result : Result) :
+theorem StepWith.publishedAt_iff {allowSelfPass : Bool} (move : StepWith allowSelfPass s fleet p e t next)
+    (key : DeliveryKey) (result : Result) :
     PublishedAt s t key result ↔ Event.publish key result = e := by
   cases move <;> simp_all [PublishedAt, State.addImplementer, State.setPass, added_put_iff]
 
@@ -206,7 +219,8 @@ theorem Step.approveEffects {key : DeliveryKey} {check : Nat}
   cases move with
   | approve =>
     rename_i x found fresh pending evidence candidate unchecked
-    refine ⟨rfl, candidate, evidence, x, { x with closeBasis := { x.closeBasis with
+    refine ⟨rfl, candidate, (State.originalApprovalEvidence _ _).mp evidence, x,
+      { x with closeBasis := { x.closeBasis with
       results := put x.closeBasis.results ⟨check, key.revision⟩ (some .holds) } },
       found, ?_, unchecked, ?_⟩
     · rw [approveFleet, withBasis_at, ite_eq_left (rfl : key.issue = key.issue)]
@@ -219,7 +233,7 @@ theorem Step.approvedEvidenceAt (move : Step s fleet p e t next) {key : Delivery
   cases move with
   | approve =>
     change s.independentEvidence key
-    assumption
+    exact (State.originalApprovalEvidence _ _).mp (by assumption)
 
 /-- Adding a task or implementer after approval cannot change its evidence set. -/
 theorem Step.approvedImplementersFixed (move : Step s fleet p e t next) (key : DeliveryKey)
@@ -468,7 +482,7 @@ theorem independentPassControl :
     (∀ p t next, ¬ Step withdrawn firstFleet p (.approve firstKey 13) t next) := by
   refine ⟨.implementation _ _ _ _ _ rfl ?_, .candidate _ _ _ _ rfl,
     .pass _ _ _ _ _ ⟨4, ?_⟩ ?_, ?_, .pass _ _ _ _ _ ⟨4, ?_⟩ ?_,
-    .approve _ _ _ _ _ rfl rfl rfl rfl (by decide) passedIndependent,
+    .approve _ _ _ _ _ rfl rfl rfl rfl (by decide) ((State.originalApprovalEvidence _ _).mpr passedIndependent),
     .retract _ _ _ _ _ rfl, ?_⟩
   · simp [State.isImplementer, boot]
   · simp [State.isImplementer, declared, authored, State.addImplementer, put]
@@ -491,6 +505,27 @@ theorem independentPassControl :
       subst who
       simp [State.hasPass, withdrawn, State.setPass, put] at live
     simpa [State.hasPass, withdrawn, passed, State.setPass, put, Prod.mk.injEq, other] using live
+
+theorem selfPassOnlyUnderFault :
+    (∀ next fleet, ¬ Step selfPassed firstFleet .dispatch (.approve firstKey 13) next fleet) ∧
+    ∃ next fleet, StepWith true selfPassed firstFleet .dispatch (.approve firstKey 13) next fleet ∧
+      ApprovalAt selfPassed next firstKey 13 ∧ ¬ next.independentEvidence firstKey := by
+  have author : selfPassed.isImplementer firstKey 3 4 := by
+    simp [State.isImplementer, selfPassed, declared, authored, State.setPass, State.addImplementer, put]
+  have onlyTask : ∀ task, selfPassed.required firstKey task → task = 3 := by
+    rintro task ⟨who, member⟩
+    by_cases same : task = 3
+    · exact same
+    · simp [State.isImplementer, selfPassed, declared, authored, State.setPass, State.addImplementer,
+        boot, put, TaskKey.mk.injEq, same] at member
+  have missing := missingIndependent selfPassed ⟨4, author⟩ selfPassedOnlySelf
+  refine ⟨fun _ _ => Step.rejectsApprovalWithoutEvidence missing, _, _, ?_, ?_, ?_⟩
+  · refine .approve _ _ _ _ _ rfl rfl rfl rfl (by decide) ⟨⟨3, 4, author⟩, ?_⟩
+    intro task required
+    rw [onlyTask task required]
+    exact ⟨4, rfl, Or.inl rfl⟩
+  · exact ⟨rfl, by simp [put]⟩
+  · exact missing
 
 private def selected : State :=
   { boot with selected := put boot.selected (firstKey.issue, firstKey.pr) (some firstKey.revision) }
@@ -519,7 +554,8 @@ theorem finalizationReceiptControl (key : DeliveryKey) (result : Result) :
     rw [same, selectedFleet, withDelivery, withBasis_at, ite_eq_left (rfl : firstKey.issue = firstKey.issue),
       receiptIssue]
     rfl
-  have sel := Step.select boot firstFleet firstKey firstIssue rfl (by simp [State.Selected, boot])
+  have sel := StepWith.select (allowSelfPass := false) boot firstFleet firstKey firstIssue rfl
+    (by simp [State.Selected, boot])
   refine ⟨sel, .outcome _ _ _ _ rfl, .record _ _ _ _ _ found (by simp [put]) rfl,
     ⟨rfl, by simp [put]⟩, rfl, .publish _ _ _ _ (by simp [put]) rfl, ⟨rfl, by simp [put]⟩⟩
 

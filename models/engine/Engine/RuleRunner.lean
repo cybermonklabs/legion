@@ -732,7 +732,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         native := { s.native with duties := next, finalization, choice := s.native.captureChoice s.fleet fleet } }
   | finalization (s : State) {p event next fleet}
       (internal : match event with | .approve .. | .publish .. => True | _ => False)
-      (move : NativeFinalization.Step s.native.finalization s.fleet p event next fleet)
+      (move : NativeFinalization.StepWith (decide (rules.fleet = .acceptsSelfPass))
+        s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
   | releaseEndInput (s : State) (episode : Nat) :
@@ -783,7 +784,8 @@ theorem Step.trainIntakeEffect {rules : Rules} {s t : State} {p event}
 
 theorem Step.finalizationEffect {rules : Rules} {s t : State} {p event}
     (step : Step rules s p (.finalization event) t) :
-    NativeFinalization.Step s.native.finalization s.fleet p event t.native.finalization t.fleet := by
+    NativeFinalization.StepWith (decide (rules.fleet = .acceptsSelfPass))
+      s.native.finalization s.fleet p event t.native.finalization t.fleet := by
   cases step
   assumption
 
