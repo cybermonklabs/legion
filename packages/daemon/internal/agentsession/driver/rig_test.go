@@ -38,6 +38,10 @@ const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 // toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.
 var toolwrapBin string
 
+const driverDBPrefix = "legion_driver"
+
+var driverDB testdb.Template
+
 func TestMain(m *testing.M) {
 	path, cleanup, err := resolveToolwrap()
 	if err != nil {
@@ -45,7 +49,15 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	toolwrapBin = path
-	code := testwait.Run(m)
+	code := driverDB.Main(driverDBPrefix, func(ctx context.Context, dsn string) error {
+		l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{})
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		_, err = l.Migrate(ctx)
+		return err
+	}, func() int { return testwait.Run(m) })
 	cleanup()
 	os.Exit(code)
 }
@@ -98,15 +110,12 @@ type rigOptions struct {
 func newRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	ctx := testwait.Context(t)
-	dsn := testdb.Database(t, "legion_driver")
+	dsn := driverDB.Clone(t, driverDBPrefix)
 	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if _, err := l.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if opts.poll == 0 {
 		opts.poll = 20 * time.Millisecond
 	}

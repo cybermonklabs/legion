@@ -823,9 +823,15 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	time.Sleep(3 * time.Second)
-	if n := l.acquires.Load(); n != 1 {
-		t.Fatalf("the driver acquired the session %d times; want one", n)
+	// Postgres delivers notifications in commit order. Serving a session
+	// whose input commits now drains any earlier notices of the first one.
+	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(other, "start", "go")
+	r.await(other, "the second session's turn to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to let both sessions go", func() bool { return d.Held() == 0 })
+	d.Wait()
+	if n := l.acquires.Load(); n != 2 {
+		t.Fatalf("the driver acquired %d times for two sessions; want one each", n)
 	}
 }
 

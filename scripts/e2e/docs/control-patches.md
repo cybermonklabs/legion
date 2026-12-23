@@ -62,6 +62,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `ignore-summary-output-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_output_tokens` |
 | | `ignore-fallback-image-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_fallback_image_tokens` |
 | | `measure-tail-by-index` | `//packages/daemon/internal/agentsession/e2e:control_e2e_measure_tail_by_index` |
+| | `shallow-step-prefix` | `//packages/daemon/internal/agentsession/e2e:control_e2e_shallow_step_prefix` |
 
 `//scripts:e2e_control_patches` inventories the harness's A18 patches, and `//scripts:simulation_control_patches` inventories the simulator patches.
 
