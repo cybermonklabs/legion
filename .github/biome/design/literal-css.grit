@@ -1,0 +1,68 @@
+engine biome(1.0)
+language css
+
+CssGenericProperty(name=$name, value=$value) where {
+  or {
+    and {
+      $name <: r"(?i)^(?:(?:scroll-)?(?:padding|margin)(?:-[a-z-]+)?|(?:(?:row|column)-)?gap)$",
+      $value <: contains CssRegularDimension() as $length where {
+        not $length <: r"(?i)^-?(?:(?:0|1|4|8|12|16|24|32)px|(?:0|0?\.25|0?\.5|0?\.75|1|1\.5|2)rem)$"
+      },
+      register_diagnostic(span=$name, message="design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px, or a named spacing token.")
+    },
+    and {
+      $name <: r"(?i)^border(?:-[a-z-]+)?-radius$",
+      $value <: contains CssRegularDimension() as $length where {
+        not $length <: r"(?i)^(?:0[a-z]+|(?:2|6|8)px)$"
+      },
+      register_diagnostic(span=$name, message="design/corner: Use the shared control, card or full-radius token instead of a literal corner.")
+    },
+    and {
+      $name <: r"(?i)^z-index$",
+      $value <: contains CssNumber(),
+      register_diagnostic(span=$name, message="design/layer: Use var(--layer-popup), --layer-modal, --layer-popup-in-modal or --layer-notice instead of a numeric layer.")
+    },
+    and {
+      or {
+        and {
+          $name <: r"(?i)^font-size$",
+          $value <: contains or {
+            CssRegularDimension() as $length where {
+              not $length <: r"(?i)^(?:(?:12|14|20)px|(?:0?\.75|0?\.875|1\.25)rem)$"
+            },
+            r"(?i)^(?:(?:xx?-|xxx-)?(?:small|large)|medium|smaller|larger)$"
+          }
+        },
+        and {
+          $name <: r"(?i)^line-height$",
+          $value <: contains or {
+            CssRegularDimension() as $length where { not $length <: r"(?i)^(?:16|20|22|28)px$" },
+            CssNumber(),
+            r"(?i)^normal$"
+          }
+        },
+        and {
+          $name <: r"(?i)^font-weight$",
+          $value <: contains r"(?i)^(?:[123789]00|bold|bolder|lighter)$"
+        },
+        and { $name <: r"(?i)^text-transform$", $value <: r"(?i)^uppercase$" }
+      },
+      register_diagnostic(span=$name, message="design/type: Use text-xs (12/16), text-sm (14/20), text-sm leading-prose (14/22) or text-xl (20/28), at weight 400, 500 or 600.")
+    },
+    and {
+      $name <: r"(?i)^(?:(?:[a-z-]+-)?color(?:-[a-z-]+)?|background(?:-image)?|fill|stroke|(?:box|text)-shadow|(?:border|outline)(?:-[a-z-]+)?)$",
+      or {
+        $value <: contains or {
+          CssColor(),
+          r"(?i)^(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\("
+        },
+        and {
+          $name <: r"(?i)^(?:(?:[a-z-]+-)?color|background|fill|stroke)$",
+          $value <: r"(?i)^[a-z]+$",
+          not $value <: r"(?i)^(?:auto|none|inherit|initial|revert(?:-layer)?|unset|transparent|currentcolor)$"
+        }
+      },
+      register_diagnostic(span=$name, message="design/colour: Use a named design colour role such as var(--color-surface) or var(--color-text).")
+    }
+  }
+}
