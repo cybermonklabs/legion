@@ -80,8 +80,8 @@ import (
 //                            -merges-per-day); absent for a run that published no merge, which has
 //                            no hub measure.
 //   - copy.json              the copy's record, of which judge-input keeps the multiple, the source's
-//                            snapshot and each side's open checks (copyFacts); absent for a run on
-//                            no copy.
+//                            snapshot, the copy's build start and ready time and each side's open
+//                            checks (copyFacts); absent for a run on no copy.
 //   - layout.json            the copy's Dispatch Deployments, their roles, replicas, pod size and
 //                            pool settings, and each pod's Deployment (stepLayout); absent for a run
 //                            on no cluster copy, whose report skips its Layout and Sizing sections
@@ -667,17 +667,22 @@ func mixHolds(sum summary, keep func(map[string]string) bool) bool {
 	return false
 }
 
-// readStepCopyFacts is what the step's copy.json says of the copy's multiple, its source and its
-// open checks (copyFacts); nil for a step that holds none, as a run on no copy does.
+// readStepCopyFacts is what the step's copy.json says of the copy's multiple, its source, its
+// build's start, its ready time and its open checks (copyFacts); nil for a step that holds none,
+// as a run on no copy does.
 func readStepCopyFacts(step string) (*copyFacts, error) {
 	rec, found, err := readStepFile[copyRecord](filepath.Join(step, copyRecordFile), "copy record", "a copy record", true)
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule}
+	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
+	}
+	if !rec.Source.BuildStartedAt.IsZero() {
+		built := rec.Source.BuildStartedAt
+		facts.BuildStartedAt = &built
 	}
 	if n, ok := rec.MultipleRule.SourceCounts[copyKindOpenChecks]; ok {
 		facts.SourceOpenChecks = &n

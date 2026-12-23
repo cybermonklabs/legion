@@ -120,29 +120,47 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 
 // readCopySource is the database's source: the dump the restore recorded in it, or, where no
 // restore loaded it, a seed (a target of the run's own) or a database outside the pod (a Cloud SQL
-// target), whose snapshot is recoveryPoint. Such a source records no snapshot of its own, and the
-// judge's run.dump_age_hours reads the snapshot copy.json names, so a missing recoveryPoint is
-// refused rather than taken as now, which would read as a source made at the copy's own start.
-func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint time.Time) (copySource, error) {
+// target), whose snapshot is recoveryPoint and whose build start is buildStart. Such a source
+// records neither time of its own, and the judge reads both from copy.json, so a missing
+// recoveryPoint is refused rather than taken as now, which would read as a source made at the
+// copy's own start. A seed is made at its snapshot, so its build starts there unless the run gives
+// another start; a database outside the pod was made from its recovery point later, at a time only
+// the run knows, so it needs buildStart. A build that starts more than buildMaxAge after the
+// snapshot is refused.
+func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time) (copySource, error) {
 	src, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
 		return copySource{}, err
 	}
-	if restored {
+	switch {
+	case restored:
 		if !recoveryPoint.IsZero() && !recoveryPoint.Equal(src.SnapshotTime) {
 			return copySource{}, fmt.Errorf("-recovery-point %s is not the snapshot of the dump this database was restored from (%s)",
 				recoveryPoint.UTC().Format(time.RFC3339Nano), src.SnapshotTime.UTC().Format(time.RFC3339Nano))
 		}
-		return src, nil
-	}
-	if recoveryPoint.IsZero() {
+		if !buildStart.IsZero() && !buildStart.Equal(src.BuildStartedAt) {
+			return copySource{}, fmt.Errorf("-build-start %s is not the start of the restore that loaded this database (%s)",
+				buildStart.UTC().Format(time.RFC3339Nano), src.BuildStartedAt.UTC().Format(time.RFC3339Nano))
+		}
+	case recoveryPoint.IsZero():
 		return copySource{}, errors.New("-recovery-point is required: no restore loaded this database, so it records no snapshot of its source, and the run gives the time its source was taken")
+	default:
+		kind := copySourceSeed
+		if target.targetKind() == "cloudsql" {
+			kind = copySourceOutside
+			if buildStart.IsZero() {
+				return copySource{}, errors.New("-build-start is required: no restore loaded this database outside the pod, so the run gives its creation, the start of the copy's build")
+			}
+		}
+		if buildStart.IsZero() {
+			buildStart = recoveryPoint
+		}
+		src = copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC(), BuildStartedAt: buildStart.UTC()}
 	}
-	kind := copySourceSeed
-	if target.targetKind() == "cloudsql" {
-		kind = copySourceOutside
+	if err := checkBuildFresh(src.SnapshotTime, src.BuildStartedAt); err != nil {
+		return copySource{}, err
 	}
-	return copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC()}, nil
+	return src, nil
 }
 
 // sqlOpenCheckIssues selects the open issues that hold an unretracted production or graph result,
@@ -190,12 +208,22 @@ func countCopySearchWindows(ctx context.Context, pool *store.Pool, rec *copyReco
 	return nil
 }
 
-// logCopyMultiple prints the times the multiple's freshness is judged by, each kind's count in
-// the source (and in the copy, once it is made) beside its floor, and the multiple.
-func logCopyMultiple(logger *log.Logger, rec *copyRecord, runStart time.Time) {
-	logger.Printf("source %s, snapshot at %s; the run started at %s (%s after the snapshot)",
-		rec.Source.Kind, rec.Source.SnapshotTime.UTC().Format(time.RFC3339Nano), runStart.UTC().Format(time.RFC3339),
-		runStart.Sub(rec.Source.SnapshotTime).Round(time.Second))
+// logCopyTimes prints the times the copy's freshness is judged by: its source's snapshot, the start
+// of its build and, once its ranking has marked it, the time it is ready.
+func logCopyTimes(logger *log.Logger, rec *copyRecord) {
+	ready := "not yet"
+	if rec.ReadyAt != nil {
+		ready = rec.ReadyAt.UTC().Format(time.RFC3339Nano)
+	}
+	logger.Printf("source %s, snapshot at %s; the copy's build started at %s (%s after the snapshot); the copy is ready: %s",
+		rec.Source.Kind, rec.Source.SnapshotTime.UTC().Format(time.RFC3339Nano), rec.Source.BuildStartedAt.UTC().Format(time.RFC3339Nano),
+		rec.Source.BuildStartedAt.Sub(rec.Source.SnapshotTime).Round(time.Second), ready)
+}
+
+// logCopyMultiple prints the copy's times (logCopyTimes), each kind's count in the source (and in
+// the copy, once it is made) beside its floor, and the multiple.
+func logCopyMultiple(logger *log.Logger, rec *copyRecord) {
+	logCopyTimes(logger, rec)
 	kinds := slices.Clone(copyFloorKinds)
 	kinds = append(kinds, copyKindOpenChecks)
 	for _, kind := range kinds {

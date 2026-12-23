@@ -85,6 +85,44 @@ func TestTheCopyOfASourceNoRestoreLoadedNeedsItsSnapshotTime(t *testing.T) {
 	}
 }
 
+// TestTheCopyRefusesABuildThatStarts25HoursAfterItsSnapshot: on a database no restore loaded the
+// run gives the copy's build start beside its snapshot. A build 25 hours after the snapshot is
+// refused, naming both times, before the copy writes anything; one 24 hours after is taken. A
+// seed's build starts at its snapshot unless the run gives another start, and a database outside
+// the pod, whose creation only the run knows, is refused without one.
+func TestTheCopyRefusesABuildThatStarts25HoursAfterItsSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	snapshot := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	late := snapshot.Add(25 * time.Hour)
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: snapshot, BuildStart: late,
+	})
+	if err == nil || !strings.Contains(err.Error(), snapshot.Format(time.RFC3339Nano)) || !strings.Contains(err.Error(), late.Format(time.RFC3339Nano)) {
+		t.Fatalf("a copy whose build starts 25 hours after its snapshot answered %v, want a refusal naming both times", err)
+	}
+	var progress *string
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.loadtest_copy_progress')::text`).Scan(&progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress != nil {
+		t.Errorf("the refused copy made %s, want nothing written", *progress)
+	}
+
+	seed := newStoreTestCopyTarget(t, database)
+	src, err := readCopySource(ctx, database, seed, snapshot, snapshot.Add(24*time.Hour))
+	if err != nil || !src.BuildStartedAt.Equal(snapshot.Add(24*time.Hour)) {
+		t.Errorf("a build 24 hours after the snapshot: %+v, %v; want it taken with that start", src, err)
+	}
+	if src, err := readCopySource(ctx, database, seed, snapshot, time.Time{}); err != nil || src.Kind != copySourceSeed || !src.BuildStartedAt.Equal(snapshot) {
+		t.Errorf("a seed with no build start: %+v, %v; want its build started at its snapshot %s", src, err, snapshot)
+	}
+	if _, err := readCopySource(ctx, database, cloudSQLCopyTarget{}, snapshot, time.Time{}); err == nil || !strings.Contains(err.Error(), "-build-start") {
+		t.Errorf("a database outside the pod with no build start answered %v, want a refusal naming -build-start", err)
+	}
+}
+
 // TestACopyBelowAFloorItsMultipleWasChosenForIsRefused holds checkCopyFloors to R1's floors: a
 // copy whose multiple the floors chose is refused for each kind it holds below its floor, naming
 // the kind, its count and its floor; one that reaches every floor passes; and a multiple the run

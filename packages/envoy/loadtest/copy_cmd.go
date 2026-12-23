@@ -31,7 +31,7 @@ type copyOptions struct {
 	PrivateProjects  []string
 	OutDir           string
 	RecoveryPoint    time.Time
-	RunStart         time.Time
+	BuildStart       time.Time
 	WriteTargetsFrom time.Time
 	WriteTargetsTo   time.Time
 	Candidates       int
@@ -119,18 +119,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if seed == 0 {
 		seed = copyDefaultScrubSeed
 	}
-	runStart := opts.RunStart
-	if runStart.IsZero() {
-		runStart = time.Now().UTC()
-	}
-	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint)
+	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
 	if err != nil {
 		return nil, err
-	}
-	if source.Kind == copySourceDump {
-		if err := checkDumpFresh(source.SnapshotTime, runStart); err != nil {
-			return nil, err
-		}
 	}
 
 	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
@@ -185,7 +176,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, err
 		}
 	}
-	logCopyMultiple(logger, rec, runStart)
+	logCopyMultiple(logger, rec)
 
 	// Apply head migrations with no server loop (Part B step 7 order: guard -> census -> migrate).
 	if !opts.SkipMigrate {
@@ -249,7 +240,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	rec.MultipleRule.CopyCounts = copySourceCounts(rec, func(k copyKindCount) int64 { return k.Copy }, openChecks)
 	logger.Printf("multiplied the clone by %d", rec.Multiple)
-	logCopyMultiple(logger, rec, runStart)
+	logCopyMultiple(logger, rec)
 	if err := checkCopyFloors(rec.MultipleRule); err != nil {
 		return nil, err
 	}
@@ -263,7 +254,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 
 	if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
-		rec.Largest, rec.Probe, rec.Checks = existing.Largest, existing.Probe, existing.Checks
+		rec.Largest, rec.Probe, rec.Checks, rec.ReadyAt = existing.Largest, existing.Probe, existing.Checks, existing.ReadyAt
 	}
 	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 		return nil, err
@@ -366,6 +357,9 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 		rec.Checks = &copyChecks{Largest: largest, Sizes: sizes}
 		logger.Printf("c-copy largest verdict: %s", largest.verdict())
 		logger.Printf("c-copy sizes verdict: %s", sizes.verdict())
+		// The copy's ranking is the last step of its build, so the copy is ready once it has ranked.
+		rec.markReady(time.Now().UTC())
+		logCopyTimes(logger, rec)
 	default:
 		return nil, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
 	}
@@ -493,7 +487,7 @@ type copyCLIConfig struct {
 	privateProjects   string
 	outDir            string
 	recoveryPoint     string
-	runStart          string
+	buildStart        string
 	writeTargetsDay   string
 	writeTargetsFrom  string
 	writeTargetsTo    string
@@ -519,15 +513,20 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
                    every kind reaches ten times its count of 2026-12-01 (-multiple 0), and
                    replace text in -private-projects. Print the source's snapshot time, the
-                   run's start, each kind's count in the source and the copy beside its floor,
-                   and the multiple. Write copy.json and a census-<recovery point>.md under -out.
+                   start of the copy's build, each kind's count in the source and the copy
+                   beside its floor, and the multiple. Write copy.json and a
+                   census-<recovery point>.md under -out.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
-  -rank            Rank the largest issues through Dispatch and update copy.json.
+  -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
+                   ranking (-rank-side copy) ends the copy's build: it records the time the copy
+                   is ready in copy.json's ready_at, once, and prints it with the other two times.
 
-The source is the dump loadgen restore loaded into the target, whose snapshot must be at most
-24 hours before -run-start; a target no restore loaded is a seed, or a database outside the pod
-for -target cloudsql, whose snapshot -recovery-point gives (required there). The copy refuses a
-table no copy rule names, and a copy whose chosen multiple leaves a kind below its floor.
+The source is the dump loadgen restore loaded into the target, whose snapshot and build start (the
+restore's start) the restore recorded; a target no restore loaded is a seed, or a database outside
+the pod for -target cloudsql, whose snapshot -recovery-point gives (required there) and whose build
+start, its creation, -build-start gives (required for -target cloudsql; a seed's is its snapshot).
+The copy refuses a build that starts more than 24 hours after its source's snapshot, a table no
+copy rule names, and a copy whose chosen multiple leaves a kind below its floor.
 
 Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
 label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
@@ -556,7 +555,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
-	fs.StringVar(&cfg.runStart, "run-start", "", "the run's start, RFC3339 UTC (default: now); a restored dump whose snapshot is more than 24 hours before it is refused")
+	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
@@ -680,13 +679,6 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			}
 		}
 	}
-	if strings.TrimSpace(cfg.runStart) != "" {
-		rs, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.runStart))
-		if err != nil {
-			return nil, copyOptions{}, fmt.Errorf("-run-start %q: %w", cfg.runStart, err)
-		}
-		opts.RunStart = rs.UTC()
-	}
 	if opts.OutDir == "" {
 		return nil, copyOptions{}, errors.New("-out is required")
 	}
@@ -702,6 +694,13 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			return nil, copyOptions{}, fmt.Errorf("-recovery-point %q: %w", cfg.recoveryPoint, err)
 		}
 		opts.RecoveryPoint = rp.UTC()
+	}
+	if strings.TrimSpace(cfg.buildStart) != "" {
+		bs, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.buildStart))
+		if err != nil {
+			return nil, copyOptions{}, fmt.Errorf("-build-start %q: %w", cfg.buildStart, err)
+		}
+		opts.BuildStart = bs.UTC()
 	}
 
 	wtFrom, wtTo, err := parseWriteTargetsWindow(cfg.writeTargetsDay, cfg.writeTargetsFrom, cfg.writeTargetsTo)

@@ -661,7 +661,8 @@ case $verb in
     # standard input. The fake records the command (restore-runs) and that input (restore-stdin)
     # in place of loadgen. FAKE_RESTORE=refuse answers as loadgen refuses a changed part, naming it;
     # otherwise it records the source as loadgen does (restore-source, which the fake psql reads),
-    # its snapshot FAKE_RESTORE_SNAPSHOT or 2026-12-19T03:00:00.123456Z.
+    # its snapshot FAKE_RESTORE_SNAPSHOT or 2026-12-19T03:00:00.123456Z and its restore's start
+    # 2026-12-19T10:00:00Z.
     restore_re=' exec (-i )?(restore-[a-z0-9]+) -c '
     if [[ " $* " =~ $restore_re ]]; then
       if [ ! -f "$FAKE_DIR/pods.role.restore.json" ]; then
@@ -675,7 +676,7 @@ case $verb in
         exit 1
       fi
       jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "${cmd[5]:-}" \
-        '{kind: "dump", snapshot_time: $s, dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
+        '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
     fi
@@ -4069,12 +4070,13 @@ pass "a refused target never starts Dispatch: with a refusing guard no kubectl c
 }
 
 # copy_args: cluster.sh copy's flags on a database no restore loaded (the outside database), whose
-# source's snapshot time --recovery-point gives. The ranking copy is dispatch_rank, a file copy of
-# the source on the same server, which the runner reaches through its own env with
-# DSN_DBNAME=dispatch_rank, so no step reads a second Secret.
-readonly copy_recovery=2026-12-01T04:00:00Z
+# source's snapshot time --recovery-point gives and whose creation, the start of the copy's build,
+# --build-start gives. The ranking copy is dispatch_rank, a file copy of the source on the same
+# server, which the runner reaches through its own env with DSN_DBNAME=dispatch_rank, so no step
+# reads a second Secret.
+readonly copy_recovery=2026-12-01T04:00:00Z copy_build_start=2026-12-01T05:00:00Z
 # shellcheck disable=SC2054 # ACME,BETA is one --private-projects flag value, not two elements
-copy_args=(--multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery")
+copy_args=(--multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start")
 # The copy's Postgres pod's DSN parts as the runner pod carries them (values and the
 # postgres-credentials Secret's keys).
 readonly -a pod_dsn_env=("DSN_HOST=postgres.$ns.svc" DSN_PORT=5432 DSN_USER=dispatch "DSN_PASSWORD=$cloudsql_pw"
@@ -4095,19 +4097,26 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
 # up ran its own target guard; drop it so a refused copy is seen to run none.
 rm -f "$fake/guard-runs"
 
-# On a database no restore loaded, --recovery-point is required and validated; a copy that
-# chooses its multiple needs the three counts of 2026-12-01 by name. Each is refused before any
-# step touches the cluster.
+# On a database no restore loaded, --recovery-point is required and validated, and so is
+# --build-start on a database outside the pod; a copy that chooses its multiple needs the three
+# counts of 2026-12-01 by name. Each is refused before any step touches the cluster.
 run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA
 { ((RC != 0)) && grep -qF -- '--recovery-point <RFC3339 UTC> is required' "$tmp/out"; } ||
   fail "copy accepted a missing --recovery-point on a database no restore loaded: $(cat "$tmp/out")"
 run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point not-a-date
 { ((RC != 0)) && grep -qF -- "--recovery-point 'not-a-date' is not an RFC3339" "$tmp/out"; } ||
   fail "copy accepted a malformed --recovery-point: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --private-projects ACME,BETA --recovery-point "$copy_recovery" --baseline-comments 268870 --baseline-asks 13293
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery"
+{ ((RC != 0)) && grep -qF -- '--build-start <RFC3339 UTC> is required' "$tmp/out"; } ||
+  fail "copy accepted a missing --build-start on a database outside the pod: $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start not-a-date
+{ ((RC != 0)) && grep -qF -- "--build-start 'not-a-date' is not an RFC3339" "$tmp/out"; } ||
+  fail "copy accepted a malformed --build-start: $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start" \
+  --baseline-comments 268870 --baseline-asks 13293
 { ((RC != 0)) && grep -qF -- '--baseline-documents <n> is required' "$tmp/out"; } ||
   fail "copy chose a multiple with no --baseline-documents: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --multiple 0 --private-projects ACME,BETA --recovery-point "$copy_recovery"
+run_cluster copy --namespace "$ns" --multiple 0 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 { ((RC != 0)) && grep -qF -- "--multiple '0' is not a whole number >= 1" "$tmp/out"; } ||
   fail "copy took --multiple 0: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
@@ -4146,8 +4155,8 @@ grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pp
 # Steps 2 to 5 ran as runner jobs, in order (each record's first line names its job).
 [ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
-grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -run-start [0-9TZ:-]+ -recovery-point $copy_recovery" "$fake/runner-starts" ||
-  fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -run-start and -recovery-point: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
+  fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
@@ -4156,12 +4165,12 @@ grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
 # Step 4 scaled the copy's Dispatch up (one replica). Only the multiply takes the source's
-# snapshot; state.json records it with the run's start and the multiple.
+# snapshot and its build's start; state.json records them with the multiple.
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the copy's Dispatch to 1"
-[ "$(grep -c -- "-recovery-point $copy_recovery" "$fake/runner-starts")" = 1 ] ||
-  fail "a call other than the multiply carries -recovery-point: $(grep -- /work/loadgen "$fake/runner-starts")"
-[ "$(jq -r '"\(.copy.snapshot) \(.copy.multiple)"' "$run_dir/state.json")" = "$copy_recovery 10" ] ||
-  fail "state.json does not record the source's snapshot and the multiple: $(jq -c .copy "$run_dir/state.json")"
+[ "$(grep -c -- "-recovery-point $copy_recovery -build-start $copy_build_start" "$fake/runner-starts")" = 1 ] ||
+  fail "a call other than the multiply carries -recovery-point or -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+[ "$(jq -r '"\(.copy.snapshot) \(.copy.build_start) \(.copy.multiple)"' "$run_dir/state.json")" = "$copy_recovery $copy_build_start 10" ] ||
+  fail "state.json does not record the source's snapshot, its build's start and the multiple: $(jq -c .copy "$run_dir/state.json")"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/runner-starts" "$fake/guard-runs" "$fake/rank-clone-runs" ||
   fail "a recorded command line holds the database's password"
 run_cluster down --namespace "$ns"
@@ -4259,18 +4268,19 @@ run_cluster restore --namespace "$ns" --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF -- '--dump-bucket <bucket> is required' "$tmp/out"; } || fail "restore took no --dump-bucket: $(cat "$tmp/out")"
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix 'dumps/a,uid=0/'
 { ((RC != 0)) && grep -qF -- "--dump-prefix 'dumps/a,uid=0/' is not a path of the bucket" "$tmp/out"; } || fail "restore took a prefix with a comma: $(cat "$tmp/out")"
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start yesterday
-{ ((RC != 0)) && grep -qF -- "--run-start 'yesterday' is not an RFC3339" "$tmp/out"; } || fail "restore took a malformed --run-start: $(cat "$tmp/out")"
+# The restore keeps its own start, so it takes no run's start.
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
+{ ((RC != 0)) && grep -qF -- "restore takes no --run-start" "$tmp/out"; } || fail "restore took a --run-start: $(cat "$tmp/out")"
 # A read of state.json's values for the restore Job that fails stops restore, naming the read, with
 # the copy as it was: nothing stopped, dropped or created.
 CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --namespace "$ns" --dump-bucket "$restore_bucket" \
-  --dump-prefix "$restore_prefix" --run-start "$restore_start"
+  --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed" "$tmp/out"; } ||
   fail "restore whose read of state.json's values failed did not stop naming the read: exit $RC: $(tail -n 3 "$tmp/out")"
 writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
 [ -z "$writes" ] || fail "a refused restore changed the copy: $writes"
 
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start" --jobs 8
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8
 ((RC == 1)) || fail "restore into a claim too small for the restored database exited $RC, not 1: $(cat "$tmp/out")"
 # The restore ran whole: Dispatch and the listener stopped, database dispatch made empty, the Job
 # created and its pod given loadgen, loadgen restore run there with the DSN on standard input,
@@ -4293,17 +4303,17 @@ grep -qF "mountOptions: \"implicit-dirs,only-dir=${restore_prefix%/}\"" "$fake/c
 [ -x "$fake/restore/work/loadgen" ] || fail "restore did not copy loadgen into the restore's pod"
 run_line=$(cat "$fake/restore-runs")
 # shellcheck disable=SC2016 # the restore pod's sh variables, as the recorded script holds them
-for want in '/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -run-start "$3" -jobs "$4"' \
-  " sh /dump $restore_prefix $restore_start 8"; do
+for want in '/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"' \
+  " sh /dump $restore_prefix 8"; do
   [[ $run_line == *"$want"* ]] || fail "loadgen restore's call lacks '$want': $run_line"
 done
 grep -qxF "host=postgres.$ns.svc port=5432 user=dispatch password='$pg_pw' dbname=dispatch sslmode=disable" "$fake/restore-stdin" ||
   fail "loadgen restore did not get the copy's DSN on its standard input: $(cat "$fake/restore-stdin")"
 ! grep -rqF -- "$pg_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/restore-runs" ||
   fail "a recorded command line holds the Postgres password"
-[ "$(jq -r '"\(.restore.snapshot) \(.restore.dump_prefix) \(.restore.run_start) \(.restore.size_bytes)"' "$run_dir/state.json")" = "$restore_snapshot $restore_prefix $restore_start 10737418240" ] ||
+[ "$(jq -r '"\(.restore.snapshot) \(.restore.dump_prefix) \(.restore.build_started_at) \(.restore.size_bytes)"' "$run_dir/state.json")" = "$restore_snapshot $restore_prefix $restore_start 10737418240" ] ||
   fail "state.json does not record the restore: $(jq -c .restore "$run_dir/state.json")"
-grep -qF "restore done: the dump's snapshot $restore_snapshot, the run's start $restore_start; database dispatch is 10.0 GiB" "$tmp/out" ||
+grep -qF "restore done: the dump's snapshot $restore_snapshot, the restore's start $restore_start; database dispatch is 10.0 GiB" "$tmp/out" ||
   fail "restore did not print both times and the size: $(cat "$tmp/out")"
 # The restored 10 GiB at multiple 7 with 30% free needs 100Gi; this run's claim, sized before any
 # restore for a source of 1 GiB, is refused naming how to size it.
@@ -4346,41 +4356,45 @@ part_copy_pod() {
 # ---- cluster.sh copy on the copy's Postgres pod, after the restore --------------------------------
 
 pod_up "$tmp/root-copy-pod" --source-size-gib 10 --claim-multiple 7
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
 ((RC == 0)) || fail "restore exited $RC: $(cat "$tmp/out")"
 rm -f "$fake/guard-runs"
-# A restored dump gives the source's snapshot, so --recovery-point is refused.
+# A restored dump gives the source's snapshot and its build's start, the restore's, so
+# --recovery-point and --build-start are refused.
 run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --recovery-point "$copy_recovery"
 { ((RC != 0)) && grep -qF 'restored from a dump, whose snapshot the copy reads; it takes no --recovery-point' "$tmp/out"; } ||
   fail "copy took --recovery-point after a restore: $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --build-start "$copy_build_start"
+{ ((RC != 0)) && grep -qF 'it takes no --build-start' "$tmp/out"; } ||
+  fail "copy took --build-start after a restore: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 # The guard is handed Service postgres's own run label and the lock's run id, each as Kubernetes
 # answers it, and a Service that carries no run label stops the copy before any guard runs.
 FAKE_PG_SERVICE_RUN='' run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 \
-  --baseline-comments 268870 --baseline-asks 13293 --run-start "$restore_start"
+  --baseline-comments 268870 --baseline-asks 13293
 { ((RC != 0)) && grep -qF "copy: Service postgres's run label ('') and the lock dispatch-loadtest-lock's run id ('$run') in $ns must each be a run id" "$tmp/out"; } ||
   fail "copy went on with a Service that carries no run label (exit $RC): $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a copy refused for the Service's missing run label ran a target guard"
 FAKE_PG_SERVICE_RUN=lt-another-run FAKE_GUARD=broker run_cluster copy --namespace "$ns" --private-projects none \
-  --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293 --run-start "$restore_start"
+  --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293
 ((RC != 0)) || fail "copy went on past a guard that refused: $(cat "$tmp/out")"
 grep -qF -- '-service-run lt-another-run -lock-run '"$run" "$fake/guard-runs" ||
   fail "copy's guard was not handed the Service's own run label where it differs from the lock's: $(cat "$fake/guard-runs" 2>/dev/null)"
 rm -f "$fake/guard-runs"
 run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 --baseline-comments 268870 \
-  --baseline-asks 13293 --run-start "$restore_start"
+  --baseline-asks 13293
 ((RC == 0)) || fail "copy on the pod exited $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
 grep -qF 'copy -check-target -target incluster -dsn-file "$f" -namespace loadtest-test -service-run '"$run"' -lock-run '"$run" "$fake/guard-runs" ||
   fail "copy's guard on the pod is not -target incluster in the run's namespace with the Service's and the lock's run read from Kubernetes: $(cat "$fake/guard-runs")"
-grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects none -out /work/copy -copy-id $run -run-start $restore_start" "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects none -out /work/copy -copy-id $run( |$)" "$fake/runner-starts" ||
   fail "the multiply on the pod does not choose its multiple from the three counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
-! grep -q -- '-recovery-point' "$fake/runner-starts" || fail "a call on a restored dump carries -recovery-point"
-[ "$(jq -r '"\(.copy.snapshot) \(.copy.multiple) \(.copy.run_start)"' "$run_dir/state.json")" = "null 0 $restore_start" ] ||
+! grep -qE -- '-recovery-point|-build-start' "$fake/runner-starts" || fail "a call on a restored dump carries -recovery-point or -build-start"
+[ "$(jq -r '"\(.copy.snapshot) \(.copy.build_start) \(.copy.multiple)"' "$run_dir/state.json")" = "null null 0" ] ||
   fail "state.json does not record a chosen multiple on the restored dump: $(jq -c .copy "$run_dir/state.json")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the copy on the pod exited $RC: $(cat "$tmp/out")"
-pass "copy on the copy's Postgres pod reads the restored dump's snapshot (refusing --recovery-point), guards -target incluster with Service postgres's run label and the lock's run id as kubectl reads them (stopping before the guard where the Service carries none), and chooses its multiple from the three counts of 2026-12-01 within the multiple up sized the claim for"
+pass "copy on the copy's Postgres pod reads the restored dump's snapshot and build start (refusing --recovery-point and --build-start), guards -target incluster with Service postgres's run label and the lock's run id as kubectl reads them (stopping before the guard where the Service carries none), and chooses its multiple from the three counts of 2026-12-01 within the multiple up sized the claim for"
 }
 
 # ---- replay-mix (the mix replay against the Cloud SQL copy, and its arms) --------------------------
@@ -5106,18 +5120,21 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold
 export FAKE_FAST_SLEEP='70 30'
 export "${pod_dsn_env[@]}"
 local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
-# The pod's run restores the dump, so it needs the dump's bucket and prefix and takes no reuse or
-# --recovery-point; an outside database is not restored; merges need the GitHub fake; a phase above
-# the copy's --multiple writes to replicas the copy lacks; a run of production's data with the fake
-# needs the day's deliveries or the words that state it holds none, and either beside no fake is
-# refused. Each is refused by name before anything is created.
+# The pod's run restores the dump, so it needs the dump's bucket and prefix and takes no reuse,
+# --recovery-point or --build-start; an outside database is not restored and needs its build's
+# start; merges need the GitHub fake; a phase above the copy's --multiple writes to replicas the copy
+# lacks; a run of production's data with the fake needs the day's deliveries or the words that state
+# it holds none, and either beside no fake is refused. Each is refused by name before anything is
+# created.
 local fimg dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded" \
+  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --build-start $copy_build_start|--build-start is for a source no restore loaded" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --reuse-copy $replay_mix_file|--reuse-copy reuses a finished copy on a database outside the pod" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --merges-per-day 1450|--merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake" \
   "${cloudsql_args[*]} --dump-bucket $restore_bucket --private-projects ACME,BETA --recovery-point $copy_recovery|a database outside the pod is not restored" \
+  "${cloudsql_args[*]} --private-projects ACME,BETA --recovery-point $copy_recovery|--build-start <RFC3339 UTC> is required" \
   "${dump_args[*]} --multiple 5 --background-multiple 10 --phase-duration 5m --embed-pending 1500|tenfold: --background-multiple 10 is above the copy's multiple 5 (--multiple)" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
   "${dump_args[*]} --webhook-no-record none|--webhook-no-record is for the deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and the run names no --github-fake"; do
@@ -5139,12 +5156,12 @@ no_create || fail "tenfold created something before refusing a sample of another
 # before anything is created.
 local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 4h --probe both --name tf "${embed_args[@]}")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA --run-start "$restore_start" "${big_args[@]}"
+  --private-projects ACME,BETA "${big_args[@]}"
 { ((RC != 0)) && grep -qF "is 6426Gi, more than the 6348Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 228Gi take 684Gi); its window of 30 + 14400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 14400) + 0 × 0) = 195014812200 B (181.6 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 228Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 4 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA --run-start "$restore_start" "${mix_args[@]}"
+  --private-projects ACME,BETA "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 # up installed the copy on the Postgres pod with the claim of production's size at multiple 7 with
 # 30% free; the restore loaded the dump; copy chose its multiple from the read of production's
@@ -5153,8 +5170,8 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket
 grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "tenfold's up applied no Postgres StatefulSet"
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
-grep -qF " sh /dump $restore_prefix $restore_start 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump at the run's start: $(cat "$fake/restore-runs" 2>/dev/null)"
-grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -run-start $restore_start -write-targets-from " "$fake/runner-starts" ||
+grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump: $(cat "$fake/restore-runs" 2>/dev/null)"
+grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply does not choose its multiple from the default counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold did not run the copy's ranking"
 grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "tenfold did not run replay-mix"
@@ -5175,15 +5192,16 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
 
-# On a database outside the pod, tenfold restores nothing and copies from the --recovery-point.
+# On a database outside the pod, tenfold restores nothing and copies from the --recovery-point,
+# with the --build-start the run gives.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-cloudsql
 export "${dsn_sentinel_env[@]}"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold --database cloudsql exited $RC: $(cat "$tmp/out")"
 [ ! -s "$fake/restore-job.log" ] || fail "tenfold on a database outside the pod created the restore Job"
-grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA .* -recovery-point $copy_recovery -write-targets-from " "$fake/runner-starts" ||
-  fail "tenfold's multiply on the outside database lacks -multiple 10 and -recovery-point: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA .* -recovery-point $copy_recovery -build-start $copy_build_start -write-targets-from " "$fake/runner-starts" ||
+  fail "tenfold's multiply on the outside database lacks -multiple 10, -recovery-point and -build-start: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "tenfold on a database outside the pod ran loadgen pod-cpu"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --database cloudsql did not run down"
 pass "tenfold runs up, restore, copy, replay-mix and down in one process on the copy's Postgres pod by default, in that order, with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created"
@@ -6177,6 +6195,7 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   "--seed ${cloudsql_args[*]}|not into --database cloudsql" \
   "--seed --multiple 2|it takes no --multiple" \
   "--seed --private-projects ACME|it takes no --multiple" \
+  "--seed --build-start $copy_build_start|it takes no --multiple" \
   "--seed --seed-image ghcr.io/cybermonklabs/legion/envoy:old|is not registry/repository@sha256:<digest>" \
   "--seed --seed-multiple 0|--seed-multiple '0' is not a whole number >= 1" \
   "--seed --background-multiple 2 --phase-duration 5m --embed-pending 1500|give a --seed-multiple of at least 2" \
@@ -6209,10 +6228,11 @@ created=$(jq -r .created_at "$run_dir/seed.meta.json")
 jq -e --arg c "$commit_ok" --arg i "$envimg" '.build_commit == $c and .build_image == $i' "$run_dir/seed.meta.json" >/dev/null ||
   fail "seed.meta.json does not name the head's build as the seed's: $(cat "$run_dir/seed.meta.json")"
 # The seed wrote no event on the mix's named day, so the write targets are its own events, every one
-# it wrote: from the epoch to one second past its end, created_at (its start) plus seed_seconds.
+# it wrote: from the epoch to one second past its end, created_at (its start) plus seed_seconds. The
+# seed's build starts at its snapshot, so the run gives no -build-start.
 seed_seconds=$(jq -r '.seed_seconds | floor' "$run_dir/seed.meta.json")
 seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + seed_seconds + 1))" +%Y-%m-%dT%H:%M:%SZ)
-grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -run-start [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
   fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created, with the seed's own events before $seed_to, its end, as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 seedfin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
 mult_at=$(grep -n -m1 'copy-multiply' "$fake/kubectl.log" | cut -d: -f1)

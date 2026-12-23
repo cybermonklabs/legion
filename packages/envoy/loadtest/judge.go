@@ -127,8 +127,8 @@ type judgeInput struct {
 	// the deploy measures are judged; DeployLock is the lock sampler's reading of the window.
 	DeployMix  bool
 	DeployLock *deployLockReading
-	// Copy is what copy.json says of the copy's multiple, its source and its open checks; nil for
-	// a step that holds no copy.json.
+	// Copy is what copy.json says of the copy's multiple, its source, its build's start, its ready
+	// time and its open checks; nil for a step that holds no copy.json.
 	Copy *copyFacts
 	// Merges is the merges driver's record (merges.json), nil for a run that published no merge,
 	// which has no hub measure.

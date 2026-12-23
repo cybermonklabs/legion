@@ -254,8 +254,7 @@
 #       files, below). With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order
 #       checker for SHA (Prebuilt binaries, below).
 #   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
-#                      [--restore-service-account dispatch-copy-restore] [--run-start RFC3339-UTC]
-#                      [--jobs 4]
+#                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
 #       Only for a run whose database is the copy's Postgres pod. Loads a dump of production's
 #       dispatch database (agent-infra's dump Job writes one prefix of the bucket per snapshot)
 #       into it: stops Dispatch and the listener, makes database dispatch empty, creates the
@@ -266,18 +265,18 @@
 #       standard input. loadgen restore refuses, before it loads anything, a manifest that lacks a
 #       field, has another format or names other masked columns than the masking decision's, a part
 #       whose SHA-256 or size differs (naming it), a dump whose snapshot is more than 24 hours
-#       before --run-start (default now), printing both times, and an extension the dump creates
-#       that the pod's Postgres does not offer; it then creates the dump's extensions, loads the
-#       parts in the manifest's load order and records the dump as the copy's source in the
-#       database. restore
-#       deletes its Job, records the dump's snapshot and the database's size in state.json, prints
-#       both times and the size, and refuses a restored database that the claim up sized
+#       before the restore's own start, which starts the copy's build, printing both times, and an
+#       extension the dump creates that the pod's Postgres does not offer; it then creates the
+#       dump's extensions, loads the parts in the manifest's load order and records the dump, with
+#       the restore's start, as the copy's source in the database. restore
+#       deletes its Job, records the dump's snapshot, the restore's start and the database's size in
+#       state.json, prints both times and the size, and refuses a restored database that the claim up sized
 #       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free. Its log is
 #       <run>/logs/restore.log. A restore that fails leaves state.json's restore unfinished, which
 #       copy refuses.
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
-#                   [--recovery-point RFC3339-UTC] [--run-start RFC3339-UTC] [--resume]
+#                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
@@ -296,13 +295,17 @@
 #       and refused before it writes when the chosen multiple is above the --claim-multiple up
 #       sized the claim for; (4) scale the copy's Dispatch up (one replica), wait until it serves,
 #       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
-#       -rank -rank-side copy through it, so copy.json is complete. The copy's source is the
-#       restored dump, whose snapshot the copy reads and holds to 24 hours before --run-start
-#       (default now), or, on a database no restore loaded, a source whose snapshot time
-#       --recovery-point gives (required there, refused after a restore). copy.json records the
-#       source and how the multiple was chosen (floors, source and copy counts), and copy prints
-#       the snapshot time, the run's start, each kind's count in the source and the copy beside
-#       its floor, and the multiple. A missing or malformed flag is refused by name before any
+#       -rank -rank-side copy through it, so copy.json is complete: it ends the copy's build and
+#       records the time the copy is ready, once (copy.json's ready_at). The copy's source is the
+#       restored dump, whose snapshot and build start (the restore's start) the copy reads, or, on
+#       a database no restore loaded, a source whose snapshot time --recovery-point gives (required
+#       there, refused after a restore) and whose build start, that database's creation,
+#       --build-start gives (required for a database outside the pod, refused after a restore; a
+#       seed's is its snapshot). The copy refuses a build that starts more than 24 hours after the
+#       snapshot. copy.json records the source with its build start and how the multiple was chosen
+#       (floors, source and copy counts), and copy prints the snapshot time, the build's start, each
+#       kind's count in the source and the copy beside its floor, the multiple and, in step 5, the
+#       time the copy is ready. A missing or malformed flag is refused by name before any
 #       step. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
 #       scaled above 0. copy creates and deletes no database but dispatch_rank.
 #       --private-projects 'none' means no private project. The runner leaves copy.json,
@@ -556,10 +559,10 @@
 #       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
-#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --run-start]
+#                   --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
-#                   | --database cloudsql ... (--recovery-point RFC3339 --private-projects KEYS|none
-#                     [copy's flags] | --reuse-copy copy.json))
+#                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
+#                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
@@ -575,8 +578,11 @@
 #       --claim-multiple 7, about 6426Gi; --pg-volume or either flag overrides it), and the
 #       --baseline-* counts default to the read of production's (documents 130089, comments
 #       268870, asks 13293, created on or before 2026-12-01), so without --multiple the copy
-#       chooses the smallest multiple that reaches every floor. The restore and the copy hold the
-#       dump to 24 hours before --run-start (default tenfold's start). The copy census uses the
+#       chooses the smallest multiple that reaches every floor. The restore refuses a dump more
+#       than 24 hours before its own start, the start of the copy's build; copy.json, which
+#       --reuse-copy carries, records that start and the time the copy was ready, and loadgen judge
+#       -floors tenfold holds the build to 24 hours after the snapshot and the replay's start to 24
+#       hours after the copy was ready. The copy census uses the
 #       mix's source.from / source.to for write targets. It leaves the judge's input, copy.json,
 #       db-cpu.json and the final metrics lines in the Job's log and runs no judge: loadgen judge
 #       -floors tenfold, in the issue pod, reads that log and gives the verdict. Any exit after up
@@ -586,14 +592,15 @@
 #       and seed-finish in the runner, the template database dispatch_seed), then database dispatch
 #       made again from it with the head's build serving it, then copy at --seed-multiple (default
 #       1) with -private-projects none, recording the seed's created_at (seed.meta.json) as its
-#       snapshot, so the run gives no time of its own; its write targets are the seed's own events
-#       before that time, since the seed wrote none on the mix's day. --seed-image names an older
+#       snapshot and its build's start, so the run gives no time of its own; its write targets are
+#       the seed's own events before that time, since the seed wrote none on the mix's day.
+#       --seed-image names an older
 #       build by digest that up starts in place of the head's: it makes the seed, and the head's
 #       build (--dispatch-image, or --dispatch-commit's image) is then applied in its place and
 #       started on the seed, its migrate step first, so that step runs on a database the older
 #       build's migrations made.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
-#       --baseline-*, --private-projects, --recovery-point and --run-start, by name, and a
+#       --baseline-*, --private-projects, --recovery-point and --build-start, by name, and a
 #       --background-multiple above --seed-multiple (the phase writes each item to that many
 #       replicas), before anything is created; the claim is up's --pg-volume (default 100Gi).
 #       Every sample, --webhook-rates and --embed-sample is held to --mix's named day before anything
@@ -3852,14 +3859,14 @@ restore_pod_wait() {
   done
 }
 
-# restore_run BUCKET PREFIX SA RUN_START JOBS: the steps of cluster.sh restore. Its Job is rendered
+# restore_run BUCKET PREFIX SA JOBS: the steps of cluster.sh restore. Its Job is rendered
 # first, so a failed read of state.json or a render refusal stops it with the copy as it was. A
 # refusal of loadgen restore (a manifest, a part or a snapshot it refuses) ends it with loadgen's
 # message in RUN_DIR/logs/restore.log, exit 1, the restore Job deleted, and database dispatch empty
 # or half loaded; state.json's restore then holds started_at and no snapshot, which copy refuses
 # until a restore finishes.
 restore_run() {
-  local bucket=$1 prefix=$2 sa=$3 run_start=$4 jobs=$5 values=() text job pod log rc=0 record size gib need claim volume
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume
   log=$RUN_DIR/logs/restore.log
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
@@ -3890,14 +3897,14 @@ restore_run() {
   fi
 
   # The DSN goes on the exec's standard input into a mode-600 file, never on a command line.
-  note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-run-start $run_start, -jobs $jobs); log $log"
+  note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs); log $log"
   # shellcheck disable=SC2016 # expanded by the restore pod's sh
   copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" -i sh -c '
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap '\''rm -f "$f"'\'' EXIT
 cat >"$f" || exit 1
-/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -run-start "$3" -jobs "$4"' sh \
-    "$RESTORE_DUMP_MOUNT" "$prefix" "$run_start" "$jobs" >"$log" 2>&1 \
+/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"' sh \
+    "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" >"$log" 2>&1 \
     <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
     rc=$?
   restore_delete
@@ -3911,11 +3918,11 @@ cat >"$f" || exit 1
     die "restore: reading the source the restore recorded (loadtest_restore.source) failed"
   size=$(psql_at dispatch "select pg_database_size('dispatch')") || die "restore: reading database dispatch's size failed"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
-  # shellcheck disable=SC2016 # $r, $b, $p, $s, $t and $z are jq variables
-  state_set '.restore = {bucket: $b, dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time), run_start: $s,
-      restored_at: $t, size_bytes: ($z | tonumber)}' \
-    --arg r "$record" --arg b "$bucket" --arg p "$prefix" --arg s "$run_start" --arg t "$(utc_now)" --arg z "$size"
-  note "restore done: the dump's snapshot $(state .restore.snapshot), the run's start $run_start; database dispatch is $gib GiB"
+  # shellcheck disable=SC2016 # $r, $b, $p, $t and $z are jq variables
+  state_set '.restore = {bucket: $b, dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time),
+      build_started_at: ($r | fromjson | .build_started_at), restored_at: $t, size_bytes: ($z | tonumber)}' \
+    --arg r "$record" --arg b "$bucket" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
+  note "restore done: the dump's snapshot $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $gib GiB"
 
   # The claim up sized from the source's size before any restore holds the copy at its
   # --claim-multiple with 30% free only if the restored database is no larger than that size.
@@ -4075,25 +4082,26 @@ copy_multiple_flags() {
   printf '%s\n' "$flags"
 }
 
-# copy_run MULTIPLE BASELINES PRIVATE RESUME SNAPSHOT RUN_START [WRITE_FROM WRITE_TO]: the steps of
-# cluster.sh copy. MULTIPLE 0 lets the copy choose the multiple from the three counts BASELINES
-# ("documents comments asks"). SNAPSHOT is the snapshot time of a source no restore loaded (a seed,
-# or a database outside the pod), empty for a restored dump, whose own record the copy reads;
-# RUN_START is the run's start, which a restored dump's snapshot is held to. A refused guard (step 1)
-# ends it before any Dispatch is scaled above 0. tenfold supplies the mix's write-target bounds;
-# standalone copy keeps loadgen's default window.
+# copy_run MULTIPLE BASELINES PRIVATE RESUME SNAPSHOT BUILD_START [WRITE_FROM WRITE_TO]: the steps
+# of cluster.sh copy. MULTIPLE 0 lets the copy choose the multiple from the three counts BASELINES
+# ("documents comments asks"). SNAPSHOT and BUILD_START are the snapshot time and the build's start
+# (the database's creation) of a source no restore loaded (a seed, or a database outside the pod),
+# each empty for a restored dump, whose own record the copy reads; BUILD_START is empty for a seed
+# too, whose build starts at its snapshot. A refused guard (step 1) ends it before any Dispatch is
+# scaled above 0. tenfold supplies the mix's write-target bounds; standalone copy keeps loadgen's
+# default window.
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 run_start=$6 rc=0 script tail write_targets="" source_flags
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags=""
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
-  source_flags="-run-start $run_start"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
+  [ -z "$build_start" ] || source_flags+=" -build-start $build_start"
   copy_load_state
   ensure_daemons
   put_loadgen
-  # shellcheck disable=SC2016 # $s, $r and $m are jq variables
-  state_set '.copy = {snapshot: (if $s == "" then null else $s end), run_start: $r, multiple: ($m | tonumber)}' \
-    --arg s "$snapshot" --arg r "$run_start" --arg m "$COPY_MULTIPLE"
+  # shellcheck disable=SC2016 # $s, $b and $m are jq variables
+  state_set '.copy = {snapshot: (if $s == "" then null else $s end), build_start: (if $b == "" then null else $b end), multiple: ($m | tonumber)}' \
+    --arg s "$snapshot" --arg b "$build_start" --arg m "$COPY_MULTIPLE"
 
   # Step 1: the guard on the run's database (again, since copy may run in a later shell than up),
   # before anything opens it for a write. The copy's Dispatch is at zero from here to step 4: the
@@ -4131,7 +4139,7 @@ copy_run() {
   # -private-projects, resumable: -copy-id is the run id, stable across shells, so a resumed copy
   # finds its rows of public.loadtest_copy_progress.
   note "copy: multiplying the copy ($(copy_multiple_flags), -private-projects $private)"
-  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN $source_flags$write_targets"
+  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
 
   # Step 4: start the copy's Dispatch (its migrate step first, for a build whose image carries it),
@@ -7626,9 +7634,8 @@ replay_mix_check_opts() {
 # --multiple (a whole number >= 1, or absent for the multiple the copy chooses), the three counts of
 # 2026-12-01 the copy chooses it from (--baseline-documents, --baseline-comments, --baseline-asks:
 # required by name when the copy chooses, unless DEFAULTS is true, where the read of production's
-# counts, BASELINE_*_DEFAULT, stands in), --private-projects and --run-start (default now). It sets
-# COPY_MULTIPLE (0 to choose), COPY_BASELINES and COPY_RUN_START. cmd_copy and (in its non-reuse
-# branch) cmd_tenfold share it.
+# counts, BASELINE_*_DEFAULT, stands in) and --private-projects. It sets COPY_MULTIPLE (0 to
+# choose) and COPY_BASELINES. cmd_copy and (in its non-reuse branch) cmd_tenfold share it.
 copy_check_opts() {
   local cmd=$1 defaults=$2 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} key flag v
   local -A base=([documents]=$BASELINE_DOCUMENTS_DEFAULT [comments]=$BASELINE_COMMENTS_DEFAULT [asks]=$BASELINE_ASKS_DEFAULT)
@@ -7654,8 +7661,6 @@ copy_check_opts() {
       [[ $key =~ ^[A-Z][A-Z0-9]*$ ]] || die "$cmd: --private-projects '$private' holds '$key', which is not a project key (uppercase letters and digits, beginning with a letter) or 'none'"
     done
   fi
-  COPY_RUN_START=${OPT[run-start]:-$(utc_now)}
-  valid rfc3339 "$COPY_RUN_START" || die "$cmd: --run-start '$COPY_RUN_START' is not an RFC3339 UTC timestamp"
 }
 
 # copy_snapshot CMD: the snapshot time of a source no restore loaded, --recovery-point, which the
@@ -7678,26 +7683,44 @@ copy_snapshot() {
   printf '%s\n' "$snapshot"
 }
 
+# copy_build_start CMD: the start of the copy's build on a source no restore loaded, --build-start,
+# which the copy records beside its snapshot: required for a database outside the pod, which was
+# made from its recovery point at a time only the run knows; empty for a seed that gives none,
+# whose build starts at its snapshot; refused for a restored dump, whose restore recorded its own
+# start. copy_snapshot runs first and refuses an unfinished restore.
+copy_build_start() {
+  local cmd=$1 build=${OPT[build-start]:-}
+  if [ -n "$(state '.restore.snapshot // empty')" ]; then
+    [ -z "$build" ] || die "$cmd: run $RUN's database was restored from a dump, whose restore's start the copy reads as its build's start; it takes no --build-start"
+    return 0
+  fi
+  if [ -z "$build" ]; then
+    [ "$(state '.database // "incluster"')" != cloudsql ] ||
+      die "$cmd: --build-start <RFC3339 UTC> is required: run $RUN's database outside the pod was restored from no dump, so the run gives its creation, the start of the copy's build"
+    return 0
+  fi
+  valid rfc3339 "$build" || die "$cmd: --build-start '$build' is not an RFC3339 UTC timestamp (for example 2026-12-01T05:00:00Z)"
+  printf '%s\n' "$build"
+}
+
 # restore: a dump of production's dispatch database into the copy's Postgres pod (restore_run).
 # Only for a run whose database is the pod (--database incluster).
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix restore-service-account run-start jobs" "" "$@"
+  parse "namespace run dump-bucket dump-prefix restore-service-account jobs" "" "$@"
   positional 0 "no positional arguments"
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT}
-  local run_start=${OPT[run-start]:-} jobs=${OPT[jobs]:-4}
+  local jobs=${OPT[jobs]:-4}
   [ -n "$bucket" ] || die "restore: --dump-bucket <bucket> is required: the bucket the dump Job writes"
   valid bucket "$bucket" || die "restore: --dump-bucket '$bucket' is not a bucket name"
   [ -n "$prefix" ] || die "restore: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
   valid dump_prefix "$prefix" || die "restore: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
   valid pod "$sa" || die "restore: --restore-service-account '$sa' is not a ServiceAccount name"
-  [ -n "$run_start" ] || run_start=$(utc_now)
-  valid rfc3339 "$run_start" || die "restore: --run-start '$run_start' is not an RFC3339 UTC timestamp"
   [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "restore: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   use_run
   require_own_issuer
   [ "$(state '.database // "incluster"')" = incluster ] ||
     die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
-  restore_run "$bucket" "$prefix" "$sa" "$run_start" "$jobs"
+  restore_run "$bucket" "$prefix" "$sa" "$jobs"
 }
 
 # copy: production's data at a multiple on the run's database -- the copy's Postgres pod, which
@@ -7706,15 +7729,16 @@ cmd_restore() {
 # (the copy). It creates and deletes no database but the ranking copy. A refused target guard ends
 # it with the guard's message, exit 1, and no Dispatch scaled above 0.
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start" "resume" "$@"
   positional 0 "no positional arguments"
-  local private=${OPT[private-projects]:-} resume=false snapshot
+  local private=${OPT[private-projects]:-} resume=false snapshot build_start
   [ -z "${OPT[resume]:-}" ] || resume=true
   copy_check_opts copy false
   use_run
   require_own_issuer
   snapshot=$(copy_snapshot copy)
-  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$COPY_RUN_START"
+  build_start=$(copy_build_start copy)
+  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$build_start"
 }
 
 # replay-mix: the saved day's mix replayed against the copy, inside the run's Job (the samplers,
@@ -9106,10 +9130,10 @@ reuse_check_complete() {
 # the copy of production's size at TENFOLD_CLAIM_MULTIPLE with 30% free, and the baselines to the
 # read of production's counts.
 cmd_tenfold() {
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
-  local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} snapshot
+  local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} jobs=${OPT[jobs]:-4}
   local seed=${OPT[seed]:-}
   local seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
@@ -9131,8 +9155,8 @@ cmd_tenfold() {
     [ -z "$bucket$prefix${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
       die "tenfold: --seed and --dump-bucket, --dump-prefix, --restore-service-account and --jobs are two sources of the copy's data; give one"
     [ -z "$reuse" ] || die "tenfold: --seed makes a new copy, and --reuse-copy reuses a finished one; give one"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery${OPT[run-start]:-}" ] ||
-      die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point or --run-start"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build" ] ||
+      die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point or --build-start"
     seed_multiple=${seed_multiple:-1}
     [[ $seed_multiple =~ ^[1-9][0-9]*$ ]] || die "tenfold: --seed-multiple '$seed_multiple' is not a whole number >= 1"
     [[ ! ${OPT[background-multiple]:-} =~ ^[0-9]+$ ]] || ((OPT[background-multiple] <= seed_multiple)) ||
@@ -9147,9 +9171,10 @@ cmd_tenfold() {
     case $database in
       incluster)
         # The copy's Postgres pod holds nothing until the restore, so the run restores the dump and
-        # copies it; no finished copy can be reused and no --recovery-point applies.
+        # copies it; no finished copy can be reused and no --recovery-point or --build-start applies.
         [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy on a database outside the pod; the copy's Postgres pod is new in every run"
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
+        [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
         [ -n "$bucket" ] || die "tenfold: --dump-bucket <bucket> is required: the bucket the dump Job writes, unless --seed seeds the copy"
         valid bucket "$bucket" || die "tenfold: --dump-bucket '$bucket' is not a bucket name"
         [ -n "$prefix" ] || die "tenfold: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
@@ -9171,13 +9196,15 @@ cmd_tenfold() {
   # The copy's flags, validated as cmd_copy validates them, unless --reuse-copy takes their place.
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery${OPT[run-start]:-}" ] ||
-      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point and --run-start; give one or the other"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point and --build-start; give one or the other"
   else
     copy_check_opts tenfold true
     if [ "$database" = cloudsql ]; then
       [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required: a database outside the pod was restored from no dump, so the run gives its source's snapshot time"
       valid rfc3339 "$recovery" || die "tenfold: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+      [ -n "$build" ] || die "tenfold: --build-start <RFC3339 UTC> is required: a database outside the pod was restored from no dump, so the run gives its creation, the start of the copy's build"
+      valid rfc3339 "$build" || die "tenfold: --build-start '$build' is not an RFC3339 UTC timestamp (for example 2026-12-01T05:00:00Z)"
     fi
     write_from=$(jq -er '.source.from' "$mix") || die "tenfold: --mix '$mix' holds no source.from"
     write_to=$(jq -er '.source.to' "$mix") || die "tenfold: --mix '$mix' holds no source.to"
@@ -9229,10 +9256,11 @@ cmd_tenfold() {
       write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + seed_seconds + 1)))
       note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
-      [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$COPY_RUN_START" "$jobs"
+      [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$jobs"
       snapshot=$(copy_snapshot tenfold)
+      build_start=$(copy_build_start tenfold)
     fi
-    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$COPY_RUN_START" "$write_from" "$write_to"
+    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to"
   fi
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run
