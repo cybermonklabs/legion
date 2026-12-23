@@ -34,13 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	testDispatchSubject = "system:serviceaccount:loadtest:default"
-	testRunnerSubject   = "system:serviceaccount:loadtest:loadgen-runner"
-	testStrangerSubject = "system:serviceaccount:loadtest:stranger"
-	testMintAudience    = "envoy-listener-loadtest"
-)
-
 type issuerManifest struct {
 	data      map[string]string
 	mountPath string

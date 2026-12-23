@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"maps"
 	"net/http"
@@ -73,86 +72,6 @@ func loopDef(t *testing.T, name string) backgroundLoopDef {
 		t.Fatalf("backgroundLoops counts no %s", name)
 	}
 	return backgroundLoops[i]
-}
-
-var timeUnits = map[string]time.Duration{"Nanosecond": time.Nanosecond, "Microsecond": time.Microsecond, "Millisecond": time.Millisecond,
-	"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
-
-func serverDuration(ref string) (time.Duration, error) {
-	cut := strings.LastIndex(ref, ".")
-	if cut < 0 {
-		return 0, fmt.Errorf("%q names no package and constant", ref)
-	}
-	dir, name := filepath.Join("..", ref[:cut]), ref[cut+1:]
-	files, err := gosource.ParseDir(token.NewFileSet(), dir, gosource.AllNonTest)
-	if err != nil {
-		return 0, err
-	}
-	consts := map[string]ast.Expr{}
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
-				for _, spec := range gen.Specs {
-					for i, id := range spec.(*ast.ValueSpec).Names {
-						if values := spec.(*ast.ValueSpec).Values; i < len(values) {
-							consts[id.Name] = values[i]
-						}
-					}
-				}
-			}
-		}
-	}
-	var eval func(expr ast.Expr, seen []string) (constant.Value, error)
-	eval = func(expr ast.Expr, seen []string) (constant.Value, error) {
-		switch e := expr.(type) {
-		case *ast.BasicLit:
-			return constant.MakeFromLiteral(e.Value, e.Kind, 0), nil
-		case *ast.ParenExpr:
-			return eval(e.X, seen)
-		case *ast.Ident:
-			value, ok := consts[e.Name]
-			if !ok || slices.Contains(seen, e.Name) {
-				return nil, fmt.Errorf("%s declares no constant %s with a value", dir, e.Name)
-			}
-			return eval(value, append(seen, e.Name))
-		case *ast.SelectorExpr:
-			if pkg, ok := e.X.(*ast.Ident); ok && pkg.Name == "time" {
-				if unit, ok := timeUnits[e.Sel.Name]; ok {
-					return constant.MakeInt64(int64(unit)), nil
-				}
-			}
-		case *ast.CallExpr:
-			if sel, ok := e.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Duration" && len(e.Args) == 1 {
-				return eval(e.Args[0], seen)
-			}
-		case *ast.UnaryExpr:
-			x, err := eval(e.X, seen)
-			if err != nil {
-				return nil, err
-			}
-			return constant.UnaryOp(e.Op, x, 0), nil
-		case *ast.BinaryExpr:
-			x, err := eval(e.X, seen)
-			if err != nil {
-				return nil, err
-			}
-			y, err := eval(e.Y, seen)
-			if err != nil {
-				return nil, err
-			}
-			return constant.BinaryOp(x, e.Op, y), nil
-		}
-		return nil, fmt.Errorf("%s: %s is written as %T, which this reading does not evaluate", ref, name, expr)
-	}
-	value, err := eval(&ast.Ident{Name: name}, nil)
-	if err != nil {
-		return 0, err
-	}
-	nanos, exact := constant.Int64Val(constant.ToInt(value))
-	if !exact {
-		return 0, fmt.Errorf("%s is %s, no whole number of nanoseconds", ref, value)
-	}
-	return time.Duration(nanos), nil
 }
 
 // Each loop the phase feeds has a drain, a re-mark loop that says why step 1 drains it after the

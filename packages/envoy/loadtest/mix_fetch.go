@@ -375,12 +375,14 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
+	scheduleHours := fs.String("schedule-hours", "", "complete request-minute counts for comma-separated UTC hours 0 to 23, or all; writes schedule-<day>T<HH>.json beside the mix (default: no schedule pass)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
 		_, _ = fmt.Fprintf(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: %d windows\n", mixSampleWindows)
 		_, _ = fmt.Fprintf(fs.Output(), "of %s, one in each %s slot, every page of each, and an exact count of each mounted workload\n", mixSampleWindow, mixSampleSlot)
 		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
 		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
+		_, _ = fmt.Fprintln(fs.Output(), "-schedule-hours also counts every request timestamp of each selected hour, separately from the sample.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -416,6 +418,10 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		return fmt.Errorf("-to must be %s after -from, the sample's %d slots of %s, not %s", mixDay, mixSampleWindows, mixSampleSlot, to.Sub(from))
 	case !from.Equal(from.Truncate(time.Hour)):
 		return fmt.Errorf("-from must be a whole UTC hour, so each hour holds the same windows: %s", from.Format(time.RFC3339))
+	}
+	hoursToCount, err := parseMixScheduleHours(*scheduleHours, from)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
@@ -550,6 +556,30 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		return err
 	}
 	md := renderMixMarkdown(doc, jsonName, sha256Hex(b), unparsed)
+	var unscheduled []string
+	for _, hour := range hoursToCount {
+		sched, err := captureMixSchedule(ctx, lr, *view, hour)
+		if err != nil {
+			unscheduled = append(unscheduled, fmt.Sprintf("hour %s: %v", hour.Format(time.RFC3339), err))
+			logger.Printf("the schedule of hour %s is not read whole, so no file is written: %v", hour.Format(time.RFC3339), err)
+			continue
+		}
+		if sched.Total == 0 {
+			logger.Printf("the schedule of hour %s has no request lines, so no file is written", hour.Format(time.RFC3339))
+			continue
+		}
+		sb, err := json.MarshalIndent(sched, "", "  ")
+		if err != nil {
+			return err
+		}
+		sb = append(sb, '\n')
+		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
+		if err := os.WriteFile(filepath.Join(*out, name), sb, 0o644); err != nil {
+			return err
+		}
+		md += fmt.Sprintf("\n- Schedule `%s`: total %d; busiest minute %d, %d requests; SHA-256 `%s`.\n", name, sched.Total, sched.BusiestMinute, sched.Counts[sched.BusiestMinute], sha256Hex(sb))
+		logger.Printf("wrote %s: %d request lines, busiest minute %d", filepath.Join(*out, name), sched.Total, sched.BusiestMinute)
+	}
 	if len(md) > mixMarkdownMax {
 		return fmt.Errorf("MIX-%s.md is %d bytes, over its bound of %d", day, len(md), mixMarkdownMax)
 	}
@@ -558,8 +588,15 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	}
 	logger.Printf("wrote %s and MIX-%s.md: %d routes, %.0f request lines a day, complete %t",
 		filepath.Join(*out, jsonName), day, len(doc.Routes), doc.Totals.RequestLines, doc.Source.Complete)
+	var failures []string
 	if len(incomplete) > 0 {
-		return fmt.Errorf("the mix is not complete: %d reads could not be read whole: %s", len(incomplete), strings.Join(incomplete, "; "))
+		failures = append(failures, fmt.Sprintf("the mix is not complete: %d reads could not be read whole: %s", len(incomplete), strings.Join(incomplete, "; ")))
+	}
+	if len(unscheduled) > 0 {
+		failures = append(failures, fmt.Sprintf("no schedule was written for %d hours: %s", len(unscheduled), strings.Join(unscheduled, "; ")))
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
 	}
 	return nil
 }

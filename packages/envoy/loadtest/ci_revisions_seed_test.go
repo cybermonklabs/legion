@@ -68,21 +68,25 @@ func readRevisions(ctx context.Context, t *testing.T, conn *natsgo.Conn) (func()
 	if err != nil {
 		t.Fatal(err)
 	}
+	created, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.CREATED." + cievidence.RevisionsStream + "." + cievidence.DispatchDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	var got []cievidence.Revision
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var sub *natsgo.Subscription
-		for sub == nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if s, err := js.PullSubscribe(cievidence.RevisionsSubjects, cievidence.DispatchDurable, natsgo.Bind(cievidence.RevisionsStream, cievidence.DispatchDurable)); err == nil {
-				sub = s
-			} else {
-				time.Sleep(20 * time.Millisecond)
-			}
+		if _, err := created.NextMsgWithContext(ctx); err != nil {
+			return
+		}
+		sub, err := js.PullSubscribe(cievidence.RevisionsSubjects, cievidence.DispatchDurable, natsgo.Bind(cievidence.RevisionsStream, cievidence.DispatchDurable))
+		if err != nil {
+			t.Errorf("bind Dispatch's durable once the seed created it: %v", err)
+			return
 		}
 		for ctx.Err() == nil {
 			msgs, err := sub.Fetch(10, natsgo.MaxWait(200*time.Millisecond))

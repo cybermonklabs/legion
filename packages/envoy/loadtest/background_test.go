@@ -668,18 +668,6 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 	}
 }
 
-type mergeStateGitHub struct{ asked []string }
-
-func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		g.asked = append(g.asked, n)
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n},
-			State: "OPEN", Head: "head-" + n, Base: "main", Mergeable: mergestate.Mergeable}
-	}
-	return out, nil
-}
-
 // TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue: the merge-state reader's owed work is
 // each record of the merge-state bucket whose read is due as mergestate decides it
 // (mergestate.Record.Due): a read owed while a subscriber's interest is live or none is recorded, a

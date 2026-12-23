@@ -13,14 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -32,20 +27,6 @@ type schemaColumn struct {
 	Name     string
 	DataType string
 	UDTName  string
-}
-
-func isTextBearingType(dataType, udtName string) bool {
-	switch strings.ToLower(dataType) {
-	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	u := strings.ToLower(udtName)
-	u = strings.TrimPrefix(u, "_")
-	switch u {
-	case "text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	return false
 }
 
 func isUUIDType(dataType, udtName string) bool {
@@ -235,38 +216,6 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	}
 }
 
-func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
-	docSvc := docs.New(docs.Deps{
-		Store:    database,
-		Events:   broker,
-		Identity: ident,
-	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-		Store:    database,
-		Identity: ident,
-		Docs:     docSvc,
-		Events:   broker,
-	})
-	if err != nil {
-		cancel()
-		t.Fatalf("api.NewDeps: %v", err)
-	}
-	mux := http.NewServeMux()
-	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
-}
-
 // TestCacheTablesRebuildOnRead proves that every table classified as copyRuleCache in copyRules
 // has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
 // the table.
@@ -379,19 +328,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 		}
 		t.Run(table, fn)
 	}
-}
-
-func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Dispatch-User", "alice")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
-	}
-	return rec.Body.Bytes()
 }
 
 // TestDerivedTablesRebuildAfterTheCopy proves the keyword-search tables hold rows again after the

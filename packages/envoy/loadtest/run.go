@@ -158,8 +158,12 @@ Workloads:
     Without a document or comment to read, docread and commentref use read instead.
   -source mix drives a mix from loadgen mix-fetch on a copy from loadgen copy.
     Use -mix, -copy and the rate or session multipliers to scale it.
-  Replay and mix both require -events 0 and -requests 0. They set their own
-    sessions and do not take -schedule. Use loadgen replay-plan to count them offline.
+    -schedule FILE shapes measured requests, polls and live opens by source minute.
+    -schedule-start-minute N starts at minute N (0 to 59); warm-up stays at the mean.
+    The window must fit inside that hour. -mix-hour defaults to the file's hour;
+    day and a different hour are refused. -phase-copies cannot use -schedule.
+  Replay and mix both require -events 0 and -requests 0 and set their own sessions.
+    Bundle replay refuses -schedule. Use loadgen replay-plan to count offline.
 
 Schedule and recovery:
   -schedule 1x:60s,5x:60s,1x:120s scales event and request rates, not sessions or
@@ -268,7 +272,7 @@ Other environment:
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
-	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,... (such as 1x:60s,5x:60s,1x:120s); each factor multiplies -events and -requests, and the window is their total")
+	scheduleFlag := fs.String("schedule", "", "with -source mix: schema-1 per-minute schedule file; otherwise load factors <factor>x:<duration>,... that multiply -events and -requests and set the window to their total")
 	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, fmt.Sprintf("with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last %d recovery windows of %s)", recoveryRefWindows, recoveryWindow))
 	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
@@ -341,8 +345,11 @@ Other environment:
 	} else if *attributionReposFlag != "" {
 		return errors.New("-attribution-repos belongs to -attribution-stage")
 	}
-	if (replay || fromMix) && given["schedule"] {
+	if replay && given["schedule"] {
 		return fmt.Errorf("-schedule cannot be used with -source %s: a replay does not follow schedule factors", *source)
+	}
+	if given["schedule-start-minute"] && !fromMix {
+		return fmt.Errorf("-schedule-start-minute applies only to -source mix")
 	}
 	var mixOnly []string
 	for _, name := range mixFlagNames() {
@@ -381,9 +388,12 @@ Other environment:
 			return err
 		}
 	}
-	sched, err := parseSchedule(*scheduleFlag)
-	if err != nil {
-		return err
+	var sched schedule
+	if !fromMix {
+		sched, err = parseSchedule(*scheduleFlag)
+		if err != nil {
+			return err
+		}
 	}
 	*duration, err = scheduleWindow(sched, *duration, given["duration"])
 	if err != nil {
@@ -508,6 +518,10 @@ Other environment:
 	switch {
 	case fromMix:
 		o, err := mf.options(*rngSeed)
+		if err != nil {
+			return err
+		}
+		o, err = mf.scheduleOptions(o, *scheduleFlag, *duration)
 		if err != nil {
 			return err
 		}

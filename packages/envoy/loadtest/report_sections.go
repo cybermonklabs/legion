@@ -336,6 +336,20 @@ func renderMinutesMarkdown(b *strings.Builder, minutes []minuteFailures) {
 	}
 }
 
+func renderScheduleMarkdown(b *strings.Builder, s *mixScheduleRecord) {
+	if s == nil {
+		return
+	}
+	fmt.Fprint(b, "\n## Schedule\n\n")
+	fmt.Fprintf(b, "File `%s`, SHA-256 `%s`.\n\n", s.Name, s.SHA256)
+	fmt.Fprintf(b, "Source hour %s; start minute %d. Busiest minute %d: %d requests, factor %.9g.\n\n", s.Hour.UTC().Format(time.RFC3339), s.StartMinute, s.BusiestMinute, s.BusiestCount, s.BusiestFactor)
+	fmt.Fprintln(b, "Arrivals are attributed to their scheduled source minute, excluding warm-up. Sent counts transport-confirmed requests; offered minus dropped also includes requests that failed before transmission.")
+	fmt.Fprint(b, "\n| minute | at | factor | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, m := range s.Minutes {
+		fmt.Fprintf(b, "| %d | %s | %.9g | %g | %d | %d | %d |\n", m.Minute, m.At.UTC().Format(time.RFC3339), m.Factor, m.Seconds, m.Offered, m.Dropped, m.Sent)
+	}
+}
+
 func renderRolloutMarkdown(b *strings.Builder, r *stepRollout) {
 	fmt.Fprint(b, "\n## Rollout\n\n")
 	if r == nil {

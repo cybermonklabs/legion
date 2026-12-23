@@ -43,6 +43,7 @@ type mixPlanCounts struct {
 	Holes              []mixPlanHole             `json:"holes"`
 	Targets            map[string]map[string]int `json:"targets,omitempty"`
 	LeftOut            []mixLeftOut              `json:"left_out,omitempty"`
+	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
 }
 
 type mixPlanEntry struct {
@@ -128,8 +129,15 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 	}
 	start := time.Unix(0, 0).UTC()
-	plan := []rateSegment{{from: start, rate: s.drawnPerSecond()}}
-	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, _ time.Time, in bool) bool {
+	out.Schedule = s.planSchedule(duration)
+	plan := s.mixRatePlan(s.drawnPerSecond(), start, start)
+	plannedMinute := func(at time.Time) {
+		if out.Schedule != nil {
+			out.Schedule.Minutes[int(at.Sub(start)/time.Minute)].Offered++
+		}
+	}
+	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, at time.Time, in bool) bool {
+		plannedMinute(at)
 		if s.opt.phaseCopies > 0 {
 			for _, req := range d.drawCopies(r.Uint64()) {
 				count(req)
@@ -140,7 +148,8 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		return true
 	})
 	if e := s.liveOpens; e != nil {
-		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, []rateSegment{{from: start, rate: e.total}}, start, start.Add(duration), func(*rand.Rand, time.Time, bool) bool {
+		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, s.mixRatePlan(e.total, start, start), start, start.Add(duration), func(_ *rand.Rand, at time.Time, _ bool) bool {
+			plannedMinute(at)
 			offered[e.Name]++
 			out.Offered++
 			out.Presented[mixPersonKind]++
@@ -179,28 +188,43 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 }
 
 func runMixReplayPlan(args []string) error {
-	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]", "Prints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\nReads the mix and copy records without connecting to a stack.")
-	mf := registerMixFlags(fs)
-	fs.String("source", sourceMix, "the request source: "+sourceMix)
-	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")
-	duration := fs.Duration("duration", 180*time.Second, "the measured window the plan walks")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
-	o, err := mf.options(*rngSeed)
+	p, err := mixReplayPlanOf(args)
 	if err != nil {
 		return err
 	}
-	s, err := newMixSetup(o, dryMixPools(4096))
-	if err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(planMix(s, *duration, requestStream), "", "  ")
+	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
 	fmt.Println(string(b))
 	return nil
+}
+
+func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
+	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]", "Prints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\n"+
+		"Reads the mix and copy records without connecting to a stack.\n"+
+		"With -schedule FILE, every arrival of the window takes the factor of its source minute, from -schedule-start-minute on,\n"+
+		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.")
+	mf := registerMixFlags(fs)
+	fs.String("source", sourceMix, "the request source: "+sourceMix)
+	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")
+	duration := fs.Duration("duration", 180*time.Second, "the measured window the plan walks; with -schedule, it must end inside the schedule's hour")
+	schedulePath := fs.String("schedule", "", "a schedule of loadgen mix-fetch -schedule-hours, schedule-<day>T<HH>.json: each source minute's factor of the hour's mean rate; -mix-hour defaults to its hour, and day or another hour is refused")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return mixPlanCounts{}, err
+	}
+	o, err := mf.options(*rngSeed)
+	if err != nil {
+		return mixPlanCounts{}, err
+	}
+	if o, err = mf.scheduleOptions(o, *schedulePath, *duration); err != nil {
+		return mixPlanCounts{}, err
+	}
+	s, err := newMixSetup(o, dryMixPools(4096))
+	if err != nil {
+		return mixPlanCounts{}, err
+	}
+	return planMix(s, *duration, requestStream), nil
 }
 
 func runReplayPlanCommand(args []string) error {

@@ -172,29 +172,40 @@ func withFakePGStats(t *testing.T, db pgStatsDB) {
 
 // TestPGStatementsReadsItsStartEdgeAtTheWindowsStart: with -meta, the start edge is read once the
 // run's meta.json names the window's start and that time has come, so the warm-up's statements are
-// out: here the run writes meta.json after the watcher starts, naming a start after that. A step
-// that ends before its run names a start is refused, so no file reads as the window's statements.
+// out: here the run writes meta.json once the watcher has looked for it and found none, naming a
+// start after that. A step that ends before its run names a start is refused, so no file reads as
+// the window's statements.
 //
-//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+//nolint:paralleltest // it replaces the package hooks openPGStats (withFakePGStats) and pgStatementsWindowStart.
 func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 	db := newFakePGStats()
 	meta := filepath.Join(t.TempDir(), "meta.json")
-	windowStart := time.Now().Add(300 * time.Millisecond).UTC()
-	b, err := json.Marshal(metaFile{WindowStart: windowStart, WindowEnd: windowStart.Add(time.Minute)})
-	if err != nil {
-		t.Fatal(err)
+	var windowStart time.Time
+	was := pgStatementsWindowStart
+	pgStatementsWindowStart = func(path string) func() (time.Time, bool) {
+		read := was(path)
+		return func() (time.Time, bool) {
+			at, known := read()
+			if !known && windowStart.IsZero() {
+				windowStart = time.Now().Add(300 * time.Millisecond).UTC()
+				b, err := json.Marshal(metaFile{WindowStart: windowStart, WindowEnd: windowStart.Add(time.Minute)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(meta, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return at, known
+		}
 	}
-	written := make(chan error, 1)
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		written <- os.WriteFile(meta, b, 0o600)
-	}()
+	t.Cleanup(func() { pgStatementsWindowStart = was })
 	_, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if err := <-written; err != nil {
-		t.Fatal(err)
+	if windowStart.IsZero() {
+		t.Fatal("the watcher read its start edge without finding the run's meta.json missing first")
 	}
 	if db.startReadAt.Before(windowStart) || f.StartedAt.Before(windowStart) {
 		t.Errorf("the start edge was read at %s and the file starts at %s, before the window's start at %s", db.startReadAt.UTC(), f.StartedAt, windowStart)

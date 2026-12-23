@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,48 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
-
-func leStr(le float64) string {
-	if math.IsInf(le, 1) {
-		return "+Inf"
-	}
-	return strconv.FormatFloat(le, 'g', -1, 64)
-}
-
-func histObs(delta map[string]float64, metric string, labels map[string]string, latencies ...float64) {
-	histObsAt(delta, metric, labels, metrics.LimitBuckets, latencies...)
-}
-
-func histObsAt(delta map[string]float64, metric string, labels map[string]string, bounds []float64, latencies ...float64) {
-	withLE := func(le string) map[string]string {
-		m := map[string]string{"le": le}
-		for k, v := range labels {
-			m[k] = v
-		}
-		return m
-	}
-	bucketKeys := make([]string, len(bounds))
-	for i, b := range bounds {
-		bucketKeys[i] = metricKey(metric+"_bucket", withLE(leStr(b)))
-	}
-	infKey := metricKey(metric+"_bucket", withLE("+Inf"))
-	countKey := metricKey(metric+"_count", labels)
-	sumKey := metricKey(metric+"_sum", labels)
-	for _, lat := range latencies {
-		for i, b := range bounds {
-			if lat <= b {
-				delta[bucketKeys[i]]++
-			}
-		}
-		delta[infKey]++
-		delta[countKey]++
-		delta[sumKey] += lat
-	}
-}
-
-func httpObs(delta map[string]float64, method, route, code string, latencies ...float64) {
-	histObs(delta, httpDurationMetric, map[string]string{"method": method, "route": route, "code": code}, latencies...)
-}
 
 func subMaps(a, b map[string]float64) map[string]float64 {
 	out := map[string]float64{}
@@ -72,8 +29,6 @@ func subMaps(a, b map[string]float64) map[string]float64 {
 	}
 	return out
 }
-
-var winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // Two processes, each pre-existing at the window's start, sum per bucket: the window's delta is the
 // sum over the two of each process's last scrape minus its first.
@@ -404,15 +359,6 @@ func TestARouteOf1000ADayIsNotJudgedAloneAndOf1001Is(t *testing.T) {
 	}
 }
 
-func hasMeasure(measures []measure, id string) bool {
-	for _, m := range measures {
-		if m.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // The judge exits 1 naming each failed gated measure, and 2 naming each unmeasured when none fails.
 func TestJudgeExitsOneNamingEachFailAndTwoWhenUnmeasured(t *testing.T) {
 	t.Parallel()
@@ -448,17 +394,6 @@ func TestJudgeFailsARunWithOneLeak(t *testing.T) {
 	if code != exitFailed || !slices.Contains(named, "probe.events.leaks") {
 		t.Errorf("a run with one leak exits %d naming %v, want 1 naming probe.events.leaks", code, named)
 	}
-}
-
-func measureByID(t *testing.T, measures []measure, id string) measure {
-	t.Helper()
-	for _, m := range measures {
-		if m.ID == id {
-			return m
-		}
-	}
-	t.Fatalf("no measure %s", id)
-	return measure{}
 }
 
 // The judge reports the R3 diagnostics beside its gated verdicts, each ungated: the count, p50 and

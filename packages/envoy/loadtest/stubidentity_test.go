@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
@@ -399,9 +400,8 @@ func TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned(t *testing.T) {
 		t.Fatalf("the token call was answered %d before its caller left", response.StatusCode)
 	}
 	want := standInServed{Alive: true, Abandoned: 1}
-	for deadline := time.Now().Add(5 * time.Second); standInServedAt(t, server)[stubIdentityKey] != want; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the stand-in served %+v, want the token call abandoned", standInServedAt(t, server)[stubIdentityKey])
-		}
-	}
+	testwait.Until(t, "the stand-in to count the token call abandoned", func() (standInServed, bool) {
+		got := standInServedAt(t, server)[stubIdentityKey]
+		return got, got == want
+	})
 }

@@ -44,8 +44,9 @@ type fakeLogging struct {
 	maxPage int
 	fail    func(filter string, page int) bool
 
-	mu       sync.Mutex
-	requests int
+	mu            sync.Mutex
+	requests      int
+	timestampOnly int
 }
 
 var (
@@ -124,6 +125,16 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	slices.SortStableFunc(matched, func(a, b loggingEntry) int { return a.Timestamp.Compare(b.Timestamp) })
 	end := min(offset+size, len(matched))
 	page := entriesListPage{Entries: matched[min(offset, end):end]}
+	if r.URL.Query().Get("fields") == loggingTimestampFields {
+		f.mu.Lock()
+		f.timestampOnly++
+		f.mu.Unlock()
+		stamps := make([]loggingEntry, len(page.Entries))
+		for i, e := range page.Entries {
+			stamps[i] = loggingEntry{Timestamp: e.Timestamp}
+		}
+		page.Entries = stamps
+	}
 	if end < len(matched) {
 		page.NextPageToken = strconv.Itoa(end)
 	}
@@ -199,9 +210,10 @@ type mixFetchRun struct {
 	json string
 	md   string
 	err  error
+	dir  string
 }
 
-func runMixFetchAgainst(t *testing.T, logging *fakeLogging) mixFetchRun {
+func runMixFetchAgainst(t *testing.T, logging *fakeLogging, extra ...string) mixFetchRun {
 	t.Helper()
 	logSrv := httptest.NewServer(logging)
 	defer logSrv.Close()
@@ -214,7 +226,8 @@ func runMixFetchAgainst(t *testing.T, logging *fakeLogging) mixFetchRun {
 		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL,
 		"-prometheus-api", monSrv.URL + "/v1/projects/example-project/location/global/prometheus",
 	}
-	run := mixFetchRun{err: mixFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})}
+	args = append(args, extra...)
+	run := mixFetchRun{dir: dir, err: mixFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})}
 	b, err := os.ReadFile(filepath.Join(dir, "mix-2026-11-30.json"))
 	if err != nil {
 		t.Fatalf("mix-fetch wrote no mix-2026-11-30.json (its error: %v): %v", run.err, err)

@@ -25,47 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	brokerwire "github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 const brokerPart = "{id}"
 
 var brokerPathPattern = regexp.MustCompile(`\{[^}]*\}`)
-
-type goPackage struct {
-	fset   *token.FileSet
-	files  []*ast.File
-	consts map[string]string
-}
-
-func readGoPackage(t *testing.T, dir string) goPackage {
-	t.Helper()
-	pkg := goPackage{fset: token.NewFileSet(), consts: map[string]string{}}
-	files, err := gosource.ParseDir(pkg.fset, dir, gosource.AllNonTest)
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no Go in %s: %v", dir, err)
-	}
-	pkg.files = files
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				vs := spec.(*ast.ValueSpec)
-				for i, name := range vs.Names {
-					if i < len(vs.Values) {
-						if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-							pkg.consts[name.Name], _ = strconv.Unquote(lit.Value)
-						}
-					}
-				}
-			}
-		}
-	}
-	return pkg
-}
 
 func (pkg goPackage) brokerPath(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {

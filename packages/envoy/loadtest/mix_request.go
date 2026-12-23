@@ -25,6 +25,7 @@ type mixRequest struct {
 	target             string
 	remapped           int
 	sources            []string
+	scheduleMinute     *mixMinuteCounts
 }
 
 type mixDrawer struct {

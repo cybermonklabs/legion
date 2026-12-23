@@ -14,12 +14,14 @@ go_library(
 
 go_test(
     name = "bootwork_test",
+    size = "small",
     srcs = [
         "inventory_test.go",
         "main_test.go",
         "owed_test.go",
     ],
     embed = [":bootwork"],
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/store",

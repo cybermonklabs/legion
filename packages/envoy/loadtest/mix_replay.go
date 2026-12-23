@@ -45,6 +45,8 @@ type mixReplayOptions struct {
 	credentialFiles        map[string]string
 	brokerKeyFile          string
 	daemonBrokerTokensFile string
+	schedule               *mixScheduleInput
+	scheduleStart          int
 }
 
 type mixFlags struct {
@@ -55,13 +57,15 @@ type mixFlags struct {
 	credentialFiles        map[string]*string
 	brokerKeyFile          *string
 	daemonBrokerTokensFile *string
+	fs                     *flag.FlagSet
+	scheduleStart          *int
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f := &mixFlags{
 		mix:      fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required with -source mix)"),
 		copy:     fs.String("copy", "", "the copy record, copy.json of loadgen copy (required with -source mix)"),
-		hour:     fs.String("mix-hour", mixHourPeak, "the hour of the mix whose rates the replay sends: day (the day's mean), peak (its busiest hour) or HH (a UTC hour, 00 to 23)"),
+		hour:     fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
 		only:     fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
 		rate:     fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
 		sessions: fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
@@ -77,6 +81,8 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	}
 	f.brokerKeyFile = fs.String(mixBrokerKeyFlag, "", "file holding the PEM (EC PRIVATE KEY or PRIVATE KEY) of the P-256 key -broker-token-file's token is bound to, which signs each request's DPoP proof")
 	f.daemonBrokerTokensFile = fs.String(mixDaemonTokensFlag, "", "JSON object mapping each copy project to its daemon's broker token, bound to -broker-key-file; required for daemon-only session writes that the mix names under broker-token")
+	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
+	f.fs = fs
 	return f
 }
 
@@ -308,6 +314,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	if err != nil {
 		return nil, err
 	}
+	if in := o.schedule; in != nil && (in.doc.Hour.Before(doc.Source.From) || !in.doc.Hour.Before(doc.Source.To)) {
+		return nil, fmt.Errorf("-schedule %s: its hour %s is outside the mix's day, %s to %s", in.name, in.doc.Hour.Format(time.RFC3339), doc.Source.From.Format(time.RFC3339), doc.Source.To.Format(time.RFC3339))
+	}
 	if o.phaseCopies > rec.Multiple {
 		return nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k of a write goes to replica k of its item", o.phaseCopies, rec.Multiple)
 	}
@@ -335,6 +344,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
 		s.planPopulations()
 		s.planEntries()
+	}
+	if in := o.schedule; in != nil && s.hour != in.doc.Hour.Hour() {
+		return nil, fmt.Errorf("-mix-hour %s resolves to hour %02d, not the -schedule's hour %s", o.hour, s.hour, in.doc.Hour.Format(time.RFC3339))
 	}
 	for _, text := range o.changes {
 		c, err := parseMixChange(text)

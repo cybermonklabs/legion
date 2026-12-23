@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -29,11 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-const (
-	mixFixtureFile  = "testdata/mix/mix-fixture.json"
-	copyFixtureFile = "testdata/mix/copy.json"
 )
 
 func mixTestPath() string {
@@ -50,39 +46,6 @@ func copyTestPath() string {
 	return copyFixtureFile
 }
 
-func mixTestSetup(t *testing.T, o mixReplayOptions) *mixSetup {
-	t.Helper()
-	o.mixPath, o.copyPath = mixFixtureFile, copyFixtureFile
-	if o.rate == 0 {
-		o.rate = 1
-	}
-	if o.sessions == 0 {
-		o.sessions = 1
-	}
-	if o.hour == "" {
-		o.hour = mixHourDay
-	}
-	if o.rngSeed == 0 {
-		o.rngSeed = 1
-	}
-	s, err := newMixSetup(o, dryMixPools(4096))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func planEntry(t *testing.T, p mixPlanCounts, name string) mixPlanEntry {
-	t.Helper()
-	for _, e := range p.Entries {
-		if e.Name == name {
-			return e
-		}
-	}
-	t.Fatalf("the plan has no entry %q", name)
-	return mixPlanEntry{}
-}
-
 func setupEntry(t *testing.T, s *mixSetup, name string) *mixEntry {
 	t.Helper()
 	e := s.entry(name)
@@ -91,8 +54,6 @@ func setupEntry(t *testing.T, s *mixSetup, name string) *mixEntry {
 	}
 	return e
 }
-
-func within(got, want, tol float64) bool { return math.Abs(got-want) <= tol }
 
 // TestEveryRouteOfTheMixHasAResolverAndAGenerator reads the saved mix and fails naming each route
 // of more than 100 requests a day whose placeholder has no resolver, each write with no body
@@ -559,28 +520,43 @@ func TestAPollSendsItsReadersLastTag(t *testing.T) {
 // entry's offered requests marks that entry and the run unmeasured; one that sends them all does not.
 func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 	t.Parallel()
-	run := func(delay time.Duration, inflight int64) *mixRecord {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(delay)
-			_, _ = io.WriteString(w, `[]`)
-		}))
-		defer srv.Close()
-		s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", rate: 100})
-		st := &step{cfg: runConfig{rngSeed: 1}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
-		st.mix = newMixRun(s, st.lg)
-		st.mix.inflightCap = inflight
-		st.start = time.Now()
-		st.winStart, st.winEnd = st.start, st.start.Add(time.Second)
-		load, done := st.runMix(context.Background(), newAPI(srv.URL, "", 64), &population{requestStream: requestStream})
-		<-done
-		return st.mix.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})
+	run := func(held bool, inflight int64) *mixRecord {
+		var rec *mixRecord
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			if !held {
+				close(release)
+			}
+			a := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+			})}}
+			s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", rate: 100})
+			st := &step{cfg: runConfig{rngSeed: 1}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
+			st.mix = newMixRun(s, st.lg)
+			st.mix.inflightCap = inflight
+			st.start = time.Now()
+			st.winStart, st.winEnd = st.start, st.start.Add(time.Second)
+			load, done := st.runMix(context.Background(), a, &population{requestStream: requestStream})
+			if held {
+				synctest.Sleep(time.Until(st.winEnd))
+				close(release)
+			}
+			<-done
+			rec = st.mix.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})
+		})
+		return rec
 	}
-	over := run(200*time.Millisecond, 2)
+	over := run(true, 2)
 	e := over.Entries[0]
 	if !over.Unmeasured || !e.Unmeasured || e.Dropped == 0 || e.Sent != e.Offered-e.Dropped || len(over.UnmeasuredEntries) != 1 {
 		t.Errorf("an overloaded generator: offered %d, sent %d, dropped %d, unmeasured %t (%v)", e.Offered, e.Sent, e.Dropped, over.Unmeasured, over.UnmeasuredEntries)
 	}
-	fine := run(0, maxRequestsInFlight)
+	fine := run(false, maxRequestsInFlight)
 	if f := fine.Entries[0]; fine.Unmeasured || f.Dropped != 0 || f.Offered == 0 || f.Answered != f.Sent {
 		t.Errorf("a generator that kept up: offered %d, sent %d, answered %d, dropped %d, unmeasured %t", f.Offered, f.Sent, f.Answered, f.Dropped, fine.Unmeasured)
 	}

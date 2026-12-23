@@ -324,6 +324,7 @@
 #       multiply again (which itself resumes).
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
+#                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
 #                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
@@ -337,7 +338,12 @@
 #                  [--background-base FILE --phase-pending P]]
 #       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
-#       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
+#       steps/NAME. --schedule FILE applies the saved hour's minute factors only to the measured
+#       run, starting at --schedule-start-minute N (0..59, default 0); the pre-window phase is
+#       unchanged. Before any resource is made it checks the schedule's schema, 60 counts,
+#       60 factors and positive total, refuses a missing or malformed file, a start minute without
+#       a schedule, a window past the hour's end, --mix-hour day or a numeric hour unlike the
+#       schedule's. It applies the headless Service dispatch-pods so the sampler reaches each
 #       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
 #       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
@@ -585,13 +591,16 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
+#                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--background-base FILE --phase-pending P]]
 #                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job: up, restore (on the copy's
 #       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
-#       replay-mix and down, in one process. Each hub claim holds this run's writes, sized from
+#       replay-mix and down, in one process. The schedule and its checks are replay-mix's: only
+#       the measured run is shaped, from minute N (default 0), with no window past the source
+#       hour and no change to the pre-window. Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
 #       volumes, below). On the pod, the claim defaults to the copy of
 #       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6
@@ -639,7 +648,7 @@
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
-#       --mix or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
+#       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample),
 #       --webhook-rates or --background-base, one ConfigMap holding them, mounted read-only; files
@@ -647,6 +656,8 @@
 #       1 MiB. Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
 #       only filtered timing/window fields enter the ConfigMap, and its cap applies after filtering.
+#       Each file flag keeps its ConfigMap key and mounts at
+#       /etc/loadtest-run-job/<flag>/<basename>, which replaces the caller's path in the Job's args.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
@@ -5369,7 +5380,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="ci-revisions-seed no-migrate-job bus-allow-batched"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -5924,6 +5935,7 @@ cmd_rollout() {
 replay_mix_check_opts() {
   local cmd=$1 mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  local schedule=${OPT[schedule]:-} start_minute=${OPT[schedule-start-minute]-0} schedule_hour
   [ -n "$mix" ] || die "$cmd: --mix <file> is required: the saved mix of loadgen mix-fetch the run replays"
   [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
@@ -5935,6 +5947,24 @@ replay_mix_check_opts() {
     die "$cmd: --mix-hour '$hour' is not day, peak or a UTC hour (00 to 23)"
   [ -n "$duration" ] || die "$cmd: --duration <d> is required: the measured window"
   valid duration "$duration" || die "$cmd: --duration '$duration' is not a whole number of s, m or h"
+  if [ -n "${OPT[schedule]+set}" ]; then
+    [ -f "$schedule" ] || die "$cmd: --schedule '$schedule' is not a file"
+    schedule_hour=$(jq -er '
+      select(.schema == 1 and (.counts | type == "array" and length == 60)
+        and (.factors | type == "array" and length == 60) and (.total | type == "number" and . > 0))
+      | .hour | strings | capture("^\\d{4}-\\d{2}-\\d{2}T(?<hour>[01][0-9]|2[0-3]):00:00Z$").hour
+    ' "$schedule" 2>/dev/null) ||
+      die "$cmd: --schedule '$schedule' needs schema 1, 60 counts, 60 factors, a total above 0 and a whole UTC hour"
+    [[ $start_minute =~ ^([0-9]|[1-5][0-9])$ ]] ||
+      die "$cmd: --schedule-start-minute '$start_minute' is not an integer from 0 to 59"
+    ((start_minute * 60 + $(duration_seconds "$duration") <= 3600)) ||
+      die "$cmd: --duration '$duration' from --schedule-start-minute $start_minute crosses the end of --schedule '$schedule' at source minute 60"
+    [ "$hour" != day ] || die "$cmd: --mix-hour day cannot be used with --schedule '$schedule'"
+    [ "$hour" = peak ] || [ "$hour" = "$schedule_hour" ] ||
+      die "$cmd: --mix-hour $hour differs from --schedule '$schedule' hour $schedule_hour"
+  elif [ -n "${OPT[schedule-start-minute]+set}" ]; then
+    die "$cmd: --schedule-start-minute needs --schedule"
+  fi
   if [ -n "$probe" ]; then
     [ "$probe" = both ] || [ "$probe" = one ] ||
       die "$cmd: --probe must be both or one (the access probe)"
@@ -6592,6 +6622,7 @@ replay_images_json() {
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
+  local schedule=${OPT[schedule]:-} schedule_path=""
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
   local claim
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
@@ -6642,6 +6673,11 @@ replay_mix_run() {
   put_loadgen
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
   runner_put "$mix" "/work/steps/$name/$base"
+  if [ -n "$schedule" ]; then
+    schedule_path=/work/steps/$name/schedule/${schedule##*/}
+    runner_exec mkdir -p "/work/steps/$name/schedule" || die "replay-mix: mkdir /work/steps/$name/schedule in the runner failed"
+    runner_put "$schedule" "$schedule_path"
+  fi
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
   replay_credentials_prepare "$name"
@@ -6688,6 +6724,7 @@ replay_mix_run() {
     note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
@@ -7042,15 +7079,16 @@ cmd_run_job() {
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   local mountdir=/etc/loadtest-run-job cmname=$name-files
-  local -a rewritten=("${inner[@]}") found_flags=() found_files=()
-  local i flag f size total=0 sizes="" sample_loadgen="" caller_exit_trap=""
+  local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
+  local i flag f size path total=0 sizes="" sample_loadgen="" caller_exit_trap=""
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base)
+      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
         [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's ConfigMap"
+        path=$flag/${f##*/}
         size=$(wc -c <"$f") || die "run-job: could not read ${inner[i]} '$f'"
         ((size <= 1048576)) ||
           die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
@@ -7072,17 +7110,22 @@ cmd_run_job() {
         fi
         found_flags+=("$flag")
         found_files+=("$f")
+        found_paths+=("$path")
         sizes+="${sizes:+, }${inner[i]} '${inner[i + 1]}' $size bytes"
         total=$((total + size))
-        rewritten[i + 1]=$mountdir/$flag
+        rewritten[i + 1]=$mountdir/$path
         ((i++))
         ;;
     esac
   done
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
-  local args_json
+  local args_json file_items='[]'
   args_json=$(printf '%s\n' "${rewritten[@]}" | jq -R . | jq -sc .) || die "run-job: could not render the cluster.sh args"
+  if ((${#found_paths[@]} > 0)); then
+    file_items=$(printf '%s\n' "${found_paths[@]}" | jq -R '{key: (split("/")[0]), path: .}' | jq -sc .) ||
+      die "run-job: could not render the ConfigMap file paths"
+  fi
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
   local job
@@ -7092,7 +7135,7 @@ cmd_run_job() {
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" \
     --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
-    --argjson args "$args_json" --argjson hasfiles "$has_files" '
+    --argjson args "$args_json" --argjson hasfiles "$has_files" --argjson fileitems "$file_items" '
     {
       apiVersion: "batch/v1", kind: "Job",
       metadata: {name: $name, namespace: $ns, labels: {($runlabel): $name}},
@@ -7117,7 +7160,7 @@ cmd_run_job() {
     }
     | if $hasfiles == 1 then
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
-        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname}}]
+        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname, items: $fileitems}}]
       else . end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then

@@ -1,35 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os/exec"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-const copyFixtureScale = "0.001"
-
-const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001"
-
-var copyFixturePlannedRE = regexp.MustCompile(`(?m)^planned (\d+) issues`)
 
 var copyFixtureKinds = []string{
 	copyKindIssues,
@@ -53,179 +34,6 @@ func openCopyFixture(t testing.TB) *store.Store {
 	return storetest.OpenFrom(t, copyFixtureTemplateKey, func(databaseURL string) error {
 		return populateCopyFixtureTemplate(seedBin, databaseURL)
 	})
-}
-
-func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
-	ctx := context.Background()
-
-	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("dispatch-seed --scale %s failed: %w\n%s", copyFixtureScale, err, out.String())
-	}
-
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("open seeded fixture template: %w", err)
-	}
-	defer database.Pool.Close()
-
-	planned := copyFixturePlannedRE.FindStringSubmatch(out.String())
-	if planned == nil {
-		return fmt.Errorf("dispatch-seed --scale %s reported no planned issues:\n%s", copyFixtureScale, out.String())
-	}
-	var held int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&held); err != nil {
-		return err
-	}
-	if want, _ := strconv.ParseInt(planned[1], 10, 64); held != want {
-		return fmt.Errorf("the fixture holds %d issues, and dispatch-seed --scale %s planned %d", held, copyFixtureScale, want)
-	}
-
-	if err := addFixtureCheckResults(ctx, database); err != nil {
-		return fmt.Errorf("add fixture check results: %w", err)
-	}
-	if err := addFixtureStoredSessions(ctx, database); err != nil {
-		return fmt.Errorf("add fixture stored sessions: %w", err)
-	}
-	return nil
-}
-
-func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
-	srvCtx, cancel := context.WithCancel(ctx)
-	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-fixture-signing-key"), nil)}
-	docSvc := docs.New(docs.Deps{
-		Store:    database,
-		Events:   broker,
-		Identity: ident,
-		Settle:   time.Hour,
-	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-		Store:    database,
-		Identity: ident,
-		Docs:     docSvc,
-		Events:   broker,
-	})
-	if err != nil {
-		cancel()
-		_ = docSvc.Shutdown(context.Background())
-		return fmt.Errorf("api.NewDeps: %w", err)
-	}
-	mux := http.NewServeMux()
-	bg := dispatchapi.Register(mux, srvCtx, deps)
-	defer func() {
-		cancel()
-		bg.Wait()
-		_ = docSvc.Shutdown(context.Background())
-	}()
-
-	rows, err := database.Pool.Query(ctx, `select distinct on (project_key) key from issues where closed_at is null order by project_key, number limit 3`)
-	if err != nil {
-		return fmt.Errorf("pick issues for check_results: %w", err)
-	}
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return err
-		}
-		keys = append(keys, key)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return fmt.Errorf("seeded fixture has no issues")
-	}
-
-	postJSON := func(path string, payload any) error {
-		body, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Dispatch-User", "alice")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-			return fmt.Errorf("POST %s answered %d: %s", path, rec.Code, rec.Body.String())
-		}
-		return nil
-	}
-
-	for idx, key := range keys {
-		checkID := fmt.Sprintf("k%d", idx+1)
-		verification := fmt.Sprintf(":::check{#%s surface=\"cli\" run=\"go test ./...\" negative_control=\"Break the fixture check.\"}\nFixture verification check %d.\n:::\n", checkID, idx+1)
-		if err := postJSON("/api/v1/issues/"+key+"/artifacts", map[string]any{
-			"name":    "verification.md",
-			"content": verification,
-		}); err != nil {
-			return fmt.Errorf("upload verification.md on %s: %w", key, err)
-		}
-		if err := postJSON("/api/v1/issues/"+key+"/results", map[string]any{
-			"check":            checkID,
-			"surface":          "cli",
-			"run":              "go test ./...",
-			"observed":         fmt.Sprintf("fixture check %s passed", checkID),
-			"commit":           fmt.Sprintf("%040x", idx+1),
-			"negative_control": "fails when broken",
-			"verdict":          "pass",
-		}); err != nil {
-			return fmt.Errorf("record check result on %s: %w", key, err)
-		}
-	}
-	return nil
-}
-
-func addFixtureStoredSessions(ctx context.Context, database *store.Store) error {
-	rows, err := database.Pool.Query(ctx, `
-		select distinct actor->>'id'
-		from events
-		where actor->>'kind' = 'session' and coalesce(actor->>'id', '') <> ''
-		order by 1
-		limit 20
-	`)
-	if err != nil {
-		return fmt.Errorf("list seeded session ids: %w", err)
-	}
-	var sessions []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		sessions = append(sessions, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(sessions) == 0 {
-		sessions = []string{"session-fixture-1", "session-fixture-2"}
-	}
-	for i, sid := range sessions {
-		if _, err := database.Pool.Exec(ctx, `
-			insert into session_titles (session_id, title, titled_at)
-			values ($1, $2, now())
-			on conflict (session_id) do nothing
-		`, sid, fmt.Sprintf("Fixture session %d", i+1)); err != nil {
-			return fmt.Errorf("insert session_titles: %w", err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into session_owners (session_id, login, first_at)
-			values ($1, 'alice', now())
-		`, sid); err != nil {
-			return fmt.Errorf("insert session_owners: %w", err)
-		}
-	}
-	return nil
 }
 
 func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]int64, error) {

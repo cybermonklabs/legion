@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "githubfake_test",
+    size = "small",
     srcs = [
         "apibase_test.go",
         "cancel_test.go",

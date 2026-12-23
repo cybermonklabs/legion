@@ -182,7 +182,6 @@ A build without the command migrates at boot, and the copy waits for `/healthz`.
 
 **The layout.** `up --layout split` runs Dispatch as two Deployments: `dispatch` of the roles `api,rooms` and `dispatch-worker` of `worker`.
 Each has its own replicas, pod size and pool sizes (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and the same `--worker-*` flags), and state.json keeps them for every later render.
-The pool settings are the rows of `dispatchPoolTable` in `sizing_test.go`.
 The Services the load generator calls select only the pods that serve `api`, and each Dispatch pod's cgroup samples name its Deployment.
 `--layout all`, the default, is the one Deployment of every role.
 `replay-prepare` and `all` take only the one Deployment, and `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `--layout split`.
@@ -260,12 +259,14 @@ A check that runs on one machine and reads no copy of production, such as a `sta
      -sessions-query "$sessions_query" -prometheus-api "$prometheus_api"
    ```
 
+   `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
+
 2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest of the ten-times run, `tenfold`, with the local mix and input files in a ConfigMap; of each stand-in's sample it carries only the fields `loadgen sample-filter` keeps, those the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`. Cloud SQL uses `--recovery-point` and `--build-start`, or `--reuse-copy`; `--seed` replaces the restore with synthetic data.
    `<up's flags>` here stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal. The judge checks `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
-   With `-phase-copies M`, the plan instead counts write-only arrivals, each sent to M replicas, with no polls, messages or sockets.
+   `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
 
    ```bash
    rate_multiple=$(packages/envoy/loadtest/stack.sh loadgen replay-plan -source mix -mix "$mix_file" -copy "$copy_record" -mix-hour peak -duration 1m | jq .tenfold.rate_multiple)
@@ -289,10 +290,8 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    Outside services have `loadgen` stand-ins: chat, model gateway, embedding, broker, merge window, file store, Legion and identity.
    Each takes a sample of the mix's day, 04:00Z to 04:00Z; all but Legion's may instead take a missing-day reason, `--<name>-no-record`, and a stated fallback.
    `up --mix`, which `tenfold` gives, and `replay-mix` refuse a sample of another day before making anything. Each step's *stand-ins.json* gives timing and served counts.
-   People sign in to the copy's Dispatch as production's do, with Google's settings, at `stub-identity`: every `loadgen` and `browsertype` of the runner signs in through `/auth/start` and `/auth/callback` (`loadtest/signin`) and sends the session's cookies.
-   The header form (`DISPATCH_IDENTITY=header:X-Dispatch-User`) stays where no issuer runs: the local stack, the VM driver (`vm/vm.sh`), and the tests that start Dispatch so.
-   Agent requests present the copy's credential of the caller kind each mix line names, and a mix needing one the run lacks is refused before it starts.
-   After the copy target guard, `loadgen mix-credentials` writes `personal-token`, `broker-token`, `broker-key.pem`, `daemon-broker-tokens.json` (each project's daemon token, which a daemon's write to that project presents) and the broker stand-in's `introspections.json` into a private directory, removed after the window.
+   People sign in to the copy's Dispatch through `stub-identity` as production's do (`loadtest/signin`); the header form (`DISPATCH_IDENTITY=header:X-Dispatch-User`) stays where no issuer runs, such as the local stack and `vm/vm.sh`.
+   Agent requests present the copy's credential of each mix line's caller kind, from `loadgen mix-credentials` (its `-h` names the files), and a mix needing one the run lacks is refused before it starts.
    `cluster.sh replay-mix --help` gives each flag and, under "Output files", each file a step writes.
    The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
 
@@ -303,6 +302,8 @@ A check that runs on one machine and reads no copy of production, such as a `sta
      -step "$step_dir" -job "$job_name" -namespace dispatch-scratch \
      -project "$cloud_project" -run "$run_id" -from "$job_start" -to "$job_end"
    ```
+
+   A scheduled run's *summary.json* (`mix.schedule`) and *REPORT.md* (`Schedule`) give each source minute's requests offered, dropped and sent.
 
    `stack.sh loadgen job-files-fetch -h` fetches the framed files without judging them; `stack.sh loadgen effects -h` gives the write-effects verdict.
    The run's copy and its disk are deleted with the run.
@@ -448,7 +449,6 @@ Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
 `GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
-Supplied per-process unstamped counts remain reported when missing scrape evidence leaves the latency histogram unmeasured.
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
 The report's Disturbed pods section lists each pod of the run the cluster preempted, evicted or failed, and where in the step, and gates nothing (`cluster.sh --help`).
 

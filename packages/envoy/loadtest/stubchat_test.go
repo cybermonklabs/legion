@@ -430,23 +430,6 @@ func stubGatewayModel(url, key string) reviewer.Model {
 	}, Pace: pacer, Timeout: 20 * time.Second}
 }
 
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
 // TestStubChatServesTheServersRewriteAndDefine: given a sample of the server's own run lines
 // (modelrun.Log) of a Rewrite that refined and of a Define, beside a failed run that holds no time,
 // the server's Rewrite and Define (package reviewer), calling Anthropic Messages as an anthropic

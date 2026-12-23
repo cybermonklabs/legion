@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -404,10 +405,10 @@ func (s subscribedPulls) Subscriptions() ([]mergestate.Subscription, error) { re
 // replica the phase sends to, so 3 copies owe 3 times the reads 1 copy owes. Once Dispatch's reader
 // has read them, the pushes to the base owe every one again. The controls are the same schedules
 // at shares 0: the pull_request deliveries name no subscribed pull request and the pushes no base,
-// and no read is owed.
-//
-//nolint:paralleltest // it spaces its deliveries 60 ms apart so that the listener's compare-and-swap takes every writer of a pull request's record, and the load of tests running beside it can slow the listener past that gap.
+// and no read is owed. The sender sends each delivery once the listener has answered all before it,
+// so that the listener's compare-and-swap takes every writer of a pull request's record.
 func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *testing.T) {
+	t.Parallel()
 	const secret = "the copy's webhook secret"
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
@@ -459,7 +460,6 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		return n
 	}
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	spaced := func(context.Context, time.Time) bool { time.Sleep(60 * time.Millisecond); return true }
 	send := func(event, action string, copies int, trigger, base float64) *webhooksRecord {
 		t.Helper()
 		rec.TriggerShare, rec.BasePushShare = trigger, base
@@ -467,10 +467,21 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
+		sent := &webhooksRecord{Answered: map[string]int{}, MergeState: &webhooksMergeState{}, statuses: map[string]*webhooksSent{}}
+		arrivals := 0
+		onceAnswered := func(context.Context, time.Time) bool {
+			want := arrivals * copies
+			testwait.Until(t, "the listener to answer every delivery sent before the next", func() (int, bool) {
+				sent.mu.Lock()
+				defer sent.mu.Unlock()
+				return sent.Deliveries, sent.Deliveries == want
+			})
+			arrivals++
+			return true
+		}
 		run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{event, action, 1}}, total: 1}, replicas: replicas[:copies], copies: copies,
 			run: 1_700_000_000, seed: 7, inflight: 1 << 20, subscriptions: subscriptions,
-			poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}, sleep: spaced}
-		sent := &webhooksRecord{Answered: map[string]int{}, MergeState: &webhooksMergeState{}, statuses: map[string]*webhooksSent{}}
+			poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}, sleep: onceAnswered}
 		run.send(context.Background(), start, start.Add(30*time.Second), sent)
 		if sent.Deliveries == 0 || sent.Answered["200"] != sent.Deliveries {
 			t.Fatalf("the route answered the %s deliveries %v", event, sent.Answered)

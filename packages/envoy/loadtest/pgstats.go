@@ -108,6 +108,8 @@ var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
 	return &pgxStatsDB{conn: conn}, nil
 }
 
+var pgStatementsWindowStart = metaWindowStart
+
 type pgxStatsDB struct{ conn *pgx.Conn }
 
 func (d *pgxStatsDB) close() { d.conn.Close(context.Background()) }
@@ -480,7 +482,7 @@ pg-statements.json fields:
 
 	windowStart := func() (time.Time, bool) { return time.Time{}, true }
 	if *meta != "" {
-		windowStart = metaWindowStart(*meta)
+		windowStart = pgStatementsWindowStart(*meta)
 	}
 	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, lg: lg})
 	if err != nil {

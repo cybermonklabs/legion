@@ -1,13 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, mix_day, legion_sample, identity_no_record, file_store_no_record, file_store_why, stand_in_args, other_stand_in_args, embed_args, replay_mix_file, cloudsql_args, copy_args and commit_ok, and its replay_mix_setup sets run
 
-part_stand_ins() {
-
-local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json big=$tmp/chat-sample-big.json broker_sample=$tmp/broker-sample.json
-local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
-local start token dispatch want stub_at scale_at serve_at bad flags broker_token
-local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
-local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
+# Writes the stand-ins' samples to the paths its caller's locals name.
+stand_ins_samples() {
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s request lines of the routes that call the broker", "lines": [' \
   '"time=2026-11-30T10:00:00Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/credential-requests status=200 elapsed_ms=156 db_ms=2 db_wait_ms=76 roster_wait_ms=0"]}' >"$broker_sample"
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s meaning searches", "lines": [' \
@@ -20,6 +15,16 @@ printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s container
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, Dispatch'"'"'s request lines of the routes that call the file store", "lines": [' \
   '"time=2026-11-30T10:00:00Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/files/{id} status=200 elapsed_ms=80 db_ms=2 db_wait_ms=0 roster_wait_ms=0"]}' >"$store_sample"
 jq '{day, source, lines}' "$sample" >"$utc_sample"
+}
+
+part_stand_ins() {
+
+local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
+local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
+local start token dispatch want bad flags broker_token
+local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
+local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
+stand_ins_samples
 replay_mix_setup "$tmp/root-stand-ins" --chat-sample "$sample" --gateway-sample "$gateway"
 start=$(grep '^stub-chat ' "$fake/runner-starts") || fail "up started no loadgen stub-chat in the runner"
 [[ $start == *"/work/loadgen stub-chat -listen 0.0.0.0:8444 -host stub-chat.$ns.svc -cert-out /work/stub-chat/cert.pem -sample /work/stub-chat/sample.json -gateway-sample /work/stub-chat/gateway-sample.json -token-file /work/secrets/stub-chat."*"/stub-chat-token"* ]] ||
@@ -142,7 +147,17 @@ done
 [ ! -d "$run_dir/steps/sx" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the stand-ins' replay-mix exited $RC: $(cat "$tmp/out")"
+pass "up starts loadgen stub-chat and loadgen stub-broker in the runner, each with the run's own token by file; the copy's Dispatch calls stub-chat through the command bar's model group and Rewrite and Define's, sets none of the answerer settings the command bar's group replaced, and calls stub-broker as its secrets broker; every replay-mix starts the stub embedder; each stand-in answers on its sample, which up or replay-mix puts into the runner and each step's stand-ins.json names; a replay-mix given neither embedder flag or both, or a fallback of no time, is refused by name"
+}
 
+part_stand_ins_days() {
+
+local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
+local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
+local start stub_at scale_at serve_at bad flags
+local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
+local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
+stand_ins_samples
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-stand-ins-day
 run_cluster up "${up_args[@]}" "${cloudsql_args[@]}" --dispatch-commit "$commit_ok" --chat-sample "$utc_sample" --gateway-no-record "the test's gateway has none" \
@@ -209,7 +224,7 @@ scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.l
   fail "the stand-ins were not seen serving before the copy's Dispatch started (stub-chat's certificate $stub_at, stub-broker's line $serve_at, scale $scale_at)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up with no sample exited $RC: $(cat "$tmp/out")"
-pass "up starts loadgen stub-chat and loadgen stub-broker in the runner on every run before the copy's Dispatch, each with the run's own token by file and serving first (stub-chat's certificate in ConfigMap stub-chat-cert, stub-broker's line that it serves); the copy's Dispatch calls stub-chat through the command bar's model group and Rewrite and Define's, sets none of the answerer settings the command bar's group replaced, and calls stub-broker as its secrets broker; every replay-mix starts the stub embedder; each stand-in answers on its sample, which up or replay-mix puts into the runner, or after loadgen's fallback for the no-record words, which state.json keeps and each step's stand-ins.json names; a replay-mix given neither embedder flag or both, or a fallback of no time, is refused by name"
+pass "up and replay-mix refuse an answerer's sample of another day than the mix's; up puts --file-store-sample into the runner, which state.json keeps, and refuses it doubled or missing; given no sample, each stand-in answers after loadgen's fallback for the no-record words, which state.json keeps, and stub-chat and stub-broker serve before the copy's Dispatch starts (stub-chat's certificate in ConfigMap stub-chat-cert, stub-broker's line that it serves)"
 }
 
 part_stand_ins_refusals() {

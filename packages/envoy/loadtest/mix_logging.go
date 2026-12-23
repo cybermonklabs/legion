@@ -71,10 +71,16 @@ type entriesListPage struct {
 	NextPageToken string         `json:"nextPageToken"`
 }
 
+const loggingTimestampFields = "entries(timestamp),nextPageToken"
+
 func (lr *loggingReader) read(ctx context.Context, filter string, pageSize int, each func([]loggingEntry) bool) error {
+	return lr.readFields(ctx, filter, "", pageSize, each)
+}
+
+func (lr *loggingReader) readFields(ctx context.Context, filter, fields string, pageSize int, each func([]loggingEntry) bool) error {
 	req := entriesListRequest{ResourceNames: lr.views, Filter: filter, OrderBy: "timestamp asc", PageSize: pageSize}
 	for {
-		page, err := lr.page(ctx, req)
+		page, err := lr.page(ctx, req, fields)
 		if err != nil {
 			return err
 		}
@@ -87,7 +93,7 @@ func (lr *loggingReader) read(ctx context.Context, filter string, pageSize int, 
 	}
 }
 
-func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entriesListPage, error) {
+func (lr *loggingReader) page(ctx context.Context, req entriesListRequest, fields string) (entriesListPage, error) {
 	var lastErr error
 	wait := lr.pacing.retry
 	for attempt := 1; attempt <= loggingAttempts; attempt++ {
@@ -100,7 +106,7 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entr
 		if err := lr.pace(ctx); err != nil {
 			return entriesListPage{}, err
 		}
-		page, again, err := lr.once(ctx, req)
+		page, again, err := lr.once(ctx, req, fields)
 		if err == nil {
 			return page, nil
 		}
@@ -122,12 +128,16 @@ func (lr *loggingReader) pace(ctx context.Context) error {
 	return nil
 }
 
-func (lr *loggingReader) once(ctx context.Context, req entriesListRequest) (page entriesListPage, again bool, err error) {
+func (lr *loggingReader) once(ctx context.Context, req entriesListRequest, fields string) (page entriesListPage, again bool, err error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return page, false, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(lr.base, "/")+"/v2/entries:list", bytes.NewReader(body))
+	endpoint := strings.TrimSuffix(lr.base, "/") + "/v2/entries:list"
+	if fields != "" {
+		endpoint += "?" + url.Values{"fields": {fields}}.Encode()
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return page, false, err
 	}

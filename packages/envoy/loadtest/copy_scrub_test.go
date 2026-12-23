@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -62,24 +60,6 @@ func dumpDataAsCopy(t *testing.T, ctx context.Context, database *store.Store) st
 		out.WriteString("\\.\n")
 	}
 	return out.String()
-}
-
-func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.Store) string {
-	t.Helper()
-	raw := os.Getenv(storetest.DatabaseURLEnv)
-	if raw == "" {
-		t.Fatalf("%s is unset", storetest.DatabaseURLEnv)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
-	}
-	var dbName string
-	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&dbName); err != nil {
-		t.Fatalf("read current_database(): %v", err)
-	}
-	u.Path = "/" + dbName
-	return u.String()
 }
 
 // TestNoTextOfAPrivateProjectSurvivesTheCopy implements Part B step 3's acceptance test:

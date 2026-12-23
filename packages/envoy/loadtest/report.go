@@ -55,18 +55,19 @@ type fleetPeer struct {
 }
 
 type reportRun struct {
-	RunID              string          `json:"run_id"`
-	ServerImageDigest  string          `json:"server_image_digest"`
-	ServerCommit       string          `json:"server_commit"`
-	ServerCommitUnread string          `json:"server_commit_unread,omitempty"`
-	HarnessCommit      string          `json:"harness_commit"`
-	MixSHA256          string          `json:"mix_sha256"`
-	MixChanges         []string        `json:"mix_changes"`
-	CopyRecordSHA256   string          `json:"copy_record_sha256"`
-	Multiples          reportMultiples `json:"multiples"`
-	FamiliesVersion    int             `json:"families_version"`
-	Window             reportWindow    `json:"window"`
-	NamedChanges       []heldChange    `json:"named_changes,omitempty"`
+	RunID              string             `json:"run_id"`
+	ServerImageDigest  string             `json:"server_image_digest"`
+	ServerCommit       string             `json:"server_commit"`
+	ServerCommitUnread string             `json:"server_commit_unread,omitempty"`
+	HarnessCommit      string             `json:"harness_commit"`
+	MixSHA256          string             `json:"mix_sha256"`
+	MixChanges         []string           `json:"mix_changes"`
+	CopyRecordSHA256   string             `json:"copy_record_sha256"`
+	Multiples          reportMultiples    `json:"multiples"`
+	FamiliesVersion    int                `json:"families_version"`
+	Window             reportWindow       `json:"window"`
+	NamedChanges       []heldChange       `json:"named_changes,omitempty"`
+	Schedule           *mixScheduleRecord `json:"schedule,omitempty"`
 }
 
 type reportMultiples struct {
