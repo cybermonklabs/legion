@@ -340,6 +340,10 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
     });
+    const older = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Load older conversations",
+    });
+    act(() => older.click());
     await waitFor(() =>
       expect(read.mock.calls.some(([, options]) => options?.before === "older")).toBe(true)
     );

@@ -1,6 +1,4 @@
-/** @stack real the tab walks every page of the server's paged comments route and reads the issue's
- *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
- *  clock from the press, which neither a recording nor a builder can stand in for */
+/** @stack real the tab draws recent threads on open and keeps all the seed's older cards reachable. */
 import type { CommentThreadPage } from "@legion/contracts";
 
 import { getMyState, putIssueState } from "./api";
@@ -30,7 +28,7 @@ const ROW_MS = 300_000;
 
 const DRAW_BOUND_MS = 10_000;
 
-const DRAW_WATCH_MS = 60_000;
+const DRAW_WATCH_MS = 240_000;
 
 const LONG_TASK_MS = 500;
 
@@ -174,6 +172,18 @@ function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
   }));
 }
 
+async function loadAllOlder(page: Page, maximum: number): Promise<void> {
+  const traffic = watchApiRequests(page);
+  const older = page.getByRole("button", { name: "Load older conversations" });
+  for (let index = 0; index < maximum; index += 1) {
+    await expectQueriesSettled(page, traffic, async () => {});
+    if ((await older.count()) === 0) return;
+    await expect(older).toBeEnabled();
+    await older.evaluate((button: HTMLButtonElement) => button.click());
+  }
+  await expect(older).toHaveCount(0);
+}
+
 function differ(ids: readonly string[], expected: ReadonlySet<string>) {
   const drawn = new Set(ids);
   return {
@@ -253,11 +263,15 @@ async function drawsEveryCardInBounds(
     await openIssue(page, seed);
     const pressedWall = Date.now();
     const pressedAt = await pressConversation(page, [...expected]);
+    await expect(
+      page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li").first()
+    ).toBeVisible({ timeout: DRAW_BOUND_MS });
+    await loadAllOlder(page, Math.ceil(seed.roots.length / 25) + Math.ceil(seed.asks.length / 25));
     const drawn = await drawnInPage(page);
     const tasks = await longTasksFrom(page, pressedAt);
     const pages = await watch.pages();
 
-    const { extra, missing } = differ(drawn.inBound.ids, expected);
+    const { extra, missing } = differ(drawn.last, expected);
     const longest = tasks.reduce((most, task) => (task.duration > most.duration ? task : most), {
       duration: 0,
       startTime: pressedAt,
@@ -301,12 +315,10 @@ async function drawsEveryCardInBounds(
       readings.map(({ description, type }) => `LARGE ${type}: ${description}`).join("\n")
     );
 
-    expect
-      .soft(
-        drawn.every ?? Number.POSITIVE_INFINITY,
-        `the tab drew ${drawn.inBound.ids.length} of the seed's ${expected.size} cards (${byKind(drawn.inBound.ids)} of ${byKind([...expected])}) by its last read within ${DRAW_BOUND_MS} ms of the press, at ${Math.round(drawn.inBound.at)} ms: ${missing} missing and ${extra} not the seed's; ${everyAt}`
-      )
-      .toBeLessThanOrEqual(DRAW_BOUND_MS);
+    expect.soft({ extra, missing }, "paging reaches every card exactly once").toEqual({
+      extra: 0,
+      missing: 0,
+    });
     expect
       .soft(
         pageFaults,
@@ -380,18 +392,16 @@ test.describe(() => {
     await restoreReaderMarks(seed.key, marks);
   });
 
-  // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
-  // If this test fails because it is brittle, delete it.
-  test("at 1440 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+  // SLOW(>=2s): reads every page of the largest issue's Conversation on a real stack.
+  test("at 1440 px Conversation draws its first threads within 10 s, then can reach every card without long tasks or errors", async ({
     browser,
   }) => {
     test.setTimeout(ROW_MS);
     await drawsEveryCardInBounds(browser, seed, DESKTOP);
   });
 
-  // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
-  // If this test fails because it is brittle, delete it.
-  test("at 390 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+  // SLOW(>=2s): reads every page of the largest issue's Conversation on a real stack.
+  test("at 390 px Conversation draws its first threads within 10 s, then can reach every card without long tasks or errors", async ({
     browser,
   }) => {
     test.setTimeout(ROW_MS);
@@ -422,6 +432,10 @@ test.describe(() => {
       await openIssue(page, seed);
       await pressConversation(page);
       const panel = page.getByRole("tabpanel", { name: "Conversation" });
+      await expect(panel.getByText("Could not load the comments.")).toBeVisible({
+        timeout: FAILED_READ_MS,
+      });
+      await loadAllOlder(page, Math.ceil(seed.asks.length / 25));
       await Promise.all([
         expect
           .soft(

@@ -194,6 +194,11 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   const registry = answerRegistry(() => lists.agents ?? []);
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
+    spyOn(api, "listAskThreads").mockImplementation(async () => ({
+      before: null,
+      remaining: 0,
+      threads: (lists.asks ?? []).map((ask) => ({ ...ask, last_activity_at: ask.created_at })),
+    })),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
     spyOn(api, "listCommentThreads").mockImplementation(async () =>
       commentThreadPage(lists.comments ?? [])

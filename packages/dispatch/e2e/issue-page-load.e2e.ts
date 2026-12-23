@@ -24,6 +24,8 @@ test.beforeAll(async () => {
 test("Conversation reads one page of each thread type before scrolling", async ({ browser }) => {
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
+    const held = Promise.withResolvers<void>();
+    const olderSent = Promise.withResolvers<void>();
     const page = await context.newPage();
     const traffic = watchApiRequests(page);
     let recording = false;
@@ -46,6 +48,19 @@ test("Conversation reads one page of each thread type before scrolling", async (
           : response.body().then((body) => ({ path, bytes: body.length }))
       );
     });
+    const prefix = `/api/v1/issues/${encodeURIComponent(seed.key)}/`;
+    await page.route(
+      (url) =>
+        (url.pathname === `${prefix}comments` || url.pathname === `${prefix}asks`) &&
+        url.searchParams.has("before"),
+      async (route) => {
+        if (!recording) {
+          olderSent.resolve();
+          await held.promise;
+        }
+        await route.continue();
+      }
+    );
     await page.goto(`/issues/${seed.key}`);
     const tab = page.getByRole("tab", { name: "Conversation" });
     await expectQueriesSettled(page, traffic, () => expect(tab).toBeVisible());
@@ -55,7 +70,6 @@ test("Conversation reads one page of each thread type before scrolling", async (
     await expectQueriesSettled(page, traffic, () => expect(turns.first()).toBeVisible());
     recording = false;
     const answers = await Promise.all(reads);
-    const prefix = `/api/v1/issues/${encodeURIComponent(seed.key)}/`;
     const threads = answers.filter(({ path }) => {
       if (!path.startsWith(prefix)) return false;
       const [route, query] = path.slice(prefix.length).split("?");
@@ -66,18 +80,52 @@ test("Conversation reads one page of each thread type before scrolling", async (
       );
     });
     const json = answers.reduce((total, read) => total + read.bytes, 0);
-    const turnsDrawn = await turns.evaluateAll((cards) => cards.map((card) => card.getAttribute("data-turn")));
+    const turnsDrawn = await turns.evaluateAll((cards) =>
+      cards.map((card) => card.getAttribute("data-turn"))
+    );
     const drawnComments = turnsDrawn.filter((id) => id?.startsWith("comment:"));
     console.log(
       `page-reads view=Conversation trigger=press width=1440 total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} threads=${threads.length} thread_bytes=${threads.reduce((n, read) => n + read.bytes, 0)} cards=${turnsDrawn.length}`
     );
     console.log(JSON.stringify(threads));
     expect(drawnComments.length).toBeGreaterThan(0);
-    expect(threads.map(({ path }) => {
-      const [route, query] = path.slice(prefix.length).split("?");
-      return [route, new URLSearchParams(query).get("limit")];
-    }).sort()).toEqual([["asks", "25"], ["comments", "25"]]);
+    expect(
+      threads
+        .map(({ path }) => {
+          const [route, query] = path.slice(prefix.length).split("?");
+          return [route, new URLSearchParams(query).get("limit")];
+        })
+        .sort()
+    ).toEqual([
+      ["asks", "25"],
+      ["comments", "25"],
+    ]);
     expect(json + socketBytes).toBeLessThanOrEqual(2_000_000);
+
+    try {
+      const oldest = turns.nth(turnsDrawn.length - 1);
+      const original = await oldest.elementHandle();
+      if (original === null) throw new Error("the first page has no oldest turn");
+      await page.getByRole("button", { name: "Load older conversations" }).scrollIntoViewIfNeeded();
+      await olderSent.promise;
+      const before = await original.evaluate((node) => node.getBoundingClientRect().top);
+      held.resolve();
+      await expect.poll(async () => (await turns.count()) > turnsDrawn.length).toBe(true);
+      const after = await original.evaluate((node) => ({
+        connected: node.isConnected,
+        top: node.getBoundingClientRect().top,
+      }));
+      expect(after.connected).toBe(true);
+      expect(Math.abs(after.top - before)).toBeLessThanOrEqual(1);
+      expect(
+        await turns.evaluateAll(
+          (cards, length) => cards.slice(0, length).map((card) => card.getAttribute("data-turn")),
+          turnsDrawn.length
+        )
+      ).toEqual(turnsDrawn);
+    } finally {
+      held.resolve();
+    }
   } finally {
     await context.close();
   }

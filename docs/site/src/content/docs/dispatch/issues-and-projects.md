@@ -480,9 +480,9 @@ stop working at once.
   issue with no plan and no run reads **No step of this issue has run in Legion.**
 - **Conversation** is the issue's conversations, one card each: every ask with its replies and
   its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
+  conversation with the newest reply is at the top, so a thread rises when someone answers it.
+  Scroll to the oldest card shown to load older conversations. **All**, **Open** and **Closed**
+  filter the cards: an ask is Closed once it is answered, resolved or retracted, a comment thread once
   it is resolved or its suggestion is accepted or rejected, and a message thread is never
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.

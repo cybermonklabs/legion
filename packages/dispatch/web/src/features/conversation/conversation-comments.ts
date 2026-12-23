@@ -1,5 +1,4 @@
 import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -9,6 +8,8 @@ import type { CommentWithTrees } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { commentThreads, sameObjects } from "./conversation-model";
+
+export const CONVERSATION_PAGE_SIZE = 25;
 
 interface ConversationCommentThread extends CommentThreadRow {
   readonly carried?: true;
@@ -161,7 +162,7 @@ export const conversationCommentsQuery = (issueKey: string) =>
       shareWithFlatList(
         await api.listCommentThreads(
           issueKey,
-          { before: pageParam ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
+          { before: pageParam ?? undefined, limit: CONVERSATION_PAGE_SIZE },
           wholeListPage
         ),
         client.getQueryData(["comments", issueKey])
