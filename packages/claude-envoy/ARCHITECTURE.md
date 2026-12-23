@@ -53,7 +53,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 Claude Code installs a plugin without `node_modules` or an install script, so the package declares no runtime dependency: each executable is a Bun bundle inlining everything, the workspace packages among it.
 Nothing commits `dist/` or `legion/`: `scripts/verify-build.sh` builds them twice on the pinned Bun and fails when the builds differ, in pull-request CI and in the release, which packs both packages at one version, publishes them to npm and tags `claude-envoy-v<version>` (`.github/workflows/release.yaml`).
-The check that `scripts/build-inputs.txt` names every file the build reads (`tests/build-inputs.test.ts`) runs no build: it reads the record of the build's reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
+The check that `scripts/build-inputs.txt` covers what the bundles and the Legion plugins read (`tests/build-inputs.test.ts`) runs no build: it reads the record of those reads that `scripts/build.ts --out` writes to the file `--reads` names, in CI the record of `//packages/claude-envoy:built`, so how long a build takes plays no part in its result.
+The list names the build's other inputs by hand: `.bun-version`, the scripts the build runs and the plugin files it copies.
 Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents/plugins/marketplace.json`, and the worker image carries a build (`README.md`, "The bundle" and "Updates").
 
 ## Where to start

@@ -11,7 +11,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
 import {
   allowModelInvocation,
@@ -25,6 +25,7 @@ import {
 } from "@legion/pi-shared/role-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
+import { inside } from "./inside"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -417,7 +418,9 @@ const PLUGIN_SOURCES = [
   "skills",
 ] as const
 
-async function resolvedPath(path: string): Promise<string> {
+// null when `path` goes through a link to nothing: realpath reports such a link as missing, and the
+// build would write through it once something makes its target.
+async function resolvedPath(path: string): Promise<string | null> {
   let existing = resolve(path)
   const missing: string[] = []
   for (;;) {
@@ -426,25 +429,28 @@ async function resolvedPath(path: string): Promise<string> {
     } catch (error) {
       const parent = dirname(existing)
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === existing) throw error
+      if ((await lstat(existing).catch(() => undefined))?.isSymbolicLink()) return null
       missing.unshift(basename(existing))
       existing = parent
     }
   }
 }
 
-function inside(path: string, root: string): boolean {
-  const fromRoot = relative(root, path)
-  return fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)
-}
-
 async function outRefusal(mode: Mode): Promise<string | null> {
   const out = mode.dir
   const [target, root] = await Promise.all([resolvedPath(out), realpath(repoRoot)])
+  if (target === null) {
+    return `${out} goes through a link to nothing, which the build would write through`
+  }
   if (inside(target, root)) {
     return `${out} is inside the repository (${root}); a pull request never commits a build`
   }
   if (mode.kind === "out" && mode.reads !== undefined) {
-    if (inside(await resolvedPath(mode.reads), target)) {
+    const reads = await resolvedPath(mode.reads)
+    if (reads === null) {
+      return `--reads ${mode.reads} goes through a link to nothing, which the build would write through`
+    }
+    if (inside(reads, target)) {
       return `--reads ${mode.reads} is inside ${out}, and the record of the build's reads is no file of the plugin`
     }
   }
@@ -565,8 +571,10 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
 const USAGE =
   "usage: bun scripts/build.ts --out <dir> [--reads <file>] | --codex-out <dir> [--dist <built " +
   "dist/>]. dist/ and legion/ are generated, never committed: release.yaml's claude_envoy_build " +
-  "builds them and packs them into the tarballs it publishes to npm. --reads writes the record " +
-  "of every file the build read, which tests/build-inputs.test.ts checks."
+  "builds them and packs them into the tarballs it publishes to npm. --reads writes there what " +
+  "buildBundles and buildLegionPlugin report reading, which tests/build-inputs.test.ts checks; " +
+  "scripts/build-inputs.txt lists the other files the build reads (.bun-version, the scripts it " +
+  "runs, the plugin files it copies) by hand."
 
 type Mode =
   | { readonly kind: "out"; readonly dir: string; readonly reads?: string }
@@ -574,7 +582,7 @@ type Mode =
 
 export function parseMode(args: readonly string[]): Mode | null {
   const isValue = (value: string | undefined): value is string =>
-    value !== undefined && !value.startsWith("--")
+    value !== undefined && value !== "" && !value.startsWith("--")
   const [first, second, third, fourth, ...rest] = args
   if (rest.length > 0 || !isValue(second)) return null
   if (first === "--out" && third === undefined) return { kind: "out", dir: second }

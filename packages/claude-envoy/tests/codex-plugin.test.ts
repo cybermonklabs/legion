@@ -79,6 +79,7 @@ describe("parseMode", () => {
       ["--out", "--codex-out"],
       ["--out", "a", "--dist", "d"],
       ["--out", "a", "--reads"],
+      ["--out", "a", "--reads", ""],
       ["--out", "a", "--reads", "--dist"],
       ["--codex-out", "a", "--reads", "r"],
       ["--codex-out", "a", "--dist"],

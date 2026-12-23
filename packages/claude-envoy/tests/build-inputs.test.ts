@@ -2,9 +2,10 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, join, relative, resolve, sep } from "node:path"
 import { gitBinary } from "@legion/test-fixtures/version-control-tools"
 import type { BuildReads } from "../scripts/build"
+import { inside } from "../scripts/inside"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -52,12 +53,13 @@ async function filesTheBuildReads(): Promise<string[]> {
   // A record with a half that read nothing would pass every check below on nothing.
   expect(bundleInputs.length).toBeGreaterThan(0)
   expect(legionInputs.length).toBeGreaterThan(0)
-  // Resolved first, since a path such as "x/../../.." leaves the root without starting with "..".
-  const outside = [...bundleInputs, ...legionInputs].filter((input) => {
-    const fromRoot = relative(repoRoot, resolve(repoRoot, input))
-    return isAbsolute(input) || fromRoot === ".." || fromRoot.startsWith(`..${sep}`)
+  // The row makes each recorded path in its scratch repository as it stands (`join` below), so a
+  // path in any form but build.ts's (relative to the root, normalized) could name a file outside it.
+  const misrecorded = [...bundleInputs, ...legionInputs].filter((input) => {
+    const path = resolve(repoRoot, input)
+    return relative(repoRoot, path) !== input || !inside(path, repoRoot)
   })
-  expect(outside).toEqual([])
+  expect(misrecorded).toEqual([])
 
   // The node_modules and package-root probes below are about how Bun resolved and transpiled a
   // bundled source, so only the bundles' inputs go through them. `buildLegionPlugin` reads the

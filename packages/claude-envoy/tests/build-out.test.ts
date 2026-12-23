@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { cp, lstat, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
@@ -108,6 +108,25 @@ test("--out refuses an existing directory that is not empty and leaves it as it 
   } finally {
     await rm(occupied, { recursive: true, force: true })
   }
+}, 30_000)
+
+test("--out refuses a --reads path through a link to nothing and writes nothing through it", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-link-"))
+  try {
+    const plugin = join(parent, "plugin")
+    await symlink(plugin, join(parent, "alias"))
+    const result = await build("--out", plugin, "--reads", join(parent, "alias", "package.json"))
+    expect(result.exitCode).toBe(1)
+    expect(existsSync(plugin)).toBe(false)
+  } finally {
+    await rm(parent, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("an empty --reads is a usage error, and nothing is built", async () => {
+  const plugin = join(scratch, "empty-reads")
+  expect((await build("--out", plugin, "--reads", "")).exitCode).toBe(2)
+  expect(existsSync(plugin)).toBe(false)
 }, 30_000)
 
 // If this test fails because it is brittle, delete it.
