@@ -260,22 +260,38 @@ func (p *Partition) freshnessWindow() time.Duration {
 	return cmp.Or(p.cfg.FreshnessWindow, FreshnessWindow)
 }
 
-// github decides a GitHub source by the authority rule, under the set in force of the repository
-// its event names (eventRepository): a source that names none of its subject's key, or names it
-// under keys its readers disagree on, is withheld from every following context at once. Only a pass
-// that names the source's identities decides, and a pass counts by its covered time, not its stored
-// time. A project is fresh when a pass naming it read covered a position stored within the
-// freshness window before the source; when no deciding pass covered one in that window, the source
-// is held until the first pass after it that decides it, which decides it with the set in force
-// there, as the index that pass names gives it.
+// github decides a GitHub source by the authority rule for each context it would reach: each that
+// follows its subject, or for a merge-state copy each registered context of the session it names.
+// A source the source check withholds (sourceWithheld) is withheld from all of them at once. The
+// rule takes the set in force of the repository its event names (eventRepository): a source that
+// names none of its subject's key, or names it under keys its readers disagree on, is withheld from
+// every such context at once. Only a pass that names the source's identities decides, and a pass
+// counts by its covered time, not its stored time. A project is fresh when a pass naming it read
+// covered a position stored within the freshness window before the source; when no deciding pass
+// covered one in that window, the source is held until the first pass after it that decides it,
+// which decides it with the set in force there, as the index that pass names gives it.
 func (p *Partition) github(src Source, cls Classification, result Result) (Result, error) {
 	var followers []ContextKey
-	for _, key := range p.order {
-		if st := p.state.Contexts[key]; registered(st, src.Seq) && follows(st.Topics, src.Subject) {
-			followers = append(followers, key)
+	switch {
+	case cls.Class == ClassMergeState && p.sessionPartition(cls.Session):
+		for _, key := range p.sessionContexts(cls.Session) {
+			if registered(p.state.Contexts[key], src.Seq) {
+				followers = append(followers, key)
+			}
+		}
+	case cls.Class == ClassGitHub:
+		for _, key := range p.order {
+			if st := p.state.Contexts[key]; registered(st, src.Seq) && follows(st.Topics, src.Subject) {
+				followers = append(followers, key)
+			}
 		}
 	}
 	if len(followers) == 0 {
+		p.state.Applied = src.Position()
+		return result, nil
+	}
+	if reason := p.sourceWithheld(src); reason != "" {
+		result.Withheld = append(result.Withheld, sourceWithholding(src, reason))
 		p.state.Applied = src.Position()
 		return result, nil
 	}

@@ -1,0 +1,37 @@
+Control barrel-row-imports-native-parser of fanout-v-eligibility: the GitHub row of
+SUBJECT_PROJECT_ROWS reads a merge-state copy through parseMergeStateSubject again, so a bundle
+of the contracts barrel carries native delivery's parser and the functions it calls.
+It must fail "a bundle of the barrel defines no function a module of native delivery exports, but legionTokenProject":
+  bun --cwd packages/contracts test src/barrel.test.ts -t "a bundle of the barrel defines no function a module of native delivery exports, but legionTokenProject"
+
+--- a/packages/contracts/src/subject-project.ts
++++ b/packages/contracts/src/subject-project.ts
+@@ -20,6 +20,7 @@ import {
+   ENVOY_TRANSFERS_BUCKET,
+   GITHUB_MERGE_STATE_PREFIX,
+   legionTokenProject,
++  parseMergeStateSubject,
+   PULL_REQUEST_NUMBER_PATTERN,
+   SUBJECT_TOKEN_PATTERN,
+ } from "./envoy-native-subjects";
+@@ -85,18 +86,8 @@ function roleLaneProject(rest: readonly string[]): string {
+  * undefined for any other subject. It refuses what `parseMergeStateSubject` refuses, through the
+  * constants that parser reads, since the barrel carries no function of native delivery. */
+ function mergeStateRepository(subject: string): string | undefined {
+-  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+-  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+-    .slice(GITHUB_MERGE_STATE_PREFIX.length)
+-    .split(".");
+-  return extra.length === 0 &&
+-    sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+-    ENVOY_SESSION_ID_PATTERN.test(sid) &&
+-    SUBJECT_TOKEN_PATTERN.test(owner) &&
+-    SUBJECT_TOKEN_PATTERN.test(repo) &&
+-    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+-    ? `${owner}/${repo}`
+-    : undefined;
++  const copy = parseMergeStateSubject(subject);
++  return copy === undefined ? undefined : `${copy.owner}/${copy.repo}`;
+ }
+ 
+ /** A GitHub name's repository, `owner/name` as the name writes both: its owner and name tokens, or

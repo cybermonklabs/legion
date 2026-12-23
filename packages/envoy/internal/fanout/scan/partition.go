@@ -177,8 +177,9 @@ type readerPositions struct {
 }
 
 // heldSource is the source the core holds for a read, the state before the core took it where it
-// may change it, and the backfill executor of a registration's transfer; or a head whose reads
-// the head-record adapter could not make yet (head), which the core has not taken.
+// may change it, and the backfill executor of a registration's transfer; or a source the core has
+// not taken (head): a head whose reads the head-record adapter could not make yet, or a source on
+// a writer's lane whose header block could not be read again yet.
 type heldSource struct {
 	src      protocol.Source
 	before   *snapshot
@@ -414,7 +415,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
-		FreshnessWindow: p.cfg.FreshnessWindow,
+		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 	}, state); err != nil {
 		return nil, err
 	}
@@ -578,7 +579,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
-		FreshnessWindow: p.cfg.FreshnessWindow,
+		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 	}, next); err != nil {
 		return err
 	}
@@ -1478,8 +1479,19 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
 	src.ControlStreamID = p.control
-	result, err := p.core.Step(src)
-	if err != nil {
+	var result protocol.Result
+	var err error
+	if protocol.OnWriterLane(cls) {
+		result, err = store.DecideLaneSource(ctx, store.LaneBlocks{Client: p.client}, p.core, src)
+		if err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the owner could not read again the header block of a source on a writer's lane; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", err)
+			p.held = &heldSource{src: src, head: true}
+			return nil
+		}
+	} else if result, err = p.core.Step(src); err != nil {
 		return err
 	}
 	if p.partition == 0 && !p.rebuilding {

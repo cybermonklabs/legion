@@ -121,12 +121,13 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 
 // readSources is the backfill's read of its sources: every source stored after pending.After and
 // before pending.Before on one of pending.Subjects (protocol.TopicHolds), in stored order, each
-// once, and the stream's first sequence. It reads every message of the range with the filter ">",
+// once, a source on a writer's lane with the header block it reads again (LaneBlocks.withBlock), and
+// the stream's first sequence. It reads every message of the range with the filter ">",
 // from pending.After+1, and ends only at an answer at or past pending.Before, the registration: a
 // filtered read cannot take the registration itself, so a "no message" would end it at an unknown
 // point, and fan-out's grant holds no CONSUMER.CREATE for a consumer that could. A "no message"
-// before the registration is no answer, the read's error, and the core takes none of the range
-// until a read reaches it.
+// before the registration is no answer, the read's error, and so is a failed or refused read of a
+// lane source's block; the core takes none of the range until a read reaches it.
 func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
 	status, err := b.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
@@ -144,7 +145,13 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 			break
 		}
 		if slices.ContainsFunc(pending.Subjects, func(subject string) bool { return protocol.TopicHolds(subject, msg.Subject) }) {
-			b.sources[msg.Sequence] = b.source(pending, msg)
+			src := b.source(pending, msg)
+			if protocol.OnWriterLane(protocol.Classify(msg.Subject)) {
+				if src, err = (LaneBlocks{Client: b.owner.h.client}).withBlock(ctx, src); err != nil {
+					return protocol.Read{}, fmt.Errorf("store: read again the header block of the backfill's source at %d on a writer's lane: %w", msg.Sequence, err)
+				}
+			}
+			b.sources[msg.Sequence] = src
 		}
 		next = msg.Sequence + 1
 	}

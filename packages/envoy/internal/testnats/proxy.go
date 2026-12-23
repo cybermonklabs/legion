@@ -42,7 +42,8 @@ import (
 // while the proxy runs; one started with
 // ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
 // (ProxyClock). One started with ProxyRecordSubjects keeps the subject of every publish its clients
-// send, which TakeSubjects hands over.
+// send, which TakeSubjects hands over, and RecordPublishes keeps the subject and the header block
+// of each publish under a prefix.
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -241,6 +242,58 @@ func (p *Proxy) recordSubject(subject string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.subjects = append(p.subjects, subject)
+}
+
+// RecordPublishes keeps the subject and the header block of each PUB and HPUB a client sends
+// through the proxy on a subject that begins with prefix, from the call on, in the order the proxy
+// reads them, for Publishes: what a test reads to hold that a process sent each publish under the
+// prefix with the headers it should, and none it should not. It holds nothing back, and keeps a
+// publish whatever a Withhold does with it.
+func (p *Proxy) RecordPublishes(prefix string) *RecordedPublishes {
+	r := &RecordedPublishes{prefix: []byte(prefix)}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), &Withheld{proxy: p, publishes: r})
+	return r
+}
+
+// RecordedPublishes is a RecordPublishes in force.
+type RecordedPublishes struct {
+	// prefix is what the subject of each publish it keeps begins with.
+	prefix []byte
+
+	mu sync.Mutex
+	// publishes are the publishes kept so far, in the order the proxy read them.
+	publishes []Publish
+}
+
+// Publish is a publish a client sent through the proxy: its subject, and its header block as the
+// client sent it, from NATS/1.0 to the blank line that ends it, or nil for a PUB, which has none.
+type Publish struct {
+	Subject string
+	Header  []byte
+}
+
+// Publishes returns a copy of each publish kept so far, in the order the proxy read them.
+func (r *RecordedPublishes) Publishes() []Publish {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	publishes := make([]Publish, len(r.publishes))
+	for i, publish := range r.publishes {
+		publishes[i] = Publish{Subject: publish.Subject, Header: bytes.Clone(publish.Header)}
+	}
+	return publishes
+}
+
+// keep keeps a publish on subject whose header block is header, empty for a PUB's.
+func (r *RecordedPublishes) keep(subject, header []byte) {
+	publish := Publish{Subject: string(subject)}
+	if len(header) > 0 {
+		publish.Header = bytes.Clone(header)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publishes = append(r.publishes, publish)
 }
 
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
@@ -555,6 +608,15 @@ func (p *Proxy) NoMessageAnswers(t testing.TB, subject, contains string, n int) 
 	return nil
 }
 
+// RefuseRequests is StaleAnswers with a JetStream API refusal, the 503 error 10008 "JetStream system
+// temporarily unavailable" that nats-server answers while it cannot act, sent in answer to every
+// publish on subject whose message contains contains until Release: the server acts on each
+// request, and its client hears it refused, as a client does whose read a stream's leader turns
+// away.
+func (p *Proxy) RefuseRequests(subject, contains string) *ReplacedAnswers {
+	return p.StaleAnswers(subject, contains, UntilReleased, Answer{Data: []byte(`{"type":"io.nats.jetstream.api.v1.refused","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)})
+}
+
 // The subjects of the reads NoMessageAnswers answers, each followed by the stream's name.
 const (
 	messageGetSubjects = "$JS.API.STREAM.MSG.GET."
@@ -743,14 +805,16 @@ type Withheld struct {
 	// that holds one of a LoseAnswers's answers, late where it releases it after the LoseAnswers's
 	// late, else for good; replaces on the one that replaces one of a StaleAnswers's answers,
 	// records on the one that keeps one of a RecordAnswers's, and rewrites on the one that passes
-	// one of a RewriteAnswers's on rewritten.
-	takes    answerTaker
-	answers  *LostAnswers
-	late     bool
-	replaces *ReplacedAnswers
-	records  *RecordedAnswers
-	rewrites *RewrittenAnswers
-	stream   *streamReplacement
+	// one of a RewriteAnswers's on rewritten. publishes is set on the client's Withheld of a
+	// RecordPublishes, which holds nothing back and keeps each publish under its prefix.
+	takes     answerTaker
+	answers   *LostAnswers
+	late      bool
+	replaces  *ReplacedAnswers
+	records   *RecordedAnswers
+	rewrites  *RewrittenAnswers
+	stream    *streamReplacement
+	publishes *RecordedPublishes
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -767,6 +831,17 @@ type Withheld struct {
 type withheldOp struct {
 	queue *relayQueue
 	data  []byte
+}
+
+// on reports whether w is in force on a message on subject, which reaches the client's
+// subscription to where it is the server's: one on a subject under its prefix for a
+// RecordPublishes, else every message where w names no subject, and one on the subject it names or
+// reaching it.
+func (w *Withheld) on(subject []byte, to string) bool {
+	if w.publishes != nil {
+		return bytes.HasPrefix(subject, w.publishes.prefix)
+	}
+	return w.subject == "" || w.subject == string(subject) || w.subject == to
 }
 
 // Held is closed once the Withhold has held back its first publish: the client has sent it, and
@@ -1315,9 +1390,9 @@ type clientOperations struct {
 	payload int
 	// message is the message kept for the Withholds, from its control line on, or nil while none
 	// is kept; subject is where its subject lies in it, reply where a client's reply subject lies
-	// (zero for none), body where its headers and payload start, headers how many bytes of a
-	// server's message after body are its headers (zero for none), and to the subject of the
-	// client's subscription a server's message reaches ("" for a client's).
+	// (zero for none), body where its headers and payload start, headers how many bytes of the
+	// message after body are its headers (zero for none), and to the subject of the client's
+	// subscription a server's message reaches ("" for a client's).
 	message []byte
 	subject [2]int
 	reply   [2]int
@@ -1447,7 +1522,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		if s.server {
 			subject, sid, headers, size, err = serverMessageLine(s.line)
 		} else {
-			subject, reply, size, err = messageLine(s.line)
+			subject, reply, headers, size, err = messageLine(s.line)
 		}
 		if err != nil {
 			s.broken = true
@@ -1469,9 +1544,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool {
-			return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) || w.subject == to
-		}):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.on(s.line[subject[0]:subject[1]], to) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.reply, s.headers, s.body, s.to = subject, reply, headers, len(s.line), to
 		default:
@@ -1487,18 +1560,25 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 // Release, the answer a StaleAnswers or a NoMessageAnswers sends in its place, or the answer a
 // RewriteAnswers rewrote. The first that holds it back, replaces or rewrites it decides, and the
 // Withholds after it judge it no more, but for the server's Withheld of a RecordAnswers, which
-// keeps the server's answer whatever crosses. The client's Withheld of a LoseAnswers, a
-// SlowAnswers, a StaleAnswers, a NoMessageAnswers, a RecordAnswers or a RewriteAnswers holds
-// nothing back: it takes the reply subject of a publish it matches.
+// keeps the server's answer whatever crosses, and the client's Withheld of a RecordPublishes,
+// which keeps the publish whatever crosses. The client's Withheld of a LoseAnswers, a SlowAnswers,
+// a StaleAnswers, a NoMessageAnswers, a RecordAnswers or a RewriteAnswers holds nothing back: it
+// takes the reply subject of a publish it matches.
 func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []byte {
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	crosses, decided := s.message, false
 	for _, w := range withholds {
+		if w.publishes != nil {
+			if w.on(subject, s.to) {
+				w.publishes.keep(subject, body[:s.headers])
+			}
+			continue
+		}
 		if decided && w.records == nil {
 			continue
 		}
-		matches := (w.subject == "" || w.subject == string(subject) || w.subject == s.to) && bytes.Contains(body, w.contains)
+		matches := w.on(subject, s.to) && bytes.Contains(body, w.contains)
 		if w.takes != nil {
 			if matches && s.reply[1] > s.reply[0] {
 				w.takes.take(string(s.message[s.reply[0]:s.reply[1]]))
@@ -1581,12 +1661,13 @@ func mayBeOperation(line []byte, name string) bool {
 // read it otherwise. The line's first field names its operation, in any case, as the server reads
 // an operation. It returns where the line's subject lies in it, where its reply subject lies (the
 // field after the subject of a PUB line of four fields or of an HPUB line of five), zero for a
-// line that names none, and how many bytes its message holds before the message's CRLF, an HPUB's
-// headers and payload together, or an error, which quotes line, that says why the line is not of
-// a form the server accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to]
-// <#header bytes> <#total bytes>, each size a messageSize and an HPUB's header bytes no more than
-// its total. A limit of the connection, such as its largest payload, is the server's to judge.
-func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
+// line that names none, how many bytes of its message are an HPUB's headers, none for a PUB, and
+// how many bytes its message holds before the message's CRLF, an HPUB's headers and payload
+// together, or an error, which quotes line, that says why the line is not of a form the server
+// accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total
+// bytes>, each size a messageSize and an HPUB's header bytes no more than its total. A limit of
+// the connection, such as its largest payload, is the server's to judge.
+func messageLine(line []byte) (subject, reply [2]int, headers, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
@@ -1620,34 +1701,33 @@ func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	switch {
 	case hpub:
 		if count != 4 && count != 5 {
-			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
 		}
 	case isOperation(operation, "PUB"):
 		if count != 3 && count != 4 {
-			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
 		}
 	default:
-		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
 	last := fields[count-1]
 	size, ok := messageSize(line[last[0]:last[1]])
 	if !ok {
-		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	if hpub {
 		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
-		if !valid {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+		if headers, ok = messageSize(line[field[0]:field[1]]); !ok {
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
 		}
 		if headers > size {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+			return subject, reply, 0, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
 		}
 	}
 	if hpub && count == 5 || !hpub && count == 4 {
 		reply = fields[2]
 	}
-	return fields[1], reply, size, nil
+	return fields[1], reply, headers, size, nil
 }
 
 // isOperation reports whether field, a control line's first field, is the operation name, in

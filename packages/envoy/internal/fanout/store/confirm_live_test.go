@@ -5,7 +5,10 @@ package store_test
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -107,6 +110,85 @@ func TestAnOwnerWithNoPinnedConnectionConfirmsNothing(t *testing.T) {
 	if seq := u.newest(t, w); seq != u.revision {
 		t.Fatalf("the head key's newest message is at %d; want the registration's commit at %d alone", seq, u.revision)
 	}
+}
+
+// headKeys begins the subject of every head key of envoy_context_records.
+const headKeys = "$KV.envoy_context_records.h."
+
+// headKeyCondition is the header a kind of head-key write rests on, and the value its write gives
+// it.
+type headKeyCondition struct{ name, value string }
+
+// Every write fan-out makes to a head key of envoy_context_records carries the condition its kind
+// of write rests on, and nothing that makes it more than a conditional put. The rig's proxy records
+// each publish of the replica's pinned connection under the head keys with its header block, and
+// each is on a subject its row names and carries that subject's condition header once, at the
+// row's value, and neither KV-Operation, which makes it a marker a read takes as no key, nor
+// Nats-Rollup, which drops the key's earlier records; each subject the row names is published.
+// The proxy records a publish before the stream answers it, so the publishes are judged before
+// the row's own answer. A registration's confirmation writes h.<sid>.<ctx> conditional on
+// Nats-Expected-Last-Subject-Sequence at the registration's revision.
+func TestEveryHeadKeyWriteCarriesOnlyItsCondition(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// write makes the row's writes on a replica whose pinned connection runs through proxy,
+		// and returns the condition each head key it writes carries, by subject, and its error.
+		write func(t *testing.T, w *world, proxy *testnats.Proxy) (map[string]headKeyCondition, error)
+	}{
+		{name: "a registration's confirmation", write: confirmationWrite},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			proxy := testnats.StartProxy(t, w.rig.Servers[0].URL())
+			recorded := proxy.RecordPublishes(headKeys)
+			conditions, err := row.write(t, w, proxy)
+			published := map[string]bool{}
+			for _, publish := range recorded.Publishes() {
+				published[publish.Subject] = true
+				condition, named := conditions[publish.Subject]
+				if !named {
+					t.Errorf("the replica published on %s, a head key the row's write does not name", publish.Subject)
+					continue
+				}
+				var header natsgo.Header
+				if publish.Header != nil {
+					var decodeErr error
+					if header, decodeErr = natsgo.DecodeHeadersMsg(publish.Header); decodeErr != nil {
+						t.Errorf("decode the header block of the publish on %s: %v", publish.Subject, decodeErr)
+						continue
+					}
+				}
+				if got := header[condition.name]; !slices.Equal(got, []string{condition.value}) {
+					t.Errorf("the publish on %s carries %s %q; want %q alone", publish.Subject, condition.name, got, condition.value)
+				}
+				for _, name := range []string{"KV-Operation", "Nats-Rollup"} {
+					if values, ok := header[name]; ok {
+						t.Errorf("the publish on %s carries %s %q; want none on a head-key write", publish.Subject, name, values)
+					}
+				}
+			}
+			for subject := range conditions {
+				if !published[subject] {
+					t.Errorf("the replica made no publish on %s", subject)
+				}
+			}
+			if err != nil {
+				t.Fatalf("the row's write answered %v", err)
+			}
+		})
+	}
+}
+
+// confirmationWrite confirms a registration of a context of sid(1), committed with no position,
+// through partition 1's owner, whose pinned connection runs through proxy: its write of the head
+// key rests on the registration's revision.
+func confirmationWrite(t *testing.T, w *world, proxy *testnats.Proxy) (map[string]headKeyCondition, error) {
+	t.Helper()
+	cfg := config(1, holderA)
+	cfg.Pinned = w.rig.KeepPinned(t, proxy.URL())
+	u := unconfirmedRegistration(t, w, cfg)
+	_, err := u.owner.ConfirmRegistration(testnats.Context(t), u.src, u.rec, u.epoch)
+	return map[string]headKeyCondition{u.subject: {name: "Nats-Expected-Last-Subject-Sequence", value: strconv.FormatUint(u.revision, 10)}}, err
 }
 
 // unconfirmed is a registration of a context of sid(1) committed with no position, and the owner

@@ -1,0 +1,18 @@
+Control lane-block-first-section-only of fanout-v-eligibility: the core judges only the lines before
+a lane message's header block's first empty line, so the block whose four headers stand past it is
+copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -196,7 +196,8 @@
+ 		return true
+ 	}
+ 	end := bytes.Index(block, []byte(headerBlockEnd))
+-	if end < 0 || end+len(headerBlockEnd) != len(block) {
++	// Control lane-block-first-section-only: the lines before the first empty line are judged alone.
++	if end < 0 {
+ 		return false
+ 	}
+ 	lines := strings.Split(string(block[:end]), "\r\n")

@@ -1,0 +1,19 @@
+Control merge-state-scope-permits-prefix of fanout-v-eligibility: native.ScopePermits takes a
+subject whose owner and name tokens are _ for no GitHub subject, so it permits a merge-state copy of
+no project.
+It must fail TestScopePermitsVectors:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestScopePermitsVectors$' ./listenerwire/native/
+
+--- a/packages/envoy/listenerwire/native/scopepermits.go
++++ b/packages/envoy/listenerwire/native/scopepermits.go
+@@ -36,7 +36,9 @@ func ScopePermits(scope string, readOnly bool, approveOnly bool, projects []stri
+ 		return false
+ 	}
+ 	if originProject == "" {
+-		return !strings.HasPrefix(originSubject, githubTopicPrefix)
++		// Control merge-state-scope-permits-prefix: a subject whose owner and name tokens are _ is
++		// taken for no GitHub subject.
++		return !strings.HasPrefix(originSubject, githubTopicPrefix) || strings.HasPrefix(originSubject, githubTopicPrefix+"_._.")
+ 	}
+ 	return slices.Contains(projects, originProject) || (scope == ProjectScopePublic && originVisibility == ProjectVisibilityPublic)
+ }

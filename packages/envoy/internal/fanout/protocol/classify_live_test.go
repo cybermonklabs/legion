@@ -100,7 +100,15 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			{"notifications.legion.infra.state", protocol.Classification{Class: protocol.ClassTopic, Project: "INFRA"}},
 			{"notifications.envoy.kept.session.INFRA." + sid, protocol.Classification{Class: protocol.ClassSenderNotice, Session: sid, Project: "INFRA"}},
 			{"notifications.envoy.kept.session.INFRA", protocol.Classification{Class: protocol.ClassUnroutable}},
+			{native.BrokerWakePrefix + sid, protocol.Classification{Class: protocol.ClassProjectlessDirect, Session: sid}},
+			{native.BrokerWakePrefix + sid + ".extra", protocol.Classification{Class: protocol.ClassUnroutable}},
+			{native.NoticePrefix + "INFRA." + sid, protocol.Classification{Class: protocol.ClassDirect, Session: sid, Project: "INFRA"}},
+			{native.NoticePrefix + "_." + sid, protocol.Classification{Class: protocol.ClassProjectlessDirect, Session: sid}},
+			{native.NoticePrefix + "infra." + sid, protocol.Classification{Class: protocol.ClassUnroutable}},
 			{"notifications.github.Acme.A_B.push", protocol.Classification{Class: protocol.ClassGitHub, Key: "acme.a_b"}},
+			{"notifications.github._._.merge_state." + sid + ".Acme.A_B.7", protocol.Classification{Class: protocol.ClassMergeState, Session: sid, Key: "acme.a_b"}},
+			{"notifications.github._._.merge_state.pr.acme.widget.7", protocol.Classification{Class: protocol.ClassMergeState, Session: "pr", Key: "acme.widget"}},
+			{"notifications.github._._.push", protocol.Classification{Class: protocol.ClassUnroutable}},
 			{"notifications.github.acme", protocol.Classification{Class: protocol.ClassUnroutable}},
 			{"notifications.dispatch.issue.INFRA.INFRA-12.updated", protocol.Classification{Class: protocol.ClassTopic, Project: "INFRA"}},
 			{"notifications.dispatch.server.started", protocol.Classification{Class: protocol.ClassTopic}},
@@ -118,10 +126,10 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 	})
 }
 
-// The session a context record, direct mail under a project or under none, and a sender notice
-// name is a session of the native path, whose contexts take what fan-out copies: an id of
-// native.NativeSessionIDMaxBytes bytes, past the legacy path's bound, is read as the subject's
-// session, and an id a byte longer leaves the subject unroutable.
+// The session a context record, direct mail under a project or under none, a sender notice, the
+// broker's wake and the listener's notice name is a session of the native path, whose contexts
+// take what fan-out copies: an id of native.NativeSessionIDMaxBytes bytes, past the legacy path's
+// bound, is read as the subject's session, and an id a byte longer leaves the subject unroutable.
 func TestTheSessionASubjectNamesIsASessionOfTheNativePath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		subjects := func(sid string) []string {
@@ -130,6 +138,8 @@ func TestTheSessionASubjectNamesIsASessionOfTheNativePath(t *testing.T) {
 				contracts.AgentSubject("INFRA", sid),
 				contracts.AgentSubject(contracts.NoProject, sid),
 				"notifications.envoy.kept.session.INFRA." + sid,
+				native.BrokerWakePrefix + sid,
+				native.NoticePrefix + "INFRA." + sid,
 			}
 		}
 		widest := strings.Repeat("s", native.NativeSessionIDMaxBytes)

@@ -155,57 +155,49 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 	return c.leaderMessageGet(ctx, read.Stream, request)
 }
 
+// StoredHeaderBlock reads the header block stream stores for its message at sequence seq from the
+// stream's leader, byte for byte: one stream message get naming seq alone, never a direct get
+// (this file's header says why) and never with no_hdr, which answers no block. nats.go's decoder,
+// GetMsg's and DecodeHeadersMsg's, stops at a block's first empty line and keeps no raw copy, so it
+// reads a block that holds bytes past that line as less than the stream holds; this answers all of
+// it. A message with no headers answers an empty block that is not nil. A sequence the stream holds
+// no message at is ErrNoMessage; its other errors are MessageAt's.
+func (c *Client) StoredHeaderBlock(ctx context.Context, stream string, seq uint64) ([]byte, error) {
+	stored, err := func() (storedMessage, error) {
+		if err := checkName("stream", stream); err != nil {
+			return storedMessage{}, err
+		}
+		return c.leaderStoredMessage(ctx, stream, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq})
+	}()
+	if err != nil {
+		return nil, fmt.Errorf("bus: read the header block of the message at sequence %d of stream %s from its leader: %w", seq, stream, err)
+	}
+	if stored.Header == nil {
+		return []byte{}, nil
+	}
+	return stored.Header, nil
+}
+
+// storedMessage is a message as a stream message get's answer holds it, its header block as the
+// stream stores it.
+type storedMessage struct {
+	Subject  string    `json:"subject"`
+	Sequence uint64    `json:"seq"`
+	Header   []byte    `json:"hdrs"`
+	Data     []byte    `json:"data"`
+	Time     time.Time `json:"time"`
+}
+
 // leaderMessageGet sends request, a stream message get, to stream's leader on the client's
-// connection, and answers the message the stream stores.
-//
-// ctx bounds the request; one carrying no deadline is bounded by the client's request wait
-// (jetStreamWait). nats.go's wait for its connection lock, which it holds through a reconnect's
-// dial and handshake, is one ctx cannot end, so the request runs on a goroutine of its own beside
-// the caller's wait (Bounded): a request ctx ends first answers ctx's error at once, and its
-// goroutine ends once nats.go lets the lock go, which a read does with nothing changed. The request
-// goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
-// sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
-// (Reconnecting); the stream's error answer is named by streamAnswer.
+// connection, and answers the message the stream stores, its headers decoded
+// (leaderStoredMessage).
 func (c *Client) leaderMessageGet(ctx context.Context, stream string, request any) (SubjectMessage, error) {
-	body, err := json.Marshal(request)
+	stored, err := c.leaderStoredMessage(ctx, stream, request)
 	if err != nil {
 		return SubjectMessage{}, err
 	}
-	conn, err := c.liveConnection()
-	if err != nil {
-		return SubjectMessage{}, err
-	}
-	ctx, cancel := c.requestBound(ctx)
-	defer cancel()
-	if err := c.connectionReady(ctx, conn); err != nil {
-		return SubjectMessage{}, err
-	}
-	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
-	})
-	if err != nil {
-		return SubjectMessage{}, c.readConnectionError(err)
-	}
-	var response struct {
-		Message *struct {
-			Subject  string    `json:"subject"`
-			Sequence uint64    `json:"seq"`
-			Header   []byte    `json:"hdrs"`
-			Data     []byte    `json:"data"`
-			Time     time.Time `json:"time"`
-		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return SubjectMessage{}, fmt.Errorf("decode the stream's answer: %w", err)
-	}
-	if response.Error != nil {
-		return SubjectMessage{}, streamAnswer(response.Error)
-	}
-	if response.Message == nil {
-		return SubjectMessage{}, errors.New("the stream's answer holds no message")
-	}
-	stored := response.Message
 	var header nats.Header
 	if len(stored.Header) > 0 {
 		if header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
@@ -219,6 +211,53 @@ func (c *Client) leaderMessageGet(ctx context.Context, stream string, request an
 		Sequence: stored.Sequence,
 		Time:     stored.Time,
 	}, nil
+}
+
+// leaderStoredMessage sends request, a stream message get, to stream's leader on the client's
+// connection, and answers the message the stream stores, its header block raw.
+//
+// ctx bounds the request; one carrying no deadline is bounded by the client's request wait
+// (jetStreamWait). nats.go's wait for its connection lock, which it holds through a reconnect's
+// dial and handshake, is one ctx cannot end, so the request runs on a goroutine of its own beside
+// the caller's wait (Bounded): a request ctx ends first answers ctx's error at once, and its
+// goroutine ends once nats.go lets the lock go, which a read does with nothing changed. The request
+// goes to the default JetStream API prefix (`$JS.API.`), where every connection of this module
+// sends its own. A refusal of the send while nats.go reconnects the connection is ErrReconnecting
+// (Reconnecting); the stream's error answer is named by streamAnswer.
+func (c *Client) leaderStoredMessage(ctx context.Context, stream string, request any) (storedMessage, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return storedMessage{}, err
+	}
+	conn, err := c.liveConnection()
+	if err != nil {
+		return storedMessage{}, err
+	}
+	ctx, cancel := c.requestBound(ctx)
+	defer cancel()
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return storedMessage{}, err
+	}
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
+	})
+	if err != nil {
+		return storedMessage{}, c.readConnectionError(err)
+	}
+	var response struct {
+		Message *storedMessage      `json:"message"`
+		Error   *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return storedMessage{}, fmt.Errorf("decode the stream's answer: %w", err)
+	}
+	if response.Error != nil {
+		return storedMessage{}, streamAnswer(response.Error)
+	}
+	if response.Message == nil {
+		return storedMessage{}, errors.New("the stream's answer holds no message")
+	}
+	return *response.Message, nil
 }
 
 // liveConnection is the client's connection now (Connection), or an error for a client that holds

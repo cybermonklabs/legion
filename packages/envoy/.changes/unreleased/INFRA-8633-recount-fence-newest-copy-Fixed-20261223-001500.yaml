@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  After a restore of ENVOY_MAILBOXES, fan-out's read of a partition's newest copy skips a mailbox
-  recount fence (`notifications.envoy.mailbox.session.<sid>.recount.fence`), whatever headers it
-  carries, so the rebuild never starts after the partition's newest copy or takes the fence's copy
-  id as stored.
-time: 2026-12-23T00:15:00Z
-custom:
-  Issue: INFRA-8633

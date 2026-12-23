@@ -1,0 +1,25 @@
+Control lane-either-form of fanout-v-eligibility: either lane's id form is accepted on both lanes,
+so a brokerwake.<nonce> message on the notice lane is copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/listenerwire/native/lane_message_id.go
++++ b/packages/envoy/listenerwire/native/lane_message_id.go
+@@ -72,13 +72,14 @@
+ // LaneMessageIDAllowed reports whether a message stored under laneSubject may carry msgID as its
+ // Nats-Msg-Id: an id that parses, in a form bound to the lane laneSubject is under.
+ func LaneMessageIDAllowed(laneSubject, msgID string) bool {
+-	form, _, ok := ParseLaneMessageID(msgID)
++	_, _, ok := ParseLaneMessageID(msgID)
+ 	if !ok {
+ 		return false
+ 	}
+ 	for _, lane := range laneMessageIDForms {
+-		if lane.form == form {
+-			return len(laneSubject) > len(lane.lane) && strings.HasPrefix(laneSubject, lane.lane)
++		// Control lane-either-form: either lane's id form is accepted on both lanes.
++		if len(laneSubject) > len(lane.lane) && strings.HasPrefix(laneSubject, lane.lane) {
++			return true
+ 		}
+ 	}
+ 	return false

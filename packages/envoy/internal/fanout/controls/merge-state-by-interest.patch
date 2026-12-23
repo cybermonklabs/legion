@@ -1,0 +1,19 @@
+Control merge-state-by-interest of fanout-v-eligibility: the merge-state copy is classified as any
+repository's event, under the key its owner and name tokens select, and routed by topic interest, so
+a follower of every GitHub subject gets it and the named session's contexts do not.
+It must fail TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/classify.go
++++ b/packages/envoy/internal/fanout/protocol/classify.go
+@@ -228,7 +228,9 @@ var classRows = []classRow{
+ 		mergeOwner, mergeRepo, _, mergeSid, merge := native.ParseMergeStateSubject(subject)
+ 		switch {
+ 		case merge:
+-			class, owner, repo, sid = ClassMergeState, mergeOwner, mergeRepo, mergeSid
++			// Control merge-state-by-interest: the merge-state copy is a repository's event like any
++			// other, routed to each context that follows its subject.
++			owner, repo, _ = mergeOwner, mergeRepo, mergeSid
+ 		case len(rest) < 2 || (rest[0] == "_" && rest[1] == "_"):
+ 			return unroutable("a repository's event names its owner and repository")
+ 		default:

@@ -13,8 +13,8 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
  	"github.com/sjawhar/envoy/listenerwire"
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -281,12 +280,6 @@
- 	if cls.Class == ClassGitHub {
+@@ -284,12 +283,6 @@
+ 	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
  		return Result{}, ErrDecidedByAuthority
  	}
 -	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
@@ -23,6 +23,6 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
 -			return result, nil
 -		}
 -	}
- 	byContext := map[ContextKey][]Source{}
- 	for _, rec := range later {
- 		if c := Classify(rec.Subject); c.Class == ClassContextRecord && p.sessionPartition(c.Session) {
+ 	if err := laneRefusal(src, cls); err != nil && p.sessionPartition(cls.Session) {
+ 		result.Unreadable = err
+ 		return result, nil

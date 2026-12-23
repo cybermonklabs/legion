@@ -373,6 +373,12 @@ func (r *Rig) Connect(t testing.TB, member int, user testnats.CatchupUser, opts 
 	return conn
 }
 
+// OperatorSeed is the seed of the operator user of the store account that holds stream, for a test
+// that speaks the client protocol as that user itself (testnats.PublishHeaderBlock).
+func (r *Rig) OperatorSeed(stream string) string {
+	return r.operators[r.placement.Of(stream)].Seed
+}
+
 // ConnectOperators is a connection to member as each store account's operator.
 func (r *Rig) ConnectOperators(t testing.TB, member int) Operators {
 	t.Helper()

@@ -19,21 +19,26 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Fan-out's storage user holds only its grant. On a rig whose stores Stores made, the server
-// refuses the user's publish into the agent-input family, into a role's mailbox, on the
-// sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake lane,
-// bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
+// Fan-out's storage user holds only its grant. On a rig whose stores Stores and ContextHeads
+// made, the server refuses the user's publish into the agent-input family, into a role's mailbox,
+// on the sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, on the shared wake
+// lane, bus.LegionWakeTopic, on catch-up's witness in ENVOY_CONTROL,
 // notifications.envoy.control.catchup.witness, and on a subject under fan-out's own part of
 // ENVOY_CONTROL other than its control fence and its pass subject, which its grant names each
-// literally, while its account's import of that part is lane-wide, and its reads of
-// envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
-// a project's wake on the project's public lane and on its private one, each crossing from
-// fan-out's serving account into the Notifications account through the import of its lane. The
-// proxy between the user and the cluster recorded every one of those publishes, in the order the
-// connection sent them.
+// literally, while its account's import of that part is lane-wide; on a context's head subject in
+// ENVOY_NOTIFICATIONS, on a context's authority part in envoy_context_records and on a key deeper
+// than a head key there, h.<sid>.<ctx>.x; a delete of a message of ENVOY_NOTIFICATIONS; and its
+// reads of envoy_transfers, a subscription to the bucket's keys and a direct get of one.
+// JetStream stores the user's put of a head key, h.<sid>.<ctx>, and of the sync key, h.sync, in
+// envoy_context_records, and a project's wake on the project's public lane and on its private
+// one, each crossing from fan-out's serving account into the Notifications account through the
+// import of its lane. The proxy between the user and the cluster recorded every one of those
+// publishes, in the order the connection sent them.
 func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
-	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	fanouttest.ContextHeads(t, ops)
 	conn, proxy := rig.ConnectFanout(t, 1)
 
 	const sid = "ses_fanout_grant"
@@ -49,6 +54,22 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the transfer key subject: %v", err)
 	}
+	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, []string{"INFRA"})
+	if err != nil {
+		t.Fatalf("the context id: %v", err)
+	}
+	headSubject, err := native.ContextSubject(sid, ctx)
+	if err != nil {
+		t.Fatalf("the context's head subject: %v", err)
+	}
+	authorityKey, err := native.ContextAuthorityKeySubject(sid, ctx, 0)
+	if err != nil {
+		t.Fatalf("the authority part's key subject: %v", err)
+	}
+	headKey, err := native.ContextHeadKeySubject(sid, ctx)
+	if err != nil {
+		t.Fatalf("the head key subject: %v", err)
+	}
 	var sent []string
 	for _, subject := range []string{
 		agentInput,
@@ -58,6 +79,10 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		"notifications.envoy.control.catchup.witness",
 		topology.ControlFanoutPrefix + "other",
 		"$JS.API.DIRECT.GET.KV_" + native.TransfersBucket + "." + transferKey,
+		headSubject,
+		authorityKey,
+		headKey + ".x",
+		"$JS.API.STREAM.MSG.DELETE." + bus.Stream,
 	} {
 		requirePublishRefused(t, conn, subject)
 		sent = append(sent, subject)
@@ -77,6 +102,13 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		t.Fatalf("open the storage user's JetStream: %v", err)
 	}
 	now := time.Now().UnixMilli()
+	for _, key := range []string{headKey, native.ContextSyncKeySubject} {
+		ack, err := js.Publish(key, []byte("{}"), natsgo.Context(testnats.Context(t)))
+		if err != nil || ack.Stream != "KV_"+native.ContextRecordsBucket {
+			t.Fatalf("put %s as fan-out's storage user: %+v, %v; want it stored in KV_%s", key, ack, err, native.ContextRecordsBucket)
+		}
+		sent = append(sent, key)
+	}
 	for _, wake := range []struct {
 		subject string
 		report  listenerwire.WakeReport

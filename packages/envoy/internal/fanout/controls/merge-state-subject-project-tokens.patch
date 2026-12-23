@@ -1,0 +1,21 @@
+Control merge-state-subject-project-tokens of fanout-v-eligibility: the GitHub row of
+contracts.SubjectProject reads a merge-state copy's repository from its third and fourth tokens, so
+it answers _/_ for every merge-state copy.
+It must fail TestEachFamilysNameIsReadForItsProject:
+  go -C packages/envoy test -count=1 -run '^TestEachFamilysNameIsReadForItsProject$' ./internal/contracts/
+
+--- a/packages/envoy/internal/contracts/subject_project.go
++++ b/packages/envoy/internal/contracts/subject_project.go
+@@ -141,8 +141,10 @@ func init() {
+ 		// the ones after its session (native.ParseMergeStateSubject). A name with fewer tokens, or
+ 		// with _ for both and no merge-state copy, names none, never _/_.
+ 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
+-			if owner, repo, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
+-				return "", owner + "/" + repo
++			// Control merge-state-subject-project-tokens: the row reads a merge-state copy's third and
++			// fourth tokens.
++			if _, _, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
++				return "", rest[0] + "/" + rest[1]
+ 			}
+ 			if len(rest) < 2 || (rest[0] == "_" && rest[1] == "_") {
+ 				return "", ""

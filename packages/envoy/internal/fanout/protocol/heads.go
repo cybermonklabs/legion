@@ -273,12 +273,15 @@ var ErrDecidedByAuthority = errors.New("protocol: a repository's event at an ear
 // each context its class reaches whose state at src copies it and whose scope permits it, naming
 // the contexts of its session it goes to, and owes no wake; each context whose state at src is
 // unknown for src takes no copy and is named in Result.ContextLost, counted context_lost. A
-// context, authority or own record copies nothing; a repository's event is refused with
+// context, authority or own record copies nothing; a source the source check withholds
+// (sourceWithheld) is withheld once, naming no context; a sender notice the decoder refuses and a
+// message on a writer's lane its writer did not store (laneRefusal) are copied nowhere, named in
+// Result.Unreadable; a repository's event, the merge-state copy among them, is refused with
 // ErrDecidedByAuthority.
 func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 	cls := Classify(src.Subject)
 	result := Result{Source: src.Position(), Class: cls.Class}
-	if cls.Class == ClassGitHub {
+	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
 		return Result{}, ErrDecidedByAuthority
 	}
 	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
@@ -286,6 +289,10 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 			result.Unreadable = err
 			return result, nil
 		}
+	}
+	if err := laneRefusal(src, cls); err != nil && p.sessionPartition(cls.Session) {
+		result.Unreadable = err
+		return result, nil
 	}
 	byContext := map[ContextKey][]Source{}
 	for _, rec := range later {
@@ -350,6 +357,12 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 			f := state(key)
 			copied, unknown := f.Takes(src.Subject)
 			take(key, f, copied, unknown, cls.Project, false)
+		}
+	}
+	if len(recipients) > 0 {
+		if reason := p.sourceWithheld(src); reason != "" {
+			result.Withheld = append(result.Withheld, sourceWithholding(src, reason))
+			recipients = nil
 		}
 	}
 	stamps := map[string][]string{}

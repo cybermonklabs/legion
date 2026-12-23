@@ -22,8 +22,9 @@ import (
 // authority records keep back from a pass record after the source, under the live path's rule.
 
 // backfillItem is one retained source a backfill owes: a copy of origin project, or a repository's
-// event that the authority at its position decides for the repository the event names, or that
-// event withholds, under withheld, whatever the authority (eventRepository).
+// event that the authority at its position decides for the repository the event names; or a source
+// withheld, under withheld, whatever the authority: one the source check withholds (sourceWithheld),
+// or a repository's event whose repository its readers disagree on (eventRepository).
 type backfillItem struct {
 	src        Source
 	cls        Classification
@@ -111,11 +112,14 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 				continue
 			}
 		case cls.Class == ClassDirect || cls.Class == ClassProjectlessDirect:
-			if cls.Session != key.Session || !p.permits(st, cls.Project, src.Subject) {
+			if cls.Session != key.Session || laneRefusal(src, cls) != nil || !p.permits(st, cls.Project, src.Subject) {
 				continue
 			}
 		case cls.Class == ClassGitHub:
 			item.github = true
+			if item.withheld = p.sourceWithheld(src); item.withheld != "" {
+				break
+			}
 			if item.repository, item.withheld = eventRepository(src, cls); item.withheld != "" {
 				break
 			}
@@ -129,6 +133,9 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			keys = append(keys, item.repository.key())
 		default:
 			continue
+		}
+		if !item.github {
+			item.withheld = p.sourceWithheld(src)
 		}
 		items = append(items, item)
 	}
@@ -257,7 +264,7 @@ func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result,
 	var wake []string
 	for _, item := range h.items {
 		projects := wakeProjects(item.project, st)
-		if item.github {
+		if item.github || item.withheld != "" {
 			decision := decisions[item.src.Seq]
 			if item.withheld != "" {
 				decision = githubDecision{reason: item.withheld}

@@ -164,6 +164,11 @@ type Config struct {
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits
 	Visibility   protocol.VisibilityReader
+	// SourceCheck and PublisherSourceAllowed are the core's publisher-source check and the lane
+	// table it judges by (protocol.Config.SourceCheck, protocol.Config.PublisherSourceAllowed),
+	// which each owner the replica runs takes; the table is required while the check is on.
+	SourceCheck            bool
+	PublisherSourceAllowed protocol.PublisherSourceAllowed
 	// AgentInputAfter is the agent-input cut, above which the daemon's agent-input family is
 	// routed; nil routes none.
 	AgentInputAfter *protocol.Position
@@ -242,8 +247,9 @@ type Decision struct {
 	Decision string
 	// Reason is a withheld source's reasons (protocol.WithheldReason), each once, in ascending order
 	// and comma-separated; a held source's read (protocol.PendingKind); and for a source of neither
-	// that the core copies nowhere, its agent-input outcome, why its record or notice is unreadable,
-	// or why its subject is unroutable, where the core names one.
+	// that the core copies nowhere, its agent-input outcome, why its record or notice is unreadable
+	// or its lane message is no message of the lane's writer, or why its subject is unroutable,
+	// where the core names one.
 	Reason string
 	// Recipients are the contexts the core copies the source to, each once, in its copies' order,
 	// and Withheld each context it withholds the source from, with why. A registration whose

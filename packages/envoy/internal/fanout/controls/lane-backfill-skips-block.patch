@@ -1,0 +1,21 @@
+Control lane-backfill-skips-block of fanout-v-eligibility: a moved session's backfill hands the
+core each lane source with no header block read, so the backfill copies a writer's clean wake
+nowhere.
+It must fail TestABackfillDecidesALaneSourceOnItsRawHeaderBlock:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfillDecidesALaneSourceOnItsRawHeaderBlock$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -146,11 +146,7 @@
+ 		}
+ 		if slices.ContainsFunc(pending.Subjects, func(subject string) bool { return protocol.TopicHolds(subject, msg.Subject) }) {
+ 			src := b.source(pending, msg)
+-			if protocol.OnWriterLane(protocol.Classify(msg.Subject)) {
+-				if src, err = (LaneBlocks{Client: b.owner.h.client}).withBlock(ctx, src); err != nil {
+-					return protocol.Read{}, fmt.Errorf("store: read again the header block of the backfill's source at %d on a writer's lane: %w", msg.Sequence, err)
+-				}
+-			}
++			// Control lane-backfill-skips-block: the backfill hands the core a lane source with no block read.
+ 			b.sources[msg.Sequence] = src
+ 		}
+ 		next = msg.Sequence + 1

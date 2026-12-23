@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `ENVOY_FANOUT_SOURCE_CHECK` (`on` or `off`, default `off`) turns on the fan-out prototype's
+  publisher-source check in both arms (`scan.Config.SourceCheck`, judging by
+  `native.PublisherSourceAllowed`), and any other value is refused at start, naming the setting.
+  The router arm hands a merge-state copy to the partition of the session it names.
+time: 2026-12-23T02:30:00Z
+custom:
+    Issue: INFRA-8633

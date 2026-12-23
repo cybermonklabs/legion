@@ -1,0 +1,18 @@
+Control lane-digest-from-position of fanout-v-eligibility: the copy writer's digest takes a
+source's stream position, the position publication id it makes for a source with no
+Nats-Msg-Id, in place of the id, so the writer's repeat of a wake that a restore lost, stored at
+another sequence than the wake, carries another digest than the wake's first copy.
+It must fail TestALaneMessageDeliveredTwiceCarriesOneDigest:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneMessageDeliveredTwiceCarriesOneDigest$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -333,7 +333,7 @@
+ 	if err != nil {
+ 		return mailboxWrite{}, err
+ 	}
+-	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
++	publication, refused := native.PositionPublicationID(first.StreamID, first.Seq), false // Control lane-digest-from-position.
+ 	in := native.FanoutCopy{
+ 		SourceSubject:   write.OriginSubject,
+ 		SourceStreamID:  write.Source.StreamID,

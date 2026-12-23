@@ -23,6 +23,7 @@ go_library(
         "gate.go",
         "grant.go",
         "handshake_hold.go",
+        "header_block.go",
         "hooks.go",
         "image.go",
         "image_cluster.go",

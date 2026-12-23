@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Fan-out's protocol core checks the publisher each envelope names before it writes any copy or
+  marker of a source, when `protocol.Config.SourceCheck` is on: a source the contracts' lane table
+  (`protocol.Config.PublisherSourceAllowed`, bound to `native.PublisherSourceAllowed`) refuses on
+  the subject it was first published on is a forged source, withheld from every context with no
+  copy or marker and named once under `forged_source`; one whose `source` key its readers disagree
+  on is withheld the same way, under `ambiguous_key` or `prototype_key`. A source on a subject the
+  core never routes is judged by no table. With the check off the core judges no source. The core
+  also routes three forms as direct mail of the session their subject
+  names, never by a follow: the secrets broker's wake, `notifications.envoy.brokerwake.<sid>`, and
+  the listener's notice, `notifications.envoy.notice.<project>.<sid>`, into each registered context
+  whose scope permits the project (or project-less mail, for `_` and the wake); and the merge-state
+  copy, `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`, into each registered
+  context of that session whose authority admits the repository its event names, under the key its
+  owner and name tokens select.
+time: 2026-12-23T02:15:00Z
+custom:
+    Issue: INFRA-8633

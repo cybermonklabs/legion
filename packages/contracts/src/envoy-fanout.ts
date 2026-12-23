@@ -1111,7 +1111,9 @@ function encodeValue(type: FanoutFieldType, value: unknown): string {
   switch (type.of) {
     case "seq":
       if (!isWholeNumber(value, JSON_SEQUENCE_MAX)) {
-        throw new RangeError(`${String(value)} is not a whole number from 0 to ${JSON_SEQUENCE_MAX}`);
+        throw new RangeError(
+          `${String(value)} is not a whole number from 0 to ${JSON_SEQUENCE_MAX}`
+        );
       }
       return String(value);
     case "object":

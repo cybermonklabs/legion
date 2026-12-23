@@ -111,6 +111,18 @@ func threeTexts(build func(first, second, third string) (string, error)) func([]
 	}
 }
 
+// fourTexts calls build with a vector's four string arguments: a pull request's owner, name and
+// number and the session its merge-state copy names.
+func fourTexts(build func(first, second, third, fourth string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return threeTexts(func(second, third, fourth string) (string, error) { return build(first, second, third, fourth) })(args[1:])
+	}
+}
+
 var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionMailboxSubject":      twoTexts(native.SessionMailboxSubject),
 	"roleMailboxSubject":         twoTexts(native.RoleMailboxSubject),
@@ -144,6 +156,9 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
 	"catchupWitnessSubject":          func([]any) (string, error) { return native.CatchupWitnessSubject, nil },
+	"brokerWakeSubject":              oneText(native.BrokerWakeSubject),
+	"noticeSubject":                  twoTexts(native.NoticeSubject),
+	"mergeStateSubject":              fourTexts(native.MergeStateSubject),
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound
@@ -151,11 +166,14 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 var sessionIDBuilders = []string{
 	"agentInputSubject",
 	"agentSubject",
+	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
 	"legacyPositionKeySubject",
+	"mergeStateSubject",
 	"nativePositionDirectGetSubject",
 	"nativePositionKeySubject",
+	"noticeSubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
 	"roleCatchupSubject",
@@ -248,6 +266,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
+		case row.Fn == "noticeSubject":
+			if project != row.Args[0] || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %t; want the project %v it was built under", row.Want, project, ok, row.Args[0])
+			}
 		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)

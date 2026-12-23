@@ -1350,3 +1350,35 @@ func (w *world) roleCopies(t *testing.T, msgIDs ...string) {
 		last = ack.Sequence
 	}
 }
+
+// With the source check on and the contracts' lane table, an owner's core withholds a source whose
+// envelope names a publisher the table refuses on its subject, and copies one the table allows:
+// direct mail of a session naming github, then direct mail naming the session's own claim, agent.
+// The mailbox holds the second alone, and the hook takes the first as withheld once under
+// forged_source, naming no context.
+func TestAnOwnerWithTheSourceCheckOnWithholdsAForgedSource(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_forged", 0)
+	var got decisions
+	cfg := w.config("replica-a")
+	cfg.SourceCheck, cfg.PublisherSourceAllowed = true, native.PublisherSourceAllowed
+	cfg.OnDecided = got.take
+	w.startArm(t, 0, cfg)
+	w.register(t, sid, ctxN(1))
+	w.awaitMarker(t, sid, ctxN(1))
+	subject := contracts.AgentSubject(project, sid)
+	mail := func(source string) uint64 {
+		return w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: []byte(`{"source":"` + source + `"}`)})
+	}
+	forged, sent := mail("github"), mail("agent")
+	testwait.Until(t, "the owner to copy the mail naming agent", func() ([]uint64, bool) {
+		copied := w.copiedSources(t, sid, ctxN(1))
+		return copied, slices.Contains(copied, sent)
+	})
+	w.requireCopies(t, "once the owner copied the mail naming agent", sid, ctxN(1), sent)
+	want := []scan.Decision{{Arm: "scan", Partition: 0, Seq: forged, Subject: subject, Family: "direct", Decision: "withheld", Reason: "forged_source",
+		Withheld: []protocol.Withheld{{Source: protocol.Position{StreamID: w.notifications, Seq: forged}, Reason: "forged_source"}}}}
+	if taken := got.of(forged); !reflect.DeepEqual(taken, want) {
+		t.Errorf("the hook took the mail naming github as\n%+v\nwant\n%+v", taken, want)
+	}
+}

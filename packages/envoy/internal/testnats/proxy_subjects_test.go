@@ -71,6 +71,41 @@ func TestTheProxyRecordsEveryPublishedSubjectInOrder(t *testing.T) {
 	}
 }
 
+// RecordPublishes keeps the subject and the header block of each PUB and HPUB the clients send
+// through the proxy on a subject that begins with its prefix, from the call on, in the order the
+// proxy reads them: an HPUB with and without a reply subject, a PUB, whose message has no header
+// block, a header block that takes more than one of the proxy's reads, and a second client's HPUB.
+// It keeps no publish sent before the call, none on a subject outside the prefix, and none that a
+// payload holds the text of.
+func TestTheProxyRecordsTheHeadersOfEachPublishUnderAPrefix(t *testing.T) {
+	t.Parallel()
+	proxy := StartProxy(t, URL(t))
+	first := connectThroughProxy(t, proxy)
+	second := connectThroughProxy(t, proxy)
+	publishAll(t, first, &natsgo.Msg{Subject: "proxy.headers.kept.before", Header: natsgo.Header{"Envoy-Test": {"before"}}, Data: []byte("zero")})
+	recorded := proxy.RecordPublishes("proxy.headers.kept.")
+	large := strings.Repeat("y", proxyReadBuffer+1)
+	publishAll(t, first,
+		&natsgo.Msg{Subject: "proxy.headers.kept.one", Header: natsgo.Header{"Envoy-Test": {"one"}}, Data: []byte("one")},
+		&natsgo.Msg{Subject: "proxy.headers.other", Header: natsgo.Header{"Envoy-Test": {"other"}}, Data: []byte("other")},
+		&natsgo.Msg{Subject: "proxy.headers.kept.reply", Reply: "proxy.headers.inbox", Header: natsgo.Header{"Envoy-Test": {"two"}, "Envoy-Two": {"lines"}}, Data: []byte("two")},
+		&natsgo.Msg{Subject: "proxy.headers.kept.plain", Data: []byte("HPUB proxy.headers.kept.inside 12 15\r\nNATS/1.0\r\n\r\nnot\r\n")},
+		&natsgo.Msg{Subject: "proxy.headers.kept.large", Header: natsgo.Header{"Envoy-Test": {large}}, Data: []byte("three")},
+	)
+	publishAll(t, second, &natsgo.Msg{Subject: "proxy.headers.kept.second", Header: natsgo.Header{"Envoy-Test": {"second"}}, Data: []byte("four")})
+	want := []Publish{
+		{Subject: "proxy.headers.kept.one", Header: []byte("NATS/1.0\r\nEnvoy-Test: one\r\n\r\n")},
+		{Subject: "proxy.headers.kept.reply", Header: []byte("NATS/1.0\r\nEnvoy-Test: two\r\nEnvoy-Two: lines\r\n\r\n")},
+		{Subject: "proxy.headers.kept.plain"},
+		{Subject: "proxy.headers.kept.large", Header: []byte("NATS/1.0\r\nEnvoy-Test: " + large + "\r\n\r\n")},
+		{Subject: "proxy.headers.kept.second", Header: []byte("NATS/1.0\r\nEnvoy-Test: second\r\n\r\n")},
+	}
+	got := recorded.Publishes()
+	if !slices.EqualFunc(got, want, func(a, b Publish) bool { return a.Subject == b.Subject && bytes.Equal(a.Header, b.Header) }) {
+		t.Fatalf("the proxy recorded %q, want each publish under the prefix with its header block, in order: %q", got, want)
+	}
+}
+
 // connectThroughProxy is a client of the proxy's server through the proxy, closed when the test
 // ends. Its connect sends no publish, so every subject the proxy records is the test's own.
 func connectThroughProxy(t *testing.T, proxy *Proxy) *natsgo.Conn {

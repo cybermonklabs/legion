@@ -1,0 +1,27 @@
+Control notice-by-interest of fanout-v-eligibility: the listener's notice is routed by topic
+interest, so a follower of notifications.envoy.> gets the notice and the named session's contexts
+do not.
+It must fail TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/classify.go
++++ b/packages/envoy/internal/fanout/protocol/classify.go
+@@ -168,16 +168,8 @@ var classRows = []classRow{
+ 	}},
+ 	// The listener's notice to a session and the secrets broker's wake of one, each direct mail of
+ 	// the session its subject names and never a topic, read by native's parsers.
+-	{native.NoticePrefix + ">", func(subject string, _ []string) Classification {
+-		project, sid, ok := native.ParseNoticeSubject(subject)
+-		switch {
+-		case !ok:
+-			return unroutable("a notice is notifications.envoy.notice.<project>.<sid>")
+-		case project == contracts.NoProject:
+-			return Classification{Class: ClassProjectlessDirect, Session: sid}
+-		}
+-		return Classification{Class: ClassDirect, Session: sid, Project: project}
+-	}},
++	// Control notice-by-interest: the listener's notice is routed by topic interest.
++	{native.NoticePrefix + ">", topicOf},
+ 	{native.BrokerWakePrefix + ">", func(subject string, _ []string) Classification {
+ 		sid, ok := native.ParseBrokerWakeSubject(subject)
+ 		if !ok {

@@ -1,13 +1,17 @@
 package protocol
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,7 +33,7 @@ func (p *Partition) step(src Source) (Result, error) {
 	switch cls.Class {
 	case ClassContextRecord:
 		return p.applyContext(src, cls, result)
-	case ClassGitHub:
+	case ClassGitHub, ClassMergeState:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
 		result.Unreadable = p.applyChange(src)
@@ -44,6 +48,13 @@ func (p *Partition) step(src Source) (Result, error) {
 		}
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassDirect, ClassProjectlessDirect:
+		if !p.sessionPartition(cls.Session) {
+			break
+		}
+		if err := laneRefusal(src, cls); err != nil {
+			result.Unreadable = err
+			break
+		}
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassSenderNotice:
 		if !p.sessionPartition(cls.Session) {
@@ -56,6 +67,12 @@ func (p *Partition) step(src Source) (Result, error) {
 		recipients = p.sessionRecipients(src, cls, true)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
+	}
+	if len(recipients) > 0 {
+		if reason := p.sourceWithheld(src); reason != "" {
+			result.Withheld = append(result.Withheld, sourceWithholding(src, reason))
+			recipients = nil
+		}
 	}
 	writes, err := p.copies(src, recipients, nil)
 	if err != nil {
@@ -121,6 +138,101 @@ func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 		}
 	}
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
+}
+
+// sourceWithheld is why src is withheld from every context while the source check is on, "" for a
+// source the check passes or a check that is off: WithheldForgedSource for a publisher the lane
+// table refuses on its subject, the one on which it was first published, and WithheldAmbiguousKey
+// or WithheldPrototypeKey for an envelope whose source key its readers disagree on
+// (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey), which names no publisher every reader
+// reads, so the table cannot judge it.
+func (p *Partition) sourceWithheld(src Source) WithheldReason {
+	if !p.cfg.SourceCheck {
+		return ""
+	}
+	source, _, err := githubevent.ExactField(src.Data, "source")
+	switch {
+	case errors.Is(err, githubevent.ErrPrototypeKey):
+		return WithheldPrototypeKey
+	case err != nil:
+		return WithheldAmbiguousKey
+	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+		return WithheldForgedSource
+	}
+	return ""
+}
+
+// sourceWithholding is the one withholding of src under the source check's reason, which names no
+// context.
+func sourceWithholding(src Source, reason WithheldReason) Withheld {
+	return Withheld{Source: src.Position(), Reason: reason}
+}
+
+// writerLanes are the classification rows of the writers' lanes, the secrets broker's wake lane
+// and the listener's notice. nats-server stores on such a lane, through its own client, which no
+// grant refuses, the answer to any JetStream request whose reply subject names it.
+var writerLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
+
+// OnWriterLane reports whether cls, a source's classification, is of a writer's lane, whose
+// source the core decides only with its raw header block (Source.HeaderBlock).
+func OnWriterLane(cls Classification) bool {
+	return slices.Contains(writerLanes, cls.Family)
+}
+
+// directGetHeaders are the headers nats-server writes on a direct get's answer, which no writer of
+// a lane sets.
+var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
+
+// headerBlockEnd is the empty line that ends a header block.
+const headerBlockEnd = "\r\n\r\n"
+
+// laneHeaderBlockAllowed reports whether block, the raw header block a lane source is stored with,
+// is one a writer of the lane stores: empty, or a NATS/1.0 line and header lines up to its first
+// empty line, with no byte after it, none of them a header of a direct get's answer. nats-server
+// writes those four after the block it stores, past any empty line inside it, where nats.go's
+// decoder, which stops at the first empty line, does not read them.
+func laneHeaderBlockAllowed(block []byte) bool {
+	if len(block) == 0 {
+		return true
+	}
+	end := bytes.Index(block, []byte(headerBlockEnd))
+	if end < 0 || end+len(headerBlockEnd) != len(block) {
+		return false
+	}
+	lines := strings.Split(string(block[:end]), "\r\n")
+	for _, line := range lines[1:] {
+		name, _, _ := strings.Cut(line, ":")
+		if slices.ContainsFunc(directGetHeaders, func(header string) bool { return strings.EqualFold(strings.TrimSpace(name), header) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// laneRefusal is why src, of a writer's lane (OnWriterLane), is no message of that lane's writer,
+// and nil for one that is or a source of any other row: no reader read its raw header block, the
+// block is not a writer's (laneHeaderBlockAllowed), or its Nats-Msg-Id, none among them, is one
+// native.LaneMessageIDAllowed refuses on its subject. Such a message is copied nowhere. A writer's
+// repeat of its own id is stored once, by ENVOY_NOTIFICATIONS' duplicate window, which equals the
+// stream's age, so the core keeps no record of the ids it copied.
+func laneRefusal(src Source, cls Classification) error {
+	if !OnWriterLane(cls) {
+		return nil
+	}
+	if src.HeaderBlock == nil {
+		return errors.New("protocol: no reader read the header block of a message on a writer's lane")
+	}
+	if !laneHeaderBlockAllowed(src.HeaderBlock) {
+		return errors.New("protocol: a message on a writer's lane has a header block that carries a header of a direct get's answer or bytes past its first empty line")
+	}
+	var id string
+	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+		id = ids[0]
+	}
+	if !native.LaneMessageIDAllowed(src.Subject, id) {
+		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
+	}
+	return nil
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.

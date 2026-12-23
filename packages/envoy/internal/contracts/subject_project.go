@@ -136,12 +136,18 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		// A repository's events: the name holds no project, so the reader gets the repository alone.
+		// A repository's events: the name holds no project, so the reader gets the repository alone:
+		// its owner and name tokens, or for a merge-state copy, whose owner and name tokens are _,
+		// the ones after its session (native.ParseMergeStateSubject). A name with fewer tokens, or
+		// with _ for both and no merge-state copy, names none, never _/_.
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
+			if owner, repo, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
+				return "", owner + "/" + repo
 			}
-			return "", ""
+			if len(rest) < 2 || (rest[0] == "_" && rest[1] == "_") {
+				return "", ""
+			}
+			return "", rest[0] + "/" + rest[1]
 		}},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
@@ -169,6 +175,15 @@ func init() {
 			}
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
+			}
+			return NoProject, ""
+		}},
+		// The listener's notice to a session (native.NoticePrefix), named under its project as the
+		// token after the prefix, NoProject for none; a name without the session after it names
+		// none.
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
 			}
 			return NoProject, ""
 		}},
@@ -202,6 +217,7 @@ func init() {
 		{family: native.RetirePrefix + ">", read: noProject},
 		{family: native.CatchupVisibilitySubject, read: noProject},
 		{family: native.CatchupWitnessSubject, read: noProject},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }
@@ -236,9 +252,10 @@ func familyRest(family, subject string) (string, bool) {
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
 // legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
-// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. The native families and the transfer keys
-// answer NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
+// the name it wraps; the listener's notice to a session, under its project token; and GitHub, whose
+// project is "" with its sanitized "owner/name" in repo, resolved against the private-projects
+// bucket. The native families, the broker's wake lane among them, and the transfer keys answer
+// NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
 // and any subject this build does not know answer NoProject, never "unknown": a reader that
 // cannot name a family must not be free to guess. A wildcard where a project would be answers
 // NoProject too. ok is false only for a subject that no row names and that is no notification

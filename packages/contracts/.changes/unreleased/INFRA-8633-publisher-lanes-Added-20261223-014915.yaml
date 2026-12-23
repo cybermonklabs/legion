@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The publisher-source lane table: `publisherSourceAllowed(source, originSubject)` in
+  `src/publisher-source.ts`, exported from `@legion/contracts/envoy-native` with
+  `PUBLISHER_SOURCE_LANES`, `FORGED_SOURCE_REASON` (`forged_source`) and
+  `PUBLISHER_SOURCE_TABLE_VERSION` (1). `agent` and an envelope with no source pass on every
+  subject; `dispatch` passes on `notifications.dispatch.` and `envoy.roles.v1.send.dispatch.`,
+  `github` on `notifications.github.` and `notifications.ci.`, and every other source on no
+  subject. `fixtures/envoy-native/publisher-source.json` holds the TypeScript table and its Go twin
+  to the same answers. The native subjects gain the secrets broker's wake lane,
+  `notifications.envoy.brokerwake.<sid>` (`brokerWakeSubject`, a native family that reads no
+  project), the listener's notice to a session, `notifications.envoy.notice.<project>.<sid>`
+  (`noticeSubject`, whose subject-project row reads its project token, `_` for none), and the
+  merge-state copy, `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`
+  (`mergeStateSubject`, read back by `parseMergeStateSubject`), whose prefix is
+  `GITHUB_MERGE_STATE_PREFIX`, generated into Go as `native.GithubMergeStatePrefix`. The GitHub row
+  of `subjectProject` reads a merge-state copy's repository from its owner and name tokens after
+  the session, refusing what `parseMergeStateSubject` refuses through the constants it reads
+  (`GITHUB_MERGE_STATE_PREFIX`, `ENVOY_SESSION_ID_PATTERN`, `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`, and
+  the newly exported `SUBJECT_TOKEN_PATTERN` and `PULL_REQUEST_NUMBER_PATTERN`), so the barrel
+  carries no function of native delivery; a GitHub name whose owner and name tokens are both `_`
+  otherwise names no repository.
+time: 2026-12-23T01:49:15Z
+custom:
+    Issue: INFRA-8633

@@ -1,0 +1,20 @@
+Control merge-state-subject-project-tokens-ts of fanout-v-eligibility: the GitHub row of
+SUBJECT_PROJECT_ROWS reads a merge-state copy's third and fourth tokens, _/_, as its repository,
+not the owner and name tokens after its session.
+It must fail "each family's message name is read for its project", its merge-state rows:
+  bun --cwd packages/contracts test src/subject-project.test.ts -t "each family's message name is read for its project"
+
+--- a/packages/contracts/src/subject-project.ts
++++ b/packages/contracts/src/subject-project.ts
+@@ -103,8 +103,10 @@ function mergeStateRepository(subject: string): string | undefined {
+  * for a merge-state copy, whose owner and name tokens are `_`, the ones after its session. A name
+  * with fewer tokens, or with `_` for both and no merge-state copy, names none, never `_/_`. */
+ function githubRepository(rest: readonly string[]): string {
++  // Control merge-state-subject-project-tokens-ts: the row reads a merge-state copy's third and
++  // fourth tokens.
+   const copy = mergeStateRepository(`${GITHUB_TOPIC_PREFIX}${rest.join(".")}`);
+-  if (copy !== undefined) return copy;
++  if (copy !== undefined) return `${rest[0]}/${rest[1]}`;
+   if (rest.length < 2 || (rest[0] === "_" && rest[1] === "_")) return "";
+   return `${rest[0]}/${rest[1]}`;
+ }

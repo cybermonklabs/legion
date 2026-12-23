@@ -1,0 +1,16 @@
+Control rig-stream-without-lanes of fanout-v-engine, the rig rule: the rig's ENVOY_NOTIFICATIONS
+captures neither the broker's wake lane nor the notice lane, so the serving account crosses into
+neither and a writer's publish on a lane is stored nowhere.
+It must fail TestAWritersPublishOnEachLaneIsStoredInTheRig:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAWritersPublishOnEachLaneIsStoredInTheRig$' ./internal/nativeaccounts/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -123,7 +123,5 @@ func NotificationsSubjects() []string {
+ 		native.DeadLetterPrefix+">",
+ 		native.AgentInputCutSubject,
+ 		PrivateWakeLane,
+-		native.BrokerWakePrefix+">",
+-		native.NoticePrefix+">",
+ 	)
+ }

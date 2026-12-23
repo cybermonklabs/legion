@@ -1,0 +1,23 @@
+Control source-key-unread-as-forged of fanout-v-eligibility: an envelope whose source key its
+readers disagree on is withheld under forged_source rather than ambiguous_key or prototype_key, so
+the counts cannot tell an unreadable source from one the table refuses.
+It must fail TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsWithheldUnderItsKeysReason:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsWithheldUnderItsKeysReason$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -143,10 +143,12 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
+ 	}
+ 	source, _, err := githubevent.ExactField(src.Data, "source")
+ 	switch {
++	// Control source-key-unread-as-forged: an envelope whose source key its readers disagree on is
++	// counted forged, so the counts cannot tell it from a source the table refuses.
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+-		return WithheldPrototypeKey
++		return WithheldForgedSource
+ 	case err != nil:
+-		return WithheldAmbiguousKey
++		return WithheldForgedSource
+ 	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+ 		return WithheldForgedSource
+ 	}

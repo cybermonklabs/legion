@@ -1,0 +1,24 @@
+Control forged-source-unchecked of fanout-v-eligibility: the core skips the lane table, so a source
+the table refuses on a subject the core routes is copied as before.
+It must fail TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -141,14 +141,13 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
+ 	if !p.cfg.SourceCheck {
+ 		return ""
+ 	}
+-	source, _, err := githubevent.ExactField(src.Data, "source")
++	_, _, err := githubevent.ExactField(src.Data, "source")
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return WithheldPrototypeKey
+ 	case err != nil:
+ 		return WithheldAmbiguousKey
+-	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+-		return WithheldForgedSource
++		// Control forged-source-unchecked: the core skips the table.
+ 	}
+ 	return ""
+ }

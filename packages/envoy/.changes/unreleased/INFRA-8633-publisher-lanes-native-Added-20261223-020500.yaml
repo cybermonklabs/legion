@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `native.PublisherSourceAllowed`, `native.ForgedSourceReason` and
+  `native.PublisherSourceTableVersion`: the Go twin of the contracts' publisher-source lane table,
+  held to the shared vectors. `native` also builds and parses the secrets broker's wake lane
+  (`BrokerWakeSubject`, `ParseBrokerWakeSubject`, `notifications.envoy.brokerwake.<sid>`, now a
+  native family), the listener's notice to a session (`NoticeSubject`, `ParseNoticeSubject`,
+  `notifications.envoy.notice.<project>.<sid>`) and the merge-state copy that names one session
+  (`MergeStateSubject`, `ParseMergeStateSubject`,
+  `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`), both reading the generated
+  `native.GithubMergeStatePrefix`.
+  `contracts.SubjectProject` reads the notice's project token, and it and
+  `githubevent.SubjectRepository` read a merge-state copy's repository from its owner and name
+  tokens after the session; a GitHub subject whose owner and name tokens are both `_` otherwise
+  names no repository.
+time: 2026-12-23T02:05:00Z
+custom:
+    Issue: INFRA-8633

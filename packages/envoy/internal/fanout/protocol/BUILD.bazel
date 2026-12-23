@@ -41,11 +41,14 @@ go_test(
         "rig_live_test.go",
         "sender_notice_live_test.go",
     ],
-    # The agent-input cut's table reads native's committed parse vectors, and the follow matcher's
-    # test the CI follow table that the listener's subject index runs too.
+    # The agent-input cut's table reads native's committed parse vectors, the source check's test
+    # the shared publisher-source vectors, the lane rule's test the shared lane message id vectors,
+    # and the follow matcher's test the CI follow table that the listener's subject index runs too.
     data = [
         # keep
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
         "//packages/contracts:fixtures/github-ci-follow.json",  # keep
     ],
     deadline = 600,  # keep

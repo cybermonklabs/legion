@@ -1,0 +1,31 @@
+Control merge-state-every-context of fanout-v-eligibility: the merge-state copy goes into every
+registered context of the session it names, whatever the repository authority, so a context whose
+authority does not admit the repository gets it.
+It must fail TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -274,11 +274,21 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
+ 	var followers []ContextKey
+ 	switch {
+ 	case cls.Class == ClassMergeState && p.sessionPartition(cls.Session):
++		// Control merge-state-every-context: the merge-state copy goes into every registered
++		// context of the named session, whatever the authority.
++		var recipients []recipient
+ 		for _, key := range p.sessionContexts(cls.Session) {
+ 			if registered(p.state.Contexts[key], src.Seq) {
+-				followers = append(followers, key)
++				recipients = append(recipients, recipient{key: key})
+ 			}
+ 		}
++		writes, err := p.copies(src, recipients, nil)
++		if err != nil {
++			return Result{}, err
++		}
++		result.Writes = writes
++		p.state.Applied = src.Position()
++		return result, nil
+ 	case cls.Class == ClassGitHub:
+ 		for _, key := range p.order {
+ 			if st := p.state.Contexts[key]; registered(st, src.Seq) && follows(st.Topics, src.Subject) {

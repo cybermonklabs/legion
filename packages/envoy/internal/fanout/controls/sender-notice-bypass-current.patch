@@ -9,15 +9,15 @@ TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -8,7 +8,6 @@
- 
+@@ -10,7 +10,6 @@ import (
  	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/githubevent"
 -	"github.com/sjawhar/envoy/internal/rolenotice"
  	"github.com/sjawhar/envoy/listenerwire"
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
-@@ -49,10 +48,6 @@
+@@ -51,10 +50,6 @@ func (p *Partition) step(src Source) (Result, error) {
  		if !p.sessionPartition(cls.Session) {
  			break
  		}

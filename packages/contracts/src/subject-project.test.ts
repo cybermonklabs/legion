@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import {
   canonicalRole,
   canonicalTopic,
@@ -77,6 +78,16 @@ test("each family's message name is read for its project", () => {
       ok: row.ok,
     });
   }
+});
+
+// The GitHub row holds a merge-state copy's session to the native path's longest, which no row of
+// the shared table spells: a session of that many bytes names the copy's repository, one a byte
+// longer none.
+test("a merge-state copy whose session is past the native path's longest names no repository", () => {
+  const longest = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const repo = (sid: string) =>
+    subjectProject(`notifications.github._._.merge_state.${sid}.acme.widgets.7`).repo;
+  expect([repo(longest), repo(`${longest}s`)]).toEqual(["acme/widgets", ""]);
 });
 
 test("an old-form topic reads as its new form, and every other topic as itself", () => {
