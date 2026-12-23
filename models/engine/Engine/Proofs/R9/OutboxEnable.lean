@@ -271,6 +271,37 @@ theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : Dispat
 #print axioms refusedGrantReplyEnabled
 #print axioms settledWorkReplyEnabled
 
+/-- A successful canonical grant can use only the exact address at the
+current Dispatch epoch. A generation handover supplies this authorization
+without replacing the reservation or changing its reply identity. -/
+theorem activeGrantReplyEnabled (s : RuleRunner.State) (id : Nat) (res : Admission.Reservation)
+    (sent : (fleet s).grants id = some res) (route : res.route = .needsGrant)
+    (pending : (fleet s).grantReplies id = none) (quiet : s.native.pendingInput = none)
+    (mode : s.keepsMode s.fleet) (row : Issue) (effect : OpaqueModeDrain.Effect)
+    (seen : (world s).dispatch.issues res.key.issue = some row)
+    (saved : (s.native.drain.rows res.key.issue).effects (.admissionGrant row.modeEpoch, id) = some effect)
+    (active : (s.native.drain.ledger s.fleet res.key.issue).activeAt row effect)
+    (unused : (s.native.drain.rows res.key.issue).receipts (.admissionGrant row.modeEpoch, id) = none)
+    (undisposed : (s.native.drain.rows res.key.issue).dispositions (.admissionGrant row.modeEpoch, id) = none) :
+    ∃ e after, timedEvent e = some (grantEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧
+      (fleet after).grantReplies id = some ((fleet s).admission.answer res).1 := by
+  apply grantReplyEnabledAtOwnedStamp s id res sent route pending quiet mode
+  dsimp only
+  intro i address written
+  obtain ⟨source, found, addressEq, owner⟩ := grantCaptureMatches sent written
+  subst i
+  have same := Option.some.inj (found.symm.trans seen)
+  subst source
+  subst address
+  refine ⟨?_, fun missing => by rw [saved] at missing; cases missing⟩
+  intro stored known
+  have linked := Option.some.inj (known.symm.trans saved)
+  subst stored
+  exact ⟨row, seen, active, unused, undisposed⟩
+
+#print axioms activeGrantReplyEnabled
+
 #print axioms workReplyEnabledAtOwnedStamp
 #print axioms grantReplyEnabledAtOwnedStamp
 

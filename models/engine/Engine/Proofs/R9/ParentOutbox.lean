@@ -111,12 +111,13 @@ theorem exactParentRearmEnabled (s : RuleRunner.State) (key : ParentDutyKey) (du
     rw [frame, TimedFleet.afterBaseFleet]
     simp [put, next]
   · change (match after.fleet.fleet.engine.refused key with
-      | some () => some .parentRefused
-      | none => (after.fleet.fleet.engine.owed key).map .parentCommitted) = some .parentRefused
+      | some () => some RuleRunner.ReplyPayload.parentRefused
+      | none => (after.fleet.fleet.engine.owed key).map RuleRunner.ReplyPayload.parentCommitted) = some .parentRefused
     rw [frame, TimedFleet.afterBaseFleet]
     change (match (fleet s).engine.refused key with
-      | some () => some .parentRefused
-      | none => (put (fleet s).engine.owed key (some duty) key).map .parentCommitted) = some .parentRefused
+      | some () => some RuleRunner.ReplyPayload.parentRefused
+      | none => (put (fleet s).engine.owed key (some duty) key).map RuleRunner.ReplyPayload.parentCommitted) =
+        some .parentRefused
     rw [refused]
 
 private def OpenEnvelope (s : Fleet.State) (key : ParentDutyKey) (duty : ParentDuty) : Prop :=

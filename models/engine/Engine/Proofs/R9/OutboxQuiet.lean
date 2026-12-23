@@ -1,6 +1,6 @@
 import Engine.Proofs.R9.OutboxEnable
 import Engine.Proofs.R9.OutboxFrames
-import Engine.Proofs.R9.Terminal
+import Engine.Proofs.R9.OutboxMode
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -9,12 +9,12 @@ open Engine.V6 TimedFleet
 /-- A permanently unanswered work request must eventually need a fresh
 commit on every quiet cut. A quiet replay or refusal is a real enabled
 Dispatch answer even when no author stamp is current. -/
-theorem quietWorkMustNeedFreshCommit (r : Runner Original) (dispatch : DispatchService r)
+theorem quietWorkMustNeedFreshCommit (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r)
     (n id : Nat) (duty : DispatchDuty) (stored : (fleet (r.state n)).workRequests id = some duty)
-    (unanswered : ∀ m ≥ n, (fleet (r.state m)).workReplies id = none)
-    (mode : (r.state n).keepsMode (r.state n).fleet) :
+    (unanswered : ∀ m ≥ n, (fleet (r.state m)).workReplies id = none) :
     ∃ k ≥ n, ∀ m ≥ k, (r.state m).native.pendingInput = none →
       duty.effect.ready (world (r.state m)) ∧ ¬ duty.effect.completed (world (r.state m)) := by
+  have mode := bootedOutboxMode r boot (.work id duty) n stored
   apply Classical.byContradiction
   intro noTail
   have forever (k : Nat) (later : n ≤ k) :
@@ -25,7 +25,8 @@ theorem quietWorkMustNeedFreshCommit (r : Runner Original) (dispatch : DispatchS
     intro absent
     apply noTail
     refine ⟨k, later, fun m after quiet => ⟨?_, ?_⟩⟩
-    · intro invalid
+    · apply Classical.byContradiction
+      intro invalid
       exact absent ⟨m, after, quiet, by
         by_cases completed : duty.effect.completed (world (r.state m))
         · exact Or.inl completed
@@ -49,12 +50,12 @@ theorem quietWorkMustNeedFreshCommit (r : Runner Original) (dispatch : DispatchS
 /-- A permanently unanswered grant must eventually have a committed
 canonical answer on every quiet cut. A correlated refusal needs no live
 admission stamp and cannot be starved by the issue's drain state. -/
-theorem quietGrantMustBeCommitIfUnanswered (r : Runner Original) (dispatch : DispatchService r)
+theorem quietGrantMustBeCommitIfUnanswered (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r)
     (n id : Nat) (res : Admission.Reservation) (stored : (fleet (r.state n)).grants id = some res)
-    (route : res.route = .needsGrant) (unanswered : ∀ m ≥ n, (fleet (r.state m)).grantReplies id = none)
-    (mode : (r.state n).keepsMode (r.state n).fleet) :
+    (route : res.route = .needsGrant) (unanswered : ∀ m ≥ n, (fleet (r.state m)).grantReplies id = none) :
     ∃ k ≥ n, ∀ m ≥ k, (r.state m).native.pendingInput = none →
       ∃ grant, ((fleet (r.state m)).admission.answer res).1 = .committed grant := by
+  have mode := bootedOutboxMode r boot (.grant id res) n stored
   apply Classical.byContradiction
   intro noTail
   have forever (k : Nat) (later : n ≤ k) :
