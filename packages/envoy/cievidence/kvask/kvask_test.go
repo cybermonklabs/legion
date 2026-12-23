@@ -27,7 +27,10 @@ func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := testnats.Context(t)
-	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
+	if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "envoy_ci_state", History: 1, Storage: jetstream.FileStorage}); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(ctx, cievidence.BucketName)
 	if err != nil {
 		t.Fatal(err)
 	}
