@@ -1099,7 +1099,7 @@ func (w *window) evaluate(a Answers) Evaluation {
 	return w.evaluateCompletions(a)
 }
 
-func (w *window) readJudgements(a Answers) ([]headJudgement, []Admission) {
+func (w *window) judgeHeads(a Answers, baseConflicts map[landingChange]bool, reuse func(string, []int) (headJudgement, bool)) []headJudgement {
 	var heads []string
 	at := map[string][]int{}
 	for i, p := range w.prs {
@@ -1112,6 +1112,20 @@ func (w *window) readJudgements(a Answers) ([]headJudgement, []Admission) {
 		at[p.Head] = append(at[p.Head], i)
 	}
 	judged := make([]headJudgement, len(heads))
+	for k, head := range heads {
+		members := at[head]
+		if reuse != nil {
+			if h, ok := reuse(head, members); ok {
+				judged[k] = h
+				continue
+			}
+		}
+		judged[k] = w.judgeHead(head, members, a, baseConflicts)
+	}
+	return judged
+}
+
+func (w *window) baseConflicts(a Answers) map[landingChange]bool {
 	var baseConflicts map[landingChange]bool
 	for key, answer := range a {
 		if key.Base == w.s.BaseSHA && answer.Verdict == conflicts.VerdictChangeConflictsBase {
@@ -1121,10 +1135,7 @@ func (w *window) readJudgements(a Answers) ([]headJudgement, []Admission) {
 			baseConflicts[landingChange{key.Below, key.Head}] = true
 		}
 	}
-	for k, head := range heads {
-		judged[k] = w.judgeHead(head, at[head], a, baseConflicts)
-	}
-	return judged, w.admit(judged)
+	return baseConflicts
 }
 
 func (w *window) renderPass(judged []headJudgement, admissions []Admission) Evaluation {

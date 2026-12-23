@@ -158,11 +158,13 @@ func TestUnreadRankLoanLimit(t *testing.T) {
 					if scenario == "queue cap" {
 						// Loans can change order between #1 and #2, but #3 outranks every loan.
 						s.QueueCap = 1
-						subjects, stable = []int{1, 2, 3}, 3
+						stable = 3
 					}
 					heads := mergewindow.Evaluate(s, answer(s)).Heads
-					if n == 4 {
+					if scenario == "queue cap" || n == 4 {
 						requireKind(t, heads, stable, mergewindow.Free, "")
+					}
+					if n == 4 {
 						return
 					}
 					for _, subject := range subjects {

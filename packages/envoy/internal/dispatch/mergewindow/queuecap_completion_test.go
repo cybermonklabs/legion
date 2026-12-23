@@ -234,7 +234,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 		}
 		oracle.report(t, true)
 	})
-	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates"} {
+	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates", "unread queue place", "unread stack"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := randv2.New(randv2.NewPCG(19019, 92841))
 			var oracle capOracle
@@ -244,6 +244,9 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				var edges []edge
 				if scenario == "two unread ranks" {
 					edges = []edge{{"h11", "h90"}, {"h13", "h90"}}
+				}
+				if scenario == "unread queue place" && read.QueueCap == 2 {
+					edges = []edge{{"h10", "h11"}}
 				}
 				got := capOutcomes(read, edges)[subject]
 				var want capOutcome
@@ -261,6 +264,9 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				// stack sampler can still leave a verdict unread on other facts, such as a draft.
 				requireJudged := scenario == "recorded entries" || scenario == "impossible heads" || scenario == "rank-only candidates"
 				oracle.check(t, iter, subject, got, want, requireJudged)
+				if scenario == "unread queue place" && want&(want-1) != 0 && got != capUnread {
+					t.Fatalf("trial %d: verdict %03b must be Not judged when queue readings disagree (%03b)", iter, got, want)
+				}
 			}
 			oracle.report(t, scenario != "recorded entries" && scenario != "impossible heads" && scenario != "rank-only candidates")
 		})
@@ -388,6 +394,34 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		return snapshot(mergewindow.DeliveryRank{Unread: "the Dispatch issue of #31"}), []mergewindow.Snapshot{
 			snapshot(issueAt("ACME", 1)), snapshot(issueAt("ACME", 100)),
 		}
+	case "unread queue place":
+		limit := 2
+		var entries []mergewindow.QueueEntry
+		if low {
+			limit, entries = 1, inQueue(90)
+		}
+		snapshot := func(edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			s := capped(limit, entries, pull(10, issueAt("ACME", rank), edit),
+				pull(11, issueAt("ACME", rank-1), func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }))
+			s.BotHeadChecks = true
+			return s
+		}
+		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }), []mergewindow.Snapshot{
+			snapshot(func(*mergewindow.PullRequest) {}), snapshot(queued),
+		}
+	case "unread stack":
+		limit := 2
+		if low {
+			limit = 3
+		}
+		snapshot := func(edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			return capped(limit, nil, known(10),
+				pull(12, issueAt("ACME", rank+10), layerOf(9, "main")),
+				pull(11, issueAt("ACME", rank-1), layerOf(9, "b12"), edit))
+		}
+		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), []mergewindow.Snapshot{
+			snapshot(capReady.apply), snapshot(func(p *mergewindow.PullRequest) { p.Stack = nil }),
+		}
 	}
 	panic("unknown queue cap fixture")
 }
@@ -404,4 +438,43 @@ func capBlockedRankSnapshot(limit, subject int, lender mergewindow.DeliveryRank,
 		prs = append(prs, pull(n, issueAt("ACME", 60+n), edit))
 	}
 	return capped(limit, nil, prs...)
+}
+
+func TestReplayCostAtTwoHundredHeads(t *testing.T) {
+	const count = 200
+	prs := make([]mergewindow.PullRequest, 0, count)
+	var edges []edge
+	for n := 1; n <= count; n++ {
+		var edit []func(*mergewindow.PullRequest)
+		if n%2 == 0 {
+			edit = append(edit, capReviewsUnread.apply)
+		}
+		prs = append(prs, pull(n, issueAt("ACME", n), edit...))
+		if n > 1 {
+			edges = append(edges, conflictEdges(headOf(n-1), headOf(n))...)
+		}
+	}
+	s := window(prs...)
+	a := answer(s, edges...)
+	const limit = 500 * time.Millisecond
+	best := time.Duration(1<<63 - 1)
+	for range 3 {
+		start := time.Now()
+		heads := mergewindow.Evaluate(s, a).Heads
+		best = min(best, time.Since(start))
+		if len(heads) != count {
+			t.Fatalf("judged %d heads, want %d", len(heads), count)
+		}
+		if best < limit {
+			break
+		}
+		// Do not repeat a multi-second regression just to take its minimum.
+		if best > 2*limit {
+			break
+		}
+	}
+	t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
+	if best >= limit {
+		t.Errorf("evaluating %d heads exceeds %s", count, limit)
+	}
 }

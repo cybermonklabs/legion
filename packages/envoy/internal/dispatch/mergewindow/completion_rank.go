@@ -11,17 +11,9 @@ import (
 // product preserves the outcomes of CompareRank and compareEffective, including
 // ties. Only compare the normalized ranks within a replay; they are not ranks
 // to publish. On overflow there is no partial domain to replay.
-func completionRankDomains(prs []PullRequest, unknown []int, budget int) (read []DeliveryRank, values []DeliveryRank, ok bool) {
+func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (read []DeliveryRank, values []DeliveryRank, ok bool) {
 	if budget < 1 {
 		return nil, nil, false
-	}
-	n := len(unknown)
-	if n == 0 {
-		read = make([]DeliveryRank, len(prs))
-		for i := range prs {
-			read[i] = prs[i].Rank
-		}
-		return read, nil, true
 	}
 
 	// No issue is always one class, below every issue rank, even if there
@@ -77,7 +69,7 @@ func completionRankDomains(prs []PullRequest, unknown []int, budget int) (read [
 	var ranked []int
 	for i := range prs {
 		read[i] = prs[i].Rank
-		if read[i].Known && read[i].HasIssue {
+		if relevant[i] && read[i].Known && read[i].HasIssue {
 			ranked = append(ranked, i)
 		}
 	}
@@ -114,7 +106,55 @@ func completionRankDomains(prs []PullRequest, unknown []int, budget int) (read [
 			return nil, nil, false
 		}
 	}
+	fillUnrelatedRanks(prs, relevant, read)
 	return read, values, true
+}
+
+// Keep the read order unchanged outside the domain. These ranks need no
+// slots in a completion, but the ordinary evaluator can still compare them.
+func fillUnrelatedRanks(prs []PullRequest, relevant []bool, read []DeliveryRank) {
+	var ranked []int
+	for i := range prs {
+		if prs[i].Rank.Known && prs[i].Rank.HasIssue {
+			ranked = append(ranked, i)
+		}
+	}
+	slices.SortFunc(ranked, func(i, j int) int {
+		return int(deliveryrank.CompareRanked(prs[i].Rank.Ranked, prs[j].Rank.Ranked))
+	})
+	effective := completionRankBoard(0)
+	for slot := 1; len(ranked) != 0; slot++ {
+		first := prs[ranked[0]].Rank.Ranked.Effective
+		end := 1
+		for end < len(ranked) && deliveryrank.Compare(first, prs[ranked[end]].Rank.Ranked.Effective) == deliveryrank.Same {
+			end++
+		}
+		group := ranked[:end]
+		ranked = ranked[end:]
+		board := effective + completionRankBoard(slot)
+		if k := slices.IndexFunc(group, func(i int) bool { return relevant[i] }); k >= 0 {
+			board = read[group[k]].Ranked.Effective.Board
+			effective = board
+		}
+		own := completionRankBoard(0)
+		for ownSlot := 1; len(group) != 0; ownSlot++ {
+			first := prs[group[0]].Rank.Ranked.Own
+			end := 1
+			for end < len(group) && deliveryrank.Compare(first, prs[group[end]].Rank.Ranked.Own) == deliveryrank.Same {
+				end++
+			}
+			tied := group[:end]
+			group = group[end:]
+			ownBoard := own + completionRankBoard(ownSlot)
+			if k := slices.IndexFunc(tied, func(i int) bool { return relevant[i] }); k >= 0 {
+				ownBoard = read[tied[k]].Ranked.Own.Board
+				own = ownBoard
+			}
+			for _, i := range tied {
+				read[i].Ranked.Effective.Board, read[i].Ranked.Own.Board = board, ownBoard
+			}
+		}
+	}
 }
 
 func completionRank(effective, own deliveryrank.Base) DeliveryRank {
