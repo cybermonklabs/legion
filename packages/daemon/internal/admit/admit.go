@@ -2278,7 +2278,9 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // finished root to a root of its own, so its phase, phase rows, gate and pull request (with its
 // observed head) carry into the new generation, and its promotion starts both its architect and the
 // role of that carried phase. A merged pull request is never observed as merged again, and a review
-// or an acceptance would otherwise rerun work already decided or landed.
+// or an acceptance would otherwise rerun work already decided or landed. An orphan whose run walks
+// a plan of two or more tasks, no one of which takes its merge (workflow.CarriesForward), is
+// readmitted without carry, since that run would end done with no merge.
 //
 // An issue leaving another tree, a hand-over or an orphan, carried or not, records that tree
 // (record.Issue.HandedOverFrom) and stays a tree of its own from then on: re-admitting or reopening
@@ -2321,6 +2323,21 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
+	// A carried run walks its plan, so a plan the carry may not copy (workflow.CarriesForward: two
+	// or more tasks, no one of which takes the issue's merge) keeps the run behind as well: the
+	// orphan is re-admitted without carry, as one that never started a phase is, and its first step
+	// runs the project's default steps and tells its architect the plan it did not take.
+	if orphan {
+		left, err := a.store.Plan(ctx, tx, stored.Key, oldGeneration)
+		if err != nil {
+			return fmt.Errorf("read the plan of re-admitted orphan %s: %w", stored.Key, err)
+		}
+		if carries, why := workflow.CarriesForward(left); !carries {
+			orphan = false
+			a.logOnCommit(ctx, "admission: a re-admitted orphan's run walks a plan of which no one task takes its merge, so it is re-admitted without its run",
+				"issue", stored.Key, "generation", oldGeneration, "version", left.Version.Version, "why", why)
+		}
+	}
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
@@ -2399,7 +2416,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
-	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
+	// stood; an orphan that ran before plans has none, and the carry writes nothing. A plan the carry
+	// may not copy never reaches it: that orphan is re-admitted without carry (above). It is carried
 	// before the issue is written at its new generation, because that write reads where the issue
 	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
 	// put the carried run at admitted beside the start its open children hold.

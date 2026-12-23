@@ -16,13 +16,15 @@
 -- (docs/rollbacks/20261223002503_obsolete_holds.md).
 -- An issue held for its plan's unrecorded needs (hold reason plan-sinks), a hold this release no
 -- longer has, is released as an issue held for any other reason, and each task held beneath it as
--- any other. No writer of this release stores a plan of two or more tasks at an issue's generation
--- with no needs among them, and no release takes an issue's merge from such a plan unless one of
--- its tasks stands at its merge with every other done or left; the upgrade stops at any other such
--- plan of an issue that has not merged, naming its version and its tasks. The release before ends
--- that stop when its architect registers the version that records the needs. The marks that
--- release kept of workers lost under the hold (processed_events source sinks-held-worker-lost)
--- are deleted: no hold of this release reads them.
+-- any other. No release takes an issue's merge from a plan of two or more tasks with no needs
+-- among them unless one of its tasks stands at its merge with every other done or left; the upgrade
+-- stops at any other such plan at the generation of an issue that has not merged, naming its
+-- version and its tasks. The release before ends that stop when its architect registers the version
+-- that records the needs. Intake takes no such plan, and a new generation copies none from an
+-- earlier one unless one of its tasks takes the merge so: the first step runs the project's default
+-- steps in its place, and an orphan whose run walks one is re-admitted without that run
+-- (workflow's CarriesForward). The marks that release kept of workers lost under the hold
+-- (processed_events source sinks-held-worker-lost) are deleted: no hold of this release reads them.
 -- A task held at a group of steps that run together (plan_steps.together) is released as any
 -- other where no member past the group's lead stands on an open run whose report the join has not
 -- taken (plan_tasks.join_reported). The lead gets its saved entry back where the hold stopped its

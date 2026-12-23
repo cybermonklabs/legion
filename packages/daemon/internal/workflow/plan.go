@@ -162,9 +162,12 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
+// carried), and the generation's own rows kept as they are. A plan of another generation that the
+// copy may not carry (CarriesForward, which judges it as the copy writes it: fromItsStart) is not
+// copied: the run takes the project's default steps, and that plan is told passed over with
+// earlier. It gives no task its branch: each task takes its own at its start (startTaskCopy).
+// planFirstStep and the stop of a task before that step (taskStopped) take the first plan through
+// it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -186,11 +189,59 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		stored = &record.StoredPlan{Version: version, Tasks: tasks}
 	case stored.Version.Generation != issue.Generation:
+		if carries, why := CarriesForward(fromItsStart(stored)); !carries {
+			e.logOnCommit(ctx, "workflow: the first step copies no plan of an earlier generation of which no one task takes the issue's merge, and runs the default steps",
+				"issue", issue.Key, "generation", stored.Version.Generation, "version", stored.Version.Version, "why", why)
+			return e.takeFirstPlan(ctx, tx, issue, nil, append(slices.Clip(earlier), stored.Version))
+		}
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
+}
+
+// CarriesForward says whether p, the plan of an earlier generation of an issue as a copy writes it
+// at the issue's new generation, may be copied there (ok): it holds fewer than two tasks, or one of
+// its tasks takes the issue's merge (record.MergingTaskOf), the one task that no task needs or, of
+// several such tasks, the one at its merge with every other done or left. Of any other plan of two
+// or more tasks, which intake refuses (plan.Supported) and only rows an earlier release wrote hold,
+// no task takes the merge, so each task would run to its last step and the issue would derive done
+// with no merge. why is plan.Supported's refusal of such a plan's tasks and needs, for the caller's
+// log line, and "" where ok. The first step's copy of a plan of an earlier generation
+// (takeFirstPlan) and the carry of a re-admitted orphan's run (admit's readmit) each copy no plan it
+// refuses: the first step runs the project's default steps instead and tells the architect the
+// plan it did not take (tellPassedOver), and the orphan is re-admitted without its run, so its own
+// first step does the same.
+func CarriesForward(p *record.StoredPlan) (ok bool, why string) {
+	if p == nil || len(p.Tasks) < 2 {
+		return true, ""
+	}
+	if _, merges := record.MergingTaskOf(p.Tasks); merges {
+		return true, ""
+	}
+	shape := plan.Plan{Tasks: make([]plan.Task, len(p.Tasks))}
+	for i, task := range p.Tasks {
+		shape.Tasks[i] = plan.Task{ID: task.Task, Needs: task.Needs}
+	}
+	refusals := plan.Supported(shape, plan.Deployment{})
+	reasons := make([]string, len(refusals))
+	for i, refusal := range refusals {
+		reasons[i] = refusal.Reason
+	}
+	return false, strings.Join(reasons, " ")
+}
+
+// fromItsStart is stored as a copy that starts its plan from its start writes it at a new
+// generation (record.Store's CarryPlan without carried): each task waiting at no act, with its
+// needs. The first step judges it so before that copy (takeFirstPlan): no task of the copy stands
+// at its merge, whatever the earlier run's tasks stood at.
+func fromItsStart(stored *record.StoredPlan) *record.StoredPlan {
+	tasks := make([]record.PlanTask, len(stored.Tasks))
+	for i, task := range stored.Tasks {
+		tasks[i] = record.PlanTask{Issue: task.Issue, Task: task.Task, Needs: task.Needs, State: record.TaskWaiting}
+	}
+	return &record.StoredPlan{Version: stored.Version, Tasks: tasks}
 }
 
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
