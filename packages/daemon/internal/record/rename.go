@@ -318,14 +318,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
 
-	var project string
-	if err := tx.QueryRow(ctx, `select coalesce((select project from issues where key=$1), '')`, issue).Scan(&project); err != nil {
-		return RenameWrite{}, err
-	}
-	if err := renameFlowRepository(ctx, tx, project, from, to, written.Rows); err != nil {
-		return RenameWrite{}, err
-	}
-
 	for _, write := range []struct {
 		table RenameTable
 		sql   string
@@ -356,6 +348,14 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, err
 	}
 	written.Rows[RenameTableCloseComments] = moved
+	var project string
+	if err := tx.QueryRow(ctx, `select coalesce((select project from issues where key=$1),
+		(select project from flow_runs where issue=$1 limit 1), '')`, issue).Scan(&project); err != nil {
+		return RenameWrite{}, err
+	}
+	if err := renameFlowRepository(ctx, tx, project, from, to, written.Rows); err != nil {
+		return RenameWrite{}, err
+	}
 	return written, nil
 }
 
@@ -368,7 +368,10 @@ func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 
 func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string, rows map[RenameTable]int) error {
 	tag, err := tx.Exec(ctx, `with moved as (
-			delete from flow_merge_observations where project=$1 and repo=lower($2)
+			delete from flow_merge_observations o where o.project=$1 and o.repo=lower($2)
+			  and not exists (select 1 from issues i where i.project=o.project and i.key=o.issue
+			    and (lower(i.repo)=lower($2) or lower(i.github_repo)=lower($2)))
+			  and not exists (select 1 from pull_requests p where p.issue=o.issue and lower(p.repo)=lower($2))
 			returning project, number, issue, first_recorded_at)
 		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
 		select project, lower($3), number, issue, first_recorded_at from moved
@@ -380,7 +383,9 @@ func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 	rows[RenameTableFlowObservations] = int(tag.RowsAffected())
 	var legacy int
 	if err := tx.QueryRow(ctx, `with moved as (
-			delete from flow_legacy_repos where project=$1 and lower(repo)=lower($2) returning project),
+			delete from flow_legacy_repos where project=$1 and lower(repo)=lower($2)
+			  and not exists (select 1 from issues i where i.project=$1
+			    and (lower(i.repo)=lower($2) or lower(i.github_repo)=lower($2))) returning project),
 		kept as (
 			insert into flow_legacy_repos (project, repo) select distinct project, $3 from moved on conflict do nothing)
 		select count(*) from moved`, project, from, to).Scan(&legacy); err != nil {

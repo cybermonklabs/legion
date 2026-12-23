@@ -37,7 +37,7 @@ func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at ti
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
 	}
-	return s.forgetUnseededFlowRun(ctx, tx, issue, false)
+	return s.forgetUnseededFlowRun(ctx, tx, issue, false, at)
 }
 
 func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error {
@@ -50,7 +50,7 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
 	}
-	return s.forgetUnseededFlowRun(ctx, tx, root, true)
+	return s.forgetUnseededFlowRun(ctx, tx, root, true, at)
 }
 
 type FlowRun struct {
@@ -88,9 +88,10 @@ func (s *Postgres) ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project stri
 	return nil
 }
 
-func (s *Postgres) FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time) (legacy, observedInRun bool, err error) {
+func (s *Postgres) FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time, otherRepo string) (legacy, observedInRun bool, err error) {
 	err = tx.QueryRow(ctx, `select first_recorded_at = '-infinity', first_recorded_at >= $4 from flow_merge_observations
-		where project=$1 and repo=lower($2) and number=$3`, project, pr.Repo, pr.Number, beganAt).Scan(&legacy, &observedInRun)
+		where project=$1 and repo in (lower($2), lower($5)) and number=$3
+		order by first_recorded_at limit 1`, project, pr.Repo, pr.Number, beganAt, otherRepo).Scan(&legacy, &observedInRun)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -100,13 +101,13 @@ func (s *Postgres) FlowMergeObservation(ctx context.Context, tx pgx.Tx, project 
 	return legacy, observedInRun, nil
 }
 
-func (s *Postgres) DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time) (bool, error) {
+func (s *Postgres) DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time, otherRepo string) (bool, error) {
 	tag, err := tx.Exec(ctx, `update flow_runs r set delivered_at=$3, delivery_repo=$4, delivery_pr_repo=$5, delivery_pr_number=$6
 		where r.id=$1 and r.project=$2 and r.ended_at is null and r.delivered_at is null
 		  and not exists (select 1 from flow_runs earlier
 			where earlier.project=r.project and earlier.issue=r.issue and earlier.delivered_at is not null
-			  and lower(earlier.delivery_pr_repo)=lower($5) and earlier.delivery_pr_number=$6)`,
-		id, issue.Project, at, issue.Repo, pr.Repo, pr.Number)
+			  and lower(earlier.delivery_pr_repo) in (lower($5), lower($7)) and earlier.delivery_pr_number=$6)`,
+		id, issue.Project, at, issue.Repo, pr.Repo, pr.Number, otherRepo)
 	if err != nil {
 		return false, fmt.Errorf("deliver flow run %d of %s: %w", id, issue.Key, err)
 	}

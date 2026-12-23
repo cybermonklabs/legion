@@ -23,8 +23,8 @@ type Store interface {
 	EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error
 	OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*FlowRun, error)
 	ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, at time.Time) error
-	FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time) (legacy, observedInRun bool, err error)
-	DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time) (bool, error)
+	FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time, otherRepo string) (legacy, observedInRun bool, err error)
+	DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time, otherRepo string) (bool, error)
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded

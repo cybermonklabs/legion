@@ -37,9 +37,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // renameFrom and renameTo are INFRA's pair, the one every test of the rename pass configures.
@@ -1221,6 +1221,20 @@ func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) 
 			r.wantDelivery(r.run, time.Time{})
 			if !strings.Contains(r.log.String(), `"reason":"merge-before-record"`) {
 				t.Fatalf("undated replay on %s reached no legacy delivery judgment\n%s", replayRepo, &r.log)
+			}
+			idle.w.renamePass(func(string, []string) string { return "" }).run(t.Context(), nil)
+			if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameTo) {
+				t.Fatalf("after workspace release: got stored names %v, want names on %s", names, renameTo)
+			}
+			var oldRows int
+			if err := r.pool.QueryRow(t.Context(), `select
+				(select count(*) from flow_merge_observations where project=$1 and repo=$2) +
+				(select count(*) from flow_legacy_repos where project=$1 and repo=$2)`,
+				r.issue.Project, renameFrom).Scan(&oldRows); err != nil || oldRows != 0 {
+				t.Fatalf("old-spelling history after release: got %d (%v), want zero", oldRows, err)
+			}
+			if reasons := r.readFlowReasons(); !slices.Contains(reasons[renameTo], "merges-before-record") {
+				t.Fatalf("after workspace release: got reasons %v, want merges-before-record for %s", reasons, renameTo)
 			}
 		})
 	}

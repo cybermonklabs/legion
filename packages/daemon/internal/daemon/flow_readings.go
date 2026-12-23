@@ -103,13 +103,22 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 	if reconcileAll {
 		add("", "reconcile-owed")
 	}
-	if len(projectReasons) != 0 {
+	renames := w.renames()
+	if len(projectReasons) != 0 || (len(legacy) != 0 && !renames.IsZero()) {
 		repos, err := record.FlowRepositoriesTx(ctx, tx, w.dispatchProject, at)
 		if err != nil {
 			return nil, err
 		}
 		for _, repo := range repos {
-			byRepo[repo] = append(byRepo[repo], projectReasons...)
+			if len(projectReasons) != 0 {
+				byRepo[repo] = append(byRepo[repo], projectReasons...)
+			}
+			for _, old := range legacy {
+				if repo != old && renames.Same(repo, old) {
+					add(repo, "merges-before-record")
+					break
+				}
+			}
 		}
 	}
 	for repo, reasons := range byRepo {

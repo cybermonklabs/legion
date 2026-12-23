@@ -48,7 +48,11 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 		judge("not-delivered", "workflow-does-not-attribute-merge-to-run")
 		return nil
 	}
-	legacy, observedInRun, err := e.store.FlowMergeObservation(ctx, tx, issue.Project, *pr, run.BeganAt)
+	otherRepo := ""
+	if partner, renamed := e.cfg.RepositoryRenames.Partner(pr.Repo); renamed {
+		otherRepo = partner.String()
+	}
+	legacy, observedInRun, err := e.store.FlowMergeObservation(ctx, tx, issue.Project, *pr, run.BeganAt, otherRepo)
 	if err != nil {
 		return err
 	}
@@ -60,7 +64,7 @@ func (e *Engine) deliveryOfRun(ctx context.Context, tx pgx.Tx, issue record.Issu
 		judge("not-delivered", "undated-merge-not-first-observed-in-run")
 		return nil
 	}
-	delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, issue, *pr, e.now())
+	delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, issue, *pr, e.now(), otherRepo)
 	if err != nil {
 		return err
 	}

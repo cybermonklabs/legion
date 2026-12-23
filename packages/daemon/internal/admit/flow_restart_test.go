@@ -93,4 +93,10 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		testProject, rmImplementing).Scan(&restarted); err != nil {
 		t.Fatalf("member parked before boot: got no in-flight identity (%v), want a new run", err)
 	}
+	var endedAtBoot bool
+	if err := pool.QueryRow(ctx, `select e.ended_at=b.first_boot_at
+		from flow_pre_record_ended e join flow_boots b using (project) where e.project=$1 and e.issue=$2`,
+		testProject, rmImplementing).Scan(&endedAtBoot); err != nil || !endedAtBoot {
+		t.Fatalf("pre-record end observed at first boot: got %t (%v), want true", endedAtBoot, err)
+	}
 }

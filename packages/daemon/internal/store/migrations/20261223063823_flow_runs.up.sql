@@ -64,6 +64,7 @@ create table flow_unseeded (
 create table flow_pre_record_ended (
     project text not null,
     issue text not null,
+    ended_at timestamptz not null,
     primary key (project, issue)
 );
 create trigger flow_pre_record_ended_tree_fence after insert or update or delete on flow_pre_record_ended

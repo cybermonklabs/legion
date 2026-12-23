@@ -30,19 +30,30 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 	if err := s.seedFlowLegacy(ctx, tx, project); err != nil {
 		return err
 	}
-	// A root that still lingers after done can keep its members' work; a parked root cannot.
-	_, err = tx.Exec(ctx, `insert into flow_unseeded (project, issue)
-		select i.project, i.key from issues i left join issues root on root.key=i.tree and root.project=i.project
-		where i.project=$1 and i.status <> all($3::text[]) and i.phase<>$4
-		  and (i.key=i.tree or (root.status <> all($3::text[]) and root.phase<>$4)
-		    or (root.status='done' and root.linger_until > $2))
+	// A completed root can still keep its members running during linger. An ended member keeps
+	// proof it ran, not an invented admission time, so the next start gets its own run identity.
+	_, err = tx.Exec(ctx, `with stood as (
+		select i.project, i.key, case
+			when i.status = any($3::text[]) or i.phase=$4 then true
+			when i.key=i.tree then false
+			when root.key is null then null
+			else not ((root.status <> all($3::text[]) and root.phase<>$4)
+				or (root.status='done' and coalesce(root.linger_until > $2, false)))
+		end as ended
+		from issues i left join issues root on root.key=i.tree and root.project=i.project
+		where i.project=$1
 		  and (i.released_for_wait_at is not null or i.phase not in ('', $4, $5)
 		    or exists (select 1 from slots where issue=i.key)
 		    or exists (select 1 from run_retros where issue=i.key and generation=i.generation))
-		  and not exists (select 1 from flow_runs where project=i.project and issue=i.key and ended_at is null)`,
+		  and not exists (select 1 from flow_runs where project=i.project and issue=i.key and ended_at is null)
+	), running as (
+		insert into flow_unseeded (project, issue) select project, key from stood where not ended
+	)
+	insert into flow_pre_record_ended (project, issue, ended_at)
+	select project, key, $2 from stood where ended on conflict do nothing`,
 		project, at, OutOfWorkflowStatuses, phase.Done, phase.Admitted)
 	if err != nil {
-		return fmt.Errorf("record the unseeded flow runs of %s: %w", project, err)
+		return fmt.Errorf("record the pre-record flow runs of %s: %w", project, err)
 	}
 	return nil
 }
@@ -121,7 +132,7 @@ func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string
 	return nil
 }
 
-func (s *Postgres) forgetUnseededFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, tree bool) error {
+func (s *Postgres) forgetUnseededFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, tree bool, at time.Time) error {
 	query := `delete from flow_unseeded where project=$1 and issue=$2 returning project, issue`
 	key := issue.Key
 	if tree {
@@ -129,7 +140,7 @@ func (s *Postgres) forgetUnseededFlowRun(ctx context.Context, tx pgx.Tx, issue I
 		key = issue.Tree
 	}
 	tag, err := tx.Exec(ctx, `with ended as (`+query+`)
-		insert into flow_pre_record_ended (project, issue) select project, issue from ended on conflict do nothing`, issue.Project, key)
+		insert into flow_pre_record_ended (project, issue, ended_at) select project, issue, $3 from ended on conflict do nothing`, issue.Project, key, at)
 	if err != nil {
 		return fmt.Errorf("remove unseeded flow runs on the leave of %s: %w", issue.Key, err)
 	}
