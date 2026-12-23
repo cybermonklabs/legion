@@ -49,7 +49,7 @@ insert into d7_bound_seed_marks values
     old = int(must(args, "old-view-witnesses", f"""
 select count(*) from ci_repair_needs n join (values {WANT_VALUES}) w(need,object_id,repo,sha)
 on (n.need,n.object_id,lower(n.repo),n.head_sha)=(w.need,w.object_id,w.repo,w.sha);
-"""))
+""", timeout=240))
     if old != len(WANTS):
         raise AssertionError(f"old-view positive witnesses: got {old}, want {len(WANTS)}")
 
