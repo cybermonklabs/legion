@@ -54,15 +54,33 @@ private theorem readyDrain (merge : OpaqueMerge.State) :
     subst effect
     exact ⟨active, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
 
-private theorem connected (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (buffered merge) .daemon (.acceptReady 3) (accepted merge) := by
+private theorem connected (merge : OpaqueMerge.State) (rules : Rules := Original)
+    (mode : rules.mode = .original := by rfl) :
+    RuleRunner.Step rules (buffered merge) .daemon (.acceptReady 3) (accepted merge) := by
   let s := buffered merge
   have running : Move (world s) .daemon (.receiveRunning 3) (workingWorld merge) :=
     .receiveRunning _ 3 pendingAttempt active rfl rfl rfl rfl rfl
   have current : s.fleet.current subject := ⟨active, rfl, rfl, .inl rfl⟩
-  exact .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+  refine .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨.inl current, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩ (Nat.zero_lt_succ 0) running
-    (by intro _ impossible; cases impossible) (readyDrain merge)
+    (by intro _ impossible; cases impossible) ?_
+  have cfg : (buffered merge).native.limits = some {} := rfl
+  rw [Rules.permitsDrainFleet, cfg, mode]
+  exact readyDrain merge
+
+def configuredReadyBuffer (merge : OpaqueMerge.State) : RuleRunner.State := buffered merge
+
+theorem configuredReadyIngress (merge : OpaqueMerge.State) (rules : Rules) :
+    RuleRunner.Step rules (grantLaunchState merge 6) .daemon (.ingress (.ready 3)) (configuredReadyBuffer merge) :=
+  .ingress _ _
+
+theorem configuredReadyHandler (merge : OpaqueMerge.State) (rules : Rules) (mode : rules.mode = .original) :
+    RuleRunner.Step rules (configuredReadyBuffer merge) .daemon (.acceptReady 3) (accepted merge) :=
+  connected merge rules mode
+
+#print axioms configuredReadyBuffer
+#print axioms configuredReadyIngress
+#print axioms configuredReadyHandler
 
 /-- Configured boot to a live architect, with the native execution-grant
 receipt consumed by the exact ready frame. -/
