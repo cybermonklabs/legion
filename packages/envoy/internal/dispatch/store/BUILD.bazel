@@ -162,6 +162,8 @@ go_test(
 # keep
 go_test_part(
     name = "store_source_guards_test",
+    size = "small",
+    timeout = "short",
     of = "store_test",
     args = [
         "-test.run",
@@ -171,6 +173,7 @@ go_test_part(
         "//packages/envoy/cmd/dispatch:tree",
         "//packages/envoy/internal/dispatch:tree",
     ],
+    deadline = 60,
     env = {},
 )
 

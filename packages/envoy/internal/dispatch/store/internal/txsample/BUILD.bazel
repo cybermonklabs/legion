@@ -17,6 +17,8 @@ go_library(
 
 go_test(
     name = "txsample_test",
+    size = "small",
+    timeout = "short",
     srcs = ["sampler_test.go"],
     embed = [":txsample"],
 )
