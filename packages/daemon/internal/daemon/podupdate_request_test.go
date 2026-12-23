@@ -311,7 +311,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
-// A request for an issue whose claim records no pod tells the controller only what the daemon read.
+// A request for an issue whose claims record no pod is refused NO_POD with the whole sentence.
 func TestPodUpdateWithoutARecordedPodNamesTheMissingProcess(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, podUpdateRole{
@@ -320,7 +320,7 @@ func TestPodUpdateWithoutARecordedPodNamesTheMissingProcess(t *testing.T) {
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 	got := route.refused(podUpdateIssue, http.StatusNotFound, "NO_POD")
-	want := "no claim of " + podUpdateIssue + " records a process in a pod. Nothing was opened; ask again once a claim of the issue runs in its pod"
+	want := "no claim of " + podUpdateIssue + " records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod"
 	if got != want {
 		t.Errorf("the refusal says %q, want %q", got, want)
 	}
