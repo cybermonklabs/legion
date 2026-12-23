@@ -15699,17 +15699,6 @@ func (c *identifierEffectContext) coverageInputs(before bool, lPrev, rPrev map[s
 // side's window holding no such table is no difference. The deltas themselves stay whole; the
 // comparison reads copies.
 func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierComparisonResult) {
-	onlyUse := func(row r4TableRow) bool {
-		before, _ := row.Columns["before"].(map[string]any)
-		after, _ := row.Columns["after"].(map[string]any)
-		var moved []string
-		for _, col := range sortedMapKeys(before, after) {
-			if !jsonEqualExact(before[col], after[col]) {
-				moved = append(moved, col)
-			}
-		}
-		return row.Columns["operation"] == "changed" && slices.Equal(moved, []string{"last_used_at"})
-	}
 	left, right := *c.left, *c.right
 	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
 	reverse := &identifierIDBinder{leftToRight: c.binder.rightToLeft, leftSource: c.binder.rightSource}
@@ -15719,7 +15708,7 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 		keep := func(side string, rows []r4TableRow, other map[string]r4TableRow, binder *identifierIDBinder) []r4TableRow {
 			kept := []r4TableRow{}
 			for _, row := range rows {
-				if _, counterpart := resolveR4RightRowKey(table, row.Key, other, binder); onlyUse(row) && !counterpart {
+				if _, counterpart := resolveR4RightRowKey(table, row.Key, other, binder); identifierTokenUseOnly(row) && !counterpart {
 					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, row.Key), Kind: "token-use-" + side, Source: "identifierTokenUseOwed"})
 					continue
 				}
@@ -15742,6 +15731,20 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 		}
 	}
 	c.left, c.right = &left, &right
+}
+
+// identifierTokenUseOnly reports whether row, a changed row of a token table, moved nothing but its
+// last_used_at: a use Dispatch stamped (api/agent_tokens.go agentTokenUse).
+func identifierTokenUseOnly(row r4TableRow) bool {
+	before, _ := row.Columns["before"].(map[string]any)
+	after, _ := row.Columns["after"].(map[string]any)
+	var moved []string
+	for _, col := range sortedMapKeys(before, after) {
+		if !jsonEqualExact(before[col], after[col]) {
+			moved = append(moved, col)
+		}
+	}
+	return row.Columns["operation"] == "changed" && slices.Equal(moved, []string{"last_used_at"})
 }
 
 // leaveOutSignInRefreshes takes refresh_token and confirmed_at (identifierSignInRefreshColumns) out

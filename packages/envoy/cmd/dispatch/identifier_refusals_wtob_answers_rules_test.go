@@ -2010,6 +2010,23 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if err := wtobWB14aAnswer(&otherKey, &identifierWToBRules{}); err == nil || !strings.Contains(err.Error(), "changed request_keys row") {
 				t.Errorf("a key row under another key must fail naming it, got %v", err)
 			}
+			// B's authentication stamps a personal token's use before the handler refuses; the
+			// comparison takes the stamp out where W's router 404 left the token alone.
+			token := func(after map[string]any) identifierWToBCase {
+				before := map[string]any{"id": "t-1", "name": "idref-person", "last_used_at": "2026-12-23T07:09:35.18097+00:00"}
+				c := refused(restore, http.StatusConflict, refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc"), vary,
+					map[string][]r4TableRow{"agent_tokens": {wtobFxRow("id=t-1", "changed", before, after)}}, nil)
+				wtobTestClassify(t, &c, wtobShapeRefusedWrite)
+				return c
+			}
+			used := token(map[string]any{"id": "t-1", "name": "idref-person", "last_used_at": "2026-12-23T07:10:38.838527+00:00"})
+			if err := wtobWB14aAnswer(&used, &identifierWToBRules{}); err != nil {
+				t.Errorf("a refusal beside the token's use stamp must get WB-14a's rule, got %v", err)
+			}
+			renamed := token(map[string]any{"id": "t-1", "name": "renamed", "last_used_at": "2026-12-23T07:10:38.838527+00:00"})
+			if err := wtobWB14aAnswer(&renamed, &identifierWToBRules{}); err == nil || !strings.Contains(err.Error(), "changed agent_tokens row") {
+				t.Errorf("a token row whose other column moved must fail naming it, got %v", err)
+			}
 			// WB-11b's own rule judges the keyed layer's row: it must hold the 409 B sent and be the
 			// only row under the request's key (wtobFxRefusedWrite.requestKey).
 			storedRow := func(login, body string) r4TableRow {
