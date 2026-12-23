@@ -280,8 +280,9 @@ private theorem tapeStep (bad : Bool) (n : Nat) :
         exact .finalization _ (event := .publish pendingKey .rejected) trivial
           (.publish _ _ _ _ rfl rfl) (by intro _ h; cases h)
       | succ k =>
-        have after : (k + 1) + 1 - 1 = k + 1 := by omega
-        simpa only [samples, owners, labels, Nat.succ_ne_zero, ite_false, after] using owedTick false k
+        change RuleRunner.Step (recordProfile false) (owedFrame false k).state .daemon (.fleet .tick)
+          (owedFrame false (k + 1)).state
+        exact owedTick false k
     · by_cases even : (n + 1) % 2 = 0
       · have unchanged : (n + 1 + 1) / 2 = (n + 1) / 2 := by omega
         simpa only [samples, owners, labels, recordProfile, ite_true, even, unchanged, Nat.add_assoc] using
@@ -357,7 +358,7 @@ private theorem fits (bad : Bool) : FitsInputs (run bad) input := by
     all_goals try (by_cases h : n = 0 <;> by_cases hp : (n + 1) % 2 = 0)
     all_goals
       simp [run, labels, owners, script, Seen, timedEvent, RuleRunner.Event.capturedFleet, nativeInputAt,
-        Input.isNativeIntake, DispatchCommand, pendingKey, TrainResult.ofNative, *]
+        Input.isNativeIntake, DispatchCommand, pendingKey, TrainResult.ofNative, NativeDuties.Event.timedEvent, *]
   all_goals rintro e typed rfl; exact typed
 
 private theorem causal (bad : Bool) : CausalInputs (run bad) input := by
@@ -365,7 +366,7 @@ private theorem causal (bad : Bool) : CausalInputs (run bad) input := by
     rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;>
     first
     | solve | simp [run, labels, script]
-    | by_cases h : n = 0 <;> by_cases hp : (n + 1) % 2 = 0 <;> simp [run, labels, script, h, hp]
+    | by_cases h : n = 0 <;> by_cases hp : (n + 1) % 2 = 0 <;> simp [run, labels, h, hp]
 
 private theorem clock (bad : Bool) : ClockRuns (run bad) := by
   intro n due

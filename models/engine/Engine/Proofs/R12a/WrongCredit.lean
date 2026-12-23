@@ -346,9 +346,9 @@ private theorem wrongCreditControl (c : WrongCreditCase) :
   · intro m before
     rcases m with _ | (_ | (_ | m)) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
   · refine ⟨⟨selectedRow, ?_, by intro impossible; cases impossible⟩, ⟨2, by decide, (observed c).revision, ?_, ?_⟩,
-      noDelivery c false⟩ <;> cases c <;> try rfl <;> decide
+      noDelivery c false⟩ <;> cases c <;> first | rfl | simp [WrongCreditCase.wrongRevision, observed, probe]
   · refine ⟨⟨selectedRow, ?_, by intro impossible; cases impossible⟩, ⟨2, by decide, (observed c).revision, ?_, ?_⟩,
-      noDelivery c true⟩ <;> cases c <;> try rfl <;> decide
+      noDelivery c true⟩ <;> cases c <;> first | rfl | simp [WrongCreditCase.wrongRevision, observed, probe]
   · rintro ⟨⟨x, found, credited⟩, _⟩
     let actual := (world (owedState c false)).dispatch.issues 0 |>.getD selectedRow
     have stored : (world (good.state 4)).dispatch.issues 0 = some actual := by cases c <;> rfl
