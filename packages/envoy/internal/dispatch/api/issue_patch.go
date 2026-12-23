@@ -1276,6 +1276,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	engineController := statusAuthority.controller
+	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) {
+		engineController, err = lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if len(above.moves) > 0 {
 		projects := []string{after.Project}
 		for _, move := range above.moves {
@@ -1292,7 +1299,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
-	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, statusAuthority.controller, before, after, changedFields, call.writeID)
+	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

@@ -171,3 +171,25 @@ func TestAnUncommittedEngineFactDoesNotLetReplaySkipIt(t *testing.T) {
 		t.Fatalf("replay did not reach both facts: %s", response.Body)
 	}
 }
+
+func TestEngineStatusFactNamesTheControllerWithoutTheChildStatusRule(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	const project, controller = brokerTestProject, "engine-project-controller"
+	rig.saySession("controller", project, controller)
+	rig.publishRevision(t, project, new(controller), 1)
+	twin := rig.issue(t, project, "A person writes the issue", nil)
+	issue := rig.issue(t, project, "A controller writes the issue", nil)
+	path := func(key string) string { return "/api/v1/issues/" + key }
+	status := map[string]any{"status": "todo"}
+	requireTaken(t, "the person moves its issue", rig.asPerson(t, http.MethodPatch, path(twin.Key), status), http.StatusOK)
+	requireTaken(t, "the bound controller moves its issue", rig.send(t, "controller", http.MethodPatch, path(issue.Key), status), http.StatusOK)
+	for key, want := range map[string]string{twin.Key: "person", issue.Key: "controller"} {
+		var got string
+		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
+			from events where issue_key=$1 and type='issue.status_changed'`, key).Scan(&got)
+		if err != nil || got != want {
+			t.Errorf("%s writer_kind = %q, want %q (%v)", key, got, want, err)
+		}
+	}
+}

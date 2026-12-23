@@ -39,7 +39,7 @@ const withheldFrameUnread = "frame_unread"
 // listener that is not an edge dropped from a session, by reason.
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: engine_feed, a notification for the project daemon; private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
 }
 
 // privateWithholds is the relay's verdict on msg for sessionID on a listener that is not an edge.

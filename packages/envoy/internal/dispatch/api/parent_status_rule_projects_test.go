@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
@@ -62,6 +65,45 @@ func TestAnUnlistedChildsReopenMovesItsClosedListedParent(t *testing.T) {
 			t.Fatalf("%s: %d reopen facts (want one), error %v", key, count, err)
 		}
 	}
+}
+
+func TestCrossProjectReopenWaitsForTheLowerProjectBeforeTakingTheHigher(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	parent := rig.fileIn(t, ruleProject, "Closed parent in the lower project", "in_progress", "")
+	child := rig.fileIn(t, ruleUnlistedProject, "Closed child in the higher project", "done", parent)
+	setIssueStatus(t, rig.handler, parent, "done")
+	ctx := t.Context()
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	var cursor int64
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project=$1 for update`, ruleProject).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	reopen := patchOf(child, map[string]any{"status": "todo"})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- rig.send(t, reopen) }()
+	joined := false
+	defer func() {
+		_ = holder.Rollback(ctx)
+		if !joined {
+			testwait.Receive(t, "reopen finishes after release of its project counter", done)
+		}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	if err := holder.QueryRow(ctx, `select last from project_event_seq where project=$1 for update nowait`, ruleUnlistedProject).Scan(&cursor); err != nil {
+		t.Fatalf("the reopen took %s before it could take %s: %v", ruleUnlistedProject, ruleProject, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response := testwait.Receive(t, "reopen after both counters are free", done)
+	joined = true
+	requireTakenByTheRule(t, reopen, response)
+	rig.requireIssue(t, parent, "in_progress", "")
 }
 
 func TestACreateUnderAClosedListedParentRefusesAnUnlistedChild(t *testing.T) {
