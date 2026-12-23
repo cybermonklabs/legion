@@ -6,7 +6,7 @@ namespace Engine.V7.Contracts.Proofs.R9.WakeCycle
 open Engine.V6 TimedFleet WakeBody
 open OpaqueModeDrain (Phase)
 
-private abbrev seed (merge : OpaqueMerge.State) := (WakeFirstDrain.tape merge).state 24
+private noncomputable abbrev seed (merge : OpaqueMerge.State) := (WakeFirstDrain.tape merge).state 24
 private abbrev draining : Phase := .draining .a2 .a1
 private abbrev active : Phase := .active .a2
 private abbrev duty : NativeDuties.Duty := .work 4
@@ -57,17 +57,13 @@ private theorem originalOrdinaryCovered {merge : OpaqueMerge.State} {s : RuleRun
 private theorem tickKeepsRows (d : NativeDrain.State) (s t : TimedFleet.State) :
     (d.afterFleet s .tick t).rows = d.rows := by
   funext issue
-  change { d.rows issue with
-    effects := fun a => (NativeDrain.captureQueue d s t .tick issue a).orElse fun _ => (d.rows issue).effects a
-    receipts := fun a => if NativeDrain.captureCommit s t .tick issue a then ((d.rows issue).effects a).map _
-      else (d.rows issue).receipts a } = d.rows issue
   have queue (a : NativeDrain.Addr) : NativeDrain.captureQueue d s t .tick issue a = none := by
     obtain ⟨kind, id⟩ := a
     cases kind <;> rfl
   have commit (a : NativeDrain.Addr) : NativeDrain.captureCommit s t .tick issue a = false := by
     obtain ⟨kind, id⟩ := a
     cases kind <;> rfl
-  simp only [queue, commit, Option.orElse, Bool.false_eq_true, ↓reduceIte]
+  simp [NativeDrain.State.afterFleet, queue, commit]
 
 private theorem frameReconnect {merge : OpaqueMerge.State} {s : RuleRunner.State} {clock epoch : Nat} {phase}
     (f : Frame merge s clock epoch phase) (cursor : GapControls.Cursor) :
@@ -87,7 +83,9 @@ private theorem frameDisconnect {merge : OpaqueMerge.State} {s : RuleRunner.Stat
 
 private theorem frameCarry {merge : OpaqueMerge.State} {s : RuleRunner.State} {clock epoch : Nat} {phase}
     (f : Frame merge s clock epoch phase) (old : Nat) :
-    Frame merge (recordCarry s 0 old duty answerDebt) clock epoch phase := f
+    Frame merge (recordCarry s 0 old duty answerDebt) clock epoch phase :=
+  ⟨f.fleet, f.unattached, f.limits, f.quiet, f.request, f.ordinary, f.control, f.duties,
+    f.finalization, f.saved, f.workerSource⟩
 
 private theorem frameTick {merge : OpaqueMerge.State} {s : RuleRunner.State} {clock epoch : Nat} {phase}
     (f : Frame merge s clock epoch phase) (cursor : GapControls.Cursor) :
@@ -99,7 +97,7 @@ private theorem frameTick {merge : OpaqueMerge.State} {s : RuleRunner.State} {cl
   constructor <;> simp only [tickReplay, changesCursor, GapControls.Cursor.withFleet,
     RuleRunner.NativeState.captureGap, f.limits, RuleRunner.NativeState.captureFleet,
     RuleRunner.NativeState.afterFleet, NativeDuties.State.captureFleet, ↓reduceIte,
-    Option.isSome_some, Bool.true_eq_true, tickKeepsRows]
+    Option.isSome_some, ite_true, tickKeepsRows]
   all_goals first | exact nextFleet | exact f.unattached | exact f.request | exact f.limits | exact f.quiet |
     exact f.ordinary | exact f.control | exact f.duties | exact f.finalization | exact f.saved | exact f.workerSource
 
@@ -283,7 +281,7 @@ private theorem abortDebt {merge clock old} (c : Cut merge clock old) :
     congrArg NativeDrain.Control.phase ctrl,
     show ((down c).native.drain.ledger (down c).fleet 0).epoch = old + 1 from
       congrArg NativeDrain.Control.epoch ctrl, downDebt]
-  simp [Original, RuleRunner.Rules.dropsDutyHandover]
+  simp
 
 private theorem nextDebt {merge clock old} (c : Cut merge clock old) :
     (next c).native.dutyDrain = (aborted c).native.dutyDrain.fence (aborted c).fleet 0 .a2 (old + 2) := by

@@ -78,14 +78,16 @@ private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.Sta
         change (NativeDrain.world (body merge clock epoch)).dispatch.issues 0 = _ at found
         rw [bodyRow] at found
         cases found
-        simp [rowAt, row, key] at reason
+        rcases reason with wrong | status | status | status | status
+        · exact (wrong rfl).elim
+        all_goals cases status
   case work act =>
     cases act <;> simp at service
     cases move
     cases ‹WorkStep _ _ _ _›
     exact (noWorkReady merge clock epoch _ (by assumption)).elim
   case engine act =>
-    cases act <;> simp at service
+    cases act <;> try simp at service
     case enqueue =>
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
@@ -94,7 +96,7 @@ private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.Sta
       | obtain ⟨_, _, found⟩ : ∃ k dt, (body merge clock epoch).fleet.engine.retries k = some dt := ⟨_, _, by assumption⟩
         cases found
     case engine act =>
-      cases act <;> simp at service
+      cases act <;> try simp at service
       case nudgeArchitect =>
         cases move; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
         exact (noRunning merge clock epoch _ _ .architect (by assumption)).elim
@@ -148,7 +150,7 @@ private theorem dispatchBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.S
   case engine act =>
     cases act <;> simp at service
     case engine act =>
-      cases act <;> simp at service
+      cases act <;> try simp at service
       cases move; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
       expose_names
       by_cases same : id = 2

@@ -89,7 +89,9 @@ private theorem emptyWaitCannotWake {s t : RuleRunner.State} {e : RuleRunner.Eve
     change s.fleet.fleet.engine.world.daemon.personWaits 0 = none at empty
     rw [empty] at registered
     cases registered
-  case duties => cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> cases seen
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    all_goals cases ‹NativeDuties.Duty› <;> cases seen
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
 
 private noncomputable def witness (merge : OpaqueMerge.State) : Runner Original where
