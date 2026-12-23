@@ -52,18 +52,19 @@ theorem typedDrainGetsFiniteCoverage (r : Runner Original) (boot : Boots r) (dis
     (draining : ∀ m ≥ fence+1, ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining .a2 .a1 ∧
       ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch + 1)
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
-    (legal : ∀ m ≥ fence+1, ∀ duty debt,
-      (r.state m).native.dutyDrain.snapshots (issue, epoch, duty) = some debt →
-      (∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record) ∧
-      ∀ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record →
-        record.debt = debt) :
+    (legal : ∀ duty debt, (r.state (fence+1)).native.dutyDrain.snapshots (issue, epoch, duty) = some debt →
+      (∀ m ≥ fence+1, ∀ record,
+        NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record →
+        record.debt = debt) ∧
+      ∃ ready ≥ fence+1, ∀ m ≥ ready,
+        ∃ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch duty record) :
     ∃ k ≥ fence+1, ∀ m ≥ k, (r.state m).native.dutyDrain.covered (timed (r.state m)) issue .a2 epoch := by
   let start := fence + 1
   have initial := Outbox.typedRowsBeforeOldEpoch r boot limits config fence issue epoch (by
     intro other found
     have same := Option.some.inj (found.symm.trans seen)
     subst other
-    rw [rowEpoch])
+    rw [rowEpoch] <;> exact Nat.le_refl _)
   have proposals := fenceKeepsProposals r fence issue limits (config fence) fenced
   have snapshot (m : Nat) (past : start ≤ m) (duty : NativeDuties.Duty) :
       (r.state m).native.dutyDrain.snapshots (issue, epoch, duty) =
@@ -82,12 +83,10 @@ theorem typedDrainGetsFiniteCoverage (r : Runner Original) (boot : Boots r) (dis
     | some debt =>
       have noProposal : (r.state start).native.dutyDrain.proposals (issue, epoch, duty) = none :=
         (congrFun proposals _).trans (initial duty).2
-      apply frozenTypedDutyEventuallySettles r boot dispatch start issue epoch duty debt limits config mode
+      obtain ⟨exactDebt, availability⟩ := legal duty debt ((snapshot start (Nat.le_refl _) duty).trans found)
+      exact frozenTypedDutyEventuallySettles r boot dispatch start issue epoch duty debt limits config mode
         (fun m later => ⟨.a1, (draining m later).1⟩) (fun m later => (draining m later).2) noProposal
-      intro m after
-      have old := (snapshot m after duty).trans found
-      exact ⟨by rw [NativeDutyDrain.State.frozenCut (bootedTypedCutIsFrozen r boot m issue epoch)]; exact old,
-        legal m after duty debt old⟩
+        exactDebt availability
   obtain ⟨k, lower, all⟩ := finiteEventually actual start every
   refine ⟨k, lower, fun m later => ?_⟩
   have past := Nat.le_trans lower later

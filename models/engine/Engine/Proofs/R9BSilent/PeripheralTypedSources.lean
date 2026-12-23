@@ -1,4 +1,4 @@
-import Engine.Proofs.R9BSilent.TypedCoverage
+import Engine.Contracts
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
