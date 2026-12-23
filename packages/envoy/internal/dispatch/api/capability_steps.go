@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -119,7 +120,7 @@ func noDeclarationReason(command string) string {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}
 	}
-	if rows, writes := goingToolRoutesV2[command]; writes && len(rows) == 0 {
+	if rows, writes := goingtools.WritesV2()[command]; writes && len(rows) == 0 {
 		return command + " has no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
 	}
 	if slices.ContainsFunc(toolspec.DispatchTools, func(tool toolspec.DispatchTool) bool { return tool.Name == command }) {
@@ -135,8 +136,8 @@ func noDeclarationReason(command string) string {
 // INVALID_BODY, as Do refuses them before it sends anything; a required argument left out is no
 // refusal, since a client sends no prose and no file bytes to a check. The arguments that fill no
 // row are a ROUTE_NOT_CHOSEN gap. The step's body is goingRequestBody's; each argument it leaves
-// out, one the row sends nowhere (goingMember.Unsent) or one that joins an object no other argument
-// of the call started (goingMember.Joins), is an INPUT_NOT_DECLARED gap, and so is each member of
+// out, one the row sends nowhere (goingtools.Member.Unsent) or one that joins an object no other
+// argument of the call started (goingtools.Member.Joins), is an INPUT_NOT_DECLARED gap, and so is each member of
 // the body the step's decoder does not declare.
 func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGapAnswer, error) {
 	declared := make(map[string]toolspec.ToolField, len(entry.Request))
@@ -165,7 +166,7 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	}
 	values := make(stepPath, len(route.path))
 	for placeholder, argument := range route.path {
-		if argument == goingCallerSession {
+		if argument == goingtools.CallerSession {
 			values[placeholder] = session
 			continue
 		}

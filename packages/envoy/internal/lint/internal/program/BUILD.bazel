@@ -56,9 +56,9 @@ go_library(
 go_analysis_test(
     name = "program_test",
     srcs = [
+        "capability_program_test.go",
         "captured_error_test.go",
         "kept_test.go",
-        "program_test.go",
         "statement_test.go",
     ],
     data = glob(["testdata/**"]),

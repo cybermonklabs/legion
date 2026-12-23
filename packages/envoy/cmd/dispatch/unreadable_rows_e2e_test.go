@@ -288,7 +288,7 @@ func (a unreadableLiveAnswer) String() string {
 }
 
 // unreadableLiveMergeBaseBinEnv names the envoy-dispatch built at the head's merge base with main,
-// whose GET /api/v1 v1-index holds the head's to.
+// whose readable-row answers and GET /api/v1 bytes hold the head's to.
 const unreadableLiveMergeBaseBinEnv = "SERVED_ADDRESSES_E2E_MERGE_BASE_BIN"
 
 // TestUnreadableRowsLive holds real head and base processes to this: a caller who may not read a
@@ -306,11 +306,10 @@ func TestUnreadableRowsLive(t *testing.T) {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
 	head := openAPILiveBinary(t, e2eDispatchBinEnv)
-	base := openAPILiveBinary(t, e2eBaseBinEnv)
 	mergeBase := openAPILiveBinary(t, unreadableLiveMergeBaseBinEnv)
 	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
 	t.Setenv(e2eDispatchBinEnv, head)
-	dispatchSlots.reserve(t, 3)
+	dispatchSlots.reserve(t, 2)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
 	client := openAPILiveClient(t, "127.0.0.1")
@@ -318,7 +317,7 @@ func TestUnreadableRowsLive(t *testing.T) {
 	// migration's text that an older build refuses to start on.
 	servers := [2]*unreadableLiveServer{
 		unreadableLiveFixtures(t, rig, client, "head", rig.start(t, head, settings)),
-		unreadableLiveFixtures(t, rig, client, "base", rig.startOn(t, base, storetest.Empty(t), settings)),
+		unreadableLiveFixtures(t, rig, client, "merge base", rig.startOn(t, mergeBase, storetest.Empty(t), settings)),
 	}
 	routes := unreadableLiveRoutes()
 
@@ -342,11 +341,10 @@ func TestUnreadableRowsLive(t *testing.T) {
 			t.Run(route.label, func(t *testing.T) { proveReadableRows(t, servers, route) })
 		}
 	})
-	// GET /api/v1 is the whole route index, whose words main changes after the base commit, so it
-	// is held to the head's merge base with main rather than to the base.
 	t.Run("v1-index", func(t *testing.T) {
 		var bodies [2][]byte
-		for i, server := range []*e2eServer{servers[0].server, rig.startOn(t, mergeBase, storetest.Empty(t), settings)} {
+		for i, live := range servers {
+			server := live.server
 			answer := readOpenAPILive(t, client, http.MethodGet, server.process.url("/api/v1"), e2eCanonicalHost, nil, "")
 			answer.require(t, http.StatusOK, "")
 			bodies[i] = answer.body

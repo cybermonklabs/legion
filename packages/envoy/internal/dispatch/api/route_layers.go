@@ -134,6 +134,7 @@ var routeLayerTable = []routeLayer{
 	// or the handler reads it, and each read of it by its name answers as for a name no row has
 	// (withinSeenTarget).
 	{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
+	{applies: routeReads, wrap: (*server).holdToSight, judge: (*server).judgeSight},
 	// It judges nothing a step can be asked: it reads the Dispatch-Login header, which the going
 	// call never sends.
 	{applies: routeWrites, wrap: (*server).refuseChangedLoginLayer, judge: (*server).judgesNothing},
@@ -153,7 +154,9 @@ var routeLayerTable = []routeLayer{
 	// out has answered on every other write (refuseLimitedToken).
 	{applies: routeWrites, wrap: (*server).writeNeedsASignedInPerson, judge: (*server).judgeSignIn},
 	{applies: routeWrites, wrap: (*server).withinSessionScope, judge: (*server).judgeSessionScope},
+	{applies: routeWrites, wrap: (*server).holdToSight, judge: (*server).judgeSight},
 	{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
+	{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
 	{applies: routeWrites, wrap: (*server).gateDelegatedWriteLayer, judge: (*server).judgeDelegatedWrite},
 	// A write made for a run of the command bar: the one reader of its header, inside the checks
 	// above, so a caller they refuse is told that first, and outside the keyed layer and the
@@ -215,6 +218,12 @@ func everyRoute(*apiRoute) bool { return true }
 // routeWrites applies a layer to a write: a route of any method but GET.
 func routeWrites(route *apiRoute) bool { return route.Method != http.MethodGet }
 
+func routeReads(route *apiRoute) bool { return route.Method == http.MethodGet }
+
+func routeUsesControllerRule(route *apiRoute) bool {
+	return routeWrites(route) && route.OAuthAlternative == controllerRule
+}
+
 // routeNamesScopes applies a layer to a route that names the scopes every request to it needs.
 func routeNamesScopes(route *apiRoute) bool { return len(route.OAuthScopes) > 0 }
 
@@ -240,7 +249,7 @@ func (*server) varyOnDisplayTreesLayer(_ apiRoute, next http.HandlerFunc) http.H
 }
 
 func (s *server) gateRouteScopesLayer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	return s.gateRouteScopes(route.OAuthScopes, next)
+	return s.gateRouteScopes(route, next)
 }
 
 func (s *server) readV2QueryLayer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -308,7 +317,7 @@ func (s *server) judgeLimitedToken(_ context.Context, _ queryer, caller ruleCall
 
 // judgeRouteScopes is gateRouteScopes' judge.
 func (*server) judgeRouteScopes(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{refusal: routeScopeRefusal(caller.credential, step.route.OAuthScopes)}, nil
+	return layerJudgement{refusal: routeScopeGateRefusal(caller.actor, step.route)}, nil
 }
 
 // judgeIDPrefixes is resolveIDPrefixes' judge: it resolves each id prefix of step's path into
@@ -334,6 +343,11 @@ func (*server) judgeSessionScope(_ context.Context, _ queryer, caller ruleCaller
 // judgeProjectScope is withinProjectScope's judge.
 func (s *server) judgeProjectScope(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	return layerJudgement{refusal: s.projectScopeRefusal(ctx, q, caller.project, caller.credential, caller.readsProjects, step.route, step.path)}, nil
+}
+
+func (s *server) judgeControllerRule(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	_, err := s.controllerScopeRefusal(ctx, q, caller.actor, step.route, step.path)
+	return layerJudgement{refusal: err}, nil
 }
 
 // judgeDelegatedWrite is gateDelegatedWrite's judge. On a route the decoder reads, the delegation's
@@ -392,8 +406,9 @@ func (*server) judgeApproveOnlyStates(_ context.Context, _ queryer, caller ruleC
 }
 
 // judgeV2Authorities is gateV2Authorities' judge.
-func (*server) judgeV2Authorities(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{refusal: authorityRefusal(caller.credential, caller.session, step.route, step.path, step.decoded)}, nil
+func (s *server) judgeV2Authorities(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+	_, err := s.authorityRefusal(ctx, q, caller.actor, caller.session, step.route, step.path, step.decoded)
+	return layerJudgement{refusal: err}, nil
 }
 
 // judgeClosedOwner is refuseUploadToAClosedIssue's judge.

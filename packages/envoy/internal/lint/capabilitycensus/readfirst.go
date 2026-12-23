@@ -15,10 +15,11 @@ import (
 
 // The READ-FIRST rule: on each route that sets HidesRow, on both versions, the read check runs
 // before every statement that reads the route's row or refuses by it, on every path, and nothing
-// before it answers but a refusal. The rule proves it by order: in the handler, in each function
-// the handler calls before its check whose own check comes first (a worker), and in answerHeldKey,
-// the read check is a top-level statement `if … { …; return }` whose condition calls
-// requireCallerReads or a helper whose body calls it, and everything before it - each statement,
+// before it answers but a refusal. The rule proves it by order in the handler, in every reachable
+// worker, and in answerHeldKey. A worker carries a read check or handles the HTTP request and
+// response rather than accepting an already-read row. Its read check is a top-level statement
+// `if … { …; return }` whose condition calls requireCallerReads or a helper whose body calls it,
+// and everything before it - each statement,
 // the if's own statement, each operand of the condition before the check - calls only builtins,
 // conversions, functions outside the module that run no statement and write nothing to the
 // http.ResponseWriter, and the functions Census.RowIndependent names, some of them only in a
@@ -88,7 +89,10 @@ func (c *checker) readFirst(independent map[string]string) (map[string]string, [
 			continue
 		}
 		read := order.function(handler)
-		findings = append(findings, read.faults...)
+		for _, fault := range order.routeFaults(handler) {
+			fault.message = route + ": " + fault.message
+			findings = append(findings, fault)
+		}
 		if len(read.found) == 0 {
 			findings = append(findings, order.c.findingAt(handler, checkRule, route+": no read check ("+readCheckName+
 				") comes first in its handler, nor in a worker it calls, on every path: call it, or a helper that calls it, before the route reads its row or refuses by it"))
@@ -101,17 +105,13 @@ func (c *checker) readFirst(independent map[string]string) (map[string]string, [
 			message: "the census finds no answerHeldKey, the keyed layer's answer from a held key, whose read check the READ-FIRST rule reads"})
 	} else {
 		read := order.function(held)
-		findings = append(findings, read.faults...)
+		findings = append(findings, order.routeFaults(held)...)
 		if len(read.found) == 0 {
 			findings = append(findings, c.findingAt(held, checkRule, "no read check comes first in the keyed layer's answer from a held key, on every "+
 				"path: run the route's readsRow before any answer it gives, for every state of the key"))
 		} else {
 			found[heldKeyName] = strings.Join(read.found, " or ")
 		}
-	}
-	helpers := slices.SortedFunc(maps.Keys(order.helpers), func(x, y *node) int { return strings.Compare(x.name, y.name) })
-	for _, helper := range helpers {
-		findings = append(findings, order.helpers[helper].faults...)
 	}
 	return found, findings
 }
@@ -171,6 +171,63 @@ func (o *readOrder) worker(c *ast.CallExpr) bool {
 	}
 	callee := o.c.nodeOf(fn)
 	return callee != nil && funcName(fn) != readCheckName && len(o.function(callee).found) > 0
+}
+
+func (o *readOrder) routeFaults(handler *node) []finding {
+	var faults []finding
+	seen := map[*node]bool{}
+	var visit func(*node)
+	visit = func(n *node) {
+		if n == nil || !n.api || n.body == nil || n.name == readCheckName || seen[n] {
+			return
+		}
+		seen[n] = true
+		o.helper(n)
+		faults = append(faults, o.helpers[n].faults...)
+		read := o.function(n)
+		if n == handler || len(read.found) > 0 || handler.name != heldKeyName && o.httpWorker(n, handler) {
+			faults = append(faults, read.faults...)
+			if n != handler && len(read.found) == 0 {
+				faults = append(faults, o.c.findingAt(n, checkRule, "no read check ("+readCheckName+
+					") comes first in its worker, on every path: call it, or a helper that calls it, before the worker reads its row or refuses by it"))
+			}
+		}
+		for _, c := range n.calls {
+			if c.atCall {
+				continue
+			}
+			for _, callee := range c.callees {
+				if callee != nil && !o.admitted(callee.name, nil) {
+					visit(callee)
+				}
+			}
+		}
+	}
+	visit(handler)
+	return faults
+}
+
+func (o *readOrder) httpWorker(n, handler *node) bool {
+	if !n.takesWriter || n.takesRow || n.inherits || n.object == nil || slices.Contains(o.c.errorWriters, n.name) ||
+		!slices.ContainsFunc(n.paramTypes, func(t types.Type) bool { return namedKey(t) == "net/http.Request" }) {
+		return false
+	}
+	signature := n.object.Signature()
+	if recv := signature.Recv(); recv != nil &&
+		(handler.object == nil || handler.object.Signature().Recv() == nil ||
+			!types.Identical(recv.Type(), handler.object.Signature().Recv().Type())) {
+		return false
+	}
+	results := signature.Results()
+	if results.Len() == 0 {
+		return true
+	}
+	for result := range results.Variables() {
+		if isRowType(result.Type()) {
+			return true
+		}
+	}
+	return false
 }
 
 // branch is what holds where a statement before a read check runs: the flags the conditions of

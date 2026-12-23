@@ -16,9 +16,8 @@ def planted_fault_tests(name, patches, command, directory, data):
             data = data + [patch],
             directory = directory,
             overlay = API_GENERATED,
-            # Keep the dependency realpaths relative to the workspace, as bun_build does.
             store_in_copy = True,
-            tags = ["resources:memory:2600"],
+            tags = ["resources:memory:4400"],
         )
         tests.append(":" + target)
     native.test_suite(name = name, tests = tests)

@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_run_test.go
-//
-// The run form's names before the request: each word before -- is NAME or NAME=VARIABLE, a
-// dotted name reads its kind from the broker that serves the run (GET /v1/settings), and every
-// form the client cannot carry out exits 2 before any POST /v1/requests. Each row runs the built
-// agent-secrets against the stand-in Cipher below, which answers with what real brokers answered
-// (testdata/broker-answers). Nothing here holds a credential: a placeholder stands for one, and
-// every capture is sanitized, so these tests print what they compare.
 package main
 
 import (
@@ -105,8 +97,6 @@ func newCipherStandIn(t *testing.T) *cipherStandIn {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(release)
 	})
-	// The handlers read s.srv.URL, so s.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.calls = append(s.calls, r.Method+" "+r.URL.Path)
@@ -352,8 +342,6 @@ func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
 	}
 	edited := mustJSON(t, entry)
 	if e.placeholder != "" {
-		// The placeholder as a JSON string's content, so a newline, a NUL or a carriage return in
-		// it is served escaped, as the broker's encoder writes one.
 		quoted := mustJSON(t, e.placeholder)
 		return filledPlaceholder.ReplaceAllLiteral(edited, quoted[1:len(quoted)-1])
 	}

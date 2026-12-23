@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2302,9 +2302,6 @@
+@@ -2722,9 +2722,6 @@
  	if facts.refusesACut && !credential.Cut.IsZero() {
  		return &apiError{code: apicode.AsOfTokenNotServed, message: "this token reads Dispatch as of " + cutText(credential.Cut) + "; " + facts.name + " holds no past answer"}
  	}

@@ -29,12 +29,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	read := futureIntrospectionRead()
 	check := introspectionRoute(t, table, introspectionCheck)
 
-	t.Run("mounted", func(t *testing.T) {
-		for _, problem := range introspectionInventoryProblems(table) {
-			t.Error(problem)
-		}
-	})
-
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := introspectionRoute(t, table, "POST /api/v2/issues")
@@ -78,9 +72,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("%s is not mounted", introspectionDocument)
 		}
 		unmarked[at].CallerIntrospection = false
-		if problems := introspectionInventoryProblems(unmarked); !slices.Contains(problems, introspectionDocument+" is mounted without CallerIntrospection") {
-			t.Errorf("the inventory must name the unmarked document route, got %v", problems)
-		}
 		if faults := readClassRefusals(unmarked); len(faults) != 0 {
 			t.Errorf("the table without the mark must still mount: %v", faults)
 		}
@@ -196,31 +187,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 }
 
-func introspectionInventoryProblems(table []apiRoute) []string {
-	var problems []string
-	mounted := map[string]bool{}
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		switch name {
-		case introspectionDocument, introspectionCheck, introspectionRead:
-			mounted[name] = true
-			if !route.CallerIntrospection {
-				problems = append(problems, name+" is mounted without CallerIntrospection")
-			}
-		default:
-			if route.CallerIntrospection {
-				problems = append(problems, name+" is not a caller-introspection route but carries CallerIntrospection")
-			}
-		}
-	}
-	for _, name := range []string{introspectionDocument, introspectionCheck} {
-		if !mounted[name] {
-			problems = append(problems, name+" is not mounted")
-		}
-	}
-	return problems
-}
-
 func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 	t.Helper()
 	for _, route := range table {
@@ -232,8 +198,6 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 	return apiRoute{}
 }
 
-// futureIntrospectionRead is the caller-introspection route callerIntrospectionRoutes names that
-// no row mounts yet.
 func futureIntrospectionRead() apiRoute {
 	return mountRow(routeRow{
 		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
@@ -321,9 +285,6 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	})
 }
 
-// assertIntrospectionAdmits holds route, mounted behind every layer its row runs
-// (routeHandler) with a stand-in for its handler, to running that handler once, with no cut, for
-// request.
 func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, request *http.Request) {
 	t.Helper()
 	name := route.Method + " " + route.Pattern

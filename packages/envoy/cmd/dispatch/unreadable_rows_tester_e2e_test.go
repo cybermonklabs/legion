@@ -45,6 +45,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"strconv"
@@ -130,6 +131,9 @@ type unreadableCaller struct {
 	// delegated is the broker's delegation of a project, which reads that project's visibility as a
 	// named token does and writes only what the delegation policy admits.
 	delegated bool
+	// approveOnly is a broker token whose one scope is approve, which the limited-token gate
+	// holds to the routes an approve-only token may call.
+	approveOnly bool
 	// project is the one project a broker token names, which the project gate's refusal names.
 	project string
 }
@@ -183,7 +187,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	settings["DISPATCH_OIDC_AUDIENCE"] = unreadableServiceAudience
 	server := rig.start(t, head, settings)
 	client := openAPILiveClient(t, "127.0.0.1")
-	signIn := server.signIn(t, e2eCanonicalHost)
+	signIn := server.signIn(t, strings.TrimPrefix(e2eCanonical, "https://"))
 	if signIn.cookie == nil {
 		t.Fatalf("issuer sign-in did not set a session cookie: %s; %s; %s", signIn.started, signIn.authorized, signIn.called)
 	}
@@ -206,7 +210,8 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		answer.ClientID, answer.Thumbprint = ciphertoken.ExchangeClientID, rig.agent.JKT()
 		rig.broker.Says(token, answer)
 		return unreadableCaller{name: name, scoped: answer.ProjectScope == ciphertoken.ProjectScopeNamed,
-			delegated: answer.ProjectScope == ciphertoken.ProjectScopeDelegated, project: strings.Join(answer.Projects, ","),
+			delegated: answer.ProjectScope == ciphertoken.ProjectScopeDelegated, approveOnly: answer.Scope == ciphertoken.ScopeApprove,
+			project: strings.Join(answer.Projects, ","),
 			headers: func(t *testing.T, method, path string) http.Header {
 				return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
 			}}
@@ -217,7 +222,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	// The owner's named token, the one of the owner's credentials that reads the project once it
 	// is private: an agent credential reads a private project only where its list names it
 	// (access.CredentialCovers). It proves the session the rows were written as.
-	ownerReader := broker("owner", "unreadable-rows-owner-named", ciphertoken.Introspection{Session: unreadableOwnerSession,
+	ownerReader := broker("owner-named", "unreadable-rows-owner-named", ciphertoken.Introspection{Session: unreadableOwnerSession,
 		Person: unreadableOwner, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
 	scoped := broker("project-scoped", "unreadable-rows-project-scoped", ciphertoken.Introspection{Session: unreadableScopedSession,
 		Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{unreadablePrivate}, Scope: "dispatch.write"})
@@ -405,7 +410,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	})
 
 	t.Run("index", func(t *testing.T) {
-		index := readOpenAPILive(t, client, http.MethodGet, server.process.url("/api/v1"), e2eCanonicalHost, nil, "")
+		index := readOpenAPILive(t, client, http.MethodGet, server.process.url("/api/v1"), strings.TrimPrefix(e2eCanonical, "https://"), nil, "")
 		index.require(t, http.StatusOK, "")
 		unreadableWriteOut(t, unreadableIndexOutEnv, index.body)
 	})
@@ -418,6 +423,10 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	// The results' rows, on each version, by full ids: a result of a public issue whose check is
 	// a secret issue's, one of a secret issue retracted already, and an id no result holds. The
 	// grant of the reader subtest stands: e2ePerson reads unreadablePrivate, never unreadableSecret.
+	// A result is seen by whoever sees both its recording issue's project and its check's, so a
+	// result recorded on a secret issue against a public issue's check is hidden too, unretracted
+	// or retracted already, from the browser and the personal token, which read the check's
+	// project: on the mounted chain and, behind it, at the workers' own read check.
 	t.Run("result-rows", func(t *testing.T) {
 		proof.requireFollowers(t, extra.open, http.StatusNotFound, browser, personal)
 		for v, label := range retractions {
@@ -427,6 +436,15 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 					extra.checkSecret[v], "", route.bodyFor(t, caller), unreadableKeyAuto, true)
 				proof.pair(t, "rr-retracted", "a result of "+unreadableSecret+" retracted already", route, caller,
 					extra.retractedSecret[v], "", route.bodyFor(t, caller), unreadableKeyAuto, true)
+			}
+			for _, own := range []struct {
+				caller unreadableCaller
+				id     string
+			}{{browser, extra.ownSecretBrowser[v]}, {personal, extra.ownSecretPersonal[v]}} {
+				proof.pair(t, "rr-recorded", "a result of "+unreadableSecret+" checked in "+unreadablePublic, route, own.caller,
+					own.id, "", route.bodyFor(t, own.caller), unreadableKeyAuto, true)
+				proof.pair(t, "rr-recorded-retracted", "a result of "+unreadableSecret+" checked in "+unreadablePublic+" and retracted already",
+					route, own.caller, extra.ownSecretRetracted[v], "", route.bodyFor(t, own.caller), unreadableKeyAuto, true)
 			}
 			// A token naming the check's project, whose person reads it, and not the result's own.
 			proof.pair(t, "rr-own", "a result of "+unreadableSecret+" checked in "+unreadablePublic, route, checkScoped,
@@ -438,22 +456,57 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				extra.checkSecret[v], "", route.bodyFor(t, checkScoped), unreadableKeyAuto, true)
 			proof.pair(t, "rr-own-public-refused", "a public result checked in "+unreadableSecret+", with a body the decoder refuses",
 				route, checkScoped, extra.checkSecret[v], "", route.refused, unreadableKeyAuto, true)
+			// A token naming the result's own project, whose person, a full member, reads the public
+			// check project and may not read that one, on a result of that project checked in the
+			// public project, unretracted and retracted already: the project gate refuses both with
+			// the missing id's message, also for a body refused before the row is read (the /api/v1
+			// handler's decode, the /api/v2 decoder), which a gate that passed the row would answer 400.
+			for _, sent := range []struct{ tag, what, body string }{
+				{"rr-scoped-recorded", "", route.bodyFor(t, secretScoped)},
+				{"rr-scoped-recorded-refused", ", with a body the decoder refuses", route.refused},
+			} {
+				proof.pair(t, sent.tag, "a result of "+unreadableSecret+" checked in "+unreadablePublic+sent.what, route, secretScoped,
+					extra.ownSecret[v], "", sent.body, unreadableKeyAuto, true)
+				proof.pair(t, sent.tag+"-retracted", "a result of "+unreadableSecret+" checked in "+unreadablePublic+" and retracted already"+sent.what,
+					route, secretScoped, extra.ownSecretRetracted[v], "", sent.body, unreadableKeyAuto, true)
+			}
 		}
 	})
 
-	// The results' readers, whose answers the reader file holds beside the reader subtest's.
+	// The results' readers, whose answers the reader file holds beside the reader subtest's: callers
+	// that see both the result's recording project and its check's. The browser, which holds the
+	// person scope, and the personal token, minted with it, retract an unretracted result (201 on
+	// /api/v1, 200 on /api/v2) and are refused one the owner retracted already, 409
+	// RESULT_RETRACTED. The shared agent token, whose session neither recorded the result nor holds
+	// its issue's claim, and which carries no person, is refused one it reads, 403
+	// RETRACTION_FORBIDDEN. On /api/v2 each caller that retracted a result, sending the same
+	// retraction again under a key of its own, gets the result as it did, and no retraction is
+	// written.
 	t.Run("result-readers", func(t *testing.T) {
 		unreadableGrant(t, server, unreadablePrivate)
 		var lines bytes.Buffer
+		retracted := [2]int{http.StatusCreated, http.StatusOK}
+		type retraction struct {
+			caller unreadableCaller
+			id     string
+			answer serviceDescReply
+		}
+		var made []retraction
 		for at, row := range []struct {
 			caller unreadableCaller
 			what   string
 			ids    [2]string
+			status [2]int
+			code   string
 		}{
-			{browser, "a public result checked in " + unreadablePrivate, extra.checkPrivate},
-			{browser, "a result of " + unreadableSecret + " checked in " + unreadablePublic, extra.ownSecretBrowser},
-			{personal, "a result of " + unreadableSecret + " checked in " + unreadablePublic, extra.ownSecretPersonal},
-			{personal, "a public result checked in " + unreadablePublic, extra.ownPublic},
+			{browser, "a public result checked in " + unreadablePrivate, extra.checkPrivate, retracted, ""},
+			{personal, "a public result checked in " + unreadablePublic, extra.ownPublic, retracted, ""},
+			{browser, "a public result checked in " + unreadablePublic + " the owner retracted already", extra.ownerRetracted,
+				[2]int{http.StatusConflict, http.StatusConflict}, "RESULT_RETRACTED"},
+			{personal, "a public result checked in " + unreadablePublic + " the owner retracted already", extra.ownerRetracted,
+				[2]int{http.StatusConflict, http.StatusConflict}, "RESULT_RETRACTED"},
+			{agent, "a public result checked in " + unreadablePublic + " another session recorded", extra.otherSession,
+				[2]int{http.StatusForbidden, http.StatusForbidden}, "RETRACTION_FORBIDDEN"},
 		} {
 			for v, label := range retractions {
 				route := unreadableRouteNamed(t, label)
@@ -462,7 +515,38 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 					key = "ur-result-reader-" + strconv.Itoa(at) + "-" + route.label + "-" + row.caller.name
 				}
 				answer := proof.writeKeyed(t, route, row.caller, row.ids[v], "", key, route.bodyFor(t, row.caller))
+				if code := errorCodeOf(string(answer.body)); answer.status != row.status[v] || code != row.code {
+					t.Errorf("%s as the %s on %s: %d %q, want %d %q: %.512s", route.name(), row.caller.name, row.what,
+						answer.status, code, row.status[v], row.code, strings.TrimSpace(string(answer.body)))
+				}
+				if route.version() == "v2" && row.code == "" {
+					made = append(made, retraction{row.caller, row.ids[v], answer})
+				}
 				lines.Write(unreadableLine(t, route.name()+" ("+row.what+")", route, row.caller, answer, row.ids[v]))
+			}
+		}
+		route := unreadableRouteNamed(t, retractions[1])
+		type retractedAnswer struct {
+			ID        string          `json:"id"`
+			Retracted json.RawMessage `json:"retracted"`
+		}
+		for _, first := range made {
+			before := unreadableRetractions(t, server, first.id)
+			again := proof.writeKeyed(t, route, first.caller, first.id, "", "ur-result-reader-again-"+first.caller.name,
+				route.bodyFor(t, first.caller))
+			if again.status != http.StatusOK {
+				t.Errorf("%s as the %s, the same retraction of %s again: %d %.512s, want 200 and the result",
+					route.name(), first.caller.name, first.id, again.status, strings.TrimSpace(string(again.body)))
+				continue
+			}
+			was, is := openAPILiveJSON[retractedAnswer](t, first.answer), openAPILiveJSON[retractedAnswer](t, again)
+			if is.ID != first.id || len(is.Retracted) == 0 || !bytes.Equal(is.Retracted, was.Retracted) {
+				t.Errorf("%s as the %s, the same retraction of %s again answered result %s retracted %s, want the result with the retraction it answered first, %s",
+					route.name(), first.caller.name, first.id, is.ID, is.Retracted, was.Retracted)
+			}
+			if after := unreadableRetractions(t, server, first.id); after != before {
+				t.Errorf("%s as the %s, the same retraction of %s again wrote a retraction:\nbefore %s\nafter %s",
+					route.name(), first.caller.name, first.id, before, after)
 			}
 		}
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
@@ -470,9 +554,18 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 
 	// The rows each of whose rules reads the stored row, all of unreadableSecret: each answers a
 	// browser sign-in and a personal token that lists no project as an id no row holds does, with
-	// the same key headers.
+	// the same key headers. First the outer sight hold's route and caller list for every caller that
+	// sends a pair, from the route declarations and the gates' conditions alone, recorded before
+	// any pair: only its entries take the hold's answer, which keeps no key; every other request
+	// sent under a key echoes it (echoPair), but the approve-only token's, which its gate answers
+	// before the keyed layer. On a route that keeps keys each request sends
+	// one of its own, and on one that keeps none, none.
 	t.Run("read-order", func(t *testing.T) {
 		callers := []unreadableCaller{browser, personal}
+		outerSight := unreadableOuterSightList(t, unreadableRoutes, browser, personal, agent, service, personBroker, approveOnly,
+			scoped, delegated, restricted, restrictedElsewhere, secretScoped, checkScoped, ownerReader)
+		t.Logf("the outer sight hold's route and caller list:\n%s", outerSight)
+		unreadableWriteOut(t, unreadableOuterSightOutEnv, []byte(outerSight))
 		proof.requireFollowers(t, extra.open, http.StatusNotFound, callers...)
 		for _, c := range []struct {
 			tag, what, label, id string
@@ -514,7 +607,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				route.body = c.body
 			}
 			for _, caller := range append(append([]unreadableCaller{}, callers...), c.also...) {
-				proof.pair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyAuto, true)
+				proof.echoPair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyKept, true)
 			}
 		}
 		// The approve-only token, with an Idempotency-Key and without one. /api/v2 takes no PUT
@@ -537,7 +630,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		// was public, and the personal token names no session, so it writes as that person too.
 		body := unreadableRouteNamed(t, "v2-comment-body")
 		for _, caller := range callers {
-			proof.pair(t, "stale", "a stale If-Match from the comment's author", body, caller,
+			proof.echoPair(t, "stale", "a stale If-Match from the comment's author", body, caller,
 				extra.authored, unreadableStaleTag, unreadableJSON(t, body.body), unreadableKeyAuto, true)
 		}
 		t.Run("direct-message", func(t *testing.T) {
@@ -549,12 +642,13 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			for _, label := range []string{"v1-message-edit", "v2-message-edit", "v1-message-delete", "v2-message-delete"} {
 				route := unreadableRouteNamed(t, label)
 				for _, caller := range callers {
-					proof.pair(t, "direct", "a direct message the conversation rule does not admit", route, caller,
+					proof.echoPair(t, "direct", "a direct message the conversation rule does not admit", route, caller,
 						extra.direct, "", route.bodyFor(t, caller), unreadableKeyAuto, true)
 					if route.version() == "v1" {
-						// Under a key too: the edit keeps it and echoes it, the delete keeps none
-						// and carries no key header (requireUnreadableKeyHeaders).
-						proof.pair(t, "direct-keyed", "a direct message the conversation rule does not admit, with an Idempotency-Key", route, caller,
+						// Under a key too: the edit keeps keys and the delete keeps none
+						// (requireUnreadableKeyHeaders); where the outer sight hold answers the
+						// pair, neither request reaches the keyed layer (requireUnreadableOuterRefusal).
+						proof.echoPair(t, "direct-keyed", "a direct message the conversation rule does not admit, with an Idempotency-Key", route, caller,
 							extra.direct, "", route.bodyFor(t, caller), unreadableKeyAlways, true)
 					}
 				}
@@ -562,12 +656,16 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 		})
 		// Each route that keeps keys: the personal token repeats, once the project is private, the
 		// request that it, or its person's browser, made under a key while the project was public,
-		// and the same request for an id no row holds, made then under a key of its own: with the
-		// body the key kept, the two answer alike, as the missing id's repeat; with another body,
-		// each is 422 KEY_REUSED, the same but for the id and the key it names. Then the bodies the
-		// /api/v1 workers refuse before they read the row, which the keys kept 400 for, replayed for
-		// both; and the refusals the browser, which reads the project, is given after the read
-		// check, which the personal token repeats under the browser's key.
+		// and the same request for an id no row holds, made then under a key of its own. Where the
+		// outer sight hold answers the personal token on the route (unreadableOuterSight), it answers
+		// each repeat with the route's missing-row refusal and leaves each key as it was, whatever
+		// the body. Where the route's own read check answers instead, with the body the key kept the
+		// two answer alike, as the missing id's repeat; with another body, each is 422 KEY_REUSED,
+		// the same but for the id and the key it names. Then the bodies the /api/v1 workers refuse
+		// before they read the row, which the keys kept 400 for: where the route's own read check
+		// answers, the kept 400 replayed for both. And the refusals the browser, which reads the
+		// project, is given after the read check, which the personal token repeats under the
+		// browser's key.
 		t.Run("kept-keys", func(t *testing.T) {
 			probe := unreadableProbe(t, extra.keptPersonal)
 			proof.requireFollowers(t, probe, http.StatusOK, browser)
@@ -576,6 +674,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				if !route.keepsKeys() {
 					continue
 				}
+				outer := unreadableOuterSight(t, route, personal)
 				for _, kept := range []struct {
 					by     string
 					caller unreadableCaller
@@ -584,17 +683,28 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 					row, key := kept.rows[index], unreadableKeptKey(route, kept.by)
 					missingKey := key + "-missing"
 					same, other := unreadableKeptBodies(t, route, kept.caller, personal)
-					what := "a repeat with the body the " + kept.by + " kept under its key while the project was public"
-					missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, missingKey, same)
-					repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, same)
-					requireUnreadableSame(t, route, personal, what, missing, repeat, row.id)
-					requireUnreadableMissing(t, route, personal, what, missing)
-					requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, missingKey, key)
-					what = "a repeat with another body than the " + kept.by + " kept under its key while the project was public"
-					missing = proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, missingKey, other)
-					repeat = proof.writeKeyed(t, route, personal, row.id, row.etag, key, other)
-					requireUnreadableReused(t, route, personal, what, missing, repeat, row.id, missingKey, key)
-					requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, missingKey, key)
+					for _, sent := range []struct{ what, body string }{
+						{"a repeat with the body the " + kept.by + " kept under its key while the project was public", same},
+						{"a repeat with another body than the " + kept.by + " kept under its key while the project was public", other},
+					} {
+						before := proof.unreadableKeyRows(t, missingKey, key)
+						missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, missingKey, sent.body)
+						repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, sent.body)
+						switch {
+						case outer:
+							requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
+							proof.requireUnreadableOuterRefusal(t, route, personal, sent.what, missing, repeat, before, missingKey, key)
+						case sent.body == same:
+							requireUnreadablePair(t, route, personal, sent.what, missing, repeat, row.id)
+						default:
+							requireUnreadableReused(t, route, personal, sent.what, missing, repeat, row.id, missingKey, key)
+						}
+						requireUnreadableKeyHeaders(t, route, personal, sent.what, missing, repeat, missingKey, key)
+						if !outer {
+							requireUnreadableEchoes(t, route, personal, sent.what, missing, missingKey)
+							requireUnreadableEchoes(t, route, personal, sent.what, repeat, key)
+						}
+					}
 				}
 			}
 			for _, refused := range unreadableRefusedBodies {
@@ -603,12 +713,19 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				row, key := extra.keptPersonal[index], unreadableRefusedKey(route)
 				body := route.bodyFor(t, personal)
 				what := "a repeat of a body its worker refuses before it reads the row, kept while the project was public"
+				outer := unreadableOuterSight(t, route, personal)
+				before := proof.unreadableKeyRows(t, key+"-missing", key)
 				missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
 				repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
-				for _, answer := range []serviceDescReply{missing, repeat} {
-					if answer.status != http.StatusBadRequest || answer.header.Get("Idempotency-Replayed") == "" {
-						t.Errorf("%s with %s: %s answered %d, Idempotency-Replayed %q, want the kept 400 replayed: %.512s",
-							route.name(), what, answer.request, answer.status, answer.header.Get("Idempotency-Replayed"), strings.TrimSpace(string(answer.body)))
+				if outer {
+					requireUnreadableMissing(t, route, personal, what, missing)
+					proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+				} else {
+					for _, answer := range []serviceDescReply{missing, repeat} {
+						if answer.status != http.StatusBadRequest || answer.header.Get("Idempotency-Replayed") == "" {
+							t.Errorf("%s with %s: %s answered %d, Idempotency-Replayed %q, want the kept 400 replayed: %.512s",
+								route.name(), what, answer.request, answer.status, answer.header.Get("Idempotency-Replayed"), strings.TrimSpace(string(answer.body)))
+						}
 					}
 				}
 				requireUnreadableSame(t, route, personal, what, missing, repeat, row.id)
@@ -633,11 +750,17 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				}
 				proof.writeKeyed(t, route, browser, unreadableMissingID, "", key+"-missing", body)
 				what := "a repeat under the browser's key of " + c.what + ", which it was refused after the read check"
+				before := proof.unreadableKeyRows(t, key+"-missing", key)
 				missing := proof.writeKeyed(t, route, personal, unreadableMissingID, "", key+"-missing", body)
 				repeat := proof.writeKeyed(t, route, personal, c.id, "", key, body)
-				requireUnreadableSame(t, route, personal, what, missing, repeat, c.id)
-				requireUnreadableMissing(t, route, personal, what, missing)
+				requireUnreadablePair(t, route, personal, what, missing, repeat, c.id)
 				requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+				if unreadableOuterSight(t, route, personal) {
+					proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+				} else {
+					requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
+					requireUnreadableEchoes(t, route, personal, what, repeat, key)
+				}
 			}
 		})
 	})
@@ -645,7 +768,9 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	// The repeats for an id no row holds under the keys the personal token and the browser kept
 	// while unreadableKept was public, with the body each key kept, with another body, and with a
 	// body its /api/v1 worker refuses before it reads the row: the reader file holds each answer,
-	// which a server built at main gives alike. It runs before merge-base-keys rewrites those keys.
+	// which a server built at the head's merge base with main gives alike when it is built the same
+	// way, both on the mounted chain or both skipping the outer sight hold. It runs before
+	// merge-base-keys rewrites those keys.
 	t.Run("kept-readers", func(t *testing.T) {
 		var lines bytes.Buffer
 		for index, route := range unreadableRoutes {
@@ -684,7 +809,9 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	// database (unreadableMergeBaseForm): the browser's keys whose request answered a success while
 	// unreadableKept was public, which the personal token repeats with the body they kept, and the
 	// keys of a body refused before the row is read, kept 400 for an id no row holds, which answers
-	// that id's 404 at the head.
+	// that id's 404 at the head. A request the outer sight hold answers keeps no key, so where it
+	// answers the missing id (unreadableOuterSight) no key is kept under the missing id's name to
+	// rewrite, and the repeats leave each key as it was.
 	t.Run("merge-base-keys", func(t *testing.T) {
 		made := 0
 		for index, route := range unreadableRoutes {
@@ -694,14 +821,25 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			}
 			made++
 			row, key := extra.keptBrowser[index], unreadableKeptKey(route, "browser")
-			unreadableMergeBaseForm(t, server, key, key+"-missing")
+			outer := unreadableOuterSight(t, route, personal)
+			if outer {
+				unreadableMergeBaseForm(t, server, key)
+			} else {
+				unreadableMergeBaseForm(t, server, key, key+"-missing")
+			}
 			body := route.bodyFor(t, browser)
 			what := "a repeat under the browser's key, kept " + strconv.Itoa(status) + " in the merge base's form"
+			before := proof.unreadableKeyRows(t, key+"-missing", key)
 			missing := proof.writeKeyed(t, route, personal, unreadableMissingID, row.etag, key+"-missing", body)
 			repeat := proof.writeKeyed(t, route, personal, row.id, row.etag, key, body)
-			requireUnreadableSame(t, route, personal, what, missing, repeat, row.id)
-			requireUnreadableMissing(t, route, personal, what, missing)
+			requireUnreadablePair(t, route, personal, what, missing, repeat, row.id)
 			requireUnreadableKeyHeaders(t, route, personal, what, missing, repeat, key+"-missing", key)
+			if outer {
+				proof.requireUnreadableOuterRefusal(t, route, personal, what, missing, repeat, before, key+"-missing", key)
+			} else {
+				requireUnreadableEchoes(t, route, personal, what, missing, key+"-missing")
+				requireUnreadableEchoes(t, route, personal, what, repeat, key)
+			}
 		}
 		if made == 0 {
 			t.Errorf("no request of the browser's under a key answered a success while %s was public: %v", unreadableKept, extra.keptBrowserStatus)
@@ -710,9 +848,17 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			index, route := unreadableRouteIndex(t, refused.label)
 			route.body = refused.body
 			key := unreadableRefusedKey(route) + "-missing"
-			unreadableMergeBaseForm(t, server, key)
+			what := "a repeat for an id no row holds under a key kept 400 for a body its worker refuses, in the merge base's form"
+			outer := unreadableOuterSight(t, route, personal)
+			if !outer {
+				unreadableMergeBaseForm(t, server, key)
+			}
+			before := proof.unreadableKeyRows(t, key)
 			answer := proof.writeKeyed(t, route, personal, unreadableMissingID, extra.keptPersonal[index].etag, key, route.bodyFor(t, personal))
-			requireUnreadableMissing(t, route, personal, "a repeat for an id no row holds under a key kept 400 for a body its worker refuses, in the merge base's form", answer)
+			requireUnreadableMissing(t, route, personal, what, answer)
+			if outer {
+				proof.requireUnreadableOuterRefusal(t, route, personal, what, answer, answer, before, key)
+			}
 		}
 	})
 

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const writesRows = "internal/dispatch/api/rows_writes.go"
@@ -318,7 +319,7 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 // each entry of methodsRun says why its list is what its call runs.
 func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	t.Parallel()
-	gomod, err := os.ReadFile(linttest.FromTest("go.mod"))
+	gomod, err := os.ReadFile(testcheckout.In(t, "../../../go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}

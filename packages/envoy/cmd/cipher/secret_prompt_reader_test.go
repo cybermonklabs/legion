@@ -1,9 +1,5 @@
-// packages/envoy/cmd/cipher/secret_prompt_reader_test.go
 //go:build (linux || darwin) && (amd64 || arm64)
 
-// The value prompt's reader state (promptReader) and the signal keys it reads from the terminal's
-// settings (signalKeys), without a terminal: each read's bytes fed in turn, as the reader feeds
-// them.
 package main
 
 import (

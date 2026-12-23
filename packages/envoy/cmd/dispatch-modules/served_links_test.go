@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The capability census decides its module-wide conditions in the test pass of package api over
@@ -344,7 +346,7 @@ func servedLinkFaults(linked, apiLinked map[string][]string, imports []servedImp
 // architecture of the image.
 func TestServedTestFileListsTheServedPackages(t *testing.T) {
 	t.Parallel()
-	root := realEnvoy(t)
+	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "..", ".."))
 	dockerfile, err := os.ReadFile(filepath.Join(root, "docker", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("read the image's Dockerfile, the one build of the served binary: %v", err)

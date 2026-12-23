@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/passthrough_signin_test.go
 //go:build linux
 
 package helper
@@ -51,7 +50,7 @@ func (boxMachine) Describe() string { return "this machine" }
 func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	t.Helper()
 	const clientID = "example-device-client"
-	deviceClientWord := clientID + "-word" // the device client's shared word, which the stand-in issuer checks
+	deviceClientWord := clientID + "-word"
 	issuer := oidctest.New(t)
 	issuer.EnableDeviceFlow(issuer.PublishKey(t, "google-key"), clientID, deviceClientWord)
 	issuer.SignInByDefault(map[string]any{"sub": signedInPerson, "email": signedInPerson, "email_verified": true})
@@ -64,13 +63,6 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	if err := issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
 		t.Fatalf("type the code in: %v", err)
 	}
-	// The code is already approved, so the fixture redeems it with one token request rather than
-	// DeviceFlow.Wait, which waits the code's poll interval before its first poll.
-	// Config.Exchange sends the device poll's form, with the empty `code` field Exchange always
-	// adds (which the stand-in issuer's device grant does not read), through the round trip and
-	// decoder Config.DeviceAccessToken uses (x/oauth2's retrieveToken), so every answer Wait's
-	// poll refuses is refused here, and the checks after it are DeviceFlow.signIn's. Its deadline is
-	// the one Wait gives its poll: the end of the bounded code (cipherclient.BoundDeviceAuth).
 	req, err := http.NewRequestWithContext(setupCtx, http.MethodGet, issuer.URL()+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		t.Fatalf("make the issuer discovery request: %v", err)
@@ -120,8 +112,6 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	if person, err := cipherclient.PersonOf(idToken); err != nil || person != signedInPerson {
 		t.Fatalf("the device token response lacked an id_token for %s", signedInPerson)
 	}
-	// One request, its client's secret in the form, as DeviceFlow's config sends it
-	// (oauth2.AuthStyleInParams).
 	if got := issuer.TokenRequests(); !slices.Equal(got, []string{"client_secret_post"}) {
 		t.Fatalf("the issuer received the token requests %q, want one, authenticated client_secret_post", got)
 	}
@@ -141,8 +131,6 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}); err != nil {
 		t.Fatalf("keep the sign-in: %v", err)
 	}
-	// No timeout of the fixture's own: the row holds the trade at its gate for as long as it
-	// needs, and a client timeout would end that hold, and the row, on a slow host.
 	return &cipherclient.SignInAuthority{
 		Store: store, Machine: boxMachine{}, Flow: flow, BrokerURL: cipheraddr.New(tokenURL), HTTP: &http.Client{},
 	}
@@ -205,11 +193,8 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 	r := newRigOn(t, "")
 	r.login(t)
 	r.srv.Broker.SignIns = signedInBox(t, tokens.URL)
-	// Registered after the rig and the token server, so the trade is let go before their Close.
 	t.Cleanup(releaseTrade)
 
-	// A session the helper registered for itself enrols, as enrollLoop does, and its trade for
-	// the person's token is the one held.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -228,11 +213,9 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 	armBrokerCall(t, r.clock, replies, what)
 	r.clock.Advance(DefaultBrokerCallBound)
 	resp := replyOf(t, replies, what)
-	// Read before the trade is let go: the registered session's own enroll follows its trade.
 	r.fake.mu.Lock()
 	arrivals := r.fake.enrollArrivals
 	r.fake.mu.Unlock()
-	// Each is checked apart, so a failing row reports every one that is wrong.
 	if resp.OK || resp.Code != CodeEnrollFailed {
 		t.Errorf("%s: %+v; want %s, a known failure: the op sent the broker nothing", what, resp, CodeEnrollFailed)
 	}
@@ -243,8 +226,6 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 		t.Errorf("the fake received %d POST /v1/enrollments while enroll-session-key waited for the sign-in; want none", arrivals)
 	}
 
-	// The trade the op stood behind goes on to its own answer, and the registered session enrols
-	// under the person's credential.
 	releaseTrade()
 	if err := testwait.Receive(t, "the registered session's enrollment to end once its trade was let go", registered); err != nil {
 		t.Fatalf("the registered session's enrollment, once its trade ended: %v", err)

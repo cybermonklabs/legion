@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
-+++ b/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
-@@ -2282,7 +2282,7 @@
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -2707,7 +2707,7 @@
  	if !facts.resultsScope && credential.ResultsOnly {
  		return &apiError{code: apicode.ResultsOnlyToken, message: messages.results}
  	}
 -	if !facts.approveOnly && credential.ApproveOnly {
-+	if false && !facts.approveOnly && credential.ApproveOnly { // approve-check's control build: the approve-only refusal is removed
++	if false && !facts.approveOnly && credential.ApproveOnly {
  		return &apiError{code: apicode.ApproveOnlyToken, message: messages.approve}
  	}
  	if !facts.delegationAdmitted && credential.Delegated {

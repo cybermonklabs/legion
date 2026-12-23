@@ -14,7 +14,7 @@ body: |-
   /api/v2/comments/{id}`, `PUT /api/v2/comments/{id}/body` and `PUT /api/v2/comments/{id}/state`;
   `404 ASK_NOT_FOUND` for `PATCH /api/v2/asks/{id}` and `PUT /api/v2/asks/{id}/state`, before
   `403 APPROVE_ONLY_TOKEN` too; and `404 RESULT_NOT_FOUND` for `PUT /api/v2/results/{id}/state`,
-  where the result's check is on an issue of such a project, whatever issue recorded the result.
+  where the caller does not read the result's recording issue's project or its check's project.
   On `/api/v1` it is `404 NOT_FOUND` for `PATCH` and `DELETE /api/v1/comments/{id}`, `POST
   /api/v1/comments/{id}/resolve`, `/accept`, `/reject` and `/reopen`, `PATCH` and `DELETE
   /api/v1/messages/{id}`, `PATCH /api/v1/asks/{id}`, `POST /api/v1/asks/{id}/answer`, `/resolve`

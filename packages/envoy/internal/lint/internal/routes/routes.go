@@ -55,7 +55,6 @@ const (
 	FieldNoRequestKey = "NoRequestKey"
 )
 
-// readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
 	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
 	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
@@ -70,6 +69,7 @@ var readFields = map[string][]string{
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                "who may call the route, which its handler checks",
+		"OAuthAlternative":    "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -83,12 +83,14 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
+		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -122,6 +124,9 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
+		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
+		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
@@ -132,7 +137,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:       "routes",
 	Doc:        "reads the route table of package internal/dispatch/api from its route files' declarations for the code rules about routes; it holds no rule and reports nothing",
 	Run:        run,
-	FactTypes:  []analysis.Fact{new(Table)},
+	FactTypes:  []analysis.Fact{new(Table), new(GoingBindings)},
 	ResultType: reflect.TypeFor[*Result](),
 }
 
@@ -141,20 +146,12 @@ var Analyzer = &analysis.Analyzer{
 // and the pass of each package that imports a package carrying it carries it in turn.
 type Table struct {
 	Declarations []Declaration
-	// Unreadable is each call of declareRoute or declareRow the reader could not read as a
-	// declaration at all, each of the two functions the package does not declare, and each field of
-	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
-	Unreadable []Unread
-	// Judges is each function a declareCapabilityJudge call names, its judge and the read its
-	// readsBodyTargets option gives, by types.Func.FullName ("(*<path>.server).judgeX"), in source
-	// order, and Bound each route goingToolRoutesV2 binds a tool to ("<METHOD> <pattern>");
-	// JudgeUnread and BoundUnread mark calls or a table the reader cannot read whole (ReadJudges,
-	// ReadBindings). They ride on the table because the census's pass of cmd/dispatch has no syntax
-	// of package api, so this fact is the only way it can read them.
-	Judges      []string
-	JudgeUnread bool
-	Bound       []string
-	BoundUnread bool
+	Unreadable   []Unread
+	Judges       []string
+	JudgeUnread  bool
+	Bound        []string
+	BoundUnread  bool
+	Bindings     *GoingBindings
 }
 
 func (*Table) AFact() {}
@@ -174,48 +171,22 @@ func (t *Table) String() string {
 
 // Declaration is one route as its file declares it.
 type Declaration struct {
-	// Site is the declareRoute or declareRow call.
-	Site report.Site
-	// Row is a routeRow of declareRow; false for a routeDecl of declareRoute.
-	Row bool
-	// Method is the HTTP method, the value of the net/http constant the declaration names.
-	Method string
-	// Pattern is the pattern as the declaration writes it: a routeDecl's whole /api/v1 pattern, a
-	// routeRow's version-free one ("" for the index at /api/v2 itself).
-	Pattern string
-	// Handler is the full name (types.Func.FullName) of the package's method that serves the
-	// route.
-	Handler string
-	// Scopes are the OAuthScopes the declaration names, in its order.
-	Scopes []string
-	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
-	TestHook bool
-	// OfINFRA979 marks a routeRow of the INFRA-979 tree, which neither path decodes.
-	OfINFRA979 bool
-	// OnlyV2 is a routeRow whose Versions is onlyV2, served at /api/v2 alone.
-	OnlyV2 bool
-	// NoRequestKey is a routeRow declared with NoRequestKey, which register never keys.
+	Site         report.Site
+	Row          bool
+	Method       string
+	Pattern      string
+	Handler      string
+	Scopes       []string
+	TestHook     bool
+	OfINFRA979   bool
+	OnlyV2       bool
 	NoRequestKey bool
-	// Query is the type of the struct the route's query keys are declared by, as
-	// types.TypeString writes it: a routeDecl's Shape.Params, a routeRow's Query; "" for none.
-	Query string
-	// BodyKind is the name of the bodyKind constant a routeRow's Body.Kind names; "" where the
-	// declaration names none.
-	BodyKind string
-	// Request is the type of the request body as apiRoute.shape gives it: a routeDecl's
-	// Shape.Request, and a routeRow's Body.Type for a bodyJSON or a bodyUpload body and its
-	// Shape.Request for any other; "" for none, and for a routeRow whose Body is unread.
-	Request string
-	// Multipart is what apiRoute.shape says of multipart/form-data: a routeDecl's
-	// Shape.Multipart, and for a routeRow whether its body is bodyUpload where it is bodyJSON or
-	// bodyUpload, and its Shape.Multipart otherwise; false for a routeRow whose Body is unread.
-	Multipart bool
-	// Arms are a union body's arms (bodyStateUnion, bodyKindUnion), sorted by the value of the
-	// member that picks one; nil for every other body.
-	Arms []Arm
-	// Unread is each field of the declaration the reader could not read, whose value above is
-	// left at its zero.
-	Unread []Unread
+	Query        string
+	BodyKind     string
+	Request      string
+	Multipart    bool
+	Arms         []Arm
+	Unread       []Unread
 }
 
 // Arm is one arm of a union body: the value of the member that picks it, and the type it is
@@ -292,29 +263,18 @@ func (d *Declaration) String() string {
 	return text.String()
 }
 
-// packagePath is the path of a package as a type or a function's full name writes it, which short
-// leaves out.
 var packagePath = regexp.MustCompile(`(?:[\w.\-]+/)+`)
 
-// short is name with the directories of each package path left out: "(*api.server).listUsers".
 func short(name string) string {
 	return packagePath.ReplaceAllString(name, "")
 }
 
 // Unread is a declaration, or one field of one, in a form the reader does not know.
 type Unread struct {
-	// Site is where it is: the field's value, or the call of a declaration read not at all. It is
-	// the zero Site for a function of the two the package does not declare.
-	Site report.Site
-	// Field is the field the reader could not read (FieldMethod and the rest), or "" for a
-	// declaration it could not read at all.
+	Site  report.Site
 	Field string
-	// Why says what the reader found and what it knows instead.
-	Why string
-	// pos is Site as a position of the pass of package api, the one that read the table (Pos).
-	// It is unexported because it means nothing in another pass's file set, and a package fact
-	// carries no unexported field.
-	pos token.Pos
+	Why   string
+	pos   token.Pos
 }
 
 // Pos is where the unread declaration or field is in the pass of package api, which reads the
@@ -329,14 +289,10 @@ func (u Unread) Pos() token.Pos {
 // at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow at
 // /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
 type Route struct {
-	// Method and Pattern are what the server mounts the route at, the whole pattern.
-	Method  string
-	Pattern string
-	// V2 is a route mounted under /api/v2 (apiRoute.Version).
-	V2 bool
-	// Columns is the mount of a routeRow (apiRoute.columns).
-	Columns bool
-	// Declaration is the declaration the route is mounted from.
+	Method      string
+	Pattern     string
+	V2          bool
+	Columns     bool
 	Declaration *Declaration
 }
 
@@ -399,8 +355,6 @@ func (t *Table) Routes() []Route {
 	return routes
 }
 
-// testHookV2Pattern is api's testHookV2Pattern: the /api/v2 path of a hook at pattern,
-// /api/v2/_test and the hook's /api/v1 path without /api/v1 and without its /_test segment.
 func testHookV2Pattern(pattern string) string {
 	rest := strings.TrimPrefix(pattern, "/api/v1")
 	rest = strings.Replace(rest, "/_test", "", 1)
@@ -409,32 +363,36 @@ func testHookV2Pattern(pattern string) string {
 
 // Result is what the reader gives the rules of one pass.
 type Result struct {
-	// Table is the table the pass sees: on the pass of package api, the one it read; on any other,
-	// the one a package it imports carries; nil where none does.
-	Table *Table
-	// Declared is each declaration of Table with its syntax and what go/types says of it, one per
-	// Table.Declarations in its order: on the pass of package api alone.
+	Table    *Table
 	Declared []Declared
 }
 
 // Declared is one declaration of the pass's own files.
 type Declared struct {
 	Declaration *Declaration
-	// Call is the declareRoute or declareRow call.
-	Call *ast.CallExpr
-	// File is the name of the file that holds it.
-	File string
-	// Fields are the fields of its routeDecl or routeRow literal, by name.
-	Fields map[string]ast.Expr
-	// Handler is the method that serves the route; nil where the reader could not read it.
-	Handler *types.Func
-	// Query and Request are the types Declaration.Query and Declaration.Request name; nil for
-	// none.
-	Query   types.Type
-	Request types.Type
+	Call        *ast.CallExpr
+	File        string
+	Fields      map[string]ast.Expr
+	Handler     *types.Func
+	Query       types.Type
+	Request     types.Type
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	if pass.Pkg.Path() == GoingPackage {
+		rows, faults := ReadGoingBindings(pass)
+		fact := &GoingBindings{Rows: rows, Faults: faults}
+		for index := range fact.Rows {
+			fact.Rows[index].Site, _ = report.SiteOf(pass, fact.Rows[index].At)
+			fact.Rows[index].At = token.NoPos
+		}
+		for index := range fact.Faults {
+			fact.Faults[index].Site, _ = report.SiteOf(pass, fact.Faults[index].At)
+			fact.Faults[index].At = token.NoPos
+		}
+		pass.ExportPackageFact(fact)
+		return &Result{}, nil
+	}
 	if pass.Pkg.Path() != APIPackage {
 		return &Result{Table: carried(pass)}, nil
 	}
@@ -444,8 +402,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return read.result, nil
 }
 
-// carried is the table a package the pass's package imports carries, which the pass carries in
-// turn; nil where none does.
 func carried(pass *analysis.Pass) *Table {
 	for _, imported := range pass.Pkg.Imports() {
 		table := new(Table)

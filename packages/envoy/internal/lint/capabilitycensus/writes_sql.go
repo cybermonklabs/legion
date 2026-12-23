@@ -871,7 +871,7 @@ var readOnlyBuiltins = map[string]string{
 // viewCalls are the views the migrations create (Census.Views), each with each call of its query,
 // and of each view it reads, that provenCall cannot prove, none where it makes none, as the latest
 // migration to define it leaves it (TestViewCallsAreTheMigrations).
-var viewCalls = map[string][]string{"graph_edges": {}}
+var viewCalls = map[string][]string{"graph_edges": {}, "merge_window_current_file_lists": {}}
 
 // readOnlyFunctions are the functions the migrations create that the census proves change
 // nothing outside the statement that calls them (Census.ReadFunctions), sorted: each definition
@@ -883,7 +883,7 @@ var readOnlyFunctions = []string{
 	"artifact_version_search", "backlink_ask_of_part", "block_pointer_targets", "block_ref_listed", "check_states_issue_repo", "decisions_documents",
 	"issue_embedding_spec", "issue_embedding_text", "meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claimed_issue",
 	"merge_bot_linked_issue", "owner_lock_fleet_read", "pull_request_head_in_repo", "search_coverage_issue_inputs", "search_items_bm25_config",
-	"user_threads_login",
+	"session_clause_visible", "user_threads_login",
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds

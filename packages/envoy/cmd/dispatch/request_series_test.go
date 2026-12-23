@@ -6,14 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -98,43 +96,6 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	}
 }
 
-// The request series' methods are every method a route is mounted under, with HEAD beside GET,
-// so no mounted method is counted as other. The mounted routes are read from the API table, its
-// test hooks included, and from the mounts declared beside it, which this binary links as the
-// process does: the control rows show each source was read.
-func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
-	t.Parallel()
-	declared := api.DeclaredRoutes()
-	for _, row := range []api.MountedRoute{
-		{Method: http.MethodGet, Pattern: "/api/v1/whoami"},
-		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/_test/ask-attributes"},
-		{Method: http.MethodGet, Pattern: "/ws/live"},
-		{Method: http.MethodGet, Pattern: "/healthz"},
-		{Method: http.MethodPost, Pattern: "/auth/github/start"},
-		{Pattern: "/"},
-	} {
-		if !slices.Contains(declared, row) {
-			t.Errorf("the declared routes lack %q %s", row.Method, row.Pattern)
-		}
-	}
-	want := []string{http.MethodHead}
-	for _, route := range declared {
-		if route.Method != "" {
-			want = append(want, route.Method)
-		}
-	}
-	slices.Sort(want)
-	want = slices.Compact(want)
-	if got := mountedMethods(); !slices.Equal(got, want) {
-		t.Fatalf("mountedMethods() = %q, want %q", got, want)
-	}
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		if !slices.Contains(want, method) {
-			t.Errorf("the mounted methods %q lack %s", want, method)
-		}
-	}
-}
-
 // The request series is on the server's /metrics. The root handler as serve builds it
 // (dispatchHandler around the router), on the server main runs with an observer, times a request
 // to a route of the API table, a HEAD on that GET route under HEAD, and neither a probe nor a
@@ -155,7 +116,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		if observed {
 			observer = accesslog.NewObserver(registry, mountedMethods())
 		}
-		handler := dispatchHandler(router, registry, database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, time.Now, observer)
 		server.Start()
@@ -241,4 +202,28 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 			t.Fatalf("the registry of a server with no observer holds the request series:\n%s", text)
 		}
 	})
+}
+
+// A step-on process times its requests into the request series as a step-off one does. Its server
+// listens before the database, on an observer with no method yet, and serve mounts the router's
+// methods on it before the readiness gate opens, so a request to a route of the API table, once
+// /readyz is ready, is in the series under its own method and not under accesslog.OtherMethod.
+func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	const route = "/api/v1/whoami"
+	p.call(t, http.MethodGet, route, "", http.StatusOK)
+	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
+	// A request is observed as its handler returns, which can come after its client read the
+	// answer: the scrape is read until it holds it.
+	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {
+		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
+		return text, strings.Contains(text, want+"\n")
+	})
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
 }

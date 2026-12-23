@@ -76,6 +76,7 @@ go_library(
 
 go_test(
     name = "leakguard_test",
+    size = "large",  # keep
     srcs = [
         "bytecode_install_test.go",
         "bytecode_test.go",
@@ -149,6 +150,12 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # The older host Git lacks the fetch options the promisor reads need.
+    tools = [
+        "gh",
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -171,6 +178,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
@@ -205,10 +213,12 @@ go_test_part(
     ],
     deadline = 900,
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
-    env_inherit = ["LEGION_PREPUSH_STRACE"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
+    # in place of a value the runner's environment had to supply.
+    tools = [
+        "git",
+        "jj",
+        "prepush_strace",
     ],
 )

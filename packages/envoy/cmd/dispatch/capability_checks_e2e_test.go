@@ -5,8 +5,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,6 +26,9 @@ const (
 	capabilityChecksPath  = "/api/v2/me/capability-checks"
 	capabilityLiveCommand = "dispatch_issue_update"
 	capabilityLiveRoute   = "/api/v2/issues/{key}"
+	liveOpenAPIAudience   = "dispatch-openapi-document-e2e"
+	liveOpenAPISubject    = "system:serviceaccount:openapi-proof:reader"
+	e2eCanonicalHost      = "a.example.test"
 	// capabilityLiveProject is the project seed makes, the one the project-scoped token names.
 	capabilityLiveProject = "SRV"
 )
@@ -146,14 +153,14 @@ func TestCapabilityChecksLive(t *testing.T) {
 			}
 		}
 		t.Logf("read-only message: %s", shared)
-		for _, named := range []string{"the GET routes Dispatch classes as reads", "POST " + capabilityChecksPath} {
+		for _, named := range []string{"the GET routes Dispatch classes as reads", "POST " + capabilityChecksPath, "GET " + liveOpenAPIPath} {
 			if !strings.Contains(shared, named) {
 				t.Errorf("the read-only message names no %q: %q", named, shared)
 			}
 		}
 	})
 	t.Run("base", func(t *testing.T) {
-		old, _ := startOpenAPILive(t, base, settings, true)
+		old := rig.start(t, base, settings).process
 		for _, name := range []string{"shared-agent", "person-broker"} {
 			credential := capabilityLiveCredential(t, credentials, name)
 			answer := capabilityLiveSend(t, client, old, credential, http.MethodPost, capabilityChecksPath, "",
@@ -169,7 +176,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 			if message != shared {
 				t.Errorf("base %s: message %q, want the one message %q", answer.request, message, shared)
 			}
-			for _, named := range []string{"caller-introspection", "POST " + capabilityChecksPath, "GET " + liveOpenAPIPath} {
+			for _, named := range []string{"POST " + capabilityChecksPath} {
 				if strings.Contains(message, named) {
 					t.Errorf("base %s: the read-only message names %q: %q", answer.request, named, message)
 				}
@@ -334,4 +341,98 @@ func capabilityLiveCredential(t *testing.T, credentials []openAPILiveCredential,
 	}
 	t.Fatalf("no credential class %s", name)
 	return openAPILiveCredential{}
+}
+
+func openAPILiveBinary(t *testing.T, setting string) string {
+	t.Helper()
+	raw := os.Getenv(setting)
+	if raw == "" {
+		t.Fatalf("%s must name a built executable", setting)
+	}
+	path, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("%s: %v", setting, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("%s: %v", setting, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s=%s is not an executable file", setting, path)
+	}
+	return path
+}
+
+type openAPILiveCredential struct {
+	name    string
+	headers func(*testing.T, string, string) http.Header
+}
+
+func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client *http.Client, cookie *http.Cookie) []openAPILiveCredential {
+	t.Helper()
+	bearer := func(token string) func(*testing.T, string, string) http.Header {
+		return func(*testing.T, string, string) http.Header {
+			return http.Header{"Authorization": {"Bearer " + token}}
+		}
+	}
+	browser := func(*testing.T, string, string) http.Header {
+		return http.Header{"Cookie": {openAPILiveCookie(cookie)}}
+	}
+	mintPersonal := func(scope string) string {
+		headers := browser(t, "", "")
+		headers.Set("Origin", e2eCanonical)
+		answer := readOpenAPILive(t, client, http.MethodPost, server.process.url("/api/v1/me/agent-tokens"), e2eCanonicalHost,
+			headers, fmt.Sprintf(`{"name":"OpenAPI %s proof","scopes":[%q]}`, scope, scope))
+		answer.require(t, http.StatusCreated, "")
+		minted := openAPILiveJSON[struct{ Token string }](t, answer)
+		if minted.Token == "" {
+			t.Fatalf("personal token mint for %s returned no token", scope)
+		}
+		return minted.Token
+	}
+	serviceAnswer := readOpenAPILive(t, client, http.MethodPost, rig.issuer+"/_dev/mint", "", nil,
+		fmt.Sprintf(`{"subject":%q,"audience":%q}`, liveOpenAPISubject, liveOpenAPIAudience))
+	serviceAnswer.require(t, http.StatusOK, "")
+	serviceToken := openAPILiveJSON[struct{ Token string }](t, serviceAnswer).Token
+	if serviceToken == "" {
+		t.Fatal("issuer returned no service token")
+	}
+	const session = "openapi-document-proof-session"
+	const brokerService = "openapi-broker-worker"
+	expires := time.Now().Add(time.Hour).Unix()
+	broker := func(token string, answer ciphertoken.Introspection) func(*testing.T, string, string) http.Header {
+		rig.broker.Says(token, answer)
+		return func(t *testing.T, method, path string) http.Header {
+			return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
+		}
+	}
+	person := ciphertoken.Introspection{
+		Active: true, Session: session, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: expires, ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+	}
+	box := person
+	box.Scope = "person approve"
+	approve := person
+	approve.Scope = ciphertoken.ScopeApprove
+	service := person
+	service.Person, service.Service = "", brokerService
+	reader := service
+	reader.ProjectScope, reader.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
+	cut := asof.CutAt(time.Now().Add(-time.Hour))
+	cutToken := ciphertokentest.NarrowedAnswers(t, rig.agent.JKT(), session, expires)["machine-login-with-a-cut"]
+	cutToken.AsOf, cutToken.Person = cut.String(), e2ePerson
+	return []openAPILiveCredential{
+		{name: "browser", headers: browser},
+		{name: "person-broker", headers: broker("openapi-person", person)},
+		{name: "service-broker", headers: broker("openapi-broker-service", service)},
+		{name: "box-sign-in", headers: broker("openapi-box", box)},
+		{name: "results-only", headers: broker("openapi-results", openAPIResultsToken(rig.agent.JKT()))},
+		{name: "approve-only", headers: broker("openapi-approve", approve)},
+		{name: "read-only-broker", headers: broker("openapi-read", reader)},
+		{name: "read-with-a-cut", headers: broker("openapi-cut", cutToken)},
+		{name: "read-only-personal", headers: bearer(mintPersonal("read"))},
+		{name: "writing-personal", headers: bearer(mintPersonal("person"))},
+		{name: "shared-agent", headers: bearer(dispatchTestAgentToken)},
+		{name: "service-token", headers: bearer(serviceToken)},
+	}
 }

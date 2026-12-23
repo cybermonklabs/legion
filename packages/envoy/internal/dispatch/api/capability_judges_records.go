@@ -124,13 +124,17 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 			return nil, err
 		}
 	}
-	if _, err := projectDefaultAssigneeOf(ctx, q, writer.actor, input.DefaultAssignee); err != nil {
+	if _, err := projectDefaultAssigneeCandidate(writer.actor, input.DefaultAssignee); err != nil {
 		return nil, err
 	}
 	if !step.memberSent("key") {
 		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out"), nil
 	}
-	return nil, heldProjectKeyRefusal(ctx, q, key)
+	if err := heldProjectKeyRefusal(ctx, q, key); err != nil {
+		return nil, err
+	}
+	_, err = projectDefaultAssigneeOf(ctx, q, writer.actor, input.DefaultAssignee)
+	return nil, err
 }
 
 // judgeArchitectureSync judges a step of POST /api/v2/projects/{key}/architecture-syncs as

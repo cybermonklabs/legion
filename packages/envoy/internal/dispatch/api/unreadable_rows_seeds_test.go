@@ -368,10 +368,9 @@ func (s *unreadableRowSeeds) stored(private unreadableRowPlace) ([]unreadableRow
 	return writes, s.seed(writes, private)
 }
 
-// reverse seeds a result recorded on an issue of the private project against the check of the
-// public project's threads: the check's project, which decides who reads a result, is the public
-// one. Each caller who reads it retracts a row of its own, on each version, so each write has a row
-// for the browser's request and one for the personal token's.
+// reverse seeds a result recorded on an issue of the private project against a check of the
+// public project. The browser and personal token each get a row of their own so the owner's
+// later successful retraction of one does not change the other caller's row.
 func (s *unreadableRowSeeds) reverse(private, public unreadableRowPlace) ([]unreadableRowWrite, [][2]unreadableRowSeeded) {
 	reverseChild := s.rig.issue(s.t, privateTestProject, "Records on the check of "+public.threads, map[string]any{"parent": public.threads})
 	reverseResult := func(t *testing.T, _ unreadableRowPlace) (string, string) {

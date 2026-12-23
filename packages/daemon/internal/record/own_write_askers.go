@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // OwnWriteAsker is one status write the daemon makes in Dispatch fenced on a reading, a row of
@@ -146,6 +147,9 @@ func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue str
 }
 
 func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct issue from own_write_askers where requester <> '' order by issue`)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose status writes a caller asked for: %w", err)

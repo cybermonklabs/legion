@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
@@ -86,10 +87,7 @@ func OutOfWorkflow(status string) bool {
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
 // child and of the removed child route. The legion tool's description carries these words
-// (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
-// TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
-// packages/contracts/fixtures/daemon-api/end-child-rule.json, and
-// packages/pi-legion/src/tools.test.ts holds the description to that file.
+// (packages/pi-legion/src/tools.ts); a change here changes that copy too.
 const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
@@ -123,8 +121,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 // names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
-// (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
-// hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
+// (packages/pi-legion/src/tools.ts).
 const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
@@ -145,6 +142,11 @@ const StatusNotTakenYet = "A status that you wrote and that the daemon has not t
 // added to it moves admission, the linger, the production check and the release gate together.
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
+}
+
+// VerificationParked is a pause that keeps the issue in its verifying generation.
+func VerificationParked(issue Issue) bool {
+	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
 }
 
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
@@ -1111,6 +1113,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1424,7 +1429,7 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment or of the issue's plan that the plan names for the step the
+// is the role of the issue's plan that the plan names for the step the
 // issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
 // the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its

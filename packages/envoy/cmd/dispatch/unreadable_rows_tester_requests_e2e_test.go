@@ -134,29 +134,59 @@ const (
 	unreadableKeyAuto unreadableKeyMode = iota
 	unreadableKeyAlways
 	unreadableKeyNever
+	// unreadableKeyKept sends one where the route keeps keys (keepsKeys), on either version.
+	unreadableKeyKept
 )
 
 // pair sends body as caller to the row id and to an id no row holds, each under a key of its own
 // where mode sends one, and holds the two answers to one (requireUnreadableSame) with the same key
 // headers (requireUnreadableKeyHeaders), and, where wantMissing is set, the missing id's answer to
-// the route's missing answer (requireUnreadableMissing). tag keeps the keys of one subtest's rows
-// apart.
+// the route's missing answer (requireUnreadableMissing). Where the outer sight hold answers the
+// pair (unreadableOuterSight), neither answer touches either key (requireUnreadableOuterRefusal).
+// tag keeps the keys of one subtest's rows apart.
 func (p *unreadableProof) pair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
 	t.Helper()
+	p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
+}
+
+// echoPair is pair, and where the outer sight hold does not answer the pair, each request sent
+// under a key reaches the keyed layer and echoes it (requireUnreadableEchoes).
+func (p *unreadableProof) echoPair(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) {
+	t.Helper()
+	missing, unseen, missingKey, unseenKey, outer := p.pairAnswers(t, tag, what, route, caller, id, etag, body, mode, wantMissing)
+	if !outer {
+		requireUnreadableEchoes(t, route, caller, what, missing, missingKey)
+		requireUnreadableEchoes(t, route, caller, what, unseen, unseenKey)
+	}
+}
+
+// pairAnswers is pair's work, with its two answers, the keys they were sent under, and whether
+// the outer sight hold answers them.
+func (p *unreadableProof) pairAnswers(t *testing.T, tag, what string, route unreadableRoute, caller unreadableCaller, id, etag, body string, mode unreadableKeyMode, wantMissing bool) (missing, unseen serviceDescReply, missingKey, unseenKey string, outer bool) {
+	t.Helper()
 	key := func(which string) string {
-		if mode == unreadableKeyNever || (mode == unreadableKeyAuto && route.version() != "v2") {
+		if mode == unreadableKeyNever || (mode == unreadableKeyAuto && route.version() != "v2") || (mode == unreadableKeyKept && !route.keepsKeys()) {
 			return ""
 		}
 		return "ur-" + tag + "-" + route.label + "-" + caller.name + "-" + which
 	}
-	missingKey, unseenKey := key("missing"), key("row")
-	missing := p.writeKeyed(t, route, caller, unreadableMissingID, etag, missingKey, body)
-	unseen := p.writeKeyed(t, route, caller, id, etag, unseenKey, body)
+	missingKey, unseenKey = key("missing"), key("row")
+	outer = unreadableOuterSight(t, route, caller)
+	var before string
+	if outer {
+		before = p.unreadableKeyRows(t, missingKey, unseenKey)
+	}
+	missing = p.writeKeyed(t, route, caller, unreadableMissingID, etag, missingKey, body)
+	unseen = p.writeKeyed(t, route, caller, id, etag, unseenKey, body)
 	requireUnreadableSame(t, route, caller, what, missing, unseen, id)
 	if wantMissing {
 		requireUnreadableMissing(t, route, caller, what, missing)
 	}
 	requireUnreadableKeyHeaders(t, route, caller, what, missing, unseen, missingKey, unseenKey)
+	if outer {
+		p.requireUnreadableOuterRefusal(t, route, caller, what, missing, unseen, before, missingKey, unseenKey)
+	}
+	return missing, unseen, missingKey, unseenKey, outer
 }
 
 // requireFollowers holds each of callers to status on GET /api/v2/comments/{id}/followers, which
@@ -262,7 +292,7 @@ func (p *unreadableProof) send(t *testing.T, caller unreadableCaller, method, pa
 	for name, values := range extra {
 		headers[name] = values
 	}
-	return readOpenAPILive(t, p.client, method, p.server.process.url(path), e2eCanonicalHost, headers, body)
+	return readOpenAPILive(t, p.client, method, p.server.process.url(path), strings.TrimPrefix(e2eCanonical, "https://"), headers, body)
 }
 
 // create posts fields to path as the owner and requires 201.

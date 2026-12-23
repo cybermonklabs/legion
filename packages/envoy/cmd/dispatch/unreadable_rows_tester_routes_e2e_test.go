@@ -50,6 +50,11 @@ type unreadableRoute struct {
 	// delegation is a route the delegation policy admits (delegationAdmits): a delegated token
 	// passes the limited-token gate there and is answered at the project gate.
 	delegation bool
+	// approve is a route the limited-token gate lets an approve-only token through: an ask's
+	// answer, whose /api/v1 declaration states ApproveOnly, and the /api/v2 state route that
+	// answers it (approveList, applyApprovePolicy), which refuses that token any state but its
+	// ApproveState later.
+	approve bool
 }
 
 func (route unreadableRoute) name() string {
@@ -208,18 +213,19 @@ var unreadableRoutes = []unreadableRoute{
 	{label: "v1-ask-resolve", method: http.MethodPost, pattern: "/api/v1/asks/{id}/resolve", seed: unreadableAsk,
 		body: map[string]any{"kind": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: `{"kind":7,"reason":7}`},
 	{label: "v2-ask-resolved", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "resolved", seed: unreadableAsk,
-		body: map[string]any{"state": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: unreadableNoState},
+		body: map[string]any{"state": "resolved", "reason": "The proof settles the ask."}, actor: true, refused: unreadableNoState, approve: true},
 	{label: "v2-ask-retracted", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "retracted", seed: unreadableAsk,
-		body: map[string]any{"state": "retracted", "reason": "The proof withdraws the ask."}, actor: true, refused: unreadableNoState},
+		body: map[string]any{"state": "retracted", "reason": "The proof withdraws the ask."}, actor: true, refused: unreadableNoState, approve: true},
 	{label: "v1-ask-answer", method: http.MethodPost, pattern: "/api/v1/asks/{id}/answer", seed: unreadableAsk,
 		body: map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, personScope: true,
-		refused: `{"selected":7,"expected_edited_at":null}`},
+		refused: `{"selected":7,"expected_edited_at":null}`, approve: true},
 	{label: "v2-ask-answered", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "answered", seed: unreadableAsk,
-		body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, refused: unreadableNoState},
+		body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, actor: true, refused: unreadableNoState,
+		approve: true},
 	{label: "v1-ask-decline", method: http.MethodPost, pattern: "/api/v1/asks/{id}/decline", seed: unreadableAsk,
 		body: map[string]any{"note": "The proof declines the ask."}, actor: true, personScope: true, refused: `{"note":7}`},
 	{label: "v2-ask-declined", method: http.MethodPut, pattern: "/api/v2/asks/{id}/state", arm: "declined", seed: unreadableAsk,
-		body: map[string]any{"state": "declined", "reason": "The proof declines the ask."}, actor: true, refused: unreadableNoState},
+		body: map[string]any{"state": "declined", "reason": "The proof declines the ask."}, actor: true, refused: unreadableNoState, approve: true},
 }
 
 // keepsKeys is whether the route keeps an Idempotency-Key's answer (keyedMethod): every POST and

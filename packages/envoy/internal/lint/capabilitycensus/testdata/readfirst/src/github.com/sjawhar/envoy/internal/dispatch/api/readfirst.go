@@ -363,3 +363,69 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	}
 }
+
+func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, r) {
+		return
+	}
+	if isServiceAccount(r) {
+		s.recordResolution(w, r)
+	}
+}
+
+func (s *server) putResolvedAskState(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, r) {
+		return
+	}
+	s.recordResolution(w, r)
+}
+
+func (s *server) recordResolution(w http.ResponseWriter, r *http.Request) {
+	if s.askClosed(r.Context(), r.PathValue("id")) {
+		s.writeHandlerError(w, r, errMissing)
+		return
+	}
+	if !s.requireCommentReads(w, r) {
+		return
+	}
+}
+
+func (s *server) resolveAskCorrectly(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, r) {
+		return
+	}
+	s.editCommentAs(w, r)
+	s.retractCheckAs(w, r)
+	s.requireRowV2(w, r)
+}
+
+func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRowThenReadV2(w, r) {
+		return
+	}
+}
+
+func (s *server) resolveAskWithoutWorkerCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, r) {
+		return
+	}
+	s.recordWithoutCheck(w, r)
+}
+
+func (s *server) recordWithoutCheck(w http.ResponseWriter, r *http.Request) {
+	s.loadRow(r.Context(), r.PathValue("id"))
+}
+
+func (s *server) resolveAskThroughWorker(w http.ResponseWriter, r *http.Request) {
+	s.recordResolutionChain(w, r)
+}
+
+func (s *server) recordResolutionChain(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCallerReads(w, r) {
+		return
+	}
+	s.recordResolution(w, r)
+	if isServiceAccount(r) {
+		s.recordResolutionChain(w, r)
+	}
+}

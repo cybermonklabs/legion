@@ -366,6 +366,11 @@ jobs:
 
       - uses: ./.github/actions/install-jj
 
+      - uses: ./.github/actions/setup-bazel
+        if: steps.selection.outputs.module == 'packages/envoy'
+        with:
+          restore-cache: "false"
+
       - name: Record toolchain versions
         run: |
           {

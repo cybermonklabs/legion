@@ -14,11 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
@@ -79,7 +79,8 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 	if err := replyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return nil, err
 	}
-	if _, _, err := validateCommentMentions(input, text.ExtractAt(input.Body, s.deps.Origins)); err != nil {
+	_, parties, err := validateCommentMentions(input, pmdoc.ReadBodyReferences(input.Body, s.deps.Origins))
+	if err != nil {
 		return nil, err
 	}
 	write := takenWhenClosed
@@ -109,17 +110,20 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 			return projectMarkAtCall(), nil
 		}
 	}
-	if !prose {
-		return nil, nil
+	if prose {
+		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, commentRowID())
+		if err != nil {
+			return nil, err
+		}
+		if _, err := refs.PlanItemIndex(index, refs.ItemComment, "", input.Body, s.deps.Origins, time.Now(), nil, nil); err != nil {
+			return nil, err
+		}
 	}
-	// The index a new comment's write plans, against the index of a row it has only queued, which
-	// holds no block.
-	index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, commentRowID())
+	unknown, err := inbox.UnknownExplicitMention(ctx, q, parties.people, parties.explicit)
 	if err != nil {
 		return nil, err
 	}
-	_, err = refs.PlanItemIndex(index, refs.ItemComment, "", input.Body, s.deps.Origins, time.Now(), nil, nil)
-	return nil, err
+	return nil, personMentionRefusal(unknown)
 }
 
 // judgeCommentEdit judges a step of PATCH /api/v2/comments/{id} as editCommentV2 answers it: its

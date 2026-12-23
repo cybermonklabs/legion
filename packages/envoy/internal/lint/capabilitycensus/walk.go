@@ -67,7 +67,8 @@ type run struct {
 	routeTypes     map[string]bool
 	convertedStops map[*node][]string
 	// readFirst is the read check the READ-FIRST rule finds first on each route that sets
-	// HidesRow and in the keyed layer (checker.readFirst), which Census.Held pins.
+	// HidesRow and in the keyed layer (checker.readFirst), which Census.Held pins. Checks in later
+	// workers are independent obligations, not alternative first checks.
 	readFirst map[string]string
 	// unread is what the walks find of the calls they cannot follow (unread.go).
 	unread *unreading

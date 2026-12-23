@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_printed_test.go
-//
-// What the GCP store forms print about Google's servers and the credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names: the userinfo endpoint's and a token endpoint's status and
-// registered code, never their body or a library's text; the variable, never the file's path or
-// content, except in a command printed for running again, which carries the path of the file the
-// sign-in read. Each test puts a made-up secret where a person or a server could put one, runs the
-// form, and reads its standard error; a control row in each shows the clean case still works and
-// still prints what it did.
 package main
 
 import (
@@ -84,7 +75,7 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it replaces a value of the whole process (main.useGoogleAPIsStandIn, which sets http.DefaultTransport); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	const secret = "hunter2pw-userinfo-4b7e19"
-	real := gcp.Options{}.WithDefaults().Userinfo // Google's own userinfo read, armed by name
+	real := gcp.Options{}.WithDefaults().Userinfo
 	for _, row := range []struct {
 		name   string
 		signIn func(t *testing.T, o *gcp.Options)
@@ -281,8 +272,6 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
 			}))
 			t.Cleanup(tokens.Close)
-			// A blank and a `'` in the directory make how the printed command quotes the path a
-			// question on every machine, not only where TMPDIR holds one.
 			dir := filepath.Join(t.TempDir(), "the key's dir")
 			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
 			t.Chdir(dir)

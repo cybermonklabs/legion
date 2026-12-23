@@ -2,12 +2,11 @@
 # Run the real-process proofs of the rows a caller may not read on a loopback PostgreSQL server
 # with pgvector:
 #   LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-unreadable-rows.sh
-# DISPATCH_BIN and ISSUER_BIN replace this checkout's builds. BASE_COMMIT overrides the base
-# commit, main's 78952305fa53e362428d52dd6c10fb45f64dd262, and BASE_BIN replaces its build, which
-# must be that commit's: the script takes the commit's tree either way. It also builds the
-# checkout's merge base with main, which it reads from origin, so HEAD must be on origin and must
-# not be its own merge base with main. Needs Go, Python 3, libpq, Git and tar. No container or
-# credential is needed. The last line is the verdict.
+# DISPATCH_BIN and ISSUER_BIN replace this checkout's builds. It builds the checkout's merge base
+# with main, which it reads from origin, as the base the readers' answers and GET /api/v1 are
+# compared with, so HEAD must
+# be on origin and must not be its own merge base with main. Needs Go, Python 3, libpq, Git and
+# tar. No container or credential is needed. The last line is the verdict.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -36,42 +35,39 @@ finish() {
       rm -rf -- "$work" || status=1
       [ "$status" -ne 0 ] || work=''
     else
-      rm -rf -- "${work:?}/bin" "$work/base" "$work/merge-base" "$work/merge-base.git" "$work/tmp" || true
+      rm -rf -- "${work:?}/bin" "$work/merge-base" "$work/merge-base.git" "$work/tmp" || true
     fi
   fi
   run_verdict "$status" \
-    "dispatch unreadable rows e2e: PASS in $((SECONDS - started))s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the base's and the merge base's" \
+    "dispatch unreadable rows e2e: PASS in $((SECONDS - started))s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's" \
     "dispatch unreadable rows e2e: FAIL at $stage after $((SECONDS - started))s${work:+ (logs: $work)}"
 }
 trap 'finish "$?"' EXIT
 
 dsn=${LEGION_TEST_PG_DSN:-}
 dispatch_bin=${DISPATCH_BIN:-}
-base_bin=${BASE_BIN:-}
-base_commit=${BASE_COMMIT:-78952305fa53e362428d52dd6c10fb45f64dd262}
 issuer_bin=${ISSUER_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
-# The base commit's and the merge base's trees hold no copy of the tester's test, so its runs
-# there take this checkout's: every file of it, since it spans several.
+# The merge base's tree holds no copy of the tester's test, so its runs there take this checkout's:
+# every file of it, since it spans several.
 tester_files=()
 for file in "$root"/packages/envoy/cmd/dispatch/unreadable_rows_tester*_e2e_test.go; do
   if [ -f "$file" ]; then tester_files+=("${file#"$root"/}"); fi
 done
 [ "${#tester_files[@]}" -gt 0 ] || fail "found no unreadable_rows_tester*_e2e_test.go in $root/packages/envoy/cmd/dispatch"
-# The tester's subtests that write a reader's answers. Run alone they send no request for a row
-# its caller may not read, so the base commit's build must answer them as the head's does.
-readers=(reader result-readers kept-readers approve-readers)
-# The tester's subtests the head's merge base with main must answer as the head does: short-readers,
-# and index, GET /api/v1's body, whose words main changes after the base commit.
-merge_base_readers=(short-readers index)
+# The tester's subtests that write a reader's answers, and index, GET /api/v1's body. Run alone
+# they send no request for a row its caller may not read, so the head's merge base with main must
+# answer them as the head does.
+readers=(reader result-readers kept-readers approve-readers short-readers index)
 
-# The child test gets only its own Dispatch, Envoy and NATS settings. The loopback check must
-# also see the same libpq host inputs as the test that connects to it.
+# The child test gets only its own Dispatch, Envoy and NATS settings, and runs the mounted chain:
+# no inherited UNREADABLE_ROWS_ setting reaches it. The loopback check must also see the same
+# libpq host inputs as the test that connects to it.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | SERVED_ADDRESSES_E2E_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | SERVED_ADDRESSES_E2E_* | UNREADABLE_ROWS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
 
@@ -82,7 +78,6 @@ require_executable() {
   fi
 }
 require_executable DISPATCH_BIN "$dispatch_bin"
-require_executable BASE_BIN "$base_bin"
 require_executable ISSUER_BIN "$issuer_bin"
 [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
 for tool in go python3 git tar; do
@@ -97,14 +92,6 @@ absolute_bin() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(base
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-unreadable-rows.XXXXXXXX")
 work=$(cd "$work" && pwd)
 mkdir -p "$work/bin" "$work/tmp" "$work/out"
-stage='base commit'
-if ! base_sha=$(git -C "$root" rev-parse --verify --end-of-options "$base_commit^{commit}" 2>/dev/null); then
-  [[ $base_commit =~ ^[0-9a-f]{40}$ ]] || fail "BASE_COMMIT '$base_commit' does not name a local commit or a full SHA"
-  fetch_base_commit "$root" "$base_commit" || fail "could not fetch $base_commit from origin"
-  base_sha=$base_commit
-fi
-printf 'Base commit: %s\n' "$base_sha"
-
 stage='merge base'
 head=$(git -C "$root" rev-parse HEAD) || fail 'could not read HEAD'
 merge_base=$(merge_base_with_main "$root" "$head" "$work") ||
@@ -137,13 +124,6 @@ if [ -z "$issuer_bin" ]; then
 else
   issuer_bin=$(absolute_bin "$issuer_bin")
 fi
-take_tree "$work/base" "$base_sha"
-if [ -z "$base_bin" ]; then
-  base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
-else
-  base_bin=$(absolute_bin "$base_bin")
-fi
 take_tree "$work/merge-base" "$merge_base"
 merge_base_bin=$work/bin/envoy-dispatch-merge-base
 go -C "$work/merge-base/packages/envoy" build -tags testhooks -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
@@ -161,7 +141,6 @@ live() {
   (set -o pipefail
     DISPATCH_TEST_DATABASE_URL="$dsn" \
       SERVED_ADDRESSES_E2E_DISPATCH_BIN="$bin" \
-      SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
       SERVED_ADDRESSES_E2E_MERGE_BASE_BIN="$merge_base_bin" \
       SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
@@ -187,20 +166,11 @@ live head "$root" "$dispatch_bin" "^(TestUnreadableRowsLive|$tester)\$" TestUnre
 readers_run="^$tester\$/^($(IFS='|'; echo "${readers[*]}"))\$"
 stage='the readers at the head'
 live readers-head "$root" "$dispatch_bin" "$readers_run" "$tester" "${readers[@]/#/$tester/}"
-stage='the readers at the base commit'
-live readers-base "$work/base" "$base_bin" "$readers_run" "$tester" "${readers[@]/#/$tester/}"
-stage="the readers' answers"
-diff -- "$work/out/readers-base.jsonl" "$work/out/readers-head.jsonl" ||
-  fail "the head's reader file is not the base commit's (diff above: < base commit, > head)"
-
-merge_base_run="^$tester\$/^($(IFS='|'; echo "${merge_base_readers[*]}"))\$"
-stage='short-readers and index at the head'
-live short-index-head "$root" "$dispatch_bin" "$merge_base_run" "$tester" "${merge_base_readers[@]/#/$tester/}"
-stage='short-readers and index at the merge base'
-live short-index-merge-base "$work/merge-base" "$merge_base_bin" "$merge_base_run" "$tester" "${merge_base_readers[@]/#/$tester/}"
+stage='the readers at the merge base'
+live readers-merge-base "$work/merge-base" "$merge_base_bin" "$readers_run" "$tester" "${readers[@]/#/$tester/}"
 stage="the merge base's answers"
-diff -- "$work/out/short-index-merge-base.jsonl" "$work/out/short-index-head.jsonl" ||
-  fail "the head's short-readers file is not the merge base's (diff above: < merge base, > head)"
-cmp -- "$work/out/short-index-merge-base-index.json" "$work/out/short-index-head-index.json" ||
+diff -- "$work/out/readers-merge-base.jsonl" "$work/out/readers-head.jsonl" ||
+  fail "the head's reader file is not the merge base's (diff above: < merge base, > head)"
+cmp -- "$work/out/readers-merge-base-index.json" "$work/out/readers-head-index.json" ||
   fail "the head's GET /api/v1 body is not the merge base's"
 run_end

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// matrixComments is the comments family's project, public, whose issues it files in the order of
-// their constants below.
 const matrixComments = "MXCOM"
 
 const (
@@ -24,20 +22,10 @@ const (
 	matrixAnchorIssue
 )
 
-// matrixCommentsIssue is the key of the issue numbered number in matrixComments.
 func matrixCommentsIssue(number int) string {
 	return matrixComments + "-" + strconv.Itoa(number)
 }
 
-// The comments the comments family's fill writes under ids of its own: on matrixCommentedIssue
-// one by brokerTestPerson, one by the session the broker-issued tokens prove, one by the session
-// the classes that prove none name (capabilityActingSession), one by a session no class proves, one
-// its author deleted and two open ones; on matrixClosedCommentIssue one brokerTestPerson resolved
-// before the issue closed; on the project document one with no anchor; and, by brokerTestPerson
-// with an anchor the fill writes as its own text, on matrixAnchorIssue one whose anchor names a
-// document no row holds, a resolved root whose anchor names that document too, and a resolved root
-// whose anchor names matrixAnchorIssue's document, and on the project document a resolved root
-// whose anchor names the project document and one whose anchor names the document no row holds.
 const (
 	matrixPersonsComment       = "c0aa0000-0000-4000-8000-000000000001"
 	matrixBrokerSessionComment = "c0aa0000-0000-4000-8000-000000000002"
@@ -55,7 +43,6 @@ const (
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
 )
 
-// The text of matrixAnchorIssue's document, whose sentences the fill's anchors quote, one each.
 const (
 	matrixAnchoredQuote  = "The first sentence the matrix anchors a comment to."
 	matrixPendingQuote   = "The second sentence a pending suggestion replaces."
@@ -63,8 +50,6 @@ const (
 	matrixAnchorDocument = "# Matrix anchors\n\n" + matrixAnchoredQuote + "\n\n" + matrixPendingQuote + "\n\n" + matrixAcceptedQuote + "\n"
 )
 
-// The words the fill writes into the rows it makes through the document and comment routes, which
-// the statements below find them by.
 const (
 	matrixProjectDocumentName = "Matrix notes"
 	matrixDeletedDocumentName = "Matrix notes deleted"
@@ -76,13 +61,6 @@ const (
 	matrixAcceptedReplacement = "The third sentence as the accepted suggestion wrote it."
 )
 
-// The statements that read the ids the document and comment routes drew for the rows the fill
-// makes through them (capabilityMatrixCase.lookup): a document's id is its route's, and an
-// anchor's mark is the document's own, so the fill could write none of them under an id of its
-// choosing. They find the project document, matrixAnchorIssue's document and one of its documents
-// an earlier build's delete marked, a project document so marked, and on matrixAnchorIssue's
-// document a comment anchored to a quote, a pending suggestion, and a suggestion brokerTestPerson
-// accepted; and the asks of matrixCommentedIssue and of capabilityPrivateIssue.
 const (
 	matrixProjectDocumentID = `select id::text from artifacts where project_key = '` + matrixComments +
 		`' and issue_key is null and name = '` + matrixProjectDocumentName + `'`
@@ -110,6 +88,11 @@ func TestCapabilityMatrixComments(t *testing.T) {
 	runCapabilityMatrix(t, "comments")
 	t.Run("a-session-mention-asks-no-listener", func(t *testing.T) {
 		listener, heard := newMentionListener(t)
+		lookups := func() int {
+			heard.mu.Lock()
+			defer heard.mu.Unlock()
+			return heard.lookupsAnswered
+		}
 		issuer := newServiceTokenIssuer(t)
 		check, call := capabilityTwins(t, capabilityMatrixFixture(t), testServerOptions{oidc: issuer.verifier(t), envoyURL: listener.URL})
 		cut := asof.CutAt(databaseClock(t, check.database).Add(-time.Hour))
@@ -118,23 +101,27 @@ func TestCapabilityMatrixComments(t *testing.T) {
 		targets := map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}
 		policy := map[string]any{"body": "[planner](dispatch://agent/s1) please look."}
 		step := oneStep(t, "a comment that mentions a session", rig.ask(t, writer, "dispatch_comment", targets, policy).answer)
-		if _, answered := heard.lookupCounts(); answered != 0 {
+		if answered := lookups(); answered != 0 {
 			t.Errorf("the check of a comment that mentions a session made %d listener lookups, want none", answered)
 		}
 		if step.Verdict != "allowed" {
 			t.Errorf("a comment that mentions a session answered %+v, want allowed", step)
 		}
-		requirePairedWithCall(t, "a comment that mentions a session", step, rig.makeCall(t, writer, "dispatch_comment", callArguments(targets, policy), nil))
-		if _, answered := heard.lookupCounts(); answered == 0 {
-			t.Errorf("the call of a comment that mentions a session made no listener lookup, so the stub is not the listener the write asks")
+		written := rig.makeCall(t, writer, "dispatch_comment", callArguments(targets, policy), nil)
+		requirePairedWithCall(t, "a comment that mentions a session", step, written)
+		var comment struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(written.body), &comment); err != nil || comment.ID == "" {
+			t.Fatalf("read the created comment's id from %s: %v", written.body, err)
+		}
+		awaitIntentsSettled(t, call.database, comment.ID)
+		if lookups() == 0 {
+			t.Error("the relay of the comment's mention made no listener lookup")
 		}
 	})
 }
 
-// TestAReplyIsJudgedOnItsNamedOwner holds a reply's check to the owner the call names, never the
-// one its reply_to's comment belongs to: a reply naming a comment of a private project's issue and
-// one naming a comment no row holds answer alike wherever they are asked, so no answer tells a
-// project-scoped caller that the private comment exists.
 func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 	t.Parallel()
 	matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["comments"], "project-scoped")
@@ -241,13 +228,6 @@ func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 	})
 }
 
-// fillCapabilityMatrixComments files the comments family's states: matrixComments and its issues,
-// matrixAnchorIssue's document, the project document and the one marked deleted, the comments of
-// the constants above, matrixClosedCommentIssue closed, the anchored comment and the two
-// suggestions on matrixAnchorIssue's document, the second accepted, and the five comments whose
-// anchors it writes itself, three on matrixAnchorIssue and two on the project document, every root
-// resolved. Each case's lookup is read last, so one that finds no row fails the template naming
-// its case.
 func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error {
 	requireTaken(t, "create project "+matrixComments, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": matrixComments, "name": matrixComments}), http.StatusCreated)
 	for number, title := range []string{
@@ -361,7 +341,6 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 		{matrixDocumentAnchoredRoot, projectDocument, "A resolved root of the project document anchored to it.", true, true},
 		{matrixDocumentGoneRoot, capabilityMissingID, "A resolved root of the project document anchored to a document no row holds.", true, true},
 	} {
-		// A comment names exactly one owner (comments_one_owner).
 		var issue, document any = matrixCommentsIssue(matrixAnchorIssue), nil
 		if anchored.onDocument {
 			issue, document = nil, projectDocument
@@ -391,8 +370,6 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 	return nil
 }
 
-// matrixAuthorWant is the want of a correction of a comment author wrote: allowed for each class
-// whose writer is author, and 403 NOT_AUTHOR from each other class a layer lets through.
 func matrixAuthorWant(author []string) func(credentialClass) matrixWant {
 	byClass := map[string]matrixWant{}
 	for _, class := range author {
@@ -401,27 +378,16 @@ func matrixAuthorWant(author []string) func(credentialClass) matrixWant {
 	return matrixIssuesWant(wantDenied("NOT_AUTHOR"), byClass)
 }
 
-// The classes whose writer is each author the fill writes comments under: brokerTestPerson, whom
-// only the browser sign-in is; the session each broker-issued token that writes proves; and the
-// session the classes that prove none name in actor (capabilityActingSession).
 var (
 	matrixPersonWriters        = []string{"browser"}
 	matrixBrokerSessionWriters = []string{"person-broker", "project-scoped", "box-sign-in"}
 	matrixActingSessionWriters = []string{"writing-personal", "shared-agent", "service-token"}
 )
 
-// matrixWithheldBody is the body of a comment, which a client sends its call and leaves out of its
-// check (cli-design-md, section 5.2).
 var matrixWithheldBody = map[string]any{"body": "The prose the client never sends to a check."}
 
-// matrixGoneAnchorAtCall is the step of a write that reads the document its comment's anchor names
-// where no row holds that document: at-call, since no foreign key holds the anchor's key, and the
-// call answers its own read's missing row (commentArtifactName) 404 NOT_FOUND (writeHandlerError).
 var matrixGoneAnchorAtCall = wantRuleAtCallAnswering("NOT_FOUND", http.StatusNotFound)
 
-// capabilityMatrixCommentsCases are the comments family's cases: a comment and a suggestion on an
-// issue and on a document, the corrections of a comment, and its resolve, each on the states the
-// census's rules of their routes refuse on.
 var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "on-an-issue",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, withheld: matrixWithheldBody,
@@ -444,10 +410,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "reply-to-an-anchored-root",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"reply_to": matrixAnchoredID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
-	// A reply reopens a resolved root, whose anchor's document its write reads
-	// (commentAnchorDocument), on an issue and on the project document alike: standing, the reply
-	// is at-call at the root's margin record, as any reply to an anchored root is; gone, at the
-	// read.
 	{tool: "dispatch_comment", state: "reply-reopening-an-anchored-root",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, policy: map[string]any{"reply_to": matrixResolvedAnchoredRoot},
 		withheld: matrixWithheldBody, want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
@@ -512,10 +474,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "reply-to-an-ask-with-no-id",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"reply_to_ask": "not-an-ask-id"}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("ASK_ID_INPUT"), nil)},
-	// Text answers on capabilityTitled, an issue of brokerTestProject, the one project the
-	// delegated class's token names: the delegation admits the first, and its body and target rules
-	// refuse the delegated class the others (delegatedTargetRefusal), where every other class meets
-	// the comment's own rules.
 	{tool: "dispatch_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"issue": capabilityTitled}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantAllowed(), nil), delegated: &matrixDelegatedAllowed},
@@ -544,7 +502,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixClosedCommentIssue)},
 		policy:  map[string]any{"quote": "A sentence of a closed issue.", "replace_with": "A sentence the matrix suggests."},
 		want:    matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
-	// A suggestion carries a member no text answer may (delegatedBodyRefusal).
 	{tool: "dispatch_suggest", state: "in-the-delegated-project",
 		targets: map[string]string{"issue": capabilityTitled},
 		policy:  map[string]any{"quote": "A sentence no document of the issue holds.", "replace_with": "A sentence the matrix suggests."},
@@ -610,8 +567,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
-	// capabilityPrivateComment is brokerTestPerson's comment of capabilityPrivateIssue: the browser
-	// sign-in, its author, alone reads it, and every other class's step is a missing comment's.
 	{tool: "dispatch_delete_comment", state: "private-comment",
 		targets: map[string]string{"comment": capabilityPrivateComment},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
@@ -646,8 +601,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
 }
 
-// matrixWithProvingSession is byClass with the refusal of a body naming another session than the
-// one the class's broker token proves (matrixProvingSession).
 func matrixWithProvingSession(byClass map[string]matrixWant) map[string]matrixWant {
 	merged := map[string]matrixWant{}
 	for class, want := range byClass {
@@ -659,8 +612,6 @@ func matrixWithProvingSession(byClass map[string]matrixWant) map[string]matrixWa
 	return merged
 }
 
-// The comments family's census states. Each reason is a string constant, the one form the census
-// reads (internal/lint/capabilitycensus).
 var _ = capabilityMatrixStates{
 	"api.sessionActorOf": {cases: []string{"dispatch_comment/actor-of-another-session", "dispatch_edit_comment/actor-of-another-session",
 		"dispatch_delete_comment/actor-of-another-session", "dispatch_resolve_comment/actor-of-another-session"}},
@@ -691,6 +642,8 @@ var _ = capabilityMatrixStates{
 	"api.server.describeAsk":        {cases: []string{"dispatch_comment/reply-to-another-issues-ask"}},
 	"api.server.anchorDocument":     {cases: []string{"dispatch_comment/a-quote-with-no-document"}},
 	"api.server.askIDInputForOwner": {cases: []string{"dispatch_comment/reply-to-an-ask-with-no-id"}},
+	"api.personMentionRefusal": {noInput: "dispatch_comment declares mentions as strings, while commentInput decodes objects with a target. " +
+		"The decoder refuses a nonempty explicit list before the predicate runs. Body-only unknown people are ignored"},
 	"api.server.threadHeadFrom": {noFixture: "it refuses a reply_to chain deeper than parentDepthCap, which no write of this server stores: " +
 		"a reply's reply_to is its thread's head"},
 	"api.scanComment": {noFixture: "the path's comment is read first, on the pool before any transaction opens (requireReadCommentV2), " +

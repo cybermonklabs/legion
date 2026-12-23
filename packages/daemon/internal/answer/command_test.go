@@ -369,6 +369,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 // legs install no Bun. yaml.v3 writes a U+2028 or U+2029 of a plain or single-quoted scalar raw and
 // indents the text after it, and that reader keeps the indentation in the string.
 func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	texts := []string{
 		"openai/gpt\u20285.2", "openai/gpt\u20295.2", "openai/gpt\u00855.2", "openai/gpt\n5.2", "openai/gpt\r\n5.2",
@@ -566,7 +567,7 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 			if tc.credential.File == "" {
 				return
 			}
-			run := exec.Command("/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
+			run := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
 			run.Env = []string{"PATH=/usr/bin:/bin"}
 			if out, err := run.Output(); err != nil || string(out) != fileKey+"\n" {
 				t.Errorf("the key command under /bin/sh printed %q (%v); want the file's key", out, err)
@@ -588,6 +589,7 @@ var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered",
 // It runs in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
 // variables reach it and nothing else does, HOME is the engine's, and no variable carries a key.
 func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
+	t.Parallel()
 	const keyA, keyB = "engine-key-a-51e0", "engine-key-b-93c7"
 	dir := t.TempDir()
 	dirs, environ, command := filepath.Join(dir, "dirs"), filepath.Join(dir, "environ"), filepath.Join(dir, "print-key")
@@ -654,6 +656,7 @@ func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 // (keyCommand), so the model request carries the file's key in its Authorization and in the key
 // header, and no file of the engine's holds the key.
 func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
+	t.Parallel()
 	const fileKey = "file-key-7c1d"
 	keyFile := filepath.Join(t.TempDir(), "the operator's keys", "anthropic key")
 	writeFile(t, keyFile, fileKey+"\n")
@@ -772,6 +775,7 @@ func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
 // working directory whenever it can enter it, and into its launch directory only otherwise
 // (session-manager.ts at the pin, SessionManager's open).
 func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	if err := os.RemoveAll(filepath.Join(r.dir, "agent-work")); err != nil {
 		t.Fatal(err)
@@ -844,6 +848,7 @@ func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 // Oh My Pi would look the id up in the folder of the answer's working directory, which holds no
 // row, and exit at its start (Engine.process).
 func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
+	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_answer_sessions_test")
 	ctx := context.Background()
 	conn, err := ompsessions.Connect(ctx, dsnFile)

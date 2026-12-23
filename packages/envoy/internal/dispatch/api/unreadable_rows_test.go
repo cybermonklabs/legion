@@ -77,12 +77,14 @@ import (
 // already by the unlisted person's approve-only token and by its personal token without the
 // approve scope; and so does a keyed write the unlisted person made while it read the project,
 // repeated under its key once it reads it no longer, which the key does not replay. A result is
-// read by whoever reads its check's project, so a result recorded on a private issue against a
-// public issue's check is retracted by the unlisted person, at a browser and by a personal token,
-// on both versions. A session that neither recorded a result nor holds its issue's claim, over the
-// shared agent token, which lists no project, is refused the retraction of a result it reads, 403
-// RETRACTION_FORBIDDEN, and is answered that of a result it may not read (one recorded on a public
-// issue against the private project's check, or one of the private project retracted already) as
+// read only by whoever reads both its own issue's project and its check's project, so a result
+// recorded on a private issue against a public issue's check answers the unlisted person, at a
+// browser and by a personal token, as a result that does not exist, 404 RESULT_NOT_FOUND on both
+// versions, while the owner, who reads both projects, retracts it. A session that neither
+// recorded a result nor holds its issue's claim, over the shared agent token, which lists no
+// project, is refused the retraction of a result it reads, 403 RETRACTION_FORBIDDEN, and is
+// answered that of a result it may not read (one recorded on a public issue against the private
+// project's check, or one of the private project retracted already) as
 // one of a result that does not exist. The owner's approve-only token reads as its person: it
 // answers the private project's approval request on both versions, with no Idempotency-Key and
 // under one, and is refused its resolve, on both, as it is an id no row holds. Every other
@@ -310,12 +312,6 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			sender.pair(t, fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
 		})
 	}
-	// A short id names, among the rows of its kind, only those the caller's read admits
-	// (resolveIDPrefixes, refs.Viewer.Conversations on a route that sets routeRow.HidesRow). The
-	// eight-character one that both rows carry names the readable row alone, so it answers as that
-	// row's whole id does, and never with the hidden row's id; one that only the hidden row carries
-	// answers as a short id of the same length that no row carries, the same but for the short id:
-	// the route's version's not-found.
 	const absentPrefix = "0bad1d00"
 	for _, each := range shortWrites {
 		write, rows := each.write, each.rows
@@ -397,19 +393,68 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 		})
 	}
 
-	// A result is read by whoever reads its check's project, as loadCheckResults lists a check's
-	// results whatever issue recorded them: the unlisted person reads the public project, so each
-	// retraction of a result recorded on a private issue against a public issue's check is taken,
-	// 201 on /api/v1 and 200 on /api/v2, as a person may retract any result (refuseRetractionBy).
+	// A result is read only by whoever reads both its own issue's project and its check's project
+	// (sightResultStatement): the unlisted person reads the public check's project but not the
+	// private issue's, so each retraction of a result recorded on a private issue against a public
+	// issue's check answers that person as one of a result that does not exist, 404
+	// RESULT_NOT_FOUND on both versions, the same status, code and body. The owner, who reads both
+	// projects, retracts each such result, 201 on /api/v1 and 200 on /api/v2, as a person may
+	// retract any result (refuseRetractionBy).
+	recordingProject := unreadableRowCaller{name: "the unlisted person's broker token naming the recording project",
+		names: privateTestProject, request: presenting(scoped)}
 	for index, write := range reverseWrites {
 		t.Run(write.route, func(t *testing.T) {
 			status := http.StatusOK
 			if write.v1() {
 				status = http.StatusCreated
 			}
-			for at, caller := range []unreadableRowCaller{browser, personalToken} {
-				sender.taken(t, caller, write, reverseRows[index][at], status)
+			check := func(caller unreadableRowCaller, row unreadableRowSeeded) {
+				if write.v1() {
+					return
+				}
+				class := credentialClass{name: caller.name, request: caller.request}
+				policy := map[string]any{"reason": write.body["reason"]}
+				if caller.namesSession {
+					policy["actor"] = map[string]any{"kind": "session", "id": unreadableRowSession}
+				}
+				asking := capabilityRig{check: rig.brokerTokenRig}
+				hidden := asking.ask(t, class, "dispatch_result", map[string]string{"retract": row.id}, policy)
+				absent := asking.ask(t, class, "dispatch_result", map[string]string{"retract": sender.missing}, policy)
+				if want := strings.ReplaceAll(absent.response.Body.String(), sender.missing, row.id); hidden.response.Body.String() != want {
+					t.Errorf("%s, the capability check of the private recording %s: %s, and of an id no result holds: %s, want one answer",
+						caller.name, row.id, hidden.response.Body.String(), absent.response.Body.String())
+				}
+				for _, answered := range []checked{hidden, absent} {
+					steps := answered.answer.Steps
+					if answered.answer.Decision != "at-call" || len(steps) != 1 || len(answered.answer.Gaps) != 0 {
+						t.Errorf("%s, the capability check of a private recording: %+v, want one at-call step and no gaps", caller.name, answered.answer)
+						continue
+					}
+					step := steps[0]
+					if step.Method != http.MethodPut || step.Route != "/api/v2/results/{id}/state" ||
+						step.Verdict != "at-call" || step.Reason != "TARGET_NOT_READABLE" ||
+						step.Code != "" || step.Path != "" || step.Input != "" || step.Message != "" {
+						t.Errorf("%s, the capability check of a private recording: %+v, want PUT /api/v2/results/{id}/state at-call TARGET_NOT_READABLE", caller.name, step)
+					}
+				}
 			}
+			sender.pair(t, recordingProject, write, "a valid request to a result whose check is public", write.body, reverseRows[index][0])
+			sender.pair(t, recordingProject, write, "a refused body to a result whose check is public", write.refusedBody, reverseRows[index][0])
+			want := write.codeName(apicode.ResultNotFound)
+			for at, caller := range []unreadableRowCaller{browser, personalToken} {
+				row := reverseRows[index][at]
+				check(caller, row)
+				hidden := sender.pair(t, caller, write, "a valid request", write.body, row)
+				if code, _ := unreadableRowRefusal(hidden); hidden.Code != http.StatusNotFound || code != want {
+					t.Errorf("%s, of the result %s on a private issue against a public check: %d %s, want 404 %s",
+						caller.name, row.id, hidden.Code, strings.TrimSpace(hidden.Body.String()), want)
+				}
+				sender.taken(t, owner, write, row, status)
+				sender.pair(t, caller, write, "a request to the result after its owner retracted it", write.body, row)
+				check(caller, row)
+			}
+			sender.pair(t, recordingProject, write, "a valid request to the retracted result whose check is public", write.body, reverseRows[index][0])
+			sender.pair(t, recordingProject, write, "a refused body to the retracted result whose check is public", write.refusedBody, reverseRows[index][0])
 		})
 	}
 	// A session that neither recorded a result nor holds its issue's claim is refused the

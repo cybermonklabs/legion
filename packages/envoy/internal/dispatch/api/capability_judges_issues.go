@@ -430,7 +430,7 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project); err != nil {
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project, false, false); err != nil {
 		return nil, err
 	}
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {

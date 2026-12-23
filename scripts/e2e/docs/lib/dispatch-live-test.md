@@ -1,7 +1,7 @@
 # lib/dispatch-live-test.sh
 
-`dispatch_live_test LABEL TEST` is the whole run of [`dispatch-openapi-document.sh`](../dispatch-openapi-document.md#dispatch-openapi-documentsh) and [`dispatch-capability-checks.sh`](../dispatch-capability-checks.md#dispatch-capability-checkssh), which differ only in the proof's name and its Go test.
-Each script sets `root`, sources this file, and calls the function as its last statement, for example `dispatch_live_test 'dispatch capability checks' TestCapabilityChecksLive`.
+`dispatch_live_test LABEL TEST` runs [`dispatch-capability-checks.sh`](../dispatch-capability-checks.md#dispatch-capability-checkssh).
+The script sets `root`, sources this file, and calls `dispatch_live_test 'dispatch capability checks' TestCapabilityChecksLive` as its last statement.
 
 The function reads `LEGION_TEST_PG_DSN`, `DISPATCH_BIN`, `ISSUER_BIN`, `BASE_BIN` and `BASE_COMMIT`, then drops every other `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `SERVED_ADDRESSES_E2E_*` variable and the libpq host inputs `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
 An override that names no executable file fails the prerequisites step, naming the override and its path.

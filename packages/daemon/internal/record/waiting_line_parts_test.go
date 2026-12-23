@@ -9,9 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// linePartIssue is one record of this test's line, with the fields the line reads and nothing
-// else. It is internal/admit's lineIssue (line_order_test.go) and internal/projection's written
-// for this package, so the three fixtures are read side by side.
+// linePartIssue is one record of this test's line, with only the fields the line reads.
 func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Issue {
 	return Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,

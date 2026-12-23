@@ -32,6 +32,13 @@ func TestPrivateNamesGraphQL(t *testing.T) {
 	const otherRepository = `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"owner/elsewhere"}]}}`
 	const upstream = `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"CyberMonkLabs/Legion"}}]}}`
 	const fork = `{"data":{"nodes":[{"__typename":"PullRequestReviewThread","pullRequest":{"repository":{"nameWithOwner":"sjawhar/legion"}}}]}}`
+	const namedWriteAfterBlock = `query X { nodes(ids: ["""p\"""""" z" ]) { id } }
+mutation A { addComment(input: {subjectId: "` + issueID + `", body: "` + privateGraphQLFixture + `"}) { clientMutationId } }
+query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { user(login: "abc""" ) { login } }`
+	namedWriteBody, err := json.Marshal(map[string]string{"query": namedWriteAfterBlock, "operationName": "A"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name     string
 		args     []string
@@ -54,7 +61,9 @@ func TestPrivateNamesGraphQL(t *testing.T) {
 		{name: "clean mutation", args: []string{"-f", "query=" + query, "-f", "target=" + issueID, "-f", "body=ordinary"}},
 		{name: "query named mutation", args: []string{"-f", `query=query mutation { viewer { login } }`, "-f", "body=" + privateGraphQLFixture}, broken: true},
 		{name: "file selects the read", file: true, broken: true, payload: `{"query":"query Read { viewer { login } } mutation Add { addComment(input: {subjectId: \"I_kwDOGhWrite1\", body: \"zebracorn-fixture\"}) { clientMutationId } }","operationName":"Read"}`},
-		{name: "duplicate operation selection refuses", file: true, payload: `{"query":"query Read { viewer { login } } mutation Add { addComment(input: {subjectId: \"I_kwDOGhWrite1\", body: \"zebracorn-fixture\"}) { clientMutationId } }","operationName":"Add","operationName":"Read"}`, setup: true},
+		{name: "last operation name selects the read", file: true, broken: true, payload: `{"query":"query Read { viewer { login } } mutation Add { addComment(input: {subjectId: \"I_kwDOGhWrite1\", body: \"zebracorn-fixture\"}) { clientMutationId } }","operationName":"Add","operationName":"Read"}`},
+		{name: "last operation name selects the mutation", file: true, payload: `{"query":"query Read { viewer { login } } mutation Add { addComment(input: {subjectId: \"I_kwDOGhWrite1\", body: \"zebracorn-fixture\"}) { clientMutationId } }","operationName":"Read","operationName":"Add"}`, response: upstream, lookup: true, refuse: true},
+		{name: "six quotes preserve the named mutation", file: true, payload: string(namedWriteBody), response: upstream, lookup: true, refuse: true},
 		{name: "file with input variable", file: true, payload: `{"query":"mutation Add($input: CreateIssueInput!) { createIssue(input: $input) { clientMutationId } }","variables":{"input":{"repositoryId":"R_kwDOGhWrite1","title":"zebracorn-fixture"}}}`, response: otherRepository, lookup: true, ids: []string{"R_kwDOGhWrite1"}},
 		{name: "clean file retained", file: true, payload: `{"query":"mutation { createIssue(input: {repositoryId: \"R_kwDOGhWrite1\",title: \"ordinary\"}) { clientMutationId } }"}`},
 		{name: "stdin with selected mutation", args: []string{"--input", "-"}, payload: `{"query":"query Read { viewer { login } } mutation Add($target: ID!) { addComment(input: {subjectId: $target, body: \"zebracorn-fixture\"}) { clientMutationId } }","operationName":"Add","variables":{"target":"I_kwDOGhWrite1"}}`, response: upstream, lookup: true, refuse: true},

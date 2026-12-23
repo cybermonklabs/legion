@@ -493,8 +493,6 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
 	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
 	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},
-	// The settle's read of a targeted message's attempt under its send's claim.
-	{Function: "api.messageSendAtCall", Form: atCallForm, Ordinal: 1}:            {"api.scanMessageDelivery"},
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
 	// The live read of the check block's attributes the proof judges (checkBlockAttributes, through
 	// the document service's read of the text and its parse), the record's rules, which its

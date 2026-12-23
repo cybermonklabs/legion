@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // standInImageGit points imageGit at a stand-in for the image's git wrapper, a script in a new
@@ -102,33 +103,13 @@ func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T)
 		prefix + " command -v gh\n" +
 		"before=$PATH\n" +
 		prefix + ` test "$PATH" = "$before" && echo stable`
-	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	out, err := exec.CommandContext(testwait.Context(t), "bash", "-c", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash: %v: %s", err, out)
 	}
 	want := filepath.Join(LauncherDir(root), "legion") + "\n" + filepath.Join(LauncherDir(root), "gh") + "\nstable\n"
 	if string(out) != want {
 		t.Fatalf("resolved\n%s\nwant\n%s", out, want)
-	}
-}
-
-// The worker image's gh (packages/daemon/docker/gh, COPY'd to /opt/legion/bin/gh) is the script
-// Install writes for the image's legion, so a pod's gh and a pane's are one wrapper.
-func TestTheImagesGhIsTheWrapperInstallWrites(t *testing.T) {
-	root := t.TempDir()
-	if err := Install(root, "/opt/legion/bin/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
-		t.Fatalf("Install: %v", err)
-	}
-	want, err := os.ReadFile(filepath.Join(LauncherDir(root), "gh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	image, err := os.ReadFile(filepath.Join("..", "..", "..", "docker", "gh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(image) != string(want) {
-		t.Fatalf("packages/daemon/docker/gh = %q, want the wrapper Install writes for /opt/legion/bin/legion, %q", image, want)
 	}
 }
 

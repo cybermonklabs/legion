@@ -13,7 +13,7 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 `TestCapabilityChecksLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
 The head's server lists no project repository reader, so it serves a service-account token on every route.
 The test signs a person in through `dev-oidc-issuer` and makes two issues of one project with the same status and priority.
-Its `verdicts` subtest takes each credential class of [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md#dispatch-openapi-documentsh): the browser sign-in, the person's broker token, a service's broker token with no person, the box sign-in's token with approve, the results-only token, the approve-only token, the read-only broker token, the token with a cut, the read-only and the writing personal tokens, the shared agent token and the service-account token.
+Its `verdicts` subtest takes the browser sign-in, the person's broker token, a service's broker token with no person, the box sign-in's token with approve, the results-only token, the approve-only token, the read-only broker token, the token with a cut, the read-only and the writing personal tokens, the shared agent token and the service-account token.
 It takes three broker tokens beside them: a person's broker token held to that project, a token the broker minted for a person's pod, and a delegated token, whose subject is the session it proves and whose act is that project's Legion daemon.
 For each class it asks about one `dispatch_issue_update` that sets the first issue's title, then sends the same `PATCH` with that credential to the second issue, so the call changes nothing the check reads.
 A personal token, the shared agent token and a service-account token name the acting session in the check's `policy` and in the `PATCH` body.
@@ -24,9 +24,9 @@ The delegated token must be denied `DELEGATION_ONLY_TOKEN`, since a title change
 Its `no-credential` subtest sends the check with no credential and wants `401` with no verdict.
 Its `read-only-message` subtest sends the read-only broker and personal tokens to `POST /api/v2/issues`, `POST /api/v1/issues` and `GET /ws/live`.
 Each answer must be `403 READ_ONLY_TOKEN` with one message, which names the GET routes Dispatch classes as reads and `POST /api/v2/me/capability-checks`.
-Its `base` subtest wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no caller-introspection route.
+Its `base` subtest wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no `POST /api/v2/me/capability-checks`.
 
-The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s, which [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md#dispatch-openapi-documentsh) shares.
+The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s.
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.

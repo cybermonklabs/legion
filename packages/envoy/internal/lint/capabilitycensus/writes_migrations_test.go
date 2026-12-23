@@ -11,8 +11,8 @@ import (
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // migrationsDir is the store's migrations, from the module's root.
@@ -29,7 +29,7 @@ const migrationsDir = "internal/dispatch/store/migrations"
 // other, dynamic SQL the census cannot put together, and an object outside public.
 func TestViewCallsAreTheMigrations(t *testing.T) {
 	t.Parallel()
-	read := readMigrations(t, linttest.FromTest(migrationsDir))
+	read := readMigrations(t, testcheckout.In(t, filepath.Join("../../..", migrationsDir)))
 	for _, fault := range append(read.faults, writeRunFaults(read, Stops.Resolution, Stops.Triggers)...) {
 		t.Error(fault)
 	}

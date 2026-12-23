@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Sight:    sightOwn,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true, NoRequestKey: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +
 			"name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the " +

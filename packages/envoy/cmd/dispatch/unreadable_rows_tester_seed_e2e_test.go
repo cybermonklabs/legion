@@ -184,12 +184,15 @@ func (p *unreadableProof) seedIssue(t *testing.T, project, childProject, title s
 // each version: [0] for /api/v1, [1] for /api/v2.
 type unreadableLater struct {
 	// result-rows: a result of a public child whose check is a secret issue's, one of a secret issue
-	// retracted already, and one of a secret child whose check is a public issue's.
-	checkSecret, retractedSecret, ownSecret [2]string
-	// result-readers: a result of a public child whose check is a private issue's, for the browser;
-	// results of a secret child checked in the public project, one for the browser and one for the
-	// personal token; and a result of a public issue checked there, for the personal token.
-	checkPrivate, ownSecretBrowser, ownSecretPersonal, ownPublic [2]string
+	// retracted already, and one of a secret child whose check is a public issue's; and results of
+	// a secret child checked in the public project, for the browser and for the personal token, and
+	// one retracted already, whose check's project each reads and whose own project it does not.
+	checkSecret, retractedSecret, ownSecret                 [2]string
+	ownSecretBrowser, ownSecretPersonal, ownSecretRetracted [2]string
+	// result-readers: a result of a public child whose check is a private issue's, for the browser,
+	// and a result of a public issue checked there, for the personal token; one of that issue the
+	// owner retracted already, and one the shared agent token's session neither recorded nor claims.
+	checkPrivate, ownPublic, ownerRetracted, otherSession [2]string
 	// read-order, all of unreadableSecret: a public result checked there and retracted already, a
 	// reply, an open thread, a suggestion accepted already, an ask answered, two resolved, one on a
 	// closed issue, an approval request, and a comment e2ePerson's browser wrote.
@@ -239,7 +242,12 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 		later.checkPrivate[v] = p.recordResult(t, privateChild, "check-private-"+version)
 		later.ownSecretBrowser[v] = p.recordResult(t, publicChild, "own-secret-browser-"+version)
 		later.ownSecretPersonal[v] = p.recordResult(t, publicChild, "own-secret-personal-"+version)
+		later.ownSecretRetracted[v] = p.recordResult(t, publicChild, "own-secret-retracted-"+version)
+		retract(later.ownSecretRetracted[v])
 		later.ownPublic[v] = p.recordResult(t, publicCheck, "own-public-"+version)
+		later.ownerRetracted[v] = p.recordResult(t, publicCheck, "owner-retracted-"+version)
+		retract(later.ownerRetracted[v])
+		later.otherSession[v] = p.recordResult(t, publicCheck, "other-session-"+version)
 	}
 	later.retractedPublic = p.recordResult(t, secretChild, "retracted-public")
 	retract(later.retractedPublic)
@@ -304,8 +312,9 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 			if kept.by == "browser" {
 				later.keptBrowserStatus[index] = answer.status
 			}
-			// The same request for an id no row holds, kept under its own key, which the repeat of
-			// the hidden row is held to (a kept answer replays alike for both).
+			// The same request for an id no row holds, sent under its own key, which the repeat of
+			// the hidden row is held to where the route's own read check answers (a kept answer
+			// replays alike for both); where the outer sight hold answers, it keeps no key.
 			missing := p.writeKeyed(t, route, kept.caller, unreadableMissingID, kept.row.etag, key+"-missing", route.bodyFor(t, kept.caller))
 			t.Logf("%s by the %s while %s is public, for an id no row holds, under its own key: %d %s", route.name(), kept.by, unreadableKept, missing.status, errorCodeOf(string(missing.body)))
 		}
@@ -439,6 +448,27 @@ func unreadableTryExec(t *testing.T, server *e2eServer, statements ...unreadable
 		}
 		return nil
 	})
+}
+
+// unreadableRetractions is every retraction of the result id on the server's database, one JSON
+// row a line in the order they were written.
+func unreadableRetractions(t *testing.T, server *e2eServer, id string) string {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), server.process.databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the process's database to read the retractions of %s: %v", id, err)
+	}
+	defer conn.Close(context.Background())
+	rows, err := conn.Query(t.Context(), `select row_to_json(r)::text from check_result_retractions r
+		where result_id = $1 order by created_at`, id)
+	if err != nil {
+		t.Fatalf("read the retractions of %s: %v", id, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the retractions of %s: %v", id, err)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // issue makes, as the owner, an issue of project under parent where it is not empty, with the

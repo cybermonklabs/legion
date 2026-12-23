@@ -34,7 +34,7 @@ const (
 	apiErrorName         = apiPath + ".apiError"
 	notFoundName         = "github.com/jackc/pgx/v5.ErrNoRows"
 	writeJSONName        = "api.WriteJSON"
-	goingRoutesName      = "api.goingToolRoutesV2"
+	goingRoutesName      = "goingtools.WritesV2"
 	// unreadRoutes is the subject of a fault of a route declaration the census reads no route off.
 	unreadRoutes = "routes"
 	// errgroupPath is the package whose Group runs each function its Go is given on a goroutine

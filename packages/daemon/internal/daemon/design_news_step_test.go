@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A member that stands at a step of a role the deployment defines is told the news of the approved
+// A member that stands at a step of a role the issue's plan defines is told the news of the approved
 // design as a member in a phase of Legion's own workers is: the claim of its stored run holds
 // the member's step, which the phase alone cannot name. With the tree's
 // gate open and the checker's step behind the approved version of the spec, OwedNews owes the
@@ -55,7 +55,6 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 		t.Fatalf("the news-only starts = %v, want %v: the checker holds the member's step", got, want)
 	}
 
-	// The root architect's summary of the spec from version 4, which its row now took, to 5.
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
 	encoded, err := json.Marshal(record.DeliveryNews{Task: "A person approved a new version of the design of " + reconcileRoot + ".",

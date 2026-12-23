@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
-// line, the task running at the step place, and starts the run of that step under token as the
-// daemon's start writes it (startStep: a run inserted at the place's next count, with the claim and
-// the moment), then writes the copy of where those rows put key (standAsRows). The plan names the
-// role of the step at place, so the record names token the claim of the open run that role works
-// (record.Run.Role), a keyed agent's claim on a step of another role among them.
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
 	t.Helper()
 	at := stepClock
@@ -57,10 +51,6 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	standAsRows(t, pool, key)
 }
 
-// seedRun starts the run of task's step at position on key, whose plan the test wrote, under token
-// at generation, as the daemon's start writes it (startStep), and ends it unless open, as the move
-// of the task off that step does: so token's run names task (record.Store.RunOfClaim), open or the
-// latest that ended.
 func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, position int, token claim.Token, open bool) {
 	t.Helper()
 	at := stepClock
@@ -82,12 +72,6 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	})
 }
 
-// While the reviewer's step runs, its open run names the claim that works it, here `…-tester`, an
-// agent that started as the tester. What the engine tells the reviewer reaches that claim: a role
-// message the engine addresses to the reviewer is addressed to it, the stuck message of a round
-// GitHub will not merge from is a role message to it, the stuck notice names its topic, and the
-// session a review-App review is judged by is its session. A reviewer's token derived from the
-// role names `…-reviewer`, which is not the claim on the step.
 func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -139,11 +123,6 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	}
 }
 
-// While the tester's step runs, its open run names the claim that works it, here `…-implementer`,
-// whose stored role is tester. The three reads of a phase worker's claim by the engine reach that
-// claim: the boot's resume of a suspended phase owner starts it, the silence watch reads its run,
-// and the catch-up of its ready sends it the work of the entry it stands behind. A token derived
-// from the role names `…-tester`, a claim that does not exist, so none of the three finds a run.
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -157,8 +136,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1})
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
 		seedStepRun(t, pool, entryIssue, 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
-		// The agent worked the implementer's step first, at entry 1, and stands on the tester's
-		// entry, each on the run of its step (seedRunAt, seedEntry).
 		seedRunAt(t, pool, entryIssue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, keyed, record.RunEntry{Entry: 1},
 			seededRaisedAt.Add(-time.Hour), false)
 		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
@@ -198,6 +175,22 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
+		if start := superviseRowsOf(t, pool, entryIssue, "start")[0]; start.Claim != keyed {
+			t.Fatalf("the boot's start names the claim %q, want %s, the tester's step's agent", start.Claim, keyed)
+		}
+	})
+
+	t.Run("the boot resumes it level with its entry", func(t *testing.T) {
+		pool := seed(t, "suspended", "daemon")
+		seedGivenEntry(t, pool, keyed, seededEntry)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := superviseRowsOf(t, pool, entryIssue, "start")
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != seededEntry || !starts[0].ResendEntry || !starts[0].RuleResume {
+			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, a level resume of entry %d, marked ruleResume", starts, keyed, seededEntry)
+		}
 	})
 
 	t.Run("the silence watch reads its run", func(t *testing.T) {
@@ -218,10 +211,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		})
 	})
 
-	// Two claims of one issue can hold the tester's role, and a sweep's fact names the claim it
-	// read, its token whole (intake.WorkerSilent.Claim): a fact of the tester's own claim, which
-	// works no step, is passed over, so its silence sends key a's agent nothing; the same fact read
-	// off key a's claim sends it the entry it stands behind.
 	t.Run("a fact of another claim of the role is passed over", func(t *testing.T) {
 		for _, tc := range []struct {
 			swept claim.Token
@@ -254,9 +243,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		sentTheEntry(t, pool, "the ready")
 	})
 
-	// The ready of the tester's own claim names no claim, and so stands for the tester's own token
-	// (record.ClaimOrOwn), which works no step here: it is given no phase task. Read as no claim at
-	// all, the ready would be taken as the step's worker's and sent the entry.
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
 		pool := seed(t, "ready", "")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
@@ -270,12 +256,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 }
 
-// The reviewer's open run names the claim that works its step, `…-tester`, with the stored role
-// reviewer, beside the reviewer's own claim `…-reviewer`, which stands released and sorts first. A
-// CI settlement wakes the reviewer only where the claim that works the step is the one released:
-// while that claim runs, the settlement wakes nothing, though another claim of the role stands
-// released. A wake that took the first released claim of the role would start the role with the
-// settlement's task while its worker is in a turn.
 func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	t.Parallel()
 	agent := wakeToken(t, claim.RoleTester)
@@ -323,14 +303,6 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	})
 }
 
-// A settlement wakes the claim of the worker on each released step's role and tells the rest of
-// its recipients, each resolved to its claim first (tellChecks): a claim the settlement woke is told
-// nothing, whichever recipient role it works. Here the implementer's claim, released, works the
-// tester's step too, so the settlement wakes it once, as the tester's worker, and the implementer,
-// a recipient of every settlement outside merging, is that same claim and is told nothing; the
-// architect alone gets the role message. The control is the tester's own claim, which holds no
-// claim the wake could bring back: the architect, the tester and the released implementer are each
-// told once.
 func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 	t.Parallel()
 	implementer := wakeToken(t, claim.RoleImplementer)
@@ -362,12 +334,6 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 	}
 }
 
-// The stored idle view gives each claim the run it serves by its own row, joined by token: here two
-// claims of the reviewer's role, the old `…-reviewer`, which served an earlier run, and `…-tester`,
-// whose open run on the reviewer's step names it and which serves the issue's run. Sorted by token
-// the old claim comes first, and a join by role would give the step's worker the earlier run, so
-// its phase reminder would hold no pod (idlePhaseOpen). Read through the store, the worker serves
-// its own run and its reminder holds, and the old claim's holds nothing.
 func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -422,23 +388,11 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	}
 }
 
-// everyClaimRow is one supervise row a request for every claim of an issue wrote: the role it
-// names and the claim it names, "" for none.
 type everyClaimRow struct {
 	role  claim.Role
 	claim claim.Token
 }
 
-// A request for every claim of an issue but some (everyClaim) queues one row for each stored claim
-// it reaches, naming it where it is not its role's own token, and one by role for each role whose
-// step's worker is none of those and none of the claims left out. Here the open run of the
-// tester's step names `…-checker`, a stored claim of the tester's role. Leaving that claim out
-// leaves out its row and the tester's by role; leaving out the tester's own claim, which is no
-// stored claim here, still queues the row that names `…-checker` and no row by the tester's role,
-// which stands for the tester's own token, the claim left out. Where the tester works no open run,
-// the tester's own claim is its worker, so leaving it out leaves out the row by role and
-// `…-checker` still gets its own row. The test proves which rows are queued; the executor acts on
-// the claim each row reads back as (record.SuperviseRequest.ClaimOf).
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")
@@ -477,9 +431,6 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 				seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
 				seedEntry(t, pool, root.Key, claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
 			} else {
-				// The issue stands in testing on today's plan, its tester's step started under the
-				// release before, which counted no start of it and raised the tester's entry on its
-				// row: the tester works no open run.
 				seedAt(t, pool, root, phase.Testing)
 				startedUncounted(t, pool, root.Key, placeOf("step", 3))
 				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)

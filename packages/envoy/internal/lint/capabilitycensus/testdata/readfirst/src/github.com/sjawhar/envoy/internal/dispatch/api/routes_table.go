@@ -71,3 +71,21 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/checks/{id}/retract", Handler: (*server).retractCheck, HidesRow: missingRow})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Handler: (*server).retractCheckResult, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Handler: (*server).resolveAsk, HidesRow: missingRow})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPut, Pattern: "/asks/{id}/resolved-state", Handler: s.putResolvedAskState, Versions: onlyV2, HidesRow: missingRow}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/asks/{id}/resolve", Handler: s.resolveAskCorrectly, Versions: onlyV2, HidesRow: missingRow}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodDelete, Pattern: "/messages/{id}", Handler: s.deleteMessageV2, Versions: onlyV2, HidesRow: missingRow}
+})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-unchecked", Handler: (*server).resolveAskWithoutWorkerCheck, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-chain", Handler: (*server).resolveAskThroughWorker, HidesRow: missingRow})

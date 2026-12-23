@@ -117,7 +117,8 @@ type Census struct {
 	// whose own body holds it, pinned once under its kind (Origins) with the number of such site
 	// stops it reaches. A read-first line is "readfirst <route>\t<checks>\t1": the read checks the
 	// READ-FIRST rule finds first on a route that sets HidesRow ("<function> <check>", " or "
-	// between two), and on api.server.answerHeldKey.
+	// between alternative paths), and on api.server.answerHeldKey. Later workers have independent
+	// ordering obligations; their checks do not replace or extend a route's first checks.
 	Held string
 	// Origins are the kinds of the unread origins the origin pins hold (originKind), each with why
 	// an origin of the kind carries no error a writer maps, or the refusal the judge reaches for
@@ -140,11 +141,11 @@ type Census struct {
 	// on a type of another module, that write no status the census must read, by site, each with
 	// its reason; any other is a status the census cannot read.
 	ServeHTTP map[SiteKey]string
-	// RowIndependent are the functions a route that sets HidesRow may call before its read
-	// check (readFirst), by the census's name for each, with why it depends on no stored row: it
-	// reads the request's shape, or the caller's class and scopes; one handed the
-	// http.ResponseWriter answers only a refusal. A field ("<package>.<type>.<field>") is a flag
-	// that a condition reads, and "<function> under <flag>" admits the function only in a branch
+	// RowIndependent are the functions a route that sets HidesRow, or one of its shared workers,
+	// may call before its own read check (readFirst), by the census's name for each, with why it
+	// depends on no stored row: it reads the request's shape, or the caller's class and scopes; one
+	// handed the http.ResponseWriter answers only a refusal. A field ("<package>.<type>.<field>")
+	// is a flag that a condition reads, and "<function> under <flag>" admits the function only in a branch
 	// whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
 	// JudgeStepCalls are the functions and methods judgeStep may call besides its table loop's
@@ -617,6 +618,7 @@ var Stops = Census{
 		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
 		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes", "api.server.withinSeenTarget",
 		"api.server.refuseChangedLoginLayer", "api.server.writeNeedsASignedInPerson", "api.server.withinSessionScope",
+		"api.server.holdToSight",
 		"api.server.withinProjectScope", "api.server.gateDelegatedWriteLayer", "api.server.withinGoingRunLayer", "api.server.readV2BodyLayer",
 		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
 		"api.server.readV2UploadLayer", "api.server.withinSeenDocument", "api.server.reportsContextEndLayer",

@@ -18,11 +18,8 @@ import (
 )
 
 const (
-	// docsPackage is the document service's package, which declares the copy lock's statement
-	// (copyLockConstant).
-	docsPackage      = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant = "projectCopiesLock"
-	// graphstorePackage is the package of the store's writers (graphstoretest.WriteFunctions).
+	docsPackage       = report.ModulePath + "/internal/dispatch/docs"
+	copyLockConstant  = "projectCopiesLock"
 	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
 	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
 	// decision block, each named as a Func's Name names a function: its package's name, then its
@@ -59,35 +56,24 @@ var (
 // the summaries keep the text of those statements alone.
 const AdvisoryLockWord = "pg_advisory"
 
-// rawQueryReads are the reads of the raw query, by the path of the package that declares the
-// field or method read and its name: the URL's Query method and RawQuery field, and the
-// http.Request's FormValue, Form and ParseForm, each of which fills or reads r.Form from the
-// URL's query as well as the body.
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
-// poolStatementMethods are the methods of a pool or a connection that run a statement or begin a
-// transaction.
 var poolStatementMethods = []string{"Begin", "BeginCurrent", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
 
-// storeWriters are graphstore's writers, which a write of graph_nodes and graph_tuples from
-// outside graphstore goes through.
 var storeWriters = graphstoretest.WriteFunctions()
 
-// builder summarises one pass's package.
 type builder struct {
-	pass    *analysis.Pass
-	fold    *sqltext.Result
-	pkg     *Package
-	sources []*ast.File
-	// live is each function of the closure that holds a call or an effect; carriers each one's
-	// parameters whose value may be the SQL of a statement it sends (Function.Carries).
+	pass     *analysis.Pass
+	fold     *sqltext.Result
+	pkg      *Package
+	sources  []*ast.File
 	live     map[Ref]bool
 	carriers map[Ref][]int
 	nodes    []*node
 	declared map[*types.Func]*node
 	literals map[*ast.FuncLit]*node
 	files    map[string]int
-	places   map[*token.File]int // each file's place in Files, -1 outside the module directory
+	places   map[*token.File]int
 	refs     map[Ref]int
 	strs     map[string]int
 	ifaces   map[string]int
@@ -101,8 +87,6 @@ type builder struct {
 	initial *node
 }
 
-// writer is whether typeName's pointer's method set is a response writer's: it holds methods
-// Header, Write and WriteHeader, the methods of net/http's ResponseWriter.
 func (b *builder) writer(typeName *types.TypeName) bool {
 	if is, ok := b.writers[typeName]; ok {
 		return is
@@ -118,88 +102,56 @@ func (b *builder) writer(typeName *types.TypeName) bool {
 	return is
 }
 
-// node is one function body of the package's non-test files.
 type node struct {
-	object    *types.Func  // nil for a literal
-	lit       *ast.FuncLit // nil for a declared function
-	body      *ast.BlockStmt
-	at        token.Pos
-	name      string // a declared function's Function.Name
-	receiver  string
-	declaring *node // a literal's declared function; nil for a literal of a package-level declaration
-	ordinal   int   // a literal's Function.Ordinal
-	// within is a literal's holder, the function whose own body holds it (Function.Within), and
-	// goes whether a go statement of that body holds it; sig is the function's signature.
-	within *node
-	goes   bool
-	sig    *types.Signature
-	calls  []*call
-	// parents is the parent of each syntax node of body, its literals' included (parentsOf).
-	parents map[ast.Node]ast.Node
-	// assigned is each parameter of a declared function its body assigns or takes the address of
-	// (Function.Assigned), and uses how it uses each of its parameters of a function type.
-	assigned map[int]bool
-	uses     []parameterUse
-	// carries is each parameter whose value may be the SQL of a statement the body sends
-	// (Function.Carries).
-	carries map[int]bool
-	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
-	interfaceMethods []string
-	// census is each of function.Census, and unwraps function.Unwraps, before record names them in
-	// Strings; leaves each of its LeavesError sites likewise, statuses each of its WritesStatus
-	// sites, returns function.Returns and funcReturns function.FuncReturns.
-	census      []censusSite
-	unwraps     string
-	leaves      []leaveSite
-	statuses    []StatusSite
-	returns     []Returns
-	funcReturns []Returns
-	// sink is the body as Sink reads it (readStatus), and assigns the package-level variables the
-	// body changes (Function.Assigns); keeping is the body as the carry rule reads it, for a body
-	// the summary keeps (kept.go).
-	sink    *Sink
-	assigns []*types.Var
-	keeping *Keeping
-	// effects is whether the body holds an effect a rule reads, changes a package-level variable,
-	// or returns an error or a code the capability census follows (an origin other than nil and
-	// unread); handler and check whether it serves a route or is one of the checks a rule names;
-	// live whether it holds an effect or a call that can run one; recorded whether the summary
-	// keeps it, and index its place there.
+	object                                  *types.Func
+	lit                                     *ast.FuncLit
+	body                                    *ast.BlockStmt
+	at                                      token.Pos
+	name                                    string
+	receiver                                string
+	declaring                               *node
+	ordinal                                 int
+	within                                  *node
+	goes                                    bool
+	sig                                     *types.Signature
+	calls                                   []*call
+	parents                                 map[ast.Node]ast.Node
+	assigned                                map[int]bool
+	uses                                    []parameterUse
+	carries                                 map[int]bool
+	interfaceMethods                        []string
+	census                                  []censusSite
+	unwraps                                 string
+	leaves                                  []leaveSite
+	statuses                                []StatusSite
+	returns                                 []Returns
+	funcReturns                             []Returns
+	sink                                    *Sink
+	assigns                                 []*types.Var
+	keeping                                 *Keeping
 	effects, handler, check, live, recorded bool
 	index                                   int
 	function                                Function
 }
 
-// call is one call of a function's own body.
 type call struct {
-	expr     *ast.CallExpr
-	flags    Flags
-	first    int    // the order the path walk first reads it in; -1 where it reads it not
-	after    bitset // the first of each call that can come before it
-	names    target
-	variable *types.Var
-	passed   []target
-	passedAt []int
-	// handed is each variable or field of a function type the call is passed, and handedAt the
-	// argument that passes each; field the struct field a method call selects its receiver from.
-	// throughValue marks a call through a func value no function, variable or field names: the
-	// value a call or a conversion gives (f(x)(y)), an element of an element, what a type
-	// assertion answers, or what a pointer holds where the pointer is no one variable.
+	expr         *ast.CallExpr
+	flags        Flags
+	first        int
+	after        bitset
+	names        target
+	variable     *types.Var
+	passed       []target
+	passedAt     []int
 	handed       []*types.Var
 	handedAt     []int
 	field        *types.Var
 	throughValue bool
-	// ranges is, for a range statement's call of the func value it ranges over (RangeCall), the
-	// statement; nil for any other call.
-	ranges *ast.RangeStmt
-	live   bool
-	index  int // its place in the function's recorded Calls
+	ranges       *ast.RangeStmt
+	live         bool
+	index        int
 }
 
-// target is a function a call names or a value is: one of the package's bodies, a function of
-// another package (or one of this package's that has no body), or an interface method. within is,
-// for an interface method, the named interface the call's operand has where that differs from the
-// interface that declares the method, which it embeds: only a type implementing within runs it.
 type target struct {
 	node   *node
 	fn     *types.Func
@@ -207,8 +159,6 @@ type target struct {
 	within *types.Named
 }
 
-// summarise builds the summary of the pass's package from its non-test files, or nil where it has
-// none.
 func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	b := &builder{
 		pass:     pass,
@@ -283,8 +233,6 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	return b.pkg
 }
 
-// Holds is whether fn holds a call or an effect: whether a call of it can run something a rule
-// reads, so a summary that carries fn keeps each call of it.
 func Holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
@@ -324,9 +272,6 @@ func carriedLive(pkg *Package) []bool {
 	return live
 }
 
-// declare adds a node for every function and method with a body and every function literal of
-// the non-test files, a literal after the declaration that holds it, and numbers the literals
-// (LiteralOrdinals).
 func (b *builder) declare() {
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -431,9 +376,6 @@ func (b *builder) declareInit() {
 	b.nodes = append(b.nodes, b.initial)
 }
 
-// addLiterals adds a node for every function literal under root, which declaring's body holds: each
-// with its holder, the literal or declaring whose own body holds it, and whether a go statement of
-// that body holds it.
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
 	var visit func(root ast.Node, within *node, goes bool)
 	visit = func(root ast.Node, within *node, goes bool) {
@@ -456,9 +398,6 @@ func (b *builder) addLiterals(root ast.Node, declaring *node) {
 	visit(root, declaring, false)
 }
 
-// functionName is a function's name in its package as astread.FuncName names its declaration:
-// "F", or "Recv.M" for a method, Recv its receiver's base type. It reads the function's type, so a
-// callee of another package, whose declaration the pass does not hold, is named so too.
 func functionName(fn *types.Func) string {
 	if receiver := fn.Signature().Recv(); receiver != nil {
 		recv := receiver.Type()
@@ -472,8 +411,6 @@ func functionName(fn *types.Func) string {
 	return fn.Name()
 }
 
-// guardName is a function's name in the rules' messages and censuses: its package's name, then
-// functionName ("docs.Service.SettleCopiesOf").
 func guardName(fn *types.Func) string {
 	if fn.Pkg() == nil {
 		return functionName(fn)
@@ -481,8 +418,6 @@ func guardName(fn *types.Func) string {
 	return fn.Pkg().Name() + "." + functionName(fn)
 }
 
-// receiverOf is a method's receiver as Function.Receiver gives it: its base type's name
-// (astread.Receiver), with a '*' before it for a pointer receiver; empty for a function.
 func receiverOf(decl *ast.FuncDecl) string {
 	name, pointer, ok := astread.Receiver(decl)
 	if ok && pointer {
@@ -491,7 +426,6 @@ func receiverOf(decl *ast.FuncDecl) string {
 	return name
 }
 
-// markHandlers marks each method that serves a route of package api, on api's pass.
 func (b *builder) markHandlers() {
 	read, ok := b.pass.ResultOf[routes.Analyzer].(*routes.Result)
 	if !ok {
@@ -507,11 +441,6 @@ func (b *builder) markHandlers() {
 	}
 }
 
-// keep decides what the summary keeps: every function that holds an effect or a call that can
-// run one (a call of an interface method, through a variable or a field, or of a function that
-// holds one, here or in a package the closure holds), or a literal that can (which the census
-// walks with it, one of a go statement among them), every route handler and every check a rule
-// names, and the functions whose bodies hold a literal it keeps.
 func (b *builder) keep() {
 	for _, n := range b.nodes {
 		n.live = n.effects
@@ -521,9 +450,6 @@ func (b *builder) keep() {
 			n.live, holder.live = true, true
 		}
 	}
-	// What a call names beside the package's own bodies, an interface method, a variable or a
-	// function of another package, is live or not from the start; only the bodies turn live as
-	// the loop below goes on, so a call that is not live yet is read again through them alone.
 	for _, n := range b.nodes {
 		for _, c := range n.calls {
 			c.live = b.callLive(c)
@@ -561,23 +487,16 @@ func (b *builder) keep() {
 	}
 }
 
-// bodyLive is whether a body of the package that c names or is passed is live: the part of
-// callLive that can change while keep runs.
 func bodyLive(c *call) bool {
 	return c.names.node != nil && c.names.node.live ||
 		slices.ContainsFunc(c.passed, func(t target) bool { return t.node != nil && t.node.live })
 }
 
-// callLive is whether c can run something a rule reads: an interface method, a variable or
-// field it runs or is handed, a func value no function, variable or field names, a function or a
-// passed function that holds an effect or such a call, or a method whose hooks run functions of
-// the module (hookErrors).
 func (b *builder) callLive(c *call) bool {
 	return c.variable != nil || c.throughValue || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive) ||
 		hooked(b.pass.TypesInfo, c.expr)
 }
 
-// targetLive is whether t can run something a rule reads.
 func (b *builder) targetLive(t target) bool {
 	switch {
 	case t.iface != nil:

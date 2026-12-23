@@ -1,6 +1,3 @@
-// Real credential, packaged CLI and browser half of TestIssueCreateClientsLive.
-// Input and credentials stay private. Stdout contains only checked, structured evidence.
-
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -89,7 +86,6 @@ const object = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-// A token or key shape, or any secret this run has kept, anywhere in text.
 function leaks(text: string): boolean {
   if (secretShape.test(text)) return true;
   for (const secret of secrets) {
@@ -115,8 +111,6 @@ function need(ok: unknown, assertion: string): asserts ok {
     throw new Error("private prerequisite failed");
   }
 }
-// Screen the full error before dropping launch commands, URL queries or text past the display bound.
-// Otherwise a truncated credential could escape record()'s full-value check.
 function failure(error: unknown): string {
   const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   if (leaks(text)) return "<credential-bearing error withheld>";
@@ -138,7 +132,6 @@ async function section(name: string, run: () => Promise<void>): Promise<void> {
 async function privateJSON(name: string, value: unknown): Promise<void> {
   await writeFile(join(input.private, name), JSON.stringify(value), { mode: 0o600 });
 }
-// The inventory file already holds every secret kept before, so only a new one rewrites it.
 async function keep(...values: (string | undefined)[]): Promise<void> {
   const known = secrets.size;
   for (const value of values) {
@@ -151,7 +144,6 @@ async function keep(...values: (string | undefined)[]): Promise<void> {
   }
   if (secrets.size !== known) await privateJSON("secrets.json", [...secrets]);
 }
-// Capture first, before schema validation or an assertion, including a mutant's unexpected mint.
 async function capture(value: unknown): Promise<void> {
   if (Array.isArray(value)) {
     for (const each of value) await capture(each);
@@ -186,9 +178,7 @@ async function request(
   let data: unknown = {};
   try {
     data = text === "" ? {} : JSON.parse(text);
-  } catch {
-    /* A non-JSON refusal is recorded by status, never by its body. */
-  }
+  } catch {}
   await capture(data);
   return {
     status: response.status,
@@ -330,7 +320,6 @@ async function create(
   let created: z.infer<typeof issueSchema> | undefined;
   const [addedIssue] = added;
   if (added.length === 1 && addedIssue) {
-    // The list and the real single-issue read must name the same issue and recorded actor.
     const read = await person("GET", `/api/v1/issues/${addedIssue.key}`);
     const parsed = issueSchema.safeParse(read.data);
     created = parsed.success ? parsed.data : undefined;
@@ -579,8 +568,6 @@ async function oldCLI() {
 async function screenshot(name: string, target: Locator): Promise<void> {
   const activePage = page;
   need(activePage, "browser-cookie-context-for-screenshot");
-  // Capture controls only, never a token row's prefix, the one-time token panel or a typed code.
-  // No trace, HAR, video, console stream, storage dump or failure-page capture is enabled.
   const image = await target.screenshot({
     animations: "disabled",
     mask: [
@@ -850,41 +837,48 @@ async function settings() {
   );
   need(token, "settings-real-token-prerequisite");
   await page.goto("/settings");
-  const createBox = page.getByRole("checkbox", {
+  const editButton = page.getByRole("button", { name: "Edit Settings preservation", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Edit Settings preservation", exact: true });
+  const createBox = dialog.getByRole("checkbox", {
     name: "Create issues (Settings preservation)",
     exact: true,
   });
   const personName = "Act as you (Settings preservation)";
-  await page
+  const scopeGroup = dialog.getByRole("group", { name: "Scopes", exact: true });
+  await editButton.click();
+  await dialog
     .getByRole("checkbox", {
       name: "Create issues (Settings preservation)",
       exact: true,
       checked: true,
     })
     .waitFor();
-  await page.getByRole("checkbox", { name: personName, exact: true, checked: false }).waitFor();
-  const cell = page.getByRole("cell").filter({ has: createBox });
-  await screenshot("settings-before", cell);
+  await dialog.getByRole("checkbox", { name: personName, exact: true, checked: false }).waitFor();
+  await screenshot("settings-before", scopeGroup);
   for (const [ticked, expected, name] of [
     [true, ["person", "issue-create"], "tick-person"],
     [false, ["issue-create"], "untick-person"],
   ] as const) {
+    await dialog.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
+    await dialog
+      .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
+      .waitFor();
     const response = page.waitForResponse(
       (answer) =>
         new URL(answer.url()).pathname === `/api/v1/me/agent-tokens/${token.id}` &&
         answer.request().method() === "PATCH"
     );
-    // The box is controlled by the saved token: it shows the new state only once the PATCH
-    // answers, so the click is a person's real click and the wait below reads the saved state.
-    await page.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
     const answered = await response;
     const data: unknown = await answered.json();
     await capture(data);
     const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
     const parsed = tokenSchema.safeParse(data);
-    await page
+    await dialog.waitFor({ state: "hidden" });
+    await editButton.click();
+    await dialog
       .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
-      .and(page.locator(':not([aria-disabled="true"])'))
+      .and(dialog.locator(':not([aria-disabled="true"])'))
       .waitFor();
     const stillChosen = await createBox.isChecked();
     record(
@@ -906,8 +900,10 @@ async function settings() {
       data,
       challenge: "",
     });
-    await screenshot(`settings-${name}`, cell);
+    await screenshot(`settings-${name}`, scopeGroup);
   }
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   await whoami("settings-final-issue-create-only-whoami", token.token, ["issue-create"]);
   for (const version of ["v1", "v2"])
     await create(

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,88 +14,66 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The projects of the asks family's states: matrixAsks, public, and matrixAsksPrivate, private and
-// owned by brokerTestPerson.
 const (
 	matrixAsks        = "MXASK"
 	matrixAsksPrivate = "MXASKP"
 )
 
-// The issues the asks family's fill files in matrixAsks, by their number there: the one the
-// creates ask on, whose spec they quote; one closed once an ask stood on it; and the one holding
-// the asks the edits, the resolves and the follows target.
 const (
 	matrixAskedIssue = iota + 1
 	matrixAskClosedIssue
 	matrixAskHolder
 )
 
-// matrixAskIssue is the key of the issue numbered number in matrixAsks.
 func matrixAskIssue(number int) string {
 	return matrixAsks + "-" + strconv.Itoa(number)
 }
 
-// matrixAskQuoted is a passage of matrixAskedIssue's spec, which an anchored create quotes.
 const matrixAskQuoted = "A passage the matrix quotes."
 
-// The questions of the asks the fill opens, each the one a case's lookup reads its ask by.
 const (
-	matrixAskReword        = "Which wording does the matrix reword?"
-	matrixAskEditActor     = "Which edit names another session?"
-	matrixAskAnswered      = "Which answer did the matrix give?"
-	matrixAskResolveOpen   = "Which ask does the matrix resolve?"
-	matrixAskResolveActor  = "Which resolve names another session?"
-	matrixAskResolveBlank  = "Which resolve gives a blank reason?"
-	matrixAskRepeated      = "Which resolve does its setter repeat?"
-	matrixAskReasonLeftOut = "Which resolve leaves its reason out?"
-	matrixAskFollow        = "Which ask does the session follow?"
-	matrixAskFollowActor   = "Which follow names another session?"
-	matrixAskFollowed      = "Which ask does the session unfollow?"
-	matrixAskNotFollowed   = "Which ask does the session not follow?"
-	matrixAskUnfollowActor = "Which unfollow names another session?"
-	matrixAskOnClosed      = "Which ask stands on the closed issue?"
-	matrixAskOnDeleted     = "Which ask stands on the deleted document?"
-	matrixAskOnPrivate     = "Which ask stands on the private project?"
-	matrixAskBlockNoPlace  = "Which ask names a block no document holds?"
+	matrixAskReword         = "Which wording does the matrix reword?"
+	matrixAskEditActor      = "Which edit names another session?"
+	matrixAskAnswered       = "Which answer did the matrix give?"
+	matrixAskResolveOpen    = "Which ask does the matrix resolve?"
+	matrixAskResolveActor   = "Which resolve names another session?"
+	matrixAskResolveBlank   = "Which resolve gives a blank reason?"
+	matrixAskRepeated       = "Which resolve does its setter repeat?"
+	matrixAskReasonLeftOut  = "Which resolve leaves its reason out?"
+	matrixAskFollow         = "Which ask does the session follow?"
+	matrixAskFollowActor    = "Which follow names another session?"
+	matrixAskFollowed       = "Which ask does the session unfollow?"
+	matrixAskNotFollowed    = "Which ask does the session not follow?"
+	matrixAskUnfollowActor  = "Which unfollow names another session?"
+	matrixAskOnClosed       = "Which ask stands on the closed issue?"
+	matrixAskOnDeleted      = "Which ask stands on the deleted document?"
+	matrixAskOnPrivate      = "Which ask stands on the private project?"
+	matrixAskBlockNoPlace   = "Which ask names a block no document holds?"
+	matrixAskRewordSession  = "Which question by another session does the pod reword?"
+	matrixAskResolveSession = "Which question by another session does the person resolve?"
 )
 
-// matrixAskNearBound opens the question of an ask whose wording stands ten units inside
-// contracts.DispatchEventBodyMax, so an edit adding an option's label of more pushes it past.
 const matrixAskNearBound = "Near the bound: "
 
-// matrixAskResolvedReason is the reason brokerTestPerson resolved the setter's asks with.
 const matrixAskResolvedReason = "The matrix settled this elsewhere."
 
-// matrixAskBlockID is the block of the `:::ask` the fill writes into matrixAskHolder's spec, whose
-// ask a resolve writes its state back into (blockStateAtCall).
 const matrixAskBlockID = "matrix-resolved-block"
 
-// matrixAskUnplacedBlockID is the block id the fill writes on matrixAskBlockNoPlace's ask, which it
-// opened with no block, so the ask names a block and no document that holds it: a row the schema
-// allows and no write of the server makes (docs.createAskBlock and docs.issueRestore.moveRows
-// write both columns), which docs.blockAskDocument refuses as no block ask.
 const matrixAskUnplacedBlockID = "matrix-unplaced-block"
 
-// The project documents of matrixAsks the fill writes: one the creates ask on, and one an earlier
-// build's delete marked, with an ask on it.
 const (
 	matrixAskedDocument      = "matrix-asked.md"
 	matrixAskDeletedDocument = "matrix-deleted.md"
 )
 
-// matrixAskBy is the lookup of the ask whose question is question.
 func matrixAskBy(question string) map[string]string {
 	return map[string]string{"ask": "select id::text from asks where question = '" + question + "'"}
 }
 
-// matrixAskedArtifact is the lookup of the document of matrixAsks named name, as dispatch_ask's
-// artifact.
 func matrixAskedArtifact(name string) map[string]string {
 	return map[string]string{"artifact": "select id::text from artifacts where project_key = '" + matrixAsks + "' and issue_key is null and name = '" + name + "'"}
 }
 
-// The other lookups: the approval request the fill opens on a document of matrixAskHolder, the
-// ask near the bound, and matrixAskedIssue's spec as dispatch_ask's artifact.
 var (
 	matrixAskApproval = map[string]string{"ask": "select id::text from asks where kind = 'approval' and issue_key = '" + matrixAskIssue(matrixAskHolder) + "'"}
 	matrixAskBounded  = map[string]string{"ask": "select id::text from asks where question like '" + matrixAskNearBound + "%'"}
@@ -115,13 +94,81 @@ func TestCapabilityMatrixAsks(t *testing.T) {
 	runCapabilityMatrix(t, "asks")
 }
 
-// fillCapabilityMatrixAsks files the asks family's states: its projects and issues, the asks the
-// cases target, one answered, two resolved by brokerTestPerson, one brokerTestSession follows and
-// one given a block id and no block document, the approval request a session opens on a document
-// of matrixAskHolder, the project documents, the delete mark of one of them, the block ask written
-// into matrixAskHolder's spec once its settlement indexes it, matrixAskClosedIssue closed and
-// matrixAsksPrivate made private, and then each case's lookup read once, so a lookup that finds no
-// row fails here.
+func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
+	t.Parallel()
+	family := capabilityMatrixFamilies["asks"]
+	for _, writer := range []struct {
+		class string
+		want  model.Actor
+	}{
+		{"person-pod", model.Actor{Kind: "session", ID: brokerTestSession}},
+		{"person-broker", model.Actor{Kind: "user", ID: brokerTestPerson}},
+	} {
+		t.Run(writer.class, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, writer.class)
+			askID := func(question string) string {
+				t.Helper()
+				var id string
+				if err := rig.check.database.Pool.QueryRow(t.Context(), `select id::text from asks where question = $1`, question).Scan(&id); err != nil {
+					t.Fatalf("read the ask %q: %v", question, err)
+				}
+				return id
+			}
+			requireActor := func(what string, actor model.Actor) {
+				t.Helper()
+				if actor.Kind != writer.want.Kind || actor.ID != writer.want.ID {
+					t.Errorf("%s names %s:%s, want %s:%s", what, actor.Kind, actor.ID, writer.want.Kind, writer.want.ID)
+				}
+				if writer.want.Kind == "user" && (actor.Act == nil || actor.Act.Session != brokerTestSession) {
+					t.Errorf("%s has acting session %+v, want %s", what, actor.Act, brokerTestSession)
+				}
+			}
+			reworded := askID(matrixAskRewordSession)
+			targets := map[string]string{"ask": reworded}
+			policy := map[string]any{"question": "The credential rewords another session's question."}
+			step := oneStep(t, "the reword", rig.ask(t, rig.class, "dispatch_edit_ask", targets, policy).answer)
+			if step.Verdict != "allowed" {
+				t.Fatalf("the reword answered %+v, want allowed", step)
+			}
+			requirePairedWithCall(t, "the reword", step, rig.makeCall(t, rig.class, "dispatch_edit_ask", callArguments(targets, policy), nil))
+			requireActor("ask.edited", latestAskEventActor(t, rig.call.database, reworded, "ask.edited"))
+
+			resolved := askID(matrixAskResolveSession)
+			targets = map[string]string{"ask": resolved}
+			policy = map[string]any{"kind": "resolved", "reason": "The credential settles another session's question."}
+			step = oneStep(t, "the close", rig.ask(t, rig.class, "dispatch_resolve_ask", targets, policy).answer)
+			if step.Verdict != "allowed" {
+				t.Fatalf("the close answered %+v, want allowed", step)
+			}
+			for range 2 {
+				requirePairedWithCall(t, "the close and its repeat", step, rig.makeCall(t, rig.class, "dispatch_resolve_ask", callArguments(targets, policy), nil))
+			}
+			requireActor("the stored resolution", storedAskResolution(t, rig.call.database, resolved).Actor)
+			requireActor("ask.resolved", latestAskEventActor(t, rig.call.database, resolved, "ask.resolved"))
+			if count := askEventCounts(t, rig.call.handler, matrixAskIssue(matrixAskHolder), resolved)["ask.resolved"]; count != 1 {
+				t.Errorf("the repeated close stored %d ask.resolved events, want one", count)
+			}
+		})
+	}
+	t.Run("a-hidden-v1-ask-is-read-before-person-promotion", func(t *testing.T) {
+		rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "person-broker")
+		var id string
+		if err := rig.call.database.Pool.QueryRow(t.Context(), `select id::text from asks where question = $1`, matrixAskOnPrivate).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		close := func(id string) *httptest.ResponseRecorder {
+			return rig.call.serve(rig.class.request(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
+				map[string]any{"kind": "resolved", "reason": "A hidden question cannot be closed."}))
+		}
+		hidden, missing := close(id), close(capabilityMissingID)
+		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("the hidden ask answered %d %s and the missing ask %d %s, want the same 404",
+				hidden.Code, hidden.Body, missing.Code, missing.Body)
+		}
+		requireAskState(t, rig.call.database, "after the hidden close", id, "open")
+	})
+}
+
 func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixAsks, matrixAsksPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -153,12 +200,23 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 		matrixAskReword, matrixAskEditActor, matrixAskAnswered, matrixAskResolveOpen, matrixAskResolveActor,
 		matrixAskResolveBlank, matrixAskRepeated, matrixAskReasonLeftOut, matrixAskFollow, matrixAskFollowActor,
 		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor, matrixAskBlockNoPlace,
-		matrixAskNearBound + strings.Repeat("w", contracts.DispatchEventBodyMax-10-len(matrixAskNearBound)),
 	} {
 		asks[question] = open("/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", question)
 	}
+	for _, question := range []string{matrixAskRewordSession, matrixAskResolveSession} {
+		opened := sessionRequest(t, fill.handler, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
+			"question": question, "actor": map[string]any{"kind": "session", "id": "matrix-question-author"},
+		})
+		requireTaken(t, "open "+question+" as another session", opened, http.StatusCreated)
+	}
 	open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskOnClosed)
 	open("/api/v1/issues/"+privateIssue.Key+"/asks", matrixAskOnPrivate)
+	requireTaken(t, "open the ask near the combined wording bound", fill.asPerson(t, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
+		"question": matrixAskNearBound,
+		"options": []map[string]string{{
+			"label": "Keep", "description": strings.Repeat("w", contracts.DispatchEventBodyMax-10-len(matrixAskNearBound)-len("Keep")),
+		}},
+	}), http.StatusCreated)
 	requireTaken(t, "answer "+matrixAskAnswered, fill.asPerson(t, http.MethodPost, "/api/v1/asks/"+asks[matrixAskAnswered]+"/answer", map[string]any{
 		"text": "The matrix answers it.", "expected_edited_at": nil,
 	}), http.StatusOK)
@@ -217,9 +275,6 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	return nil
 }
 
-// matrixAskFollowWant is matrixIssuesWant for a follow and an unfollow, whose path's session the
-// going call fills with the caller's own (@session): a class whose credential proves no session
-// fills no row, a ROUTE_NOT_CHOSEN gap, as the going caller fills none either.
 func matrixAskFollowWant(writer matrixWant, byClass map[string]matrixWant) func(credentialClass) matrixWant {
 	want := matrixIssuesWant(writer, byClass)
 	return func(class credentialClass) matrixWant {
@@ -230,39 +285,35 @@ func matrixAskFollowWant(writer matrixWant, byClass map[string]matrixWant) func(
 	}
 }
 
-// matrixAskNotAuthor is the refusal of a reword of brokerTestPerson's ask, and of a close of an
-// approval request another session opened, by each class that acts as a session and holds no
-// person scope (rewordRefusal, approvalCloseRefusal).
 var matrixAskNotAuthor = map[string]matrixWant{
 	"project-scoped": wantDenied("NOT_AUTHOR"), "shared-agent": wantDenied("NOT_AUTHOR"), "service-token": wantDenied("NOT_AUTHOR"),
 }
 
-// matrixAskPodDecision is the refusal of a person's pod's token closing an approval request
-// another session opened, which is its person's own decision (approvalCloseRefusal).
 var matrixAskPodDecision = wantDenied("PERSON_POD_TOKEN")
 
-// matrixAskOtherSession is the refusal of an edit whose body names another session: the
-// mismatch of each class whose credential proves one (matrixProvingSession), and the author rule
-// for each class that acts as the named session with no person scope.
 var matrixAskOtherSession = map[string]matrixWant{
 	"person-broker": wantDenied("ACTOR_SESSION_MISMATCH"), "project-scoped": wantDenied("ACTOR_SESSION_MISMATCH"),
 	"box-sign-in":  wantDenied("ACTOR_SESSION_MISMATCH"),
 	"shared-agent": wantDenied("NOT_AUTHOR"), "service-token": wantDenied("NOT_AUTHOR"),
 }
 
-// matrixAskPrivate is the answer of each class to a write on matrixAsksPrivate: the owner's browser
-// writes, a credential naming another project is refused by the project scope, and every other
-// reads the target as one nobody holds.
 var matrixAskPrivate = map[string]matrixWant{
 	"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE"),
 }
 
-// capabilityMatrixAsksCases are the asks family's cases: the ask creates, the edit, the resolve,
-// the follow and the unfollow, each on the states the census's rules of their routes refuse on.
 var capabilityMatrixAsksCases = []capabilityMatrixCase{
 	{tool: "dispatch_ask", state: "open",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": "Which way does the matrix go?"},
 		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_ask", state: "question-at-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": strings.Repeat("x", 998) + "\U0001F600"},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_ask", state: "question-past-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": strings.Repeat("x", 999) + "\U0001F600"},
+		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
+	{tool: "dispatch_ask", state: "raw-question-past-the-input-bound",
+		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, policy: map[string]any{"question": strings.Repeat("\r\n", 500) + "x"},
+		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-closed-issue",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskClosedIssue)}, policy: map[string]any{"question": "Does a closed issue take a question?"},
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
@@ -308,6 +359,9 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_ask", state: "reword",
 		lookup: matrixAskBy(matrixAskReword), policy: map[string]any{"question": "Which wording did the matrix reword?"},
 		want: matrixIssuesWant(wantAllowed(), matrixAskNotAuthor)},
+	{tool: "dispatch_edit_ask", state: "another-sessions-question",
+		lookup: matrixAskBy(matrixAskRewordSession), policy: map[string]any{"question": "The pod reworded another session's question."},
+		want: matrixIssuesWant(wantAllowed(), matrixAskNotAuthor)},
 	{tool: "dispatch_edit_ask", state: "actor-of-another-session",
 		lookup: matrixAskBy(matrixAskEditActor), policy: map[string]any{"urgency": "high", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
@@ -325,11 +379,16 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		lookup: matrixAskBy(matrixAskOnDeleted), policy: map[string]any{"urgency": "high"},
 		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_edit_ask", state: "wording-past-the-bound",
-		lookup: matrixAskBounded, policy: map[string]any{"options": []any{map[string]any{"label": strings.Repeat("o", 20)}}},
+		lookup: matrixAskBounded, policy: map[string]any{"options": []any{map[string]any{
+			"label": "Keep", "description": strings.Repeat("w", contracts.DispatchEventBodyMax+1-len(matrixAskNearBound)-len("Keep")),
+		}}},
 		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), matrixAskNotAuthor)},
 
 	{tool: "dispatch_resolve_ask", state: "open",
 		lookup: matrixAskBy(matrixAskResolveOpen), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled it."},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_resolve_ask", state: "another-sessions-question",
+		lookup: matrixAskBy(matrixAskResolveSession), policy: map[string]any{"kind": "resolved", "reason": "The person settled another session's question."},
 		want: matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_resolve_ask", state: "block-ask",
 		lookup: matrixAskOfBlock, policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
@@ -349,11 +408,14 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("INVALID_RESOLUTION"), nil)},
 	{tool: "dispatch_resolve_ask", state: "setter-repeat",
 		lookup: matrixAskBy(matrixAskRepeated), policy: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
-		want: matrixIssuesWant(wantDenied("ASK_RESOLVED"), map[string]matrixWant{"browser": wantAllowed()})},
+		want: matrixIssuesWant(wantDenied("ASK_RESOLVED"), matrixPersonScoped), pod: new(wantDenied("ASK_RESOLVED"))},
 	{tool: "dispatch_resolve_ask", state: "setter-reason-left-out",
 		lookup: matrixAskBy(matrixAskReasonLeftOut), policy: map[string]any{"kind": "resolved"},
 		withheld: map[string]any{"reason": "Another reason the matrix gives."},
-		want:     matrixIssuesWant(wantDenied("ASK_RESOLVED"), map[string]matrixWant{"browser": wantRuleAtCall("ASK_RESOLVED")})},
+		want: matrixIssuesWant(wantDenied("ASK_RESOLVED"), map[string]matrixWant{
+			"browser": wantRuleAtCall("ASK_RESOLVED"), "person-broker": wantRuleAtCall("ASK_RESOLVED"),
+			"box-sign-in": wantRuleAtCall("ASK_RESOLVED"), "writing-personal": wantRuleAtCall("ASK_RESOLVED"),
+		}), pod: new(wantDenied("ASK_RESOLVED"))},
 	{tool: "dispatch_resolve_ask", state: "approval-request-of-another-session",
 		lookup: matrixAskApproval, policy: map[string]any{"kind": "retracted", "reason": "Asked for in error."},
 		want: matrixIssuesWant(wantAllowed(), matrixAskNotAuthor), pod: &matrixAskPodDecision},
@@ -437,6 +499,7 @@ var _ = capabilityMatrixStates{
 	"POST /api/v2/issues/{key}/asks docs.ScanArtifact":           {cases: []string{"dispatch_ask/artifact-of-no-document"}},
 	"api.rewordRefusal":                                          {cases: []string{"dispatch_edit_ask/reword", "dispatch_edit_ask/answered", "dispatch_edit_ask/approval-request"}},
 	"api.handOnRefusal":                                          {noInput: "dispatch_edit_ask declares no asked_of, so its binding of PATCH /api/v2/asks/{id} never hands an ask on"},
+	"api.validateAskInputLength":                                 {cases: []string{"dispatch_ask/question-past-the-input-bound", "dispatch_ask/raw-question-past-the-input-bound"}},
 	"api.validateAskWording":                                     {cases: []string{"dispatch_edit_ask/wording-past-the-bound"}},
 	"api.askStateRefusal":                                        {cases: []string{"dispatch_resolve_ask/setter-repeat", "dispatch_resolve_ask/setter-reason-left-out"}},
 	"api.approvalCloseRefusal":                                   {cases: []string{"dispatch_resolve_ask/approval-request-of-another-session"}},

@@ -7,20 +7,17 @@ import (
 	"go/types"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The infra module's Postgres for the Dispatch server's database: the Cloud SQL versions GCP's
-// component accepts and the one it makes where none is set, and the Aurora engine AWS's makes.
-// Each is read from this package's directory, as go.mod is (linttest.FromTest), from a file of the
-// infra module, which this module cannot import.
 const (
 	gcpDatabasePin     = "infra/gcp/dispatch.go"
 	gcpDatabaseName    = "dispatchDatabaseVersions"
@@ -170,7 +167,7 @@ var extensionPin = map[string]*regexp.Regexp{
 // Postgres pins is read.
 func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 	t.Parallel()
-	pins, err := os.ReadFile(linttest.FromTest(extensionPins))
+	pins, err := os.ReadFile(testcheckout.In(t, filepath.Join("../../..", extensionPins)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +225,7 @@ func stringList(t *testing.T, path, name string) []string {
 // declaration of kind tok.
 func declaredValue(t *testing.T, path string, tok token.Token, name string) ast.Expr {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), linttest.FromTest(path), nil, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(token.NewFileSet(), testcheckout.In(t, filepath.Join("../../..", path)), nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatal(err)
 	}

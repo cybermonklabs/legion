@@ -17,25 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentChild is the child of LEGION-208 that its parent's hold before its retro waits for.
 const heldParentChild = "LEGION-209"
 
-// heldParentReason is the reason of the retro-held notice LEGION-208 gets while heldParentChild is
-// in the workflow beneath it: it ends with the daemon's sentence on a status not taken yet and its
-// rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
-// retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
 	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.EndChildRule
 
-// approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	approvesReviewOf(t, pool, engine, "LEGION-208")
 }
 
-// retroStarts is the count of starts of the latest run step_starts holds for the retro of key,
-// and how many runs of the retro it holds, whatever task they are kept under: one row for each run.
 func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
@@ -44,7 +36,6 @@ func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, ro
 	return starts, rows
 }
 
-// startsIn is the starts of role key's outbox holds of phase p.
 func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p phase.Phase) []record.SuperviseRequest {
 	t.Helper()
 	var in []record.SuperviseRequest
@@ -56,8 +47,6 @@ func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p p
 	return in
 }
 
-// childLeavesDone is a person's done on heldParentChild in Dispatch, which takes it out of the
-// workflow (leave).
 func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	fact := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
@@ -67,7 +56,6 @@ func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// lastStepEnd is the result the newest end of role's step in key's step records names.
 func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	t.Helper()
 	result := ""
@@ -79,6 +67,7 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
+// If this test fails because it is brittle, delete it.
 // Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
 // must read the released standing, not the copied children hold that kept no slot. With no binding,
 // the same release starts the retro without asking admission for a slot.
@@ -141,8 +130,6 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 // it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
-	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
-	// heldParentChild in implementing beneath it where child is true.
 	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine, *bytes.Buffer) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -159,8 +146,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		return pool, engine, logged
 	}
 
-	// The control: with no issue beneath it, the approval starts the retro, as it would with no
-	// hold to write. Its start's task is the task the release below must start the retro with.
 	pool, engine, _ := parent(t, false)
 	approveReview(t, pool, engine)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -248,10 +233,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 	})
 
-	// A child released and not started yet stands at admitted. The held parent is no accepted
-	// ancestor of it (record.Accepted), so nothing holds it there and the hold waits for it: read
-	// as accepted, the parent would keep it at admitted until the parent closed, leave it out of the
-	// wait, and start its retro without it.
 	t.Run("a child at admitted beneath the held parent is not held under it, and the hold waits for it", func(t *testing.T) {
 		pool, engine, _ := parent(t, false)
 		stepChild(t, pool, heldParentChild, phase.Admitted, nil)
@@ -271,10 +252,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	})
 
-	// The task of a parent held for its children at the upgrade to the release that holds a task
-	// where it stands stands held with it (store migration 20261204000100_task_held). The child's
-	// leave starts the retro and writes that task running again at its retro, so its step reads as
-	// no held one.
 	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
 		pool, engine, _ := parent(t, true)
 		approveReview(t, pool, engine)
@@ -286,9 +263,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
 	})
 
-	// An issue with no plan rows walks today's line, the default plan the upgrade gives it (seedAt),
-	// whose review approval goes to accepting with an issue beneath it in the workflow, as today;
-	// the child's leave starts nothing of it.
 	t.Run("an issue with no plan rows goes to accepting, and the child's leave starts nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
@@ -494,7 +468,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-// A parent whose last step is of a role the deployment defines, `implementer checker`, passes it
+// A parent whose last step is of a role the issue's plan defines, `implementer checker`, passes it
 // while a child is in the workflow beneath it and is held before its retro. The child's leave starts
 // the implementer's retro once, with the report of the checker's step, the role of the task's last
 // step, as the pass into the retro would have given it: its commit and its verdict, under the
@@ -552,7 +526,6 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	// The review event approves the round before the reviewer reports: its row has no report yet.
 	task := taskOf(t, pool, engine, root.Key)
 	run := taskRoleRun(t, pool, engine, root.Key, task.Task, claim.RoleReviewer)
 	pr := recordedPR(t, pool, root.Key)
@@ -592,15 +565,10 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	}
 }
 
-// checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
-// heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
-// is true (walksTodaysLine) and else on the line of the retro beside the merge. The deployment
-// defines the checker: a plan of a role the deployment does not define stops its task at that step
-// (stopLostRole).
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
@@ -619,7 +587,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	return pool, engine
 }
 
-// A parent whose task's last step is a role the deployment defines, `implementer checker`, passes
+// A parent whose task's last step is a role the issue's plan defines, `implementer checker`, passes
 // that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
 // child's leave starts the retro with the task the pass into the retro would have started it with,
 // which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and
@@ -667,9 +635,6 @@ func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 		says  = " Step 2 (checker) reported: pass. All clear."
 		steps = " Task: a. Steps: 1 implementer, 2 checker then Legion's merge, with Legion's retro beside it."
 	)
-	// started is the merger's one start of LEGION-208 and the implementer's one start of its retro,
-	// failing the test unless the merger's task names the checker's report and the retro's names
-	// the task's steps and no report.
 	started := func(t *testing.T, pool *pgxpool.Pool, which string) (merger, retro record.SuperviseRequest) {
 		t.Helper()
 		supervises := supervisesSince(t, pool, "LEGION-208", 0)

@@ -716,9 +716,11 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 // comment, an ask and a message of a project's issue, an ask on a project's document, that document
 // and a block of it, latest and pinned, are no candidate for it through ResolvePrefix and
 // ResolvePrefixes alike (requireNoPrefixMatch), and neither are they for a viewer that sees another
-// project. A direct message, which belongs to no project, is read whatever Projects holds. A viewer
-// that sees the project, and the server's own (model.ServerViewer, which the index-time resolver
-// reads with), read each of them.
+// project. A direct message, which belongs to no project, is held to its parties
+// (access.MessageClause): a viewer that is open reads it while it names a party, and one that is
+// not open and is no party - the zero Viewer and a human whose Projects is zero - reads none of it.
+// A viewer that sees the project, and the server's own (model.ServerViewer, which the index-time
+// resolver reads with), read each of them.
 func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -757,16 +759,21 @@ func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 		{"block", Scope{Document: handbook}, "5e7b1000", "5e7b10000"},
 		{"block", Scope{Document: handbook, Version: 1}, "5e8b1000", "5e8b10000"},
 	}
-	for name, viewer := range map[string]Viewer{
-		"the zero Viewer":                    {},
-		"a human whose Projects is zero":     {Human: true},
-		"a viewer that sees another project": seeingProjects("WEB"),
+	for name, view := range map[string]struct {
+		viewer Viewer
+		direct bool
+	}{
+		"the zero Viewer":                    {Viewer{}, false},
+		"a human whose Projects is zero":     {Viewer{Human: true}, false},
+		"a viewer that sees another project": {seeingProjects("WEB"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, item := range items {
-				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, viewer)
+				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, view.viewer)
 			}
-			if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", viewer); got.ID != direct {
+			if !view.direct {
+				requireNoPrefixMatch(t, tx, "message", Scope{}, "5e600000", view.viewer)
+			} else if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", view.viewer); got.ID != direct {
 				t.Errorf("the direct message = %#v, want %s", got, direct)
 			}
 		})
@@ -785,13 +792,8 @@ func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 	}
 }
 
-// A Viewer that sets Conversations holds an item of no project to access's rule of its
-// conversation: a direct message whose node Dispatch does not hold names no party, so it is a
-// candidate for an open viewer while no project is private and for none once one is
-// (access.PartyClause), where a Viewer that does not set it reads the message whatever its
-// Projects holds. An item of a project is held to its project alone, as without it: a comment, an
-// ask and a message of the project's issue are candidates for a viewer that sees the project and
-// for none that does not, through ResolvePrefix and ResolvePrefixes alike.
+// A direct message whose node names no party passes an open viewer only while no project is
+// private. Project-owned rows still pass only viewers that see that project.
 func TestConversationsHoldAnItemOfNoProjectToTheRuleOfItsConversation(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -808,20 +810,15 @@ func TestConversationsHoldAnItemOfNoProjectToTheRuleOfItsConversation(t *testing
 	target := "session:sess-one"
 	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "A direct message.", &target, nil)
 
-	public := Viewer{Projects: model.Viewer{Open: true, Sees: []string{"CORE"}}, Conversations: true}
+	public := Viewer{Projects: model.Viewer{Open: true, Sees: []string{"CORE"}}}
 	private := public
 	private.Projects.AnyPrivate = true
-	unheld := private
-	unheld.Conversations = false
 	if got := resolvedPrefix(t, tx, "message", Scope{}, "5e940000", public); got.ID != direct {
 		t.Errorf("the direct message to an open viewer while no project is private = %#v, want %s", got, direct)
 	}
 	requireNoPrefixMatch(t, tx, "message", Scope{}, "5e940000", private)
-	if got := resolvedPrefix(t, tx, "message", Scope{}, "5e940000", unheld); got.ID != direct {
-		t.Errorf("the direct message to a viewer that sets no Conversations = %#v, want %s", got, direct)
-	}
 
-	elsewhere := Viewer{Projects: model.Viewer{Open: true, Sees: []string{"WEB"}, AnyPrivate: true}, Conversations: true}
+	elsewhere := Viewer{Projects: model.Viewer{Open: true, Sees: []string{"WEB"}, AnyPrivate: true}}
 	for _, item := range []struct {
 		kind, prefix, id string
 	}{

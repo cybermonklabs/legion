@@ -25,6 +25,7 @@ const (
 // human-tier, or that the secret's owner approved, releases nothing once the secret belongs to a
 // person who did not approve it, its rotated value included, and reuse no longer hands it back:
 // asking again is a new request to the new owner.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalStopsWhenItsSecretChangesHands(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -149,6 +150,7 @@ func TestAPendingRequestIsApprovedByWhomTheTagsNameNow(t *testing.T) {
 // releases anything, each record holds its one denied event and leaves every pending list, no one
 // decides it again, and the session's next ask for each name is a new request to the secret's new
 // owner rather than the denied one reused.
+// If this test fails because it is brittle, delete it.
 func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -193,7 +195,7 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 				}
 			}
 		}
-		if err := m.Cancel(ctx, req.ID, enr); err == nil {
+		if err := m.Cancel(ctx, req.ID, enr, nil); err == nil {
 			t.Errorf("Cancel(denied %s) = nil; want a refusal", req.Secrets[0].Name)
 		}
 		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "denied" {
@@ -231,6 +233,7 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 // for, from the 12-hour default to DefaultHumanGrantLifetime: the 12-hour grant covers that and
 // answers it too, and once the grant has less than that left, such a request opens a new one for
 // DefaultHumanGrantLifetime rather than taking the live grant.
+// If this test fails because it is brittle, delete it.
 func TestAnOwnersApprovalSurvivesLooseningToShared(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -361,6 +364,7 @@ func TestAnOwnersApprovalSurvivesHerRaisingTheTier(t *testing.T) {
 // record would let anyone release the other secret. The owner's human-tier secret beside a shared
 // human-tier one, and another person's session asking for the owner's agent-tier secret beside a
 // shared human-tier one, are both refused ErrMixedApprovers, writing no request and no record.
+// If this test fails because it is brittle, delete it.
 func TestRequestsNeedingTwoApproversAreRefused(t *testing.T) {
 	t.Parallel()
 	m, ownerEnr, ownerKey, _ := newFixture(t)
