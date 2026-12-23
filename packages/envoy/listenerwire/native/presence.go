@@ -20,9 +20,8 @@ type TmuxPlace struct {
 	WindowName  string `json:"window_name"`
 	PaneID      string `json:"pane_id"`
 	PaneIndex   uint64 `json:"pane_index"`
-	// Layout is tmux's window_layout, empty where the client dropped it.
-	Layout string `json:"layout,omitempty"`
-	Zoomed bool   `json:"zoomed"`
+	Layout      string `json:"layout,omitempty"`
+	Zoomed      bool   `json:"zoomed"`
 }
 
 // Presence is one client instance's presence in the envoy_presence bucket: the stable instance, or
@@ -31,20 +30,16 @@ type TmuxPlace struct {
 // a reader takes a presence's age from the entry's server-stored time. Its key is PresenceKey, and
 // the twins of its codec are packages/contracts' encodeEnvoyPresence and decodeEnvoyPresence.
 type Presence struct {
-	SessionID string
-	// ClientInstanceID is the instance's id, empty for a client that sent none; no code makes one
-	// up for it.
+	SessionID        string
 	ClientInstanceID string
 	Plugin           string
 	PluginVersion    string
-	// MachineID is the listener machine the session registered through, empty for a native
-	// client, and Host the machine the client reports it runs on.
-	MachineID    string
-	Host         string
-	Dir          string
-	Title        string
-	Capabilities []string
-	TmuxPlace    *TmuxPlace
+	MachineID        string
+	Host             string
+	Dir              string
+	Title            string
+	Capabilities     []string
+	TmuxPlace        *TmuxPlace
 }
 
 // InstanceMissing reports whether the client sent no instance id.
@@ -52,7 +47,6 @@ func (p Presence) InstanceMissing() bool {
 	return p.ClientInstanceID == ""
 }
 
-// presenceWire is a presence as the bucket stores it, in its one field order.
 type presenceWire struct {
 	Protocol         int        `json:"protocol"`
 	SessionID        string     `json:"session_id"`
@@ -153,8 +147,6 @@ func DecodePresence(raw []byte) (Presence, error) {
 	return p, nil
 }
 
-// decodeCapabilities reads the capability words of a presence: at most PresenceCapabilitiesMax of
-// them, each of capabilityPattern.
 func decodeCapabilities(r *recordReader) []string {
 	values := r.array("capabilities")
 	if len(values) > PresenceCapabilitiesMax {

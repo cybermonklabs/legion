@@ -54,8 +54,6 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 	})
 }
 
-// An HTTP refusal on a GraphQL endpoint can carry an errors envelope or a REST message.
-// The wire and decoded body caps have already been checked for either form.
 func classifyGraphQLQuotaFailure(kind LimitKind, body []byte) quotaBodyResult {
 	var message string
 	result := readGraphQLQuotaEnvelope(bytes.NewReader(body), &message)
@@ -94,7 +92,6 @@ func observeQuotaBody(response *http.Response, parse func(io.Reader) quotaBodyRe
 	parsed := make(chan quotaBodyResult, 1)
 	go func() {
 		result := parse(reader)
-		// Stop taking bytes before handing back the result, including on early parser error.
 		_ = reader.Close()
 		parsed <- result
 	}()
@@ -143,9 +140,6 @@ const (
 
 var errGraphQLQuotaBound = errors.New("GitHub GraphQL quota inspection exceeded its decoder bound")
 
-// SkipValue walks large objects without buffering them, but jsontext can buffer a single
-// token and retain a name per open object. Bound read-ahead from the last completed token
-// and the depth at each refill, not the total length of the response.
 type graphQLQuotaInput struct {
 	io.Reader
 	decoder *jsontext.Decoder
@@ -163,7 +157,7 @@ func (r *graphQLQuotaInput) Read(p []byte) (int, error) {
 	}
 	n, err := r.Reader.Read(p[:min(int64(len(p)), remaining)])
 	r.offset += int64(n)
-	r.err = err // jsontext can defer a read error when the read also returned bytes.
+	r.err = err
 	return n, err
 }
 
@@ -181,7 +175,6 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 
 func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResult {
 	input := graphQLQuotaInput{Reader: body}
-	// Do not retain all object keys in data. Reject duplicate keys we actually interpret.
 	dec := jsontext.NewDecoder(&input, jsontext.AllowDuplicateNames(true))
 	input.decoder = dec
 	if token, err := dec.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
@@ -229,8 +222,6 @@ func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResu
 	if _, err := dec.ReadToken(); err != nil {
 		return quotaBodyResult{}
 	}
-	// Insist on the end of the stream, not just the end of the JSON. For gzip this makes
-	// the decompressor check its trailer and reject truncation or a bad checksum.
 	if _, err := dec.ReadToken(); err != io.EOF || input.err != io.EOF {
 		return quotaBodyResult{}
 	}
@@ -305,7 +296,5 @@ func readGraphQLQuotaError(dec *jsontext.Decoder) (LimitKind, bool) {
 	if _, err := dec.ReadToken(); err != nil {
 		return NoLimit, false
 	}
-	// For a receipt, require GitHub's statement, not a mention of a secondary rate limit
-	// in a permission error (which may, for example, quote a repository name).
 	return classifyGraphQLError(errorType, isSecondaryRefusalMessage(message)), true
 }

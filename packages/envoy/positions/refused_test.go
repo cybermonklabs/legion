@@ -19,8 +19,6 @@ import (
 func TestEachWriteRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 	ctx := context.Background()
 	legacy := native.LegacyPosition{SourceStreamID: "n7Kd2pQwZr9xLmTa", SourceSeq: 1187}
-	// refusedBeforeSending requires err to be the refusal of a write this package made before
-	// sending it.
 	refusedBeforeSending := func(t *testing.T, err error, what string) {
 		t.Helper()
 		require.Error(t, err, what)

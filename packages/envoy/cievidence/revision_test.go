@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// revisionOf is a revision of testHead's record holding runs, one change wide.
 func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {
 	return cievidence.Revision{
 		Seq: 1765100000000100, LowestSeq: 1765100000000100, Settled: true, Complete: true,
@@ -25,7 +24,6 @@ func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {
 	}
 }
 
-// roundTrip is revision read back from its text on its head's subject.
 func roundTrip(t *testing.T, revision cievidence.Revision) cievidence.Revision {
 	t.Helper()
 	text, err := cievidence.EncodeRevision(revision)
@@ -35,7 +33,6 @@ func roundTrip(t *testing.T, revision cievidence.Revision) cievidence.Revision {
 	return decode(t, revision, text)
 }
 
-// decode is text read as a revision on revision's head's subject.
 func decode(t *testing.T, revision cievidence.Revision, text []byte) cievidence.Revision {
 	t.Helper()
 	decoded, err := cievidence.DecodeRevision(cievidence.HeadSubject(revision.Head()), text)
@@ -45,7 +42,6 @@ func decode(t *testing.T, revision cievidence.Revision, text []byte) cievidence.
 	return decoded
 }
 
-// deflate is plain compressed as EncodeRevision compresses a revision's JSON.
 func deflate(t *testing.T, plain []byte) []byte {
 	t.Helper()
 	var compressed bytes.Buffer
@@ -62,7 +58,6 @@ func deflate(t *testing.T, plain []byte) []byte {
 	return compressed.Bytes()
 }
 
-// inflate is the JSON text, a revision's text, compresses.
 func inflate(t *testing.T, text []byte) []byte {
 	t.Helper()
 	plain, err := io.ReadAll(flate.NewReader(bytes.NewReader(text)))
@@ -128,7 +123,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	if _, err := cievidence.DecodeRevision(subject, text); err != nil {
 		t.Fatalf("the revision's own text is refused: %v", err)
 	}
-	// changedOf is of, a revision's text, with change made to its members, compressed again.
 	changedOf := func(of []byte, change func(members map[string]any)) []byte {
 		var members map[string]any
 		if err := json.Unmarshal(inflate(t, of), &members); err != nil {
@@ -141,10 +135,8 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		}
 		return deflate(t, changedText)
 	}
-	// changed is the valid revision's text with change made to its members.
 	changed := func(change func(members map[string]any)) []byte { return changedOf(text, change) }
 	validPlain := string(inflate(t, text))
-	// withInserted inserts inserted right after the first occurrence of after in validPlain.
 	withInserted := func(after, inserted string) []byte {
 		before, rest, found := strings.Cut(validPlain, after)
 		if !found {
@@ -156,8 +148,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	run := func(members map[string]any) map[string]any {
 		return record(members)["check_runs"].([]any)[0].(map[string]any)
 	}
-	// exact is the valid revision with its run's name grown until its JSON is 16 MiB, the most a
-	// revision's text decompresses to, and beyond is the same text one byte longer.
 	exact := valid
 	exact.Record.CheckRuns = []cievidence.CheckRun{everyFieldRun(9401)}
 	exact.Record.CheckRuns[0].Name += strings.Repeat("a", 16<<20-len(inflate(t, text)))

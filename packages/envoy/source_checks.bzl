@@ -24,7 +24,6 @@ def envoy_source_checks():
 
     native.test_suite(
         name = "envoy_gofmt_subtree",
-        # With no own test or subpackage, Bazel's implicit test list must also be empty.
         tags = [_GOFMT_TAG],
         tests = checks + ["//" + package + "/" + sub + ":envoy_gofmt_subtree" for sub in native.subpackages(include = ["**"], allow_empty = True)],
         visibility = ["//packages/envoy:__subpackages__"],

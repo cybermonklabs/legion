@@ -5,13 +5,6 @@ import (
 	"math/bits"
 )
 
-// The encoded maxima of the records, which the provisioning sizes the native stores by. Each text
-// field of a record is bounded and holds no control character, and the codecs write JSON with no
-// HTML escape, so a text field's JSON is at most twice its bytes and two quotes: a quote and a
-// backslash are each written as two bytes. A session id holds none of them (sessionIDPattern), so
-// its JSON is its bytes and two quotes. sizes_test.go encodes the maximal record of each and holds
-// the constant to its length.
-
 // PresenceMaxBytes is the encoded maximum of a presence (EncodePresence): the session id at
 // NativeSessionIDMaxBytes, every other text field at its Presence*MaxBytes bound, each byte one
 // JSON writes as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax
@@ -38,8 +31,6 @@ const PositionMaxBytes = 2559
 // SubjectMaxBytes.
 const TransferMaxBytes = TransferActivatedMaxBytes
 
-// presenceRoomFactor is how many times the live client instances the envoy_presence bucket holds
-// room for: ten times the instances measured.
 const presenceRoomFactor = 10
 
 // PresenceBucketBytes is the size of the envoy_presence bucket for liveSessions live sessions,

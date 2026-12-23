@@ -67,17 +67,10 @@ func GapRangeDigest(roleMailboxSubject, mailboxStreamID string, from, through ui
 
 // CoveredMessage is what the role service knows of a message a role gap covers.
 type CoveredMessage struct {
-	// Seq is the sequence the message was stored at.
-	Seq uint64
-	// Copy is CoveredCopyPresent, CoveredCopyDeleted (deleted after it was settled) or
-	// CoveredCopyLost (lost by a recovery).
-	Copy string
-	// RecoveredThrough is the recovered stream's last sequence (restored_through), when a recovery
-	// happened after the message was stored.
+	Seq              uint64
+	Copy             string
 	RecoveredThrough *uint64
-	// LostMarkerSeq is the sequence of the lost marker that stands for the message in the current
-	// history.
-	LostMarkerSeq *uint64
+	LostMarkerSeq    *uint64
 }
 
 // CurrentHistorySeq is the sequence a role gap's scalar digest covers: the message's own sequence

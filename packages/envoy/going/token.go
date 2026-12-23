@@ -14,8 +14,6 @@ import (
 // which the kubelet rewrites in place - and a source that read it once at boot would go on
 // presenting a bearer the service has stopped taking.
 type FileTokenSource struct {
-	// Path is the file holding the bearer. It is never read at boot, so a file written after
-	// the process starts refuses no boot.
 	Path string
 }
 

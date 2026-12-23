@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// sessionContext is the context of ses_a whose native position key the session's user may write.
 var sessionContext = strings.Repeat("c4", 32)
 
-// sessionPublish is the whole publish grant of ses_a's user in the session account: ses_a's own
-// presence keys, and of the positions bucket its legacy key and the exact native position key,
-// n.<pkey>, of its context, and no $JS.API subject.
 func sessionPublish(t *testing.T) []string {
 	t.Helper()
 	position, err := native.NativePositionKeySubject("ses_a", sessionContext)
@@ -36,12 +32,6 @@ func sessionPublish(t *testing.T) []string {
 	}
 }
 
-// sessionAccountsConfig is the configuration of one server of two accounts, laid out as a
-// deployment that gives native sessions an account of their own lays them out. STORE has
-// JetStream, holds the admin, the no_auth_user a client with no credential connects as, and
-// exports the key subjects of the presence bucket and of the positions bucket as services.
-// SESSION has no JetStream, imports exactly those two services, and holds one user, session's,
-// who may publish to publish and subscribe to nats.go's reply inboxes alone.
 func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
 	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
 	quoted := make([]string, len(publish))
@@ -67,10 +57,6 @@ no_auth_user: %q
 `, adminKey, services[0], services[1], sessionKey, strings.Join(quoted, ", "), natsgo.InboxPrefix+">", services[0], services[1], adminKey)
 }
 
-// sessionAccounts is a server sessionAccountsConfig lays out with sessionPublish as the session's
-// grant: store, the admin's connection in STORE, which made the presence bucket and the positions
-// bucket, as the provisioning table does, and reads them through js; and session, ses_a's
-// connection in SESSION, whose asynchronous errors are errs.
 type sessionAccounts struct {
 	store   *natsgo.Conn
 	js      jetstream.JetStream
@@ -78,7 +64,6 @@ type sessionAccounts struct {
 	errs    <-chan error
 }
 
-// startSessionAccounts starts the server of sessionAccounts and makes its connections.
 func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
 	_, adminKey := testnats.User(t)
@@ -95,7 +80,6 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	return &sessionAccounts{store: store, js: js, session: session, errs: errs}
 }
 
-// last is the last message under key in bucket, read from the bucket's stream by the admin.
 func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := testnats.Context(t)
@@ -227,8 +211,6 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 			return err
 		})
 		require.NoError(t, err)
-		// A revision at or below the one before stored no message of this write; the checks after
-		// the writes refuse it.
 		if len(revisions) == 0 || revision > revisions[len(revisions)-1] {
 			message, err := stream.GetMsg(ctx, revision)
 			require.NoError(t, err, "the message at revision %d", revision)

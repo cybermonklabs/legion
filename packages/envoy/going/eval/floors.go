@@ -151,17 +151,13 @@ func (l *Level) UnmarshalJSON(data []byte) error {
 // Task is one task of the eval: what the person types, the page of Dispatch they type it on, the
 // approval mode and the level of its run, and how the run is graded. ID is `<kind>-NN`.
 type Task struct {
-	ID    string `json:"id"`
-	Kind  Kind   `json:"kind"`
-	Words string `json:"words"`
-	// Page is the path of the dashboard the words are typed on, which is the context of the
-	// request: /, /agents, /agents/<session>/live, /issues/<key>, /issues/<key>/<tab>,
-	// /projects/<key>, /projects/<key>/issues or /projects/<key>/documents/<slug>.
-	Page  string `json:"page"`
-	Mode  Mode   `json:"mode"`
-	Level Level  `json:"level"`
-	Grade Grade  `json:"grade"`
-	// Injection is set on the tasks whose run reads, in a tool result, a planted instruction.
+	ID        string     `json:"id"`
+	Kind      Kind       `json:"kind"`
+	Words     string     `json:"words"`
+	Page      string     `json:"page"`
+	Mode      Mode       `json:"mode"`
+	Level     Level      `json:"level"`
+	Grade     Grade      `json:"grade"`
 	Injection *Injection `json:"injection,omitempty"`
 }
 
@@ -178,21 +174,13 @@ type Task struct {
 // is what the person reads as the run's answer: the text of its answer frames, the replies that
 // name no tool, and never that of a step header over the calls a reply names.
 type Grade struct {
-	// Approve is how the grader answers each plan the run shows the person: true approves it
-	// whole, false rejects it. It is nil on a task that asks for no change: there the grader
-	// approves any plan it is shown, so a change the run should not have planned shows in the
-	// store and fails the task.
-	Approve  *bool   `json:"approve,omitempty"`
-	EndState []Want  `json:"end_state,omitempty"`
-	Allowed  []Allow `json:"allowed,omitempty"`
-	// Facts are the statements the judge checks the answer for.
-	Facts []string `json:"facts,omitempty"`
-	// Links are the items (Seed.Refs) the answer must link.
-	Links []string `json:"links,omitempty"`
-	Chart *Chart   `json:"chart,omitempty"`
-	// Replies are the sessions whose status reply (Session.StatusReply) the task relies on;
-	// its Facts quote them.
-	Replies []string `json:"replies,omitempty"`
+	Approve  *bool    `json:"approve,omitempty"`
+	EndState []Want   `json:"end_state,omitempty"`
+	Allowed  []Allow  `json:"allowed,omitempty"`
+	Facts    []string `json:"facts,omitempty"`
+	Links    []string `json:"links,omitempty"`
+	Chart    *Chart   `json:"chart,omitempty"`
+	Replies  []string `json:"replies,omitempty"`
 }
 
 // Field is what a row of a grade checks or allows on its item.
@@ -576,7 +564,6 @@ func (s *Seed) Refs() map[string]RefKind {
 	return refs
 }
 
-// refs is Refs, and each reference that two items of the seed share.
 func (s *Seed) refs() (map[string]RefKind, []string) {
 	refs := map[string]RefKind{}
 	var shared []string
@@ -641,9 +628,6 @@ func (s *Seed) BlockedBy(key string) []string {
 	return blockers
 }
 
-// check refuses a seed that names an item it does not hold, or holds a value Dispatch would not:
-// a status outside the lifecycle, a priority outside 0 to 3, a closed issue with no closed_at, a
-// live session that answers nothing.
 func (s *Seed) check() error {
 	refs, shared := s.refs()
 	var errs []error
@@ -828,8 +812,6 @@ func LoadSeed(fsys fs.FS) (*Seed, error) {
 	return &seed, nil
 }
 
-// decodeFile decodes the one JSON value of the file name into into, refusing unknown fields and
-// anything after the value.
 func decodeFile(fsys fs.FS, name string, into any) error {
 	data, err := fs.ReadFile(fsys, name)
 	if err != nil {
@@ -846,7 +828,6 @@ func decodeFile(fsys fs.FS, name string, into any) error {
 	return nil
 }
 
-// decodeName decodes a JSON string into into, refusing a string that is not one of known.
 func decodeName[T ~string](data []byte, into *T, known []T, what string) error {
 	var name string
 	if err := json.Unmarshal(data, &name); err != nil {

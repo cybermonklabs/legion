@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciEventsAdmits reports whether an entry of publish admits subject, as nats-server matches an
-// allow entry against a published subject.
 func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }

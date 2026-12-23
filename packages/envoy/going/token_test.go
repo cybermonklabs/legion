@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// tokenFileAnswerer is an answerer whose endpoint presents the bearer the file at path holds, as
-// the endpoint place's deployment configures it.
 func tokenFileAnswerer(t *testing.T, model *goingtest.Model, path string) *going.Answerer {
 	t.Helper()
 	endpoint := testModel(model)

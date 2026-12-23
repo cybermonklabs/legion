@@ -19,48 +19,23 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// defaultChunk is how many runes a frame carries when a Reply names no size: small enough that
-// any reply of a few words arrives in several frames, as a real completion does.
 const defaultChunk = 8
 
 // Reply is what the model answers one call with.
 type Reply struct {
-	// Text is streamed as the turn's content whatever the call asked for, as a model that
-	// ignores a response format writes: a call that asked for a structured reply and is
-	// answered Text reads a reply that does not fit the schema.
-	Text string
-	// Final is the turn's answer in the form the call asks for it: the object going's Final
-	// schema describes, written answer first, when the call carries a response_format, and
-	// its Answer alone as prose when it does not.
-	Final *Final
-	// RefuseFormat answers a call that carries a response_format with a 400, as a service
-	// that does not serve structured outputs does, and serves the reply to any call that
-	// carries none.
+	Text         string
+	Final        *Final
 	RefuseFormat bool
-	// ToolCalls is a turn that ends in tool calls instead of an answer.
-	ToolCalls []ToolCall
-	// Chunk is how many runes each frame carries; zero picks a small default.
-	Chunk int
-	// Pause is how long the model waits between frames, so a test can assert the first byte
-	// arrives early.
-	Pause time.Duration
-	// Hold, where set, holds the reply after its first HoldAfter frames of content until Hold is
-	// closed or the caller's context ends, so a test can read what those frames carried while the
-	// rest is still unwritten: an order no clock decides, where Pause gives only a time.
-	Hold      <-chan struct{}
-	HoldAfter int
-	// Silent never answers: the response is held open until the caller's context ends.
-	Silent bool
-	// Status, when non-zero, is answered with an error body instead of a completion.
-	Status int
-	// Message is the error body's message of a Status answer; empty is a generic one.
-	Message string
-	// RetryAfter, where set, is the Retry-After header of a Status answer, as a service writes
-	// it, such as "30" for thirty seconds.
-	RetryAfter string
-	// Usage, where set, is the usage the stream reports in a chunk of its own after the turn's
-	// finish, raw as a provider writes it; a reply that sets none reports no usage.
-	Usage json.RawMessage
+	ToolCalls    []ToolCall
+	Chunk        int
+	Pause        time.Duration
+	Hold         <-chan struct{}
+	HoldAfter    int
+	Silent       bool
+	Status       int
+	Message      string
+	RetryAfter   string
+	Usage        json.RawMessage
 }
 
 // Final is a structured answer: the answer's text and the block drawn beside it, as going's Final
@@ -102,19 +77,15 @@ type Tool struct {
 
 // ReceivedRequest is one call as the model received it, decoded.
 type ReceivedRequest struct {
-	Model    string
-	Messages []Message
-	Tools    []Tool
-	// ResponseFormat is the call's response_format as it was sent, and nil for a call that
-	// carried none.
+	Model          string
+	Messages       []Message
+	Tools          []Tool
 	ResponseFormat json.RawMessage
-	// MaxTokens is the call's max_tokens, the output bound it was sent with.
-	MaxTokens     int
-	Authorization string
-	Path          string
-	RawQuery      string
-	// Body is the call's body as it was sent.
-	Body json.RawMessage
+	MaxTokens      int
+	Authorization  string
+	Path           string
+	RawQuery       string
+	Body           json.RawMessage
 }
 
 // Structured reports whether the call asked for a structured reply.
@@ -124,7 +95,6 @@ func (r ReceivedRequest) Structured() bool { return len(r.ResponseFormat) > 0 }
 // with the reply the test named, streams it frame by frame as a real completion does, and counts
 // what it served. It calls nothing and holds no credential.
 type Model struct {
-	// URL is the base URL to configure an endpoint with; the provider appends the route.
 	URL string
 
 	replies []Reply
@@ -192,7 +162,6 @@ func (m *Model) Abandoned() int {
 	return m.abandoned
 }
 
-// serve records one call and answers it with the reply that call's turn names.
 func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body wireRequest
@@ -236,7 +205,6 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// refuse answers a call with an error status and the service's error body.
 func refuse(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -246,8 +214,6 @@ func refuse(w http.ResponseWriter, status int, message string) {
 	_, _ = w.Write(body)
 }
 
-// content is the text the turn writes: the Final object or its answer, as the call asked for
-// it, or Text where the reply names no Final.
 func (r Reply) content(structured bool) string {
 	if r.Final == nil {
 		return r.Text
@@ -259,8 +225,6 @@ func (r Reply) content(structured bool) string {
 	if kind == "" {
 		kind = going.BlockNone
 	}
-	// Marshalled in the fields' declared order, so the answer is the object's first property as
-	// the schema orders it and streams first, as a model honouring the schema writes it.
 	final := struct {
 		Answer string `json:"answer"`
 		Block  struct {
@@ -274,10 +238,6 @@ func (r Reply) content(structured bool) string {
 	return string(out)
 }
 
-// stream writes the reply as a real completion does: the content in frames of Chunk runes, then
-// each tool call, its arguments spread over frames too, then the turn's finish_reason and [DONE].
-// It answers false where the caller went away before the reply was written whole, and stops
-// writing there.
 func stream(r *http.Request, w http.ResponseWriter, reply Reply, content string) bool {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
@@ -355,7 +315,6 @@ func stream(r *http.Request, w http.ResponseWriter, reply Reply, content string)
 	return true
 }
 
-// pieces cuts text into runs of at most size runes, so a frame never splits a rune.
 func pieces(text string, size int) []string {
 	runes := []rune(text)
 	var out []string
@@ -365,9 +324,6 @@ func pieces(text string, size int) []string {
 	return out
 }
 
-// The chat-completions shapes the model speaks. They are declared here rather than taken from
-// the provider, which keeps its own unexported, because a fake that speaks the protocol is what
-// proves the provider speaks it too.
 type wireRequest struct {
 	Model          string          `json:"model"`
 	Stream         bool            `json:"stream"`
@@ -378,14 +334,12 @@ type wireRequest struct {
 }
 
 type wireMessage struct {
-	Role string `json:"role"`
-	// Content is a string, or an array of parts of which the text parts are read.
+	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
 	ToolCalls  []wireToolCall  `json:"tool_calls"`
 	ToolCallID string          `json:"tool_call_id"`
 }
 
-// text is a message's content as one string: the string itself, or its text parts joined.
 func (m wireMessage) text() string {
 	var whole string
 	if json.Unmarshal(m.Content, &whole) == nil {
@@ -421,7 +375,6 @@ type wireTool struct {
 	} `json:"function"`
 }
 
-// messages is the request's conversation, decoded.
 func (r wireRequest) messages() []Message {
 	var messages []Message
 	for _, message := range r.Messages {
@@ -438,7 +391,6 @@ func (r wireRequest) messages() []Message {
 	return messages
 }
 
-// tools is the request's tools, decoded.
 func (r wireRequest) tools() []Tool {
 	var tools []Tool
 	for _, tool := range r.Tools {

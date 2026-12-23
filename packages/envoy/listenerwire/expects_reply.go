@@ -33,10 +33,6 @@ const (
 // moves both.
 const ExpectsReplyVocabulary = "false, optional, required"
 
-// expectsReplyLegacyNone is the retired wire word for wanting no reply, which the field carried
-// before the JSON literal false replaced it and which ParseExpectsReply still reads as
-// ExpectsReplyNone. Nothing writes it: retiring the leniency is deleting this constant and the
-// one case of ParseExpectsReply that names it.
 const expectsReplyLegacyNone = "none"
 
 // MarshalJSON writes the no-reply value as the JSON literal false and the other two as their

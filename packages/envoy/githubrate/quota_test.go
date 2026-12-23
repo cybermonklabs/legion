@@ -145,7 +145,6 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	var counter *Counter
 	counter = NewCounterWithClock(func() time.Time {
 		if entered != nil {
-			// Start the competing registration from the accounting lock, not the header clock.
 			if counter.mu.TryLock() {
 				counter.mu.Unlock()
 			} else {

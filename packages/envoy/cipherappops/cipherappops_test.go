@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 )
 
-// bearer is an Account that presents one token.
 type bearer string
 
 func (b bearer) Read() (string, error) { return string(b), nil }

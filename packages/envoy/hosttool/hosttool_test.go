@@ -52,7 +52,6 @@ func TestPathNamesTheProgramBehindAMiseShim(t *testing.T) {
 	}
 }
 
-// script writes an executable shell script named name holding body into dir.
 func script(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

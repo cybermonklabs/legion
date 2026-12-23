@@ -6,18 +6,10 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// seedTextLength is an nkey seed's length as nkeys spells it: two prefix bytes, the 32-byte
-// ed25519 seed and a CRC-16 checksum, 36 bytes, as unpadded base32.
 const seedTextLength = 58
 
-// pqSeedTextLength is a post-quantum nkey seed's length as nkeys v0.5 spells it: four header
-// bytes, the 32-byte seed and a CRC-16 checksum, 38 bytes, as unpadded base32 (nkeys v0.5.1
-// strkey.go:448, maxEncodedSeedLen).
 const pqSeedTextLength = 61
 
-// maxPercentDecodes is how many times HoldsSeed percent-decodes a text: a seed encoded once,
-// twice or three times is found, as a URL nested in a URL or a configuration value encodes it, and
-// one encoded more often is not.
 const maxPercentDecodes = 3
 
 // HoldsSeed reports whether text holds an nkey seed of any type nkeys knows, operator, server,
@@ -50,10 +42,6 @@ func HoldsSeed(text string) bool {
 	return holdsSeed(text, &work)
 }
 
-// holdsSeed is HoldsSeed, adding to *work the steps of its scans (seedInRuns), their checksums
-// (checksumHolds) and its decodings (percentDecoded), so that a test can bound the growth of that
-// count with the input's length (TestHoldsSeedCostIsLinear), which no machine's speed or load
-// changes.
 func holdsSeed(text string, work *uint64) bool {
 	for decodes := 0; ; decodes++ {
 		if seedInRuns(text, work) {
@@ -70,12 +58,7 @@ func holdsSeed(text string, work *uint64) bool {
 	}
 }
 
-// seedInRuns reports whether a window of seedTextLength or pqSeedTextLength letters of a base32 run
-// of text, read as HoldsSeed says, is an nkey seed, adding to *work one for each pass of its loop,
-// each of which reads one byte, and the steps of its checksums.
 func seedInRuns(text string, work *uint64) bool {
-	// The run's letters, uppercase, the last pqSeedTextLength of them ending at n. When it fills,
-	// the last pqSeedTextLength-1 move to its start, so each letter is copied at most once more.
 	var run [2 * pqSeedTextLength]byte
 	var read uint64
 	n := 0
@@ -98,7 +81,6 @@ func seedInRuns(text string, work *uint64) bool {
 				n >= pqSeedTextLength && run[n-pqSeedTextLength] == 'S' &&
 					windowIsPQSeed(run[n-pqSeedTextLength:n], work)
 		case c == '.', c == '-', c == '_', c == ' ', c == '\t', c == '\r', c == '\n':
-			// The run continues across it, and it is not one of the run's letters.
 		default:
 			n = 0
 		}
@@ -108,18 +90,6 @@ func seedInRuns(text string, work *uint64) bool {
 	return found
 }
 
-// windowIsSeed reports whether window, seedTextLength uppercase base32 letters, spells an nkey
-// seed as nkeys v0.4's DecodeSeed reads one (v0.4.16 strkey.go:133-192): the base32 decoding of
-// the window, whose last two bits it ignores, is a seed's prefix byte, a public prefix byte and 32
-// bytes, and its last two bytes are the CRC-16 of the bytes before them. It decides from the letters
-// themselves, without decoding the window or allocating. Its first three letters: nkeys v0.4 reads
-// a seed's first byte's top five bits as the seed prefix ('S'), its next five as the type ('O',
-// 'N', 'C', 'A', 'U' or 'X'), and requires the three after them to be zero, since every type's
-// prefix byte is a multiple of eight (v0.4.15 strkey.go:26-48, 172-188), so the third letter is 'A'
-// to 'D'; the two bits after those it masks away. Then its checksum over the 34 bytes before it.
-// nkeys v0.5.1 also requires those two masked bits and the last two bits to be zero (strkey.go
-// decode and decodeSeedRaw), so it refuses a third letter 'B' to 'D' and a last letter other than
-// the canonical one, which nkeys v0.4 reads as the same seed: windowIsSeed does not ask it.
 func windowIsSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] < 'A' || window[2] > 'D' {
@@ -128,13 +98,6 @@ func windowIsSeed(window []byte, work *uint64) bool {
 	return checksumHolds(window, 34*8, work)
 }
 
-// windowIsPQSeed reports whether window, pqSeedTextLength uppercase base32 letters, spells a
-// post-quantum nkey seed as nkeys v0.5.1's DecodeSeedWithAlg reads one (strkey.go decodeSeedRaw):
-// the seed prefix ('S'), the type ('O', 'N', 'C', 'A', 'U' or 'X'), then the header's 'P', 'Q',
-// the algorithm's letter and an 'A' its zero bits spell, and the checksum over the 36 bytes before
-// it. Only a window that meets those is decoded by nkeys, which also holds the algorithm to one
-// its type may take; nkeys v0.5 is the oldest reader of such a seed, and it reads only the
-// canonical spelling.
 func windowIsPQSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] != 'P' || window[3] != 'Q' || window[5] != 'A' || !checksumHolds(window, 36*8, work) {
@@ -145,8 +108,6 @@ func windowIsPQSeed(window []byte, work *uint64) bool {
 	return err == nil && alg.IsPostQuantum()
 }
 
-// crcTable is the CRC-16/XMODEM of each five-bit value, the first 32 entries of nkeys' crc16tab
-// (crc16.go:18-22).
 var crcTable = [32]uint16{
 	0x0000, 0x1021, 0x2042, 0x3063, 0x4084, 0x50a5, 0x60c6, 0x70e7,
 	0x8108, 0x9129, 0xa14a, 0xb16b, 0xc18c, 0xd1ad, 0xe1ce, 0xf1ef,
@@ -154,11 +115,6 @@ var crcTable = [32]uint16{
 	0x9339, 0x8318, 0xb37b, 0xa35a, 0xd3bd, 0xc39c, 0xf3ff, 0xe3de,
 }
 
-// checksumHolds reports whether the CRC-16/XMODEM of window's first checked bits, as base32 spells
-// them, five bits a letter, most significant first, equals the 16 bits after them read as nkeys
-// writes it, little-endian (nkeys v0.4.15 strkey.go:132-152). It reads the letters themselves,
-// without decoding the window or allocating, and adds to *work one for each step of its loops:
-// each whole letter it reads, and each bit it reads alone.
 func checksumHolds(window []byte, checked int, work *uint64) bool {
 	var crc uint16
 	var read uint64
@@ -180,12 +136,10 @@ func checksumHolds(window []byte, checked int, work *uint64) bool {
 	return crc == stored>>8|stored<<8
 }
 
-// bitAt is bit i of window as base32 spells it, five bits a letter, most significant first.
 func bitAt(window []byte, i int) uint16 {
 	return uint16(base32Value(window[i/5]) >> (4 - i%5) & 1)
 }
 
-// base32Value is the five-bit value of an uppercase base32 letter.
 func base32Value(c byte) byte {
 	if c < 'A' {
 		return c - '2' + 26
@@ -193,10 +147,6 @@ func base32Value(c byte) byte {
 	return c - 'A'
 }
 
-// percentDecoded decodes each %XX in text, keeping every other byte, a % that encodes nothing
-// included, and reports whether it decoded any. It copies text only when it does. It adds to
-// *work one for each step of its loops: each position its search for the first %XX looks at, and
-// each pass of its copy loop, which reads one byte or one %XX.
 func percentDecoded(text string, work *uint64) (string, bool) {
 	var read uint64
 	first := -1
@@ -229,7 +179,6 @@ func percentDecoded(text string, work *uint64) (string, bool) {
 	return b.String(), true
 }
 
-// unhex is the byte two hex digits spell, and whether they are hex digits.
 func unhex(hi, lo byte) (byte, bool) {
 	h, okH := hexDigit(hi)
 	l, okL := hexDigit(lo)

@@ -18,10 +18,8 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// table is the table the store reads and writes.
 const table = consumernames.IntakeConsumersTable
 
-// undefinedTable is Postgres's SQLSTATE for a relation that does not exist.
 const undefinedTable = "42P01"
 
 // Querier is what a Store runs its statements on: a *pgxpool.Pool, a *pgx.Conn or a pgx.Tx.
@@ -35,8 +33,7 @@ type Querier interface {
 // when the row exists; a write at a revision above 0 sets the next revision where the row still
 // holds that one. Either refusal is consumernames.ErrConflict.
 type Store struct {
-	db Querier
-	// family is the family the store reads and writes (New).
+	db     Querier
 	family string
 }
 
@@ -127,7 +124,6 @@ func (s *Store) List(ctx context.Context) (map[string]consumernames.Record, erro
 	}
 	prefix := consumernames.PGKey(s.family, "")
 	every := "every logical name of " + s.family
-	// left() rather than like: a family's project may hold '_', which like reads as a wildcard.
 	rows, err := db.Query(ctx, `select logical, record from `+table+` where left(logical, length($1)) = $1 order by logical`, prefix)
 	if err != nil {
 		return nil, s.failed("list", every, err)
@@ -152,7 +148,6 @@ func (s *Store) List(ctx context.Context) (map[string]consumernames.Record, erro
 	return records, nil
 }
 
-// row reads the row of key.
 func (s *Store) row(ctx context.Context, key string) ([]byte, uint64, error) {
 	var data []byte
 	var revision int64
@@ -163,7 +158,6 @@ func (s *Store) row(ctx context.Context, key string) ([]byte, uint64, error) {
 	return data, uint64(revision), nil
 }
 
-// put writes data as the row of key if the row is still at revision (0: never written).
 func (s *Store) put(ctx context.Context, key string, data []byte, revision uint64) (uint64, error) {
 	var next int64
 	var err error

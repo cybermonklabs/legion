@@ -1,8 +1,5 @@
 //go:build race
 
-// This file holds the probe's race test, which only the race build compiles: it passes in any
-// other build whatever the probe reads, since only the race detector sees what it checks.
-
 package natscred_test
 
 import (

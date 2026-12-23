@@ -66,7 +66,7 @@ type RoomMessage struct {
 
 func roomMessage(m bus.RoomMessage) RoomMessage {
 	subject, data := m.Subject, m.Data
-	m.Subject, m.Data = "", nil // Keep only the private address in the wrapped value.
+	m.Subject, m.Data = "", nil
 	return RoomMessage{Subject: subject, Data: data, request: m}
 }
 

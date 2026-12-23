@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// privateProjectsReads are the subjects of the calls a listener reads the private-projects bucket
-// with, written out literally: the stream's info, its leader read of a key, its watch's consumer
-// create and delete, and their flow-control replies.
 var privateProjectsReads = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
@@ -19,7 +16,6 @@ var privateProjectsReads = []string{
 	"$JS.FC.KV_envoy_private_projects.>",
 }
 
-// privateProjectsWrites are the stream changes and key write a listener must not publish.
 var privateProjectsWrites = []string{
 	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
 	"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",

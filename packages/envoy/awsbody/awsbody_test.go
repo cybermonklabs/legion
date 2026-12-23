@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The request body ends with endMark, so the client's connection knows which write carries its
-// last byte.
 const endMark = `"end":"the last byte of the body"}`
 
 // Hold the last request write until an HTTP/1.1 server has accepted the body
@@ -121,19 +119,13 @@ func (b *closeFaultBody) WriteTo(w io.Writer) (int64, error) {
 	return b.data.WriteTo(w)
 }
 
-// heldWrite is a client connection that holds the write carrying the request body's last byte,
-// after the byte has gone, until letGo, and reports its own Close.
-//
-// Mark the hold before writing the bytes, so the server cannot reply before the
-// test knows the write is held. Close the socket before signalling `closed`,
-// so the control cannot read a complete response on a still-open connection.
 type heldWrite struct {
 	net.Conn
 	release chan struct{}
 	closed  chan struct{}
 
 	mu          sync.Mutex
-	tail        []byte // the last len(endMark) bytes written
+	tail        []byte
 	held        bool
 	closeOnce   sync.Once
 	releaseOnce sync.Once
@@ -159,7 +151,6 @@ func (c *heldWrite) Write(p []byte) (int, error) {
 
 func (c *heldWrite) Close() error {
 	err := c.Conn.Close()
-	// The response reader may resume as soon as letGo sees closed.
 	c.closeOnce.Do(func() { close(c.closed) })
 	return err
 }
@@ -170,8 +161,6 @@ func (c *heldWrite) didHold() bool {
 	return c.held
 }
 
-// letGo waits for the write result and, if the write failed, for net/http to
-// close the connection before the test reads the response.
 func (c *heldWrite) letGo(wrote <-chan error) (writeErr, waitErr error) {
 	c.releaseWrite()
 	writeErr, waitErr = testwait.ReceiveInHelper("heldWrite.letGo", "net/http's request write result", wrote)

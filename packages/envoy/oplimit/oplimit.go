@@ -41,7 +41,7 @@ type Row struct {
 type table struct {
 	mu      sync.Mutex
 	pending map[[2]string]Limit
-	sorted  []Row // non-nil after the first read, even if there are no rows
+	sorted  []Row
 }
 
 var registry table
@@ -58,7 +58,6 @@ func All() []Row {
 	return registry.all()
 }
 
-// skip is the number of frames between declare and the declaring package.
 func (t *table) declare(skip int, limits ...Limit) {
 	pc, file, _, ok := runtime.Caller(1 + skip)
 	if !ok {
@@ -87,7 +86,6 @@ func (t *table) declare(skip int, limits ...Limit) {
 }
 
 func callerPackage(name, file string) string {
-	// The first dot after the last slash separates the package from the function.
 	start := strings.LastIndexByte(name, '/') + 1
 	dot := strings.IndexByte(name[start:], '.')
 	if dot < 0 {
@@ -98,7 +96,6 @@ func callerPackage(name, file string) string {
 		panic("oplimit: invalid declaring package in " + name)
 	}
 	if pkg == "main" {
-		// Go uses main in command symbols. The caller's file retains cmd/<name>.
 		dir := path.Dir(file)
 		if command, ok := strings.CutPrefix(dir, modulePrefix); ok {
 			return command

@@ -20,10 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// pinFiles are the files the Quint pins are read from, each relative to the repository's root, in
-// the order RepoRoot looks for them: under Bazel a test's runfiles hold this package's :quint_rows,
-// the Quint rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of the
-// tests that replay a model; a plain go test reads the checkout's whole manifest.
 var pinFiles = []string{
 	filepath.Join("packages", "envoy", "modelreplay", "quint_rows.yaml"),
 	filepath.Join(".github", "ci-tools.yaml"),
@@ -37,8 +33,7 @@ type QuintRunner struct {
 	root, binary, home, version, evaluator string
 	evaluatorPath                          string
 	env                                    []string
-	// binaryDigest and evaluatorDigest key the trace cache; only a cached call takes them.
-	binaryDigest, evaluatorDigest string
+	binaryDigest, evaluatorDigest          string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -89,8 +84,6 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	}, nil
 }
 
-// withToolDigests is q with the digests of both executables, which only the cache key reads, so a
-// run without the cache reads neither file. A digest already set is kept.
 func (q QuintRunner) withToolDigests() (QuintRunner, error) {
 	var err error
 	if q.binaryDigest == "" {
@@ -106,20 +99,14 @@ func (q QuintRunner) withToolDigests() (QuintRunner, error) {
 	return q, nil
 }
 
-// executableDigests holds every digest this test binary has taken, by the identity of the file
-// it read, so an executable no process of the run has written is read once.
 var executableDigests sync.Map
 
-// executableIdentity is the file a digest was taken from: the same bytes at the same place,
-// where a file written again differs in its size or in the moment it last changed.
 type executableIdentity struct {
 	path          string
 	device, inode uint64
 	size, changed int64
 }
 
-// A digest is taken the first time a cached call needs it, and again only once the file's size or
-// modification time changes; a tool rewritten with both kept is not seen.
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -181,8 +168,6 @@ func RepoRoot() (root, pins string, err error) {
 	}
 }
 
-// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
-// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
 func runfilesRoot(dir string) string {
 	root := os.Getenv("TEST_SRCDIR")
 	if !filepath.IsAbs(root) {
@@ -228,8 +213,8 @@ func readQuintPins(path string) (version, evaluator string, err error) {
 
 // RunOptions sets the seed and bounds of a single-threaded Quint simulation.
 type RunOptions struct {
-	Main            string // File path relative to the repository root.
-	Module          string // Optional main module name.
+	Main            string
+	Module          string
 	Seed            string
 	Traces, Samples int
 	Steps           int
@@ -241,7 +226,6 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
 	}
-	// One snapshot feeds both the cache key and every child command of this call.
 	q.env = q.environment()
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
 		return q.cached(t, cache, opts)
@@ -249,8 +233,6 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	return q.generate(t, opts, t.TempDir())
 }
 
-// traceFiles lists dir's ITF trace files in name order; a symlinked one is listed, and
-// readTraceFile follows it.
 func traceFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -283,7 +265,6 @@ func loadTraces(t testing.TB, main, dir string) []Trace {
 	return traces
 }
 
-// generate returns only decoded, validated traces from a successful Quint command.
 func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
 	t.Helper()
 	file := filepath.Join(q.root, opts.Main)
@@ -315,7 +296,6 @@ func (q QuintRunner) environment() []string {
 		return q.env
 	}
 	env := os.Environ()
-	// QUINT_HOME below is the effective value, not the caller's overwritten value.
 	env = slices.DeleteFunc(env, func(value string) bool { return strings.HasPrefix(value, "QUINT_HOME=") })
 	return append(env, "QUINT_HOME="+q.home, "NO_COLOR=1", "FORCE_COLOR=0")
 }

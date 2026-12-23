@@ -1,9 +1,5 @@
 package eval
 
-// render.go gives the bar's renderer, going/chips, the items of a try's store and of the seed: a
-// Store answers items for a try's store after its run; a Seed for the seed as it stands before any
-// task, which the calibration answers of labels.json are read against.
-
 // IssueChip is the issue's status and title in the store.
 func (s *Store) IssueChip(key string) (string, string, bool) {
 	issue, found := s.Issues[key]

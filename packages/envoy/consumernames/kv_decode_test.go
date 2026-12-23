@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errorClass is the class of a decode's answer: none, a malformed record or a malformed sentinel.
 func errorClass(err error) string {
 	switch {
 	case err == nil:
@@ -51,7 +50,6 @@ func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 		{"a newer build's field in a record", "ses_newer", record("ses_newer", `,"epoch":2`), "malformed record"},
 		{"a newer build's field in a sentinel", SentinelKey, `{"key":"envoy.bucket","family":"session","cutover":"done","epoch":2}`, "malformed sentinel"},
 	}
-	// skipKeyCheck is the control: the decode with no check that the value is its key's own.
 	skipKeyCheck := func(key string, data []byte) (Record, StoreState, bool, error) {
 		if key == SentinelKey {
 			var state StoreState
