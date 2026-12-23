@@ -138,7 +138,6 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 				if err := start(tt.ID, "t", 1, "checker", checker.token, 1, true); err != nil {
 					return err
 				}
-				// The plan version: t's linter step leaves its line; t's checker step is its one step.
 				_, err = tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key)
 				return err
 			}); err != nil {

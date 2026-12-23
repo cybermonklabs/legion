@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A numbered agent's late report of a task whose step a plan version removed. Claims go by task, so
-// the route reads the completion as its own task's, and the workflow core reads it on that task's own
-// run. A completion of a phase its role left for a newer run, where the role runs no step at the
-// phase its task stands in, is refused 409 HANDOFF_NOT_CURRENT_PHASE before anything is written, so
-// its key is left for the task's own turn. Elsewhere the core's worker check reads the role's newest
-// run: where another claim runs it, the completion is refused 409 HANDOFF_NOT_THE_STEPS_WORKER, its
-// key unspent; with no newer run of the role, the completion is taken on its task's own run.
-
-// phasesRow is the phases row of role on key at (task, place), and whether the record holds one.
 func phasesRow(t *testing.T, h *harness, key string, role claim.Role, task string, place int) (record.PhaseRow, bool) {
 	t.Helper()
 	var found record.PhaseRow
@@ -46,7 +37,6 @@ func phasesRow(t *testing.T, h *harness, key string, role claim.Role, task strin
 	return found, ok
 }
 
-// agentClaim is the claim token of agent, a numbered agent of key (claim.AgentToken).
 func agentClaim(t *testing.T, key string, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken(testProject, key, agent)
@@ -56,7 +46,6 @@ func agentClaim(t *testing.T, key string, agent claim.Agent) claim.Token {
 	return token
 }
 
-// roleClaim is role's own claim token of key (claim.NewToken).
 func roleClaim(t *testing.T, key string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(testProject, key, role)
@@ -66,8 +55,6 @@ func roleClaim(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
-// claimInTurn launches token, a claim of role on key, registers it and starts its turn on the task of
-// entry at phase at, generation 1 (worksTask): a worker in the middle of that task's turn.
 func claimInTurn(t *testing.T, h *harness, key string, role claim.Role, token claim.Token, at phase.Phase, entry int64) liveClaim {
 	t.Helper()
 	token, boot := h.launchAs(key, key, role, token)
@@ -84,7 +71,6 @@ func claimInTurn(t *testing.T, h *harness, key string, role claim.Role, token cl
 	return c
 }
 
-// commitSeed runs put in one committed transaction, failing t where it fails.
 func commitSeed(t *testing.T, h *harness, key string, put func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), put); err != nil {
@@ -92,8 +78,6 @@ func commitSeed(t *testing.T, h *harness, key string, put func(ctx context.Conte
 	}
 }
 
-// seedPlan gives key version 1 of a plan the owner gave, of tasks and steps, each row on key's
-// generation 1.
 func seedPlan(t *testing.T, h *harness, key string, tasks []record.PlanTask, steps []record.PlanStep) {
 	t.Helper()
 	for i := range tasks {
@@ -109,8 +93,6 @@ func seedPlan(t *testing.T, h *harness, key string, tasks []record.PlanTask, ste
 	})
 }
 
-// endSeededRuns ends every open run of key, the runs the issue's seed started, so the runs a case
-// starts are the only ones open.
 func endSeededRuns(ctx context.Context, tx pgx.Tx, key string) error {
 	records := record.NewStore()
 	open, err := records.OpenRuns(ctx, tx, []string{key})
@@ -125,9 +107,6 @@ func endSeededRuns(ctx context.Context, tx pgx.Tx, key string) error {
 	return nil
 }
 
-// startStepRun starts a run of task's step at position on key under token, of entry with its task
-// given, or, at entry 0, a start that raised no entry (record.RunEntry{}); it ends the run unless
-// open.
 func startStepRun(ctx context.Context, t *testing.T, tx pgx.Tx, key, task string, position int, token claim.Token, entry int64, at time.Time, open bool) error {
 	records := record.NewStore()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
@@ -146,8 +125,6 @@ func startStepRun(ctx context.Context, t *testing.T, tx pgx.Tx, key, task string
 	return err
 }
 
-// startWorkerRun is startStepRun with role's phases row on that step under token, as the start of a
-// role's step writes it.
 func startWorkerRun(ctx context.Context, t *testing.T, tx pgx.Tx, key string, role claim.Role, task string, position int, token claim.Token, entry int64, at time.Time, open bool) error {
 	if err := startStepRun(ctx, t, tx, key, task, position, token, entry, at, open); err != nil {
 		return err
@@ -155,13 +132,6 @@ func startWorkerRun(ctx context.Context, t *testing.T, tx pgx.Tx, key string, ro
 	return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: task, StepPlace: position, Claim: token})
 }
 
-// seedRemovedTesterStep seeds key with a tester step a plan version removed: t ran its tester step 2
-// under tester-2 at entry 1 and that run ended; the plan version took the step off t's line, and t
-// stands at its implementer step 1 in state tState. m's tester step 2 is mAgent's, and z needs t and
-// m, so z is the plan's one sink, which merges. Where mTesterRuns, the tester's own claim runs m's
-// tester step, open at entry 2: the tester's newer run of another task the plan still holds. It
-// answers tester-2's claim token, the tester's own, and tester-2's live claim in its turn of t's
-// test, serving entry served.
 func seedRemovedTesterStep(t *testing.T, h *harness, key string, mAgent claim.Agent, mTesterRuns bool, tState record.TaskState, served int64) (second, own claim.Token, c liveClaim) {
 	t.Helper()
 	second, own = agentClaim(t, key, "tester-2"), roleClaim(t, key, claim.RoleTester)
@@ -190,7 +160,6 @@ func seedRemovedTesterStep(t *testing.T, h *harness, key string, mAgent claim.Ag
 				return err
 			}
 		}
-		// The plan version: t's tester step leaves its line, and t runs again at its implementer step.
 		if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
 			return err
 		}
@@ -200,18 +169,15 @@ func seedRemovedTesterStep(t *testing.T, h *harness, key string, mAgent claim.Ag
 	return second, own, claimInTurn(t, h, key, claim.RoleTester, second, phase.Testing, served)
 }
 
-// startTesterRunOfM starts m's tester step 2 under token at entry 2, open, with its phases row.
 func startTesterRunOfM(ctx context.Context, t *testing.T, tx pgx.Tx, key string, token claim.Token, at time.Time) error {
 	return startWorkerRun(ctx, t, tx, key, claim.RoleTester, "m", 2, token, 2, at, true)
 }
 
-// latePassOfT is tester-2's late pass of t with its report.
 func latePassOfT(t *testing.T, c liveClaim) HandoffCompleteRequest {
 	return HandoffCompleteRequest{GrantID: c.grant(t), Summary: "t's tests pass", Verdict: "pass", Commit: "head-t",
 		Report: `{"phase":"test","task":"t"}`}
 }
 
-// handoffRecordsWritten is the count of handoff records the route wrote to Dispatch.
 func handoffRecordsWritten(t *testing.T, h *harness) int {
 	t.Helper()
 	if h.handoffs == nil {
@@ -220,10 +186,6 @@ func handoffRecordsWritten(t *testing.T, h *harness) int {
 	return len(h.handoffs.written)
 }
 
-// lateAnswer is the answer to a late report of task t at commit head-t through the route, and what
-// the record holds after it: the status, the refusal's code and distinctive words ("" for a 200),
-// whether t's own (t, 0, role) row is completed, the count of completion keys the intake spent, and
-// the count of handoff records the route wrote to Dispatch.
 type lateAnswer struct {
 	status  int
 	code    string
@@ -233,8 +195,6 @@ type lateAnswer struct {
 	written int
 }
 
-// holdsLateAnswer fails t where resp, the answer to role's late report of task t of key, or what the
-// record holds after it, differs from want; before is the count of handoff records written before it.
 func holdsLateAnswer(t *testing.T, h *harness, key string, role claim.Role, resp *httptest.ResponseRecorder, before int, want lateAnswer) {
 	t.Helper()
 	body := resp.Body.String()
@@ -262,15 +222,11 @@ func holdsLateAnswer(t *testing.T, h *harness, key string, role claim.Role, resp
 	}
 }
 
-// workerRefusalWords is the core's worker refusal of second's completion as role of key, where worker
-// works the step.
 func workerRefusalWords(second, worker claim.Token, role claim.Role, key string) string {
 	return string(second) + " is a claim of the " + string(role) + " of " + key + ", and " + string(worker) +
 		" works its step: only that claim's completion reports the step; this completion changed nothing"
 }
 
-// notRunningImplementing is the refusal words of a tester's completion of a phase it no longer works
-// while its task stands in implementing.
 func notRunningImplementing(key string) string {
 	return "the tester does not run phase implementing of " + key
 }
@@ -469,7 +425,6 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 						return err
 					}
 				}
-				// The plan version: t's reviewer step leaves its line; t still stands at its tester step.
 				_, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 3`, key)
 				return err
 			})
@@ -519,7 +474,6 @@ func TestAnArchitectsLateReportOfARemovedAcceptanceStep(t *testing.T) {
 		if err := startStepRun(ctx, t, tx, key, "t", 2, own, 0, at, false); err != nil {
 			return err
 		}
-		// The plan version: t's acceptance leaves its line, and t runs again at its implementer step.
 		if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
 			return err
 		}
@@ -535,7 +489,6 @@ func TestAnArchitectsLateReportOfARemovedAcceptanceStep(t *testing.T) {
 
 	resp := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "t is accepted"})
 
-	// The architect's completion carries no report, so the route writes no handoff record.
 	holdsLateAnswer(t, h, key, claim.RoleArchitect, resp, before, lateAnswer{status: http.StatusConflict, code: "ACCEPTANCE_IS_SIGN_OFF",
 		words: "the architect accepts " + key + " with sign_off, not handoff_complete; this completion changed nothing", keys: 1})
 }

@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A late report the route leaves to the workflow core. Where the task gives the role no place, the
-// core's worker check reads the claim of the role's newest run, of any task, since that claim is the
-// one that works the role now; where the task gives the role a place, it reads the claim of that
-// place. The row a report the core takes completes is its own task's either way, so a late report
-// never completes another task's row. Each case runs the route on a seeded state with the helpers of
-// place_zero_late_report_test.go.
-
 // TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun: t's removed tester step as in
 // TestANumberedAgentsLateReportOfARemovedStep, m's tester run under own open at entry 2, and
 // tester-2's claim serving entry 0, so the route's entry comparison reads no difference. In
@@ -60,8 +53,6 @@ func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
 					if ended != 1 {
 						t.Errorf("ended %d open runs of own, want m's one", ended)
 					}
-					// A start with no entry, as admit's StartStepRecord writes for a task's standing
-					// place with no open run (workflow/steps.go).
 					return startStepRun(ctx, t, tx, key, "m", 2, own, 0, time.Now().UTC().Truncate(time.Microsecond), true)
 				})
 			}
@@ -122,8 +113,6 @@ func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 						return err
 					}
 				}
-				// The plan version: both tester steps leave t's line (it keeps step 1 alone, no gap), and
-				// t stands at its implementer step 1.
 				if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position in (2, 3)`, key); err != nil {
 					return err
 				}
@@ -192,7 +181,6 @@ func TestALateReportOfAStepItsRoleKeepsAnotherPlaceForAnswersAsTheCore(t *testin
 						return err
 					}
 				}
-				// The plan version: t's places 2 and 3 swap roles; the tester keeps a step on t, at place 3.
 				if _, err := tx.Exec(ctx, `update plan_steps set
 						role = case position when 2 then 'reviewer' else 'tester' end,
 						type = case position when 2 then 'review' else 'testing' end,

@@ -4,12 +4,6 @@ import (
 	"testing"
 )
 
-// placeZeroState is a plan of two tasks after a version took t's merge off its line while t was
-// stopped: t runs again at its implementer step and holds its earlier merger run, of entry 1 under
-// tClaim, at place 0, where the loader reads a run whose place a later plan left off its task's line,
-// recorded at merging. m stands at its merge, whose merger run of entry 2 under mClaim is open with
-// no completed row; withM false leaves m's merger run unstarted. m's own pull request is in state
-// pull, none for "".
 func placeZeroState(tClaim, mClaim, pull string, withM bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	m := Task{ID: "m", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i2", Implements: true, Type: TypeImplementation},
@@ -31,8 +25,6 @@ func placeZeroState(tClaim, mClaim, pull string, withM bool) State {
 	}
 }
 
-// placeZeroReport is t's late merger completion under claim at entry, naming task t, whose line gives
-// the merger no place.
 func placeZeroReport(claim string, entry int64) Report {
 	return Report{Key: "late-merger", Claim: claim, Role: Merger, Task: "t", Generation: 3, Serving: 3, Entry: entry,
 		Commit: "t1", Summary: "merged", Record: "rec-t", Version: 1, Session: "s-t"}
@@ -127,11 +119,6 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 	}
 }
 
-// placeZeroRaceState is t after a plan version took its test step off its line: t runs again at its
-// implementer step and holds its tester run of entry 1 under claim c at place 0, recorded at testing.
-// m stands at its test step, whose worker is c too; with mStarted its tester run of entry 2 under c
-// has started, given and not reported, as it can between the route's read of t's late pass and the
-// core's apply of it.
 func placeZeroRaceState(mStarted bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	m := Task{ID: "m", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i2", Implements: true, Type: TypeImplementation},

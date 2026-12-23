@@ -64,15 +64,6 @@ import { staleGitLockNote } from "./git-lock";
  * record. That change takes the route the refusal's own message names, without a completion claim.
  * These checks hold in the phase the implementer works alone.
  *
- * A completion of a phase its task has left never checks the workspace. Later roles share that
- * task's working copy, so their commits are not the completing worker's evidence. A late
- * completion without a report sends the workspace commit and lets the daemon decide. For a
- * non-architect worker's removed step, the route refuses `409 HANDOFF_NOT_CURRENT_PHASE` when
- * the served entry and the role's latest entry are both set and differ, and the role runs no
- * step at the task's current phase. If the request reaches the workflow core, the core checks
- * whether it can record the late completion before requiring a report (`409 HANDOFF_REPORT_REQUIRED`).
- * The daemon never records a sibling's `@-` beside a report.
- *
  * Every other phase completion — retro, the merger's, a step of a role the issue's plan
  * defines, the architect's — sends the commit the workspace stands on, `@-`, and any
  * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses

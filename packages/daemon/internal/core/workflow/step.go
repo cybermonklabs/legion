@@ -101,9 +101,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
-	// A run of the role can start between the route's read of r and this step, so where t gives the
-	// role no place the worker and the entry are checked against the role's newest run as the step
-	// reads the runs. The row and run r completes stay t's own, so no other task's row is written.
 	checked := entry
 	if place == 0 {
 		checked, _ = roleEntryRun(s.Runs, r.Role)
@@ -923,10 +920,6 @@ func reportPlaced(s State, t Task, place int64, r Report) bool {
 		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
-// ownRunOn is the run of a report whose role works no step of task: r's own run (reportedRun) where
-// it is a run of task and of r's role, else none. The role's newer run of another task is never
-// read: a late report of a task a plan version left without its role's step would else take that
-// other task's row and step record.
 func ownRunOn(s State, r Report, task string) (Run, bool) {
 	if run, ok := reportedRun(s, r); ok && run.Task == task && run.Role == r.Role {
 		return run, true
@@ -982,9 +975,7 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 }
 
 // roleEntryRun is role's run of its highest entry on the issue, the entry of a role its task gives
-// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun). Rules
-// 7 to 8 judge a report at place 0 against it; the run and row the report completes are its own
-// (ownRunOn).
+// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun).
 func roleEntryRun(runs []Run, role string) (Run, bool) {
 	var found Run
 	ran := false
