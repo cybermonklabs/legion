@@ -366,10 +366,24 @@ func TestARetentionDurablesCreateTheDropLostIsSentAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open a JetStream context on a connection of its own through the hold: %v", err)
 		}
+		const what = "the retention durable's create on a connection no client owns"
 		held := heldNow(r.hold, create)
-		err = answeredWhileCut(t, r.hold, r.client, "the retention durable's create on a connection no client owns", held, withFlush, runHeld(func() error {
+		answers := runHeld(func() error {
 			return r.client.createRetentionDurableFirst(testwait.Context(t), js)
-		}))
+		})
+		awaitWithheld(t, what, held, withFlush, answers)
+		r.hold.Cut()
+		// The create's connection is not the client's, so its answer can come before the client
+		// reads its own connection down; answeredWhileCut's check would then read the client still
+		// connected from before the cut.
+		testwait.Until(t, "the client to read its own connection down through the cut", func() (string, bool) {
+			return r.client.Connection().Status().String(), !natsReadsConnected(r.client)
+		})
+		err = testwait.Receive(t, what+" whose reply the drop lost", answers)
+		r.hold.Restore()
+		testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+			return r.client.Connection().Status().String(), natsReadsConnected(r.client)
+		})
 		if !errors.Is(err, ErrNoServerVersion) {
 			t.Fatalf("the step whose create the drop lost on a connection no client owns = %v, want ErrNoServerVersion: the create sent again after the pause ends at its read of the closed connection's version", err)
 		}

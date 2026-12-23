@@ -70,15 +70,15 @@ func TestATakeOverWhoseTokenWriteDoesNotAnswerGivesItsLeaseUpWithinTheCallBound(
 		t.Fatalf("read the durable: %v", err)
 	}
 	tokenBefore := r.holdToken(t, ctx)
+	start := r.joinAttemptBeforeStop(t)
 	blocker := r.lockHoldRow(t, ctx)
 
-	attempted := make(chan struct{})
-	go func() {
-		defer close(attempted)
-		// The test's own context, not ctx: ctx ends as the row's waits give up, and would end the
-		// write with them, so a write no bound ends would answer the wait that should fail.
+	// The test's own context, not ctx: ctx ends as the row's waits give up, and would end the
+	// write with them, so a write no bound ends would answer the wait that should fail.
+	attempted := start(func() {
 		r.d.attempt(t.Context())
-	}()
+	})
+
 	writer := dials.awaitWriter(t)
 	r.awaitBackendBlocked(t, ctx, writer, attempted)
 	testwait.Until(t, "the token write blocked on the hold's row to end at its bound, within its 3 s budget, the hold clock below the write's guard", func() (string, bool) {
@@ -154,13 +154,13 @@ func TestATakeOversRecordOfItsSubjectThatTimesOutNeverLandsLater(t *testing.T) {
 	holdClock := r.d.holdClock.(*clocktest.Fake)
 	retry := holdClock.Now().Add(takeOverFirstRetry)
 	tokenBefore := r.holdToken(t, ctx)
+	start := r.joinAttemptBeforeStop(t)
 	blocker := r.lockHoldRow(t, ctx)
 
-	attempted := make(chan struct{})
-	go func() {
-		defer close(attempted)
+	attempted := start(func() {
 		r.d.attempt(ctx)
-	}()
+	})
+
 	holdClock.AwaitArmedAt(t, "the wait before the record's next try", retry)
 	const step = "record the intake's deliver subject"
 	if ended := r.loggedStepRetried(step); !strings.Contains(ended, "SQLSTATE 57014") {
@@ -205,16 +205,16 @@ func TestATakeOversRecordOfItsSubjectWritesOnAContextThatEndsOneSecondPastItsBud
 	var letGo sync.Once
 	release := func() { letGo.Do(func() { close(dials.holdFirstWrite) }) }
 	r := newLeaseLossRigOn(t, dials.leases)
-	t.Cleanup(release)
+	start := r.joinAttemptBeforeStop(t)
 	ctx := testwait.Context(t)
 	holdClock := r.d.holdClock.(*clocktest.Fake)
 	began := holdClock.Now()
 
-	attempted := make(chan struct{})
-	go func() {
-		defer close(attempted)
+	t.Cleanup(release)
+	attempted := start(func() {
 		r.d.attempt(ctx)
-	}()
+	})
+
 	write := testwait.Receive(t, "the record's token write to begin its first statement", dials.writeHeld)
 	short := began.Add(takeOverCallTimeout + duty.SetTokenMargin/2)
 	holdClock.Set(short)
@@ -247,6 +247,48 @@ func (r *leaseLossRig) loggedStepRetried(step string) string {
 		}
 	}
 	return ""
+}
+
+// joinAttemptBeforeStop answers a function that starts the row's attempt and answers the channel
+// that attempt closes as it returns. It registers a cleanup that ends and joins a started attempt
+// before the rig's cleanup stops the intake (newLeaseLossRigOn), since the stop reads and writes
+// what the attempt writes; a row that fails before it starts its attempt joins nothing. The row
+// registers the release of what holds the attempt's token write after this call, so that release
+// runs first. The take-over's finish is bounded on the hold's fake clock, not on the attempt's
+// context (finishTakeOver), so the join moves that clock to the bound's end, short of the hold's
+// loss deadline, whose expiry would wait through the shared wait a cleanup after a give-up is
+// past; for the same reason the join waits testwait.CleanupShare on the wall clock.
+func (r *leaseLossRig) joinAttemptBeforeStop(t *testing.T) func(attempt func()) <-chan struct{} {
+	t.Helper()
+	holdClock := r.d.holdClock.(*clocktest.Fake)
+	var (
+		attempted chan struct{}
+		finished  time.Time
+	)
+	t.Cleanup(func() {
+		if attempted == nil {
+			return
+		}
+		select {
+		case <-attempted:
+			return
+		default:
+		}
+		holdClock.Set(finished)
+		if _, joined := testwait.Within(attempted, testwait.CleanupShare); !joined {
+			t.Errorf("the attempt had not returned %s after the row let go of its token write and moved the hold clock to %s, the end of its take-over's bound, so the intake's stop runs beside it; the hold clock has %v armed; its lines: %v",
+				testwait.CleanupShare, finished.Format(time.RFC3339Nano), holdClock.Armed(), loggedMessages(r.logs()))
+		}
+	})
+	return func(attempt func()) <-chan struct{} {
+		finished = holdClock.Now().Add(takeOverFinishWithin)
+		attempted = make(chan struct{})
+		go func() {
+			defer close(attempted)
+			attempt()
+		}()
+		return attempted
+	}
 }
 
 // lockHoldRow begins a transaction of the test's own that locks the intake's hold's row, so a token
