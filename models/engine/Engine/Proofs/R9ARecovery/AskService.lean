@@ -1,7 +1,9 @@
 import Engine.Contracts
 import Engine.Proofs.R9A.DrainBootService
+import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9ARecovery.ActionHistory
 import Engine.Proofs.Ownership.AuthorHistory
+import Engine.Proofs.Outbox.WorkReceipts
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -278,5 +280,96 @@ theorem askIntentCapturesExactNativeStamp (r : Runner Original) (input : InputTr
   rfl
 
 #print axioms askIntentCapturesExactNativeStamp
+
+private theorem unpublishedAskCannotCaptureReceipt (f g : TimedFleet.State) (event : TimedFleet.Event)
+    (issue id : Nat) (missing : (NativeDrain.world g).dispatch.personAsks id = none) :
+    NativeDrain.captureCommit f g event issue (.personAsk, id) = false := by
+  cases event <;> try rfl
+  case base action =>
+    cases action <;> try rfl
+    case engine action =>
+      cases action <;> try rfl
+      case engine action =>
+        cases action <;> try rfl
+        case commitAsk => simp [NativeDrain.captureCommit, missing]
+
+/-- The receipt cannot appear from authored intent, replay or another
+kind's outcome. It requires an actual publication in the history. -/
+theorem unpublishedAskHasNoReceipt (r : Runner Original) (boot : Boots r) (n issue id : Nat)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (unpublished : ∀ m ≤ n, (world (r.state m)).dispatch.personAsks id = none) :
+    ((r.state n).native.drain.rows issue).receipts (.personAsk, id) = none := by
+  induction n with
+  | zero =>
+    exact congrArg (fun s : RuleRunner.NativeState => (s.drain.rows issue).receipts (.personAsk, id))
+      boot.2.2.2.2.2
+  | succ n prior =>
+    have previous := prior (fun m before => unpublished m (Nat.le_succ_of_le before))
+    have valid := r.valid n
+    cases sender : r.senderEvent n with
+    | some action =>
+      rw [((r.senderMoveAt n action).mp sender).2.1]
+      exact previous
+    | none =>
+      rw [sender] at valid
+      have move : RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (r.event n) (r.state (n+1)) := valid.1
+      have policy : r.policy n = Original := by simp [Runner.policy]
+      rw [policy] at move
+      cases seen : (r.event n).capturedFleet with
+      | none =>
+        rw [Outbox.uncapturedKeepsReceipts move seen issue]
+        exact previous
+      | some event =>
+        have sampled : (r.state n).native.limits.isSome = true := by
+          rw [r.configurationIsImmutable, configured]
+          rfl
+        rw [(move.captureEdge sampled seen).2.1]
+        have noWrite := unpublishedAskCannotCaptureReceipt (timed (r.state n)) (timed (r.state (n+1)))
+          event issue id (unpublished (n+1) (Nat.le_refl _))
+        simpa [NativeDrain.State.afterFleet, noWrite] using previous
+
+#print axioms unpublishedAskHasNoReceipt
+
+/-- For a surviving active authoring window, a published row either already
+has its exact receipt or the real Dispatch handler must write it. This
+separates publication progress from the distinct cutover outcomes. -/
+theorem survivingAskWindowHasDisposition (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (service : DispatchService r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (n issue id : Nat)
+    (ask : PersonAsk) (stamp : OpaqueModeDrain.Effect)
+    (intent : (project r input).actionIntent n issue (.ask id))
+    (origin : (world (r.state (n+1))).agents.personAskIntents id = some ask)
+    (window : ∀ m ≥ n+1,
+      let s := r.state m
+      (s.native.drain.rows ask.key.issue).effects (.personAsk, id) = some stamp ∧
+        (s.native.drain.rows ask.key.issue).dispositions (.personAsk, id) = none ∧
+        ∃ row, (world s).dispatch.issues ask.key.issue = some row ∧ ask.key = row.key ask.key.issue ∧
+          let ledger := s.native.drain.ledger s.fleet ask.key.issue
+          ledger.phase = .active stamp.mode ∧ ledger.epoch = stamp.epoch ∧
+            row.modeEpoch = stamp.epoch ∧ NativeDrain.issueMode row = stamp.mode) :
+    ∃ m ≥ n, DispositionAt r (project r input) (n+1) m issue (.ask id) .committed := by
+  by_cases published : ∃ m, (world (r.state m)).dispatch.personAsks id ≠ none
+  · obtain ⟨atSample, recorded⟩ := published
+    obtain ⟨m, later, _, receipt⟩ := publishedAskHasExactReceipt r input boot n atSample issue id intent recorded
+    exact ⟨m, Nat.le_of_lt later, receipt⟩
+  · have absent (m : Nat) : (world (r.state m)).dispatch.personAsks id = none :=
+      Classical.byContradiction fun written => published ⟨m, written⟩
+    have scope : ask.key.issue = issue := by
+      change _ ∧ ∃ a, (world (r.state (n+1))).agents.personAskIntents id = some a ∧ a.key.issue = issue at intent
+      obtain ⟨_, a, stored, sameIssue⟩ := intent
+      have exactAsk : ask = a := Option.some.inj (origin.symm.trans stored)
+      subst a
+      exact sameIssue
+    obtain ⟨m, later, receipt⟩ := stableNativeAskPublishes r input boot limits configured service (n+1) id ask stamp (by
+      intro m after
+      obtain ⟨captured, undisposed, row, found, key, active⟩ := window m after
+      exact ⟨R9A.existingIssueKeepsMode r boot m ask.key.issue row found,
+        authoredAskPersists r (n+1) m id after ask origin, absent m, captured,
+        unpublishedAskHasNoReceipt r boot m ask.key.issue id configured (fun k _ => absent k),
+        undisposed, row, found, key, active⟩)
+    rw [scope] at receipt
+    exact ⟨m, Nat.le_trans (Nat.le_succ n) later, receipt⟩
+
+#print axioms survivingAskWindowHasDisposition
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
