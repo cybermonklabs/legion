@@ -478,8 +478,8 @@ Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anyth
 Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
 No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
 A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
-The verified GitHub and two-process witness targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
-It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
+The verified GitHub and two-process witness targets get the contracts bundle and v1 OpenAPI document from Bazel, so their jobs do not build the contracts in the checkout.
+For a checkout build, `build:dispatch` compiles only the contracts entries Dispatch imports.
 `packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds that list to every contracts
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
 packages/dispatch's `build:contracts` runs the same `build:dispatch`.
@@ -1887,8 +1887,8 @@ of four documents sent as it loaded, with no person typing (job 137537803811).
 
 What a page cannot stop is a write the server makes while it answers. Three things close that.
 Each row resolves every API read its page made to the GET route the table serves it by (the
-committed OpenAPI document, which openapi_test.go holds to the table, a literal segment over a
-wildcard), and fails on a read of a route, or of no route, on a sign-in read, and on a live view
+generated OpenAPI document, with a literal segment taking precedence over a wildcard), and fails
+on a read of a route, or of no route, on a sign-in read, and on a live view
 kind, that packages/envoy/internal/dispatch/api/testdata/visual-shot-reads.json does not name. The
 Go test TestTheVisualShotReadsWriteOnlyTheirCaches (visual_shot_reads_test.go) sends every route
 that list names as the dashboard does, signed in with a session cookie, runs what GET /auth/whoami

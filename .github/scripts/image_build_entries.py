@@ -1,6 +1,6 @@
-"""The image stages that run a Bun build, and what each build bundles: the table
-check-image-build-inputs.sh holds each stage's COPY lines to. The script's header says what it
-proves and what it leaves out.
+"""The Bun build steps and generated inputs of each image stage.
+check-image-build-inputs.sh holds each stage's COPY lines to these tables. The script's header
+says what it proves and what it leaves out.
 
 Each entry of STAGES is (dockerfile, stage, root, step, builds):
   dockerfile  the Dockerfile, repository-relative; the repository root is its build context, as
@@ -22,6 +22,9 @@ Each entry of STAGES is (dockerfile, stage, root, step, builds):
 
 The steps are few and kept by hand; what each build reads is derived. A new RUN that runs a Bun
 build in any Dockerfile and is no step here fails the check until a row names it.
+
+Each entry of STAGE_COPIES is (dockerfile, stage, from_stage, source, destination).
+The stage must copy the exact source to the exact destination from from_stage before gen-api.ts.
 """
 
 PI_PLUGIN_ARGS = ["--target", "bun"] + [
@@ -55,13 +58,11 @@ CLAUDE_ENVOY_BUILDS = [
     ("reported", "packages/claude-envoy", "scripts/build.ts", ["buildBundles", "buildLegionPlugin"]),
 ]
 
-# The listener image's web stage: the contracts' Go code generator, then Vite's build of the
-# dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources through each
-# package's own exports (`packages/contracts/package.json#browser` for the first), and the `bun`
-# condition gives Bun the same sources. Each Web
-# Worker the page starts with `new Worker(new URL(...))` is a bundle of its own that Bun does not
-# follow from the page, so each is a row; so is the config, which Vite loads, with its packages
-# left out since `bun install` puts them in place.
+# The listener image's web stage builds the dashboard after generating its contract inputs.
+# Vite and Bun resolve the same source files through the workspace packages' `browser` and
+# `bun` export conditions. Each Web Worker the page starts with `new Worker(new URL(...))`
+# is its own bundle, so each has a row. Vite also loads its config, with dependencies
+# installed by `bun install`.
 WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/src/main.tsx", ["--target", "browser", "--conditions", "bun"]),
     ("bundle", "packages/dispatch", "web/src/features/refs/markdown-parse.worker.ts",
@@ -71,16 +72,25 @@ WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/vite.config.ts", ["--target", "bun", "--packages", "external"]),
 ]
 
-# gen-api's bundle follows imports; buildApi runs the generator into scratch and reports the
-# committed OpenAPI entries it opens while assembling both versions.
+# Track the generator's Bun imports, without running a second emitter in this metadata check.
+# The image trigger check covers the copied Go source, workspace and module manifests.
+OPENAPI_GENERATOR = [
+    ("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
+]
 STAGES = [
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "bun packages/contracts/scripts/gen-api.ts",
-     [("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
-      ("reported", "packages/contracts", "scripts/gen-api.ts", ["buildApi"])]),
+     OPENAPI_GENERATOR),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
-    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run gen:go",
+    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run --cwd packages/contracts gen:go",
      [("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun"])]),
+    ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun packages/contracts/scripts/gen-api.ts",
+     OPENAPI_GENERATOR),
     ("packages/envoy/docker/Dockerfile", "web", "/repo", "bun run build:web", WEB_BUILDS),
+]
+
+STAGE_COPIES = [
+    ("packages/daemon/docker/worker.Dockerfile", "plugin", "openapi", "/out/", "packages/contracts/generated/"),
+    ("packages/envoy/docker/Dockerfile", "web", "openapi", "/out/", "packages/contracts/generated/"),
 ]

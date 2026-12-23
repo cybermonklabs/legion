@@ -182,7 +182,7 @@ jobs:
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -202,7 +202,7 @@ jobs:
       # The step of this name in .github/workflows/dispatch-browser.yaml's shard job: Playwright's
       # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
       # config loads, of the entries Dispatch imports alone.
-      - name: Build contracts for dispatch e2e
+      - name: Generate the OpenAPI documents and build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
       # Built here rather than left to run-server.sh, which would build it inside the harness's
@@ -213,6 +213,8 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
+        env:
+          DISPATCH_OPENAPI_PREBUILT: "1"
       # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         timeout-minutes: 4

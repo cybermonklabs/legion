@@ -81,10 +81,9 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGenerator renders packages/contracts/src/dispatch-api.generated.ts from the Dispatch API's
-// document. PrepareJS installs with --ignore-scripts, so the root package.json's postinstall, which
-// runs it on a developer's install, does not: PrepareJS runs it itself where the tree holds it. A
-// tree from before that generator committed the generated file instead.
+// prepareJSGenerator renders Dispatch API outputs from the tree being measured, not
+// from the other revision or as part of dependency installation. Older trees have
+// either their own generator at this path or a committed TypeScript module.
 const prepareJSGenerator = "packages/contracts/scripts/gen-api.ts"
 
 // prepareJSGeneratedAPI is the file prepareJSGenerator renders, which every type check that reads
@@ -112,13 +111,12 @@ func jsPackageAt(root string) bool {
 
 // PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
 // dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile --ignore-scripts`, which runs no dependency's install script and no root
-// postinstall; then, where packages/contracts/package.json exists, `bun
-// packages/contracts/scripts/gen-api.ts` where the tree holds that generator, the check that
-// packages/contracts/src/dispatch-api.generated.ts exists, and `bun run --cwd packages/contracts
-// build`. A failed step is *run.Unreadable, a failed render among them even where an earlier
-// render's file is still there. Every later call for the root returns the first call's answer, but a
-// call that its context ended is run again by the next caller.
+// --frozen-lockfile --ignore-scripts`, then, where packages/contracts/package.json exists,
+// the tree's own API generator, the check that the v1 TypeScript module exists, and
+// `bun run --cwd packages/contracts build`, reusing the generated OpenAPI documents
+// when the tree's build supports that mode. A failed step is *run.Unreadable, even
+// where an earlier render's file is still there.
+// Later calls to the same root reuse the first answer, except after cancellation.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]
@@ -155,7 +153,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
-		out, err = command(ctx, root, nil, "bun", prepareJSGenerator)
+		out, err = command(ctx, root, []string{"DISPATCH_OPENAPI_PREBUILT=0"}, "bun", prepareJSGenerator)
 		if err != nil {
 			return err
 		}
@@ -168,7 +166,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing in %s: %s renders it, and a tree without that generator commits it", prepareJSGeneratedAPI, root, prepareJSGenerator)}
 	}
-	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
+	out, err = command(ctx, root, []string{"DISPATCH_OPENAPI_PREBUILT=1"}, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
 		return err
 	}

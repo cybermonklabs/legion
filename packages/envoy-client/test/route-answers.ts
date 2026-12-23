@@ -1,6 +1,7 @@
-// The answers Dispatch's routes declare, read from the OpenAPI documents the server generates
-// (`packages/contracts/schemas/dispatch-openapi.json`, and `dispatch-openapi-v2.json` for a route
-// under /api/v2/, which `envoy-dispatch openapi --check` keeps equal to the Go route table).
+// The answers Dispatch's routes declare, read from the OpenAPI documents built from this tree
+// (`packages/contracts/generated/dispatch-api-v1/openapi.json` and `dispatch-api-v2/openapi.json`
+// beside it for a route under /api/v2/).
+//
 // `instance` writes the least or the most answer a schema admits, which
 // `src/__tests__/dispatch-write-rows.test.ts` drives every keyed write with.
 // `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
@@ -29,7 +30,10 @@ interface OpenApiDocument {
 }
 
 const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
+  readFileSync(
+    new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url),
+    "utf8"
+  )
 ) as OpenApiDocument;
 
 /** One generated document and the validator that holds it, under the `$id` a JSON pointer into it
@@ -65,7 +69,7 @@ function versionOf(route: string): Version {
     "dispatch-v2",
     JSON.parse(
       readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+        new URL("../../contracts/generated/dispatch-api-v2/openapi.json", import.meta.url),
         "utf8"
       )
     ) as OpenApiDocument

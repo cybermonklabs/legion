@@ -2,13 +2,13 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
-# The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
-# test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
-# fails here rather than running in no target.
+# The native test script generates the API files, then runs test:main and test:long. These
+# targets use the generated overlay and run one test command each. Check that the script
+# still matches those steps.
 _SAME_TEST_SCRIPT = """
 got=$(jq -r .scripts.test packages/envoy-client/package.json)
-if [ "$got" != 'bun run test:main && bun run test:long' ]; then
-  echo "packages/envoy-client/package.json's test script is '$got', and packages/envoy-client/BUILD.bazel's targets run 'bun run test:main && bun run test:long': write them from the script again" >&2
+if [ "$got" != 'bun ../contracts/scripts/gen-api.ts && bun run test:main && bun run test:long' ]; then
+  echo "packages/envoy-client/package.json's test script is '$got': update its Bazel test lanes to match" >&2
   exit 1
 fi
 """
@@ -49,9 +49,8 @@ _LONG = [
 # Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
 # on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
 # cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
-# suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
-# import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy holds it (API_GENERATED).
+# suites skip here: the two stack variables are unset. The overlay supplies the OpenAPI documents
+# read by test/route-answers.ts.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -87,12 +86,17 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the package typecheck with the generated Dispatch API types from the overlay.
 bun_script_test(
     name = "typecheck",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the build (`bun run build`).
@@ -342,8 +346,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
-# packages import, beside their runtime inventory, the sources and @legion/test-fixtures.
+# The test helpers the exports map names, the approval inventory, and @legion/test-fixtures.
+# Tests that load route-answers.ts take the generated OpenAPI documents through their overlay.
 filegroup(
     name = "test_support",
     srcs = glob(
@@ -351,7 +355,6 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/test-fixtures:srcs",
     ],

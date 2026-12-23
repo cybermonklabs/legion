@@ -22,8 +22,9 @@ bun run docs:dev     # generate the reference pages, then serve with live reload
 bun run docs:build   # generate the reference pages, then build into docs/site/dist/
 ```
 
-In this directory, CI runs `bun run typecheck` as the test target `//docs/site:typecheck`; `bun run lint`
-(Biome) is a person's to run, since CI's whole-tree `bunx biome check .`, the test target
+`//docs/site:typecheck` takes the OpenAPI documents from Bazel. To run `bun run typecheck` directly,
+use the Go version in `go.work` to generate the documents.
+Run `bun run lint` (Biome) here to treat warnings as errors. CI's whole-tree `bunx biome check .`, the test target
 `//.github/scripts:check_biome_tree`, already covers these files and no CI target runs this script.
 That script is `biome check --error-on-warnings .`, while the whole-tree check carries no
 `--error-on-warnings` and passes on a warning: so a Biome warning in this directory fails this

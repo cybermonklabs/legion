@@ -453,6 +453,28 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # it. The notices stage reads the CLI's version out of that package.json, the way
 # it reads the language servers' versions out of theirs.
 
+# The plugin stage renders OpenAPI with the same pinned Go toolchain as the Go stages.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
+
+# Emit the documents before the Bun stages, so a Go change affects the plugin packs only when
+# it changes a document.
+FROM go-toolchain AS openapi
+WORKDIR /repo
+ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+RUN apk add --no-cache git
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+RUN GOWORK=off go -C packages/envoy mod download
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
+COPY tools/go.mod tools/go.sum tools/
+COPY packages/envoy packages/envoy
+RUN --mount=type=cache,id=dispatch-openapi-go-build,target=/root/.cache/go-build \
+    mkdir -p /out/dispatch-api-v1 /out/dispatch-api-v2 \
+    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 1 --out /out/dispatch-api-v1/openapi.json \
+    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 2 --out /out/dispatch-api-v2/openapi.json
+
 # ------------------------------------------------------------------------------------------------
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
 # its bun from here rather than from a plugin stage, so that layer reads the Bun pin alone: no
@@ -561,6 +583,9 @@ RUN mkdir -p /out \
 FROM plugin-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
+COPY --from=openapi /out/ packages/contracts/generated/
+ENV DISPATCH_OPENAPI_PREBUILT=1
+RUN bun packages/contracts/scripts/gen-api.ts
 COPY packages/cipher-client packages/cipher-client
 COPY packages/envoy-client packages/envoy-client
 COPY packages/pi-shared packages/pi-shared
@@ -575,8 +600,6 @@ COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 # pi_legion_build does, and reads no history, which this context has not got (.dockerignore
 # leaves out .git).
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
-# Build the ignored OpenAPI artifacts from the committed schema entries in this image.
-RUN bun packages/contracts/scripts/gen-api.ts
 
 # Each plugin ships from this checkout with the steps release.yaml's pi_envoy_build and
 # pi_legion_build jobs run before `bun pm pack`: the release version set (PI_ENVOY_VERSION and
@@ -773,9 +796,8 @@ RUN set -eu; \
     rm -rf "$t"
 
 # ------------------------------------------------------------------------------------------------
-# go-base: what the Go stages below share, the golang image, its GOPROXY and git.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+# go-base: what the Go stages below share, the pinned toolchain, its GOPROXY and git.
+FROM go-toolchain AS go-base
 WORKDIR /src
 
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
@@ -844,11 +866,11 @@ COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
-# go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
-# (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
-# command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
+# No binary in this stage's consumers compiles envoy-infra. The plugin stage above
+# uses its manifests for the complete workspace, but this stage does not copy them.
+# Drop the unused module before Go reads this workspace. The download below
+# fetches the modules legion-carry links with the daemon's and Envoy's.
+# The three still build with the versions the four-module workspace resolves: the test job's
 # .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
 # so each go.mod holds that resolution.
 RUN go work edit -dropuse=./packages/envoy/infra

@@ -119,12 +119,12 @@
 #                                                       subscription to that issue and document on
 #                                                       /api/v1 and /api/v2 gets the same 404, and
 #                                                       the fake Envoy records no unsubscribe of it
-#   kept        c-kept: the refusals that stay. First the OpenAPI comparison, the base's documents
-#               (git show 51af16d8 in WRITER_REFUSALS_HEAD_TREE, default this repository) against the
-#               documents committed there, x-oauth-scopes and each x-authorities rule's scopes of
-#               every operation in both; an operation only at the base is taken where main's
-#               documents at the merge base of HEAD and WRITER_REFUSALS_MAIN_REF (default
-#               origin/main) lack it too; each difference is printed as a DIFF: line:
+#   kept        c-kept: the refusals that stay. First compare x-oauth-scopes and each
+#               x-authorities rule's scopes in the OpenAPI documents emitted by 51af16d8 and
+#               HEAD in WRITER_REFUSALS_HEAD_TREE (default this repository). An operation only
+#               at the base is taken where the emitter at the merge base of HEAD and
+#               WRITER_REFUSALS_MAIN_REF (default origin/main) also omits it. Each difference
+#               is printed as a DIFF: line:
 #                 openapi-compare                       exactly R4's and R13's units lose their
 #                                                       scopes (R6's document delete may), none gains
 #                                                       one, and no operation main still has is gone
@@ -272,10 +272,10 @@ readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
 # The ref of main whose merge base with HEAD in $head_tree holds the OpenAPI operations main still
-# has, which the kept section reads from either committed snapshot layout.
+# has, which the kept section reads from that commit's own emitter.
 readonly main_ref="${WRITER_REFUSALS_MAIN_REF:-origin/main}"
-# The historical OpenAPI snapshots the kept section compares against.
-readonly base_commit=51af16d8
+# The base revision whose emitter the kept section compares against.
+readonly base_commit=51af16d8b5343eae4b6f9a01722cda73ccc455a2
 
 work_dir
 cli_env
@@ -2305,50 +2305,39 @@ run_reads() {
 
 # --- section: kept -------------------------------------------------------------------------------
 
-# The two OpenAPI documents, as paths in a tree.
-readonly -a openapi_documents=(
-  packages/contracts/schemas/dispatch-openapi.json
-  packages/contracts/schemas/dispatch-openapi-v2.json
-)
-
-# openapi_snapshot TREE DOCUMENT OUT [COMMIT]: read the complete committed snapshot layout, not
-# a served route response or a stale ignored aggregate. Old trees keep DOCUMENT itself; new
-# trees keep its per-entry directory. A historical tree is read from that commit alone.
-# The reference tree supplies the assembler even when the executing checkout predates it.
-# Reject empty snapshots before a caller can flatten them into an empty search.
-openapi_snapshot() {
-  local tree="$1" document="$2" out="$3" commit="${4:-}" listed snapshot
-  if [[ -n "$commit" ]]; then
-    listed="$(git -C "$tree" ls-tree --name-only "$commit" -- "$document" 2>"$work/openapi-error")" ||
-      fixture_fail "find ${document} at ${commit}" "$(<"$work/openapi-error")"
-    if [[ -n "$listed" ]]; then
-      git -C "$tree" show "${commit}:${document}" >"$out" 2>"$work/openapi-error" ||
-        fixture_fail "read ${document} at ${commit}" "$(<"$work/openapi-error")"
-      [[ -s "$out" ]] ||
-        fixture_fail "read ${document} at ${commit}" "empty snapshot"
-      return
-    fi
-    require_commands tar
-    snapshot="$(mktemp -d "$work/openapi-source.XXXXXX")"
-    if ! { git -C "$tree" archive "$commit" -- "${document%.json}" | tar -x -C "$snapshot"; } \
-      2>"$work/openapi-error"; then
-      fixture_fail "read ${document%.json} at ${commit}" "$(<"$work/openapi-error")"
-    fi
-    tree="$snapshot"
+# render_openapi_revision ROLE COMMIT: build COMMIT's emitter in its own source tree and write
+# both documents under $work. An explicit output path avoids reading or writing any snapshots,
+# even with a historical emitter that defaults to a tracked path without --out.
+render_openapi_revision() {
+  local role="$1" commit="$2" source="$work/openapi-source-$1" binary="$work/openapi-$1"
+  local version out toolchain
+  mkdir -p "$source"
+  if ! { git -C "$head_tree" archive "$commit" | tar -x -C "$source"; } 2>"$work/openapi-error"; then
+    fixture_fail "extract ${role} OpenAPI sources at ${commit}" "$(<"$work/openapi-error")"
   fi
-  if [[ -d "$tree/${document%.json}" ]]; then
-    bun -e '
-      const { openAPISource } = await import(process.argv[1]);
-      process.stdout.write(openAPISource(process.argv[2]));
-    ' "$head_tree/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
-      >"$out" 2>"$work/openapi-error" ||
-      fixture_fail "assemble ${document} in ${tree}" "$(<"$work/openapi-error")"
-  else
-    cat "$tree/$document" >"$out" 2>"$work/openapi-error" ||
-      fixture_fail "read ${document} in ${tree}" "$(<"$work/openapi-error")"
+  toolchain="$(awk '
+    $1 == "go" { version = "go" $2 }
+    $1 == "toolchain" && $2 ~ /^go/ { version = $2; exit }
+    END { print version }
+  ' "$source/go.work")" || fixture_fail "read ${role} Go toolchain at ${commit}" "cannot read go.work"
+  [[ -n "$toolchain" ]] ||
+    fixture_fail "read ${role} Go toolchain at ${commit}" "go.work names no Go version"
+  if ! (cd "$source/packages/envoy" &&
+    GOWORK="$source/go.work" GOTOOLCHAIN="$toolchain" GOFLAGS= \
+      go build -buildvcs=false -o "$binary" ./cmd/dispatch
+  ) >"$work/openapi-error" 2>&1; then
+    fixture_fail "build ${role} OpenAPI emitter at ${commit}" "$(<"$work/openapi-error")"
   fi
-  [[ -s "$out" ]] ||
-    fixture_fail "read ${document} in ${tree}" "empty snapshot"
+  for version in 1 2; do
+    out="$work/openapi-${role}-v${version}.json"
+    (cd "$source/packages/envoy" && "$binary" openapi --version "$version" --out "$out") \
+      >"$work/openapi-error" 2>&1 ||
+      fixture_fail "emit ${role} OpenAPI v${version} at ${commit}" "$(<"$work/openapi-error")"
+    if [[ ! -s "$out" ]] || ! jq -e --arg prefix "/api/v${version}/" \
+      "$openapi_units_filter"' | any(.[]; .op | split(" ")[1] | startswith($prefix))' "$out" >/dev/null; then
+      fixture_fail "read ${role} OpenAPI v${version} at ${commit}" "no v${version} routes in ${out}"
+    fi
+  done
 }
 
 # The scope units R4 and R13 free (plan.md, "The four kinds of requirement", R12's row): each must
@@ -2461,9 +2450,9 @@ openapi_failures() {
 # /api/v2 document, must fail the comparison, and WANT must be one of the differences that fail.
 openapi_control() {
   local row="$1"
-  jq "$2" "$work/head-${openapi_documents[0]##*/}" >"$work/${row}.json" 2>"$work/jq" ||
+  jq "$2" "$work/openapi-head-v1.json" >"$work/${row}.json" 2>"$work/jq" ||
     fixture_fail "change the head's /api/v1 document for ${row}" "$(<"$work/jq")"
-  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/head-${openapi_documents[1]##*/}"
+  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/openapi-head-v2.json"
   if openapi_compare "$row" "$work/${row}.units"; then
     row_fail "$row" "openapi" "CONTROL_PASSED" "the comparison took a head document changed by ${2}"
   elif ! grep -qxF "FAIL"$'\t'"$3" "$work/openapi-${row}.diff"; then
@@ -2473,30 +2462,25 @@ openapi_control() {
   fi
 }
 
-# kept_openapi: the row openapi-compare, the base's snapshots at 51af16d8 in $head_tree against
-# the snapshots committed in $head_tree, main's snapshots at the merge base of HEAD and $main_ref
-# naming the operations main still has. Each snapshot may use either layout. Each difference is
-# printed as a DIFF: line before the row's own; then its two controls change one head scope each.
+# kept_openapi: compare scopes from the base and head emitters, using the merge base's
+# emitter to see which operations main still has. Then run the two head-scope controls.
 kept_openapi() {
-  local document verdict text main_commit
-  local -a base_documents=() head_documents=() main_documents=()
-  # Where $head_tree stands at the base commit, an ancestor of main, the merge base is the base
-  # commit itself and main still has every base operation.
-  main_commit="$(git -C "$head_tree" merge-base HEAD "$main_ref" 2>"$work/git")" ||
-    fixture_fail "read the merge base of HEAD and ${main_ref} in ${head_tree} (WRITER_REFUSALS_MAIN_REF sets the ref)" \
+  local verdict text base_at head_at main_commit
+  require_commands go tar awk
+  base_at="$(git -C "$head_tree" rev-parse --verify "${base_commit}^{commit}" 2>"$work/git")" ||
+    fixture_fail "read the base commit ${base_commit} in ${head_tree}" "$(<"$work/git")"
+  head_at="$(git -C "$head_tree" rev-parse --verify HEAD 2>"$work/git")" ||
+    fixture_fail "read HEAD in ${head_tree}" "$(<"$work/git")"
+  main_commit="$(git -C "$head_tree" merge-base "$head_at" "$main_ref" 2>"$work/git")" ||
+    fixture_fail "read the merge base of ${head_at} and ${main_ref} in ${head_tree} (WRITER_REFUSALS_MAIN_REF sets the ref)" \
       "$(<"$work/git")"
   openapi_main_commit="${main_commit:0:8}"
-  for document in "${openapi_documents[@]}"; do
-    openapi_snapshot "$head_tree" "$document" "$work/base-${document##*/}" "$base_commit"
-    base_documents+=("$work/base-${document##*/}")
-    openapi_snapshot "$head_tree" "$document" "$work/main-${document##*/}" "$main_commit"
-    main_documents+=("$work/main-${document##*/}")
-    openapi_snapshot "$head_tree" "$document" "$work/head-${document##*/}"
-    head_documents+=("$work/head-${document##*/}")
-  done
-  openapi_units "$work/openapi-base.units" "${base_documents[@]}"
-  openapi_units "$work/openapi-main.units" "${main_documents[@]}"
-  openapi_units "$work/openapi-head.units" "${head_documents[@]}"
+  render_openapi_revision base "$base_at"
+  render_openapi_revision main "$main_commit"
+  render_openapi_revision head "$head_at"
+  openapi_units "$work/openapi-base.units" "$work/openapi-base-v1.json" "$work/openapi-base-v2.json"
+  openapi_units "$work/openapi-main.units" "$work/openapi-main-v1.json" "$work/openapi-main-v2.json"
+  openapi_units "$work/openapi-head.units" "$work/openapi-head-v1.json" "$work/openapi-head-v2.json"
 
   local row="openapi-compare" compared=0
   openapi_compare "$row" "$work/openapi-head.units" || compared=1

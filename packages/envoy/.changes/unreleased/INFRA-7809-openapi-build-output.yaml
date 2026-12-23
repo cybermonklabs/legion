@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `envoy-dispatch openapi` takes an explicit API version and output path, and no longer writes or checks committed OpenAPI fragments.
+time: 2026-12-23T00:18:15Z
+custom:
+  Issue: INFRA-7809

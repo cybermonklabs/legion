@@ -32,7 +32,7 @@
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
+    "test": "bun ../contracts/scripts/gen-api.ts && bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
     "test:main": "bun test --timeout 266000 --path-ignore-patterns extensions/session-answers-omp.test.ts --path-ignore-patterns extensions/stale-asks-omp.test.ts --path-ignore-patterns extensions/ask-nudge-omp.test.ts --path-ignore-patterns extensions/dispatch-first-omp.test.ts --path-ignore-patterns extensions/worker-thread-session-omp.test.ts --path-ignore-patterns extensions/card-delivery-omp.test.ts --path-ignore-patterns extensions/session-surface-omp.test.ts --path-ignore-patterns extensions/live-stop-omp.test.ts --path-ignore-patterns extensions/tmux-place-omp.test.ts",
     "test:answers-omp": "bun test --timeout 266000 extensions/session-answers-omp.test.ts extensions/stale-asks-omp.test.ts extensions/ask-nudge-omp.test.ts extensions/dispatch-first-omp.test.ts extensions/worker-thread-session-omp.test.ts",
     "test:delivery-omp": "bun test --timeout 266000 extensions/card-delivery-omp.test.ts extensions/session-surface-omp.test.ts extensions/live-stop-omp.test.ts extensions/tmux-place-omp.test.ts",

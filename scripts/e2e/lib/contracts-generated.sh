@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# contracts-generated.sh <command> [<argument>...]: writes the contracts' generated documents in the
-# tree this file is in (packages/contracts/scripts/gen-api.ts, which the root package.json's
-# postinstall runs: schemas/dispatch-openapi.json among them), then runs the command in the
-# directory it was started in, as the command's own process.
-#
-# A red list's line runs a test that reads those documents through it, as
-#   cmd packages/envoy-client <name> <files> scripts/e2e/lib/contracts-generated.sh -- \
-#     bash ../../scripts/e2e/lib/contracts-generated.sh bun test --no-install ./src/... -t <regex>
-# since scripts/red-at-base.sh's worktree of a commit holds no file an install writes, and a bun
-# line there fails to load such a test at the base and at the head alike. The documents written
-# are the commit's own, made from its own schemas/dispatch-openapi*/ sources.
+# Render both OpenAPI documents from this tree before running a Bun test. The red-at-base
+# harness copies this wrapper and its test files into the base's worktree, so build that
+# worktree's Go routes, not the caller's files. Run the test in the original directory.
 set -euo pipefail
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-(cd "$root" && bun packages/contracts/scripts/gen-api.ts) >&2
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+generated=$root/packages/contracts/generated
+for version in 1 2; do
+  output=$generated/dispatch-api-v$version/openapi.json
+  mkdir -p "$(dirname "$output")"
+  GOWORK="$root/go.work" GOFLAGS= go -C "$root/packages/envoy" run ./cmd/dispatch openapi --version "$version" --out "$output" >&2
+  if [[ ! -s $output ]]; then
+    printf 'contracts-generated.sh: Dispatch wrote no OpenAPI document to %s\n' "$output" >&2
+    exit 1
+  fi
+done
 exec "$@"

@@ -1,7 +1,25 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 
-# Dispatch SPA build + Go contract codegen. Both come from the bun workspace,
-# so they share one stage keyed off the root lockfile.
+# Use the release Go toolchain to emit the API before the web stage builds any assets.
+# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS openapi
+
+WORKDIR /repo
+ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
+RUN apk add --no-cache git
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+RUN GOWORK=off go -C packages/envoy mod download
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
+COPY tools/go.mod tools/go.sum tools/
+COPY packages/envoy packages/envoy
+RUN --mount=type=cache,id=dispatch-openapi-go-build,target=/root/.cache/go-build \
+    mkdir -p /out/dispatch-api-v1 /out/dispatch-api-v2 \
+    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 1 --out /out/dispatch-api-v1/openapi.json \
+    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 2 --out /out/dispatch-api-v2/openapi.json
+
+# The Bun workspace generates the Go contracts, renders Dispatch's OpenAPI types and builds the SPA.
 # Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
 # 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
@@ -73,6 +91,10 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './scripts'
 
 COPY packages/contracts packages/contracts
+COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
+RUN bun run --cwd packages/contracts gen:go
+COPY --from=openapi /out/ packages/contracts/generated/
+RUN DISPATCH_OPENAPI_PREBUILT=1 bun packages/contracts/scripts/gen-api.ts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 # The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
@@ -80,21 +102,17 @@ COPY packages/proof-editor packages/proof-editor
 # manifest that resolves the name is copied above. The rest of the package, its checks and its
 # consumer page, is no input of this image.
 COPY packages/design/src/theme.css packages/design/src/theme.css
-# The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
-COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 # The stage ends with its working directory at /repo/packages/dispatch, which reaches nothing:
 # every later stage copies out of it by absolute path (`COPY --from=web /repo/…`).
-WORKDIR /repo/packages/contracts
-RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 # The test build's switch (packages/dispatch/web/vite.config.ts#__DISPATCH_TEST_HOOKS__): only the
 # acceptance image (deploy/compose/dispatch.acceptance.compose.yml) is built with
 # DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
 # without it and drops them.
 ARG DISPATCH_TEST_HOOKS=
-RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
+RUN DISPATCH_OPENAPI_PREBUILT=1 DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)

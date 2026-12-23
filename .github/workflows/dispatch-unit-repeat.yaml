@@ -178,8 +178,22 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # The web lanes read the generated API types; the harness lane reads the assembled document.
-      - name: Generate Dispatch API types
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # Keep the Go compile outside the timed repeat step. Its build:contracts reuses these documents.
+      - name: Generate the Dispatch OpenAPI documents
         run: bun packages/contracts/scripts/gen-api.ts
       # zsh, as the test-arm64 legs of ci.yaml install it (.github/actions/install-zsh) for
       # //packages/dispatch:bun_test_harness_cached, for its reason:
@@ -245,6 +259,7 @@ jobs:
         working-directory: packages/dispatch
         env:
           CI: "true"
+          DISPATCH_OPENAPI_PREBUILT: "1"
       # Uploaded whether or not the leg passed, so a red leg's report reaches the run. Kept four
       # weeks: four scheduled runs side by side, enough to tell a row that fails every week from
       # one that failed once, and to read the run before a fix beside the run after it.

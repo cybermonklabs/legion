@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`).
@@ -33,18 +33,24 @@ bun_test(
 filegroup(
     name = "typecheck_files",
     srcs = glob(["**"]) + [
-        "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
     visibility = ["//scripts:__pkg__"],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# src/, test/ and scripts/).
+# Job test-arm64: the package's typecheck over src/, test/ and scripts/. The package script
+# generates the Dispatch API types in a native checkout; Bazel supplies them in the overlay.
 bun_script_test(
     name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = [":typecheck_files"],
+    overlay = API_GENERATED,
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers

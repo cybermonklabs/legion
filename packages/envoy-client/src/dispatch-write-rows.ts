@@ -5,9 +5,9 @@
  * this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure of the call. A 2xx
  * that names no key back is no answer of the call's, whatever it holds.
  *
- * A row names only members a caller reads, and each in the form the route answers it in the
- * OpenAPI document the server generates (`packages/contracts/schemas/dispatch-openapi.json`):
- * required where the route always answers it, nullable where the route may answer null. A member a
+ * A row names only members a caller reads, in the form specified by the OpenAPI document built
+ * from the Go routes (`packages/contracts/generated/dispatch-api-v1/openapi.json`): required
+ * where the route always answers it, nullable where the route may answer null. A member a
  * caller reads only behind a guard of its own (`??`, `=== undefined`, an explicit refusal) is
  * named as optional: its absence is what that caller already handles, and a row stricter than
  * Dispatch's true answer would turn a good answer into `ANSWER_LOST`. A row keeps every member it

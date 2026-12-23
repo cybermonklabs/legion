@@ -19,11 +19,7 @@ import (
 // https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/#get-apiv1issueskeyresults
 // From the repository root, grep for `pi-envoy 17[.]1[.]0|Currency` in packages/envoy and
 // packages/contracts to find the compatibility code, tests and documentation together.
-// Regenerate packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json
-// with `go run ./cmd/dispatch openapi` from packages/envoy; `bun run gen:api` in
-// packages/contracts renders packages/contracts/src/dispatch-api.generated.ts and
-// dispatch-api-v2.generated.ts, the uncommitted modules. CI runs that producer explicitly;
-// a developer's root postinstall runs it too.
+// Run `bun run gen:api` in packages/contracts to regenerate the OpenAPI documents and TypeScript.
 // Keep standingCommit: the gate uses it.
 
 // answerCompatibilityCurrency adds only the field older clients print. A read that names a

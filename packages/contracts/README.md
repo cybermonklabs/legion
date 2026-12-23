@@ -8,16 +8,16 @@ each stays readable as the fragment file that holds it, under `.changes/unreleas
 
 Run each from this directory.
 
-- `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
+- `bun run test` prepares the Dispatch API outputs before testing. For one file, run
+  `bun run gen:api` first, then `bun test src/dispatch-tools.test.ts`.
 
 - `bun run typecheck` and `bun run lint`.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one and writes nothing.
 
-- `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
-  a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
-  CI installs pass `--ignore-scripts` and use explicit producers.
+- `bun run gen:api` runs Dispatch's Go emitter from this checkout and renders the TypeScript types.
+  `bun install` only installs dependencies; it does not generate OpenAPI files.
 
 ## Generated files
 
@@ -43,30 +43,19 @@ Change the source and regenerate; never edit these by hand.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 
-- `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
-  hold one generated file per path and component, plus fixed metadata.
-  In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
-  `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
-  A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
-  `packages/envoy` after the sources merge and build, never by hand, and CI's
-  `//packages/envoy/cmd/dispatch:openapi_check` checks both trees with `--check`.
-  The default developer root postinstall and `bun run gen:api` assemble the ignored
-  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
-  The assembled bytes match the Go emitter.
-  Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)
-  on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
-  cached action, and each Bun target that reads an assembled document takes its output as the
-  overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
-  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
+- `generated/dispatch-api-v1/openapi.json` and `generated/dispatch-api-v2/openapi.json` are the
+  complete v1 and v2 OpenAPI documents. `bun run gen:api` writes both from the Go route table.
+  `DISPATCH_OPENAPI_PREBUILT=1` instead reads both documents supplied at those paths; it fails
+  if either is missing and does not invoke Go.
+  Bazel builds the documents with the public Dispatch command, then renders the TypeScript
+  using those declared files. `//packages/contracts:api_documents` supplies just the JSON;
+  `//packages/contracts:api_generated` supplies the JSON and TypeScript at their workspace paths.
 
-- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
-  The default developer root postinstall renders both; CI installs skip lifecycle scripts and use explicit producers.
-  The `typecheck` script of every package that compiles one renders them first, so `bun run typecheck` reads the documents the tree holds.
-  A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api` after a pull or a branch switch that changes a document.
-  Only type checks read the modules: `src/dispatch-api.ts` and `src/dispatch-api-v2.ts` re-export them with `export type *`, so a type check in a tree where no producer has rendered them fails naming one.
-
-- `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
-  from a merge of main into an older branch, with git or jj.
+- `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` contain the TypeScript
+  types for their corresponding documents. The documents and both TypeScript modules are
+  untracked build outputs. Build, test and typecheck scripts prepare the outputs they read;
+  if you run `tsc` directly or use an editor, run `bun run gen:api` after a pull or branch switch
+  that changes the route table.
 
 ## Native envelope and refusal readers
 

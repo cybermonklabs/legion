@@ -5,9 +5,8 @@
 **/build
 **/.lake
 **/coverage
-# Generated from committed OpenAPI entries; image builds generate their own copies.
-packages/contracts/schemas/dispatch-openapi.json
-packages/contracts/schemas/dispatch-openapi-v2.json
+# Each image generates its own Dispatch API artifacts.
+packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
@@ -51,14 +50,11 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image built through this file compiles, so the
-# context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
-# in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
-# test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
-# run. A production release from a tested main tree builds the worker image. The Envoy image, which builds
-# envoy-infra from this module, reads packages/envoy/docker/Dockerfile.dockerignore in place of
-# this file; change the two together.
-packages/envoy/infra/
+# The worker's OpenAPI generator uses the module pins from go.work, but no worker
+# stage compiles envoy-infra. Keep only its manifests; the Envoy image keeps its sources.
+packages/envoy/infra/*
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release

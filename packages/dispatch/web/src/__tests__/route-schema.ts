@@ -5,11 +5,14 @@
  * the merge base of INFRA-8121 from `api/__fixtures__/answers-read-*-at-8added0b.json`, which this
  * file wrote:
  *
- *     jj file show --ignore-working-copy -r 8added0b packages/contracts/schemas/dispatch-openapi.json > "$dir/v1.json"
+ *     dir=$(mktemp -d)
+ *     git -C ../.. archive 8added0b | tar -x -C "$dir"
+ *     (cd "$dir/packages/envoy" && GOWORK="$dir/go.work" GOTOOLCHAIN=go1.27.3 GOFLAGS= \
+ *       go run ./cmd/dispatch openapi --version 1 --out "$dir/v1.json")
  *     bun web/src/__tests__/route-schema.ts "$dir/v1.json" "GET /api/v1/me/answers" > web/src/api/__fixtures__/answers-read-v1-at-8added0b.json
  *
- * and the same for `dispatch-openapi-v2.json` and `GET /api/v2/me/answers`, run in
- * `packages/dispatch` with `$dir` from `mktemp -d`.
+ * Run from `packages/dispatch`; repeat with `--version 2`, `v2.json`, and `GET /api/v2/me/answers`
+ * for `answers-read-v2-at-8added0b.json`. The fixture uses that revision's emitter, not the head's.
  */
 import { readFileSync } from "node:fs";
 

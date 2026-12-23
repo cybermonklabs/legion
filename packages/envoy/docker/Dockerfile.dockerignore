@@ -3,18 +3,15 @@
 # BuildKit one (release-envoy-listener.yaml, //packages/envoy:smoke_image and docker compose).
 # Unlike the worker image's root .dockerignore, this file keeps the envoy-infra module's go.mod,
 # go.sum and non-test Go sources because the image builds /usr/local/bin/envoy-infra from them.
-# The worker image keeps using the root file, which leaves the module out.
+# The worker image uses the root file, which keeps only the module's manifests.
 .git
 .jj
 **/node_modules
 **/dist
 **/build
 **/coverage
-# The Dispatch API aggregates that a developer's root `bun install` writes (its postinstall runs
-# packages/contracts/scripts/gen-api.ts), which no build of this image reads; the root .dockerignore
-# leaves them out too.
-packages/contracts/schemas/dispatch-openapi.json
-packages/contracts/schemas/dispatch-openapi-v2.json
+# The image builds these from the checked-out Go routes, not the host's artifacts.
+packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 *.log

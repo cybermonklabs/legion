@@ -14,11 +14,9 @@
  * `DispatchEvent` union and a comment of `internal/dispatch/displaymodel/display_tree.go` names
  * `dispatch-api-core.ts`.
  *
- * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
- * `dispatch-api.generated.ts` is the one definition of every HTTP request and response body of
- * that table, and this file re-exports it whole. That module is rendered by `scripts/gen-api.ts`,
- * explicitly in CI and by the root postinstall in development, and committed nowhere. It declares
- * types alone, so it is re-exported with `export type *`: Bun and every bundler erase the line,
+ * The wire shapes are generated from the Go route table through `generated/dispatch-api-v1/openapi.json`.
+ * `scripts/gen-api.ts` renders that document into `dispatch-api.generated.ts`, which this file
+ * re-exports with `export type *`: Bun and every bundler erase the line,
  * and only a type check reads the module. What the route table does not hold is written by hand,
  * one module per area:
  *   - the Dispatch event payloads and the event envelope, which travel the message bus;

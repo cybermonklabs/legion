@@ -633,8 +633,9 @@ From this directory:
 
 ```sh
 bun run test
+bun ../contracts/scripts/gen-api.ts   # before running an individual test or lane
 bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck   # generates the OpenAPI documents and types from this checkout's Go routes, then runs tsc
 bun run lint
 bun run build
 ```

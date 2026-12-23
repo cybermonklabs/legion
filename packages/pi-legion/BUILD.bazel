@@ -73,17 +73,16 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in the lanes below,
-# each a copy that holds only its own test files: bun_test_plugin, the files that run no Go;
-# bun_test, the files that build or run Go (the rig and the Dispatch server); bun_test_replay, the
-# replay files; bun_test_controller_p0; and bun_test_judge_docker, the file whose judges start
-# containers. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
-# `bun run`s, so a command the script gains fails here rather than running in no target; then it
-# commits its copy (below). `test:main`'s skills' guard runs in bun_test_skills_guard, a plain
+# Job test-x86_64: the native test script generates the API files first; the lanes that need
+# them take the generated overlay. test:main runs in the lanes below, each with only its test
+# files: bun_test_plugin for files that run no Go; bun_test for files that build or run Go;
+# bun_test_replay and bun_test_controller_p0 for their scenarios; and bun_test_judge_docker for
+# the judges that start containers. test:score is bun_test_score. Each lane checks the test
+# script and commits its copy (below). test:main's skills' guard runs in bun_test_skills_guard, a plain
 # `bun test` of that one file with no --parallel worker.
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
-    "bun run test:main && bun run test:score",
+    "bun ../contracts/scripts/gen-api.ts && bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
 # The test file of `test:main` whose rows start containers: rig.sh judge-omp's judges, each in a
@@ -369,9 +368,7 @@ bun_test(
 # `bun run test:main` over _GO_TESTS, as bun_test_plugin runs its own, in a copy that holds no other
 # test file. The same run refreshes the copy's timings, which the runner keeps as an undeclared
 # output for updating the committed entries. scripts/skill-scenarios/controller-p0.test.ts reads
-# both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
-# install's postinstall assembles from the committed entries, so the copy holds them
-# (API_GENERATED); the commit leaves them out, as git ignores both.
+# both Dispatch OpenAPI documents from the overlay (API_GENERATED), not the copy's Git index.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
 # the four rows of extensions/controller-start-omp-records.test.ts and
@@ -520,14 +517,19 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-arm64: the package typecheck with the generated Dispatch API types from the overlay.
 # resources:memory: its processes held 1,602 MB at once (run 50601219288's test-arm64 (1), its
 # leg's `ci-leg: machine` line at 08:29:07Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
-    data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tags = ["resources:memory:1800"],
 )
 

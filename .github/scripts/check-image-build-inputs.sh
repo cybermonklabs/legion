@@ -20,7 +20,8 @@
 # the destination ends in `/` or the line names more than one source or a wildcard, and a
 # directory source's contents under its destination. A file the build reads counts as copied only
 # where a COPY puts it at `<root>/<its path>`, the place the build resolves it from. A COPY below
-# the step, a COPY from another stage or image, and a COPY to another place count for nothing.
+# the step, a COPY from another stage or image, and a COPY to another place do not supply
+# repository inputs. STAGE_COPIES lists the separate copies that put generated inputs in place.
 #
 # Fails on:
 #   1. a file a build reads that no COPY above its step puts in place, naming the step's line, the
@@ -32,13 +33,15 @@
 #   4. a RUN instruction of any Dockerfile of the repository that runs a Bun build - `bun build`,
 #      `bun run`, `bun pm pack` (whose prepack builds), `vite build`, or Bun on a script of the
 #      context - that no row's step names, so a new build stage is read the day it is written,
-#   5. no row at all, since that checks nothing.
+#   5. no STAGES row at all, since that checks no build,
+#   6. a STAGE_COPIES row whose exact COPY --from is absent before the stage's gen-api.ts RUN,
+#      or whose source stage is the copying stage or inherits from it through FROM.
 #
 # What it does not read: a file a build reads by path at run time rather than imports (the
 # skills pi-plugin-prepack.sh stages, which `COPY skills skills` puts in place; a JSON schema a
 # generator opens), save where the build script reports it itself (claude-envoy's
-# buildLegionPlugin); a file another stage writes, which counts as not copied; and how a build
-# resolves what node_modules holds.
+# buildLegionPlugin); the contents of a file another stage writes; and how a build resolves what
+# node_modules holds.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh
 # CI runs it as //.github/scripts:check_image_build_inputs, and its tests as
@@ -60,7 +63,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from image_build_entries import STAGES
+from image_build_entries import STAGE_COPIES, STAGES
 from workflow_paths import (DockerfileUnreadable, bind_mounts, copy_operands, dockerfile_instructions,
                             dockerignore_filter, glob_regex, read_docker_file, walk)
 
@@ -103,6 +106,7 @@ def instructions(path: str) -> list[dict]:
     stage, workdir, finals = None, "/", {}
     index = 0
     for line, command, arguments in dockerfile_instructions(read_docker_file(path)):
+        base = None
         if command == "FROM":
             if stage is not None:
                 finals[stage] = workdir
@@ -114,7 +118,7 @@ def instructions(path: str) -> list[dict]:
         elif command == "WORKDIR":
             workdir = posixpath.normpath(posixpath.join(workdir, arguments))
         out.append({"line": line, "command": command, "arguments": arguments, "stage": stage,
-                    "workdir": workdir})
+                    "workdir": workdir, "base": base})
     return out
 
 
@@ -310,6 +314,48 @@ for row in STAGES:
             error(dockerfile, f"{dockerfile}:{run['line']}: and {len(missing) - 20} more files {what} reads")
         print(f"{dockerfile}:{run['line']}: stage {stage}, {what}: {len(read)} files read, "
               f"{len(read) - len(missing)} copied above the step")
+
+for row in STAGE_COPIES:
+    try:
+        dockerfile, stage, from_stage, source, destination = row
+    except (TypeError, ValueError):
+        error("image_build_entries.py", f"image_build_entries.py: a row of STAGE_COPIES is {row!r}. "
+                                        "Write it as (dockerfile, stage, from_stage, source, destination).")
+        continue
+    operands = [f"--from={from_stage}", source, destination]
+    copy = "COPY " + " ".join(operands)
+    if not Path(dockerfile).is_file():
+        error(dockerfile, f"{dockerfile}: stage {stage} needs `{copy}`. The Dockerfile does not exist.")
+        continue
+    lines = parsed(dockerfile)
+    in_stage = [i for i in lines if i["stage"] == stage]
+    step = "bun packages/contracts/scripts/gen-api.ts"
+    runs = [i for i in in_stage if i["command"] == "RUN" and step in i["arguments"]]
+    if len(runs) != 1:
+        error(dockerfile, f"{dockerfile}: stage {stage} needs `{copy}`. "
+                          f"`{step}` matches {len(runs)} RUN instructions in that stage.")
+        continue
+    run_line = runs[0]["line"]
+    location = f"{dockerfile}:{run_line}: stage {stage}"
+
+    # Read all FROM edges, including references to stages declared later in the Dockerfile.
+    bases = {i["stage"].lower(): i["base"].lower() for i in lines if i["command"] == "FROM"}
+    ancestor = from_stage.lower()
+    if ancestor not in bases:
+        error(dockerfile, f"{location} needs `{copy}`. There is no stage named {from_stage}.")
+        continue
+    chain = [stage.lower()]
+    while ancestor in bases and ancestor not in chain:
+        chain.append(ancestor)
+        ancestor = bases[ancestor]
+    if ancestor == chain[0]:
+        cycle = " -> ".join([*chain, ancestor])
+        error(dockerfile, f"{location} creates a cycle with `{copy}`: {cycle}")
+        continue
+
+    if not any(i["command"] == "COPY" and i["arguments"].split() == operands
+               for i in in_stage if i["line"] < run_line):
+        error(dockerfile, f"{location} needs `{copy}` before this RUN")
 
 for dockerfile in dockerfiles(files):
     for instruction in parsed(dockerfile):

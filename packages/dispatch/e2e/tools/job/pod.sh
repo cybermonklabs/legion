@@ -28,6 +28,8 @@
 # tree), select-exit (3 where a tree does not load), select-cause where it is not 0, and
 # selected.txt; unrunnable.txt, the tests the run leaves out because they need the host's Docker
 # (tagged leg-prepare:dispatch-host); build/ for BJ_BUILD. A Job packs it to BJ_OUT_OBJECT.
+# prepare.log holds the checkout preparation, including the docs site's Chromium and PostgreSQL
+# when a runnable target declares leg-prepare:docs-chromium.
 # The log ends with BJ-DONE. Setup that fails prints BJ-SETUP-FAILED <cause> and exits 0, so the
 # Job is not run again for a cause that would fail it again.
 set -uo pipefail
@@ -47,8 +49,58 @@ browser_runtime_inputs() {
     bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
   fi
 }
-# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and
-# browser_runtime_inputs and runs nothing.
+# The docs site's checkout test needs a job PostgreSQL server. Use port 55432 in the pod's
+# network namespace, as dispatch-browser-postgres.sh does: the browser shards use Unix sockets.
+start_docs_postgres() {
+  local dir=$1 port=55432
+  local options="-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories="
+  options+=" -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off"
+  options+=" -c fsync=off -c full_page_writes=off -c synchronous_commit=off"
+  options+=" -c max_connections=1255 -c max_prepared_transactions=10"
+  mkdir "$dir" &&
+    TZ=UTC initdb -D "$dir/data" -U postgres --auth=trust --no-sync -E UTF8 || return 1
+  docs_pgdata=$dir/data
+  trap 'stop_docs_postgres' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! pg_ctl -D "$docs_pgdata" -l "$dir/postgres.log" -o "$options" -w start; then
+    [ ! -f "$dir/postgres.log" ] || tail -n 20 "$dir/postgres.log" >&2
+    echo "docs/site's PostgreSQL did not start" >&2
+    return 1
+  fi
+  local url=postgres://postgres@127.0.0.1:$port
+  psql "$url/template1?sslmode=disable" -X -v ON_ERROR_STOP=1 -c 'create extension vector' || return 1
+  export LEGION_TEST_PG_DSN="$url/postgres?sslmode=disable"
+}
+
+stop_docs_postgres() {
+  [ -n "${docs_pgdata:-}" ] || return 0
+  local data=$docs_pgdata
+  docs_pgdata=
+  [ ! -f "$data/postmaster.pid" ] || pg_ctl -D "$data" -m fast -w stop
+}
+
+prepare_browser() {
+  local wanted docs_chromium bazel_bin
+  wanted=$(tr '\n' ' ' < "$1") || return 1
+  docs_chromium=$(bazel query --output=label "attr(tags, '[\\[, ]leg-prepare:docs-chromium[,\\]]', set($wanted))") \
+    || { echo "bazel query for leg-prepare:docs-chromium failed" >&2; return 1; }
+  bazel run --config=ci //bazel/tools:publish_bun_checkout \
+    && bazel build --config=ci //packages/contracts:api_generated \
+    && bazel_bin=$(bazel info --config=ci bazel-bin) \
+    && cp -RL --no-preserve=mode "$bazel_bin/packages/contracts/api_generated/packages/contracts/." packages/contracts/ \
+    && (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=1 bun run build:dispatch) \
+    || return 1
+  if [ -n "$docs_chromium" ]; then
+    echo "Installing docs/site's Chromium: bunx playwright install chromium"
+    (cd docs/site && bunx playwright install chromium) \
+      || { echo "docs/site's Chromium install failed" >&2; return 1; }
+    start_docs_postgres "$2" || { echo "docs/site's PostgreSQL preparation failed" >&2; return 1; }
+  fi
+}
+
+# Sourcing this file in pod-selection.test.ts defines the preparation functions without running
+# the pod.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
 browser_inputs_from_launcher=${2:-}
@@ -56,7 +108,13 @@ W=/work
 OUT=$W/out
 tree=$W/repo
 say() { printf 'browser-job %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
-fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; exit 0; }
+fail_setup() {
+  stop_docs_postgres || say "could not stop docs/site's PostgreSQL"
+  say "setup failed: $*"
+  echo "BJ-SETUP-FAILED $*"
+  echo BJ-DONE
+  exit 0
+}
 [ -n "$browser_inputs_from_launcher" ] || fail_setup "the launcher supplied no browser runtime script"
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
@@ -248,10 +306,8 @@ if [ -s "$labels" ]; then
   # The preparation a test-browser leg makes for its Playwright targets (ci-leg.sh prepare with
   # bun_checkout, dispatch-e2e-prepare.sh), then the identities its service step writes.
   t=$(date +%s)
-  bazel run --config=ci //bazel/tools:publish_bun_checkout > "$W/prepare.log" 2>&1 \
-    && bun packages/contracts/scripts/gen-api.ts >> "$W/prepare.log" 2>&1 \
-    && (cd packages/contracts && bun run build:dispatch) >> "$W/prepare.log" 2>&1 \
-    || { tail -n 60 "$W/prepare.log"; fail_setup "the browser preparation failed"; }
+  prepare_browser "$labels" "$W/docs-postgres" > "$OUT/prepare.log" 2>&1 \
+    || { tail -n 60 "$OUT/prepare.log"; fail_setup "the browser preparation failed"; }
   browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" > "$W/runtime.log" 2>&1 \
     || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
@@ -264,6 +320,8 @@ if [ -s "$labels" ]; then
   echo "$?" > "$OUT/bazel-exit"
   say "bazel test exited $(cat "$OUT/bazel-exit") after $(( $(date +%s) - t )) s"
   space "after the test run"
+  stop_docs_postgres >> "$OUT/prepare.log" 2>&1 \
+    || { tail -n 60 "$OUT/prepare.log"; fail_setup "could not stop docs/site's PostgreSQL"; }
 
   testlogs=$(bazel info --config=ci bazel-testlogs 2> /dev/null) || fail_setup "bazel info bazel-testlogs"
   mkdir -p "$W/blobs/all" "$OUT/reports"

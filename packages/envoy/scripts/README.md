@@ -2292,7 +2292,7 @@ A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `d
 the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
-`--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+`--web-only` builds only `web/` and `COMMIT`, without the server binary, CLI bundle, or server floor-release check. The archived web build may still use Go to generate the Dispatch API.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this

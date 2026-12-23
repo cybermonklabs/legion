@@ -3,6 +3,7 @@
 The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs, `build` and the verdict.
 It does not choose jobs through outputs: each job reads the event and dispatch inputs directly in its `if:`.
 A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
+Before selecting tests, it refuses any tracked Dispatch OpenAPI fragments or generated documents.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
 ## What a run tests, and where
@@ -37,7 +38,7 @@ The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) giv
 
 ## Routes and events
 
-`.github/scripts/ci-route.sh` validates the event, ref, actor and dispatch inputs before any other work.
+After the OpenAPI tracking check, `.github/scripts/ci-route.sh` validates the event, ref, actor and dispatch inputs.
 Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarations define the named jobs, the authorized train dispatches and the branches whose push is the merge bot's.
 
 | Route | Trigger | Selected population |

@@ -32,14 +32,11 @@ type Browser struct {
 	PostgreSQLBin string
 }
 
-// BrowserService returns the images and the settings of the service "dispatch-browser", the
-// bytes a browser shard's targets run that no target declares: the contracts the job builds, the
-// generated API types and OpenAPI document, the leg's tools, the container and its PostgreSQL
-// server. The web app, the stacks' Go programs and the historical web app are no part of it:
-// Bazel builds them (//packages/dispatch:web_dist, //packages/envoy:dispatch_e2e_binaries,
-// //packages/dispatch:legacy_web_dist) and the targets declare them. The images and settings it
-// returns are Services' extraImages and extraSettings, so they enter LEGION_SERVICE_IMAGES and
-// LEGION_SERVICE_SETTINGS. A missing or empty input is an error.
+// BrowserService returns the images and settings of the "dispatch-browser" service. It hashes
+// the prepared checkout's Node-compatible contracts bundle, v1 API declarations and v1 OpenAPI
+// document, as well as the leg's tools, container and PostgreSQL server. Bazel supplies the web
+// app, the stacks' Go programs and the historical web app; no checkout copy of those is read.
+// The returned images and settings enter LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }
@@ -61,7 +58,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	}
 	for _, file := range [...][2]string{
 		{"generated_api", "packages/contracts/src/dispatch-api.generated.ts"},
-		{"openapi", "packages/contracts/schemas/dispatch-openapi.json"},
+		{"openapi", "packages/contracts/generated/dispatch-api-v1/openapi.json"},
 	} {
 		digest, err := r.digest(at(file[1]), nil)
 		if err != nil {

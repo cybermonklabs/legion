@@ -39,19 +39,16 @@ _TEST_DATA = _PACK_DATA + [
     "//scripts/e2e/lib:pack-plugin.sh",
 ]
 
-# The package's `test` script is three `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach each: `test:main` (bun_test), `test:answers-omp` (bun_test_answers_omp) and
-# `test:delivery-omp` (bun_test_delivery_omp). Each lane's `before` holds the script to those
-# three, so a command the script gains fails here rather than running in no target. One `bun test`
-# of every file ran its rows one after another for about 600 s on four CPUs of its own, and past
-# its 900 s timeout beside other targets; the files that run the pinned Oh My Pi take nearly all
-# of that, so each lane runs a part of them in a process of its own.
-# @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so each lane's copy holds it (API_GENERATED).
+# The native test script generates the API files first. Bazel supplies those files in the
+# overlay, where @legion/envoy-client/test/route-answers reads them. Run each of the three test
+# commands in its own lane so the JUnit flags reach each: test:main (bun_test), test:answers-omp
+# (bun_test_answers_omp) and test:delivery-omp (bun_test_delivery_omp). Check the script matches.
+# One Bun run of every file took about 600 s on four CPUs of its own and exceeded 900 s beside
+# other targets. The files that run the pinned Oh My Pi take nearly all of that time, so each
+# lane runs a part of them in a process of its own.
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
-    "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
+    "bun ../contracts/scripts/gen-api.ts && bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
 )
 
 # The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
@@ -143,12 +140,17 @@ bun_test(
     ],
 )
 
-# Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# Job test-x86_64: the package typecheck with the generated Dispatch API types from the overlay.
 bun_script_test(
     name = "typecheck",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tags = ["x86_64"],
 )
 

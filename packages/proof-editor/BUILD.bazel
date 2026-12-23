@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
@@ -76,16 +76,22 @@ test_suite(
     ],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# tsconfig.json, which takes src/, tests/ and scripts/).
+# Job test-arm64: the package typecheck over src/, tests/ and scripts/, with the generated
+# Dispatch API types from the overlay.
 bun_script_test(
     name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another

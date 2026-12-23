@@ -6,9 +6,9 @@
 # It reads the leg's entry in the targets job's manifest (.github/scripts/ci-targets/targets.py),
 # never its labels, so a target gets a preparation by declaring it in the graph:
 #   playwright     a test of the part reaches //packages/dispatch:e2e_data, as every Dispatch
-#                  Playwright target does: the checkout needs node_modules, the assembled OpenAPI
-#                  documents and the contracts bundle Playwright's Node runner reads. A target in
-#                  the browser container needs nothing more: it uses that container's tools.
+#                  Playwright target does: the checkout needs node_modules, the OpenAPI
+#                  documents and the contracts bundle Playwright's Node runner reads.
+#                  setup-bazel puts the Go SDK from go.work on PATH in both CI jobs.
 #   dispatch_host  a test of the part carries leg-prepare:dispatch-host, a Dispatch Playwright
 #                  target that runs on the host: it needs the contracts bundle too, and
 #                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
@@ -58,11 +58,10 @@ if [[ -d node_modules ]]; then
 else
   bun install --frozen-lockfile --ignore-scripts
 fi
-# The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
-# contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
+# build:dispatch generates both OpenAPI documents from this checkout's Go source before
+# bundling. //docs/site:build takes those outputs in its Bazel runfiles instead.
 if [[ $playwright == true || $dispatch_host == true ]]; then
-  bun packages/contracts/scripts/gen-api.ts
-  (cd packages/contracts && bun run build:dispatch)
+  (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=0 bun run build:dispatch)
 fi
 
 if [[ $dispatch_host == true ]]; then
