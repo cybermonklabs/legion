@@ -341,7 +341,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	})
 	t.Run("with no delay and a ceiling of 3 rungs the ladder ends at its ceiling", func(t *testing.T) {
 		if stop := open.record.Stop; stop == nil || *stop != marginStopCeiling || len(open.record.Rungs) != 3 {
-			t.Errorf("the ladder stopped %v after %d rungs, want %s after 3: %s", open.record.Stop, len(open.record.Rungs), marginStopCeiling, workloadRaw(open.record.Rungs))
+			t.Errorf("the ladder climbed %s, want %s after 3 rungs", rungReadings(open), marginStopCeiling)
 		}
 		for _, r := range open.record.Rungs {
 			if r.Behind || r.DriverLimited {
@@ -362,7 +362,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			settled(t)
 		}()
 		if stop := delayed.record.Stop; stop == nil || *stop != marginStopBehind || len(delayed.record.Rungs) != 3 || !delayed.record.Rungs[2].Behind {
-			t.Fatalf("the ladder stopped %v after %d rungs, want %s after rung 2: %s", delayed.record.Stop, len(delayed.record.Rungs), marginStopBehind, workloadRaw(delayed.record.Rungs))
+			t.Fatalf("the ladder climbed %s, want %s after rung 2", rungReadings(delayed), marginStopBehind)
 		}
 		if r := delayed.record.Rungs[2]; r.StoredCopiesPerS >= 0.9*r.OfferedCopiesPerS {
 			t.Errorf("rung 2 stored %g of the %g copies a second it offered partition 0, want under 90%%", r.StoredCopiesPerS, r.OfferedCopiesPerS)
@@ -406,11 +406,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			settled(t)
 		}()
 		if len(carried.record.Rungs) != 3 || carried.record.Rungs[1].Behind {
-			t.Fatalf("the ladder climbed %s, want rung 1 kept up and rung 2 measured", workloadRaw(carried.record.Rungs))
+			t.Fatalf("the ladder climbed %s, want rung 1 kept up and rung 2 measured", rungReadings(carried))
 		}
-		r1, r2 := carried.record.Rungs[1], carried.record.Rungs[2]
-		t.Logf("partition 0 stored %g of %g offered copies a second in rung 1's window and %g of %g in rung 2's", r1.StoredCopiesPerS, r1.OfferedCopiesPerS, r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
-		if r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
+		t.Logf("the ladder climbed %s", rungReadings(carried))
+		if r2 := carried.record.Rungs[2]; r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
 			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
 		}
 	})
@@ -424,10 +423,25 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		climb(t, capped, nil)
 		settled(t)
 		if stop := capped.record.Stop; stop == nil || *stop != marginStopDriverLimited || len(capped.record.Rungs) != 2 {
-			t.Fatalf("the ladder stopped %v after %d rungs, want %s after rung 1: %s", capped.record.Stop, len(capped.record.Rungs), marginStopDriverLimited, workloadRaw(capped.record.Rungs))
+			t.Fatalf("the ladder climbed %s, want %s after rung 1", rungReadings(capped), marginStopDriverLimited)
 		}
 		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.OfferedCopiesPerS >= 0.9*r.IntendedCopiesPerS {
 			t.Errorf("rung 1 offers %g of its intended %g copies a second, driver-limited %t and behind %t; want it under 90%% of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.DriverLimited, r.Behind)
 		}
 	})
+}
+
+// rungReadings is a ladder's stop and each rung's rates and verdicts, short enough for one failure
+// line to hold them all.
+func rungReadings(l *marginLadder) string {
+	var b strings.Builder
+	if stop := l.record.Stop; stop != nil {
+		fmt.Fprintf(&b, "to %s:", *stop)
+	} else {
+		b.WriteString("with no stop:")
+	}
+	for _, r := range l.record.Rungs {
+		fmt.Fprintf(&b, " rung %d intended %.1f offered %.1f stored %.1f copies/s of partition 0, %d added, behind %t, driver-limited %t;", r.Rung, r.IntendedCopiesPerS, r.OfferedCopiesPerS, r.StoredCopiesPerS, r.AddedSources, r.Behind, r.DriverLimited)
+	}
+	return b.String()
 }
