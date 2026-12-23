@@ -77,6 +77,13 @@ theorem recurringDeliveryOpportunitySettles (r : Runner Original) (input : Input
   obtain ⟨m, after, present⟩ := recurs k later
   exact ⟨m, after, opportunityEnabled r boot m key duty attempt present⟩
 
+/-- A reachable issue row implies any attached mode view is coherent. -/
+theorem existingIssueKeepsMode (r : Runner Original) (boot : Boots r) (n issue : Nat) (row : Issue)
+    (found : (world (r.state n)).dispatch.issues issue = some row) :
+    (r.state n).keepsMode (r.state n).fleet :=
+  keepsAtIssue r boot n ⟨issue, row, found⟩
+
+#print axioms existingIssueKeepsMode
 #print axioms recurringDeliveryOpportunitySettles
 
 end Engine.V7.Contracts.Proofs.R9A

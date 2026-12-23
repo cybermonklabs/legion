@@ -66,7 +66,7 @@ theorem savedReadyRecoveryEnabled (s : RuleRunner.State) (id : SessionId) (frame
         · intro absent
           cases absent.symm.trans stamp
   exact ⟨_, .recoverReady s id frame next recorded valid authorized ready keepMode canCommit,
-    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])), by simp [t, NativeTiming.acceptReady, put],
+    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])), by simp [NativeTiming.acceptReady, put],
     by simp [put]⟩
 
 #print axioms savedReadyRecoveryEnabled

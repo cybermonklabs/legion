@@ -1,8 +1,6 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
-import Engine.Proofs.FairContinuation.Scheduler
-import Engine.Proofs.FairContinuation.Prefix
-import Engine.Proofs.FairContinuation.Script
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -686,7 +684,9 @@ theorem alternatingPrefixCarriesRelease (merge : OpaqueMerge.State) :
 unchanged when it retains the prefix's settled grant transport. -/
 def alternatingSettledTail (merge : OpaqueMerge.State) : Runner Original :=
   let tail := alternatingRecoveryTail merge
-  { tail with sender := fun _ => grantRead, valid := fun n => by
+  { tail with
+    sender := fun _ => grantRead
+    valid := fun n => by
       have step := tail.valid n
       exact ⟨step.1, rfl, step.2.2⟩ }
 
@@ -717,6 +717,7 @@ private theorem joinedFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
   · have prefixData := ((alternatingPrefix merge).joinBefore (alternatingSettledTail merge) rfl rfl rfl).2 n early
     change FixtureLabel ((joinedAlternation merge).owner n) ((joinedAlternation merge).event n)
       ((joinedAlternation merge).senderEvent n)
+    unfold joinedAlternation
     rw [prefixData.1, prefixData.2.1, prefixData.2.2]
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
     · exact .create
@@ -778,6 +779,7 @@ private theorem fixtureBoundary {p event tag} (label : FixtureLabel p event tag)
   cases label <;> constructor <;>
     simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
       RuleRunner.EligibilityVerdict.event, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
 
 private theorem arrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : RuleRunner.RequestRef}
     (taken : (joinedAlternation merge).senderEvent n = some (.arrive req)) : n = 5 ∧ req = grantRef := by
@@ -787,7 +789,6 @@ private theorem arrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : 
     rw [same.2.2] at taken
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest <;> try cases taken
     · exact ⟨rfl, rfl⟩
-    · omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
     change ((alternatingPrefix merge).join (alternatingSettledTail merge) rfl rfl rfl).senderEvent (11 + k) = _ at taken
     rw [FairContinuation.Prefix.joinSenderEventAtTail] at taken
@@ -878,7 +879,7 @@ private theorem offeredThroughoutCycle (merge : OpaqueMerge.State) (k : Nat) :
       fun running => noLive ((congrArg (fun f : Fleet.State => LiveOrReplacing f.engine.world root) same).mp running)⟩
   have duringRelease : (fleet (r.state n)).release = .ready 1 := (congrArg Fleet.State.release same).trans release
   have due : ((fleet (r.state n)).engine.retries root |>.getD {}).nextAt ≤ (timed (r.state n)).now := by
-    change ((r.state n).fleet.fleet.engine.retries root |>.getD {}).nextAt ≤ (timed (r.state n)).now
+    change ((fleet ((joinedAlternation merge).state (11 + k))).engine.retries root |>.getD {}).nextAt ≤ _
     rw [same]
     exact Nat.zero_le _
   let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -900,6 +901,7 @@ their overlap. The same due launch remains otherwise runnable from sample 11. -/
 theorem alternatingRecoveryRefutesJointAvailability (merge : OpaqueMerge.State) :
     let r := joinedAlternation merge
     ¬ JointLaunchAvailability r (project r (alternatingInputs merge)) (.architect root) := by
+  dsimp only
   intro joint
   obtain ⟨m, later, _, online, up⟩ := joint 11
     (fun k _ => ⟨11 + k, by omega, offeredThroughoutCycle merge k⟩) 11 (Nat.le_refl _)

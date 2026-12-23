@@ -127,6 +127,16 @@ theorem activeReleaseEventuallyFinishes (r : Runner Original) (boot : Boots r) (
   obtain ⟨m, later, _, seen⟩ := timers.1.1 (.finishRelease episode) trivial k offers
   exact never ⟨m, Nat.le_trans after later, seen⟩
 
+/-- Reconnect service supplies a sample that is both connected and free
+of an earlier urgent input, without assuming the next handler's execution. -/
+theorem quietConnectedSample (r : Runner Original) (limits : Limits) (envoy : EnvoyService r)
+    (configured : ∀ n, (r.state n).native.limits = some limits) (k : Nat)
+    (keeps : ∀ n ≥ k, (r.state n).keepsMode (r.state n).fleet) :
+    ∃ j ≥ k, (r.state j).native.pendingInput = none ∧
+      (∀ cursor, (r.state j).gap = some cursor → cursor.connected = true) :=
+  quietOnline r limits envoy configured k keeps
+
+#print axioms quietConnectedSample
 #print axioms activeReleaseEventuallyFinishes
 
 end Engine.V7.Contracts.Proofs.R9A
