@@ -13,9 +13,19 @@ import {
   PARTS_PICTURE,
   PARTS_SESSION_ID,
   type PartsConversation,
+  partsConversation,
+  SHELL_LINE,
+  SHELL_REPORT,
 } from "./agent-view-parts.frames";
 import { type FakeSession, setLiveSessions } from "./agents";
-import { baseUrl, publishAgentStreamFrame, publishAgentStreamHistory, userHeaders } from "./api";
+import {
+  baseUrl,
+  createAgentMessage,
+  publishAgentStreamFrame,
+  publishAgentStreamHistory,
+  replyToMessageDelivery,
+  userHeaders,
+} from "./api";
 import { settledValue } from "./settled";
 
 /** Under Chromium's capture limit. */
@@ -193,4 +203,34 @@ export async function fitWholeThread(page: Page): Promise<void> {
     if (height === TALLEST_VIEWPORT) break;
   }
   throw new Error(`the parts thread still scrolls in a viewport ${height} px tall`);
+}
+
+export async function seedWithShell(subagents: "one" | "several"): Promise<PartsConversation> {
+  await setLiveSessions([...PARTS_SESSIONS]);
+  const asked = await createAgentMessage(PARTS_SESSION_ID, { body: SHELL_LINE, delivery: "steer" });
+  const conversation = partsConversation(Date.now(), asked.id);
+  await seedParts(conversation, subagents);
+  await replyToMessageDelivery(
+    asked.id,
+    { attempt: 1, body: SHELL_REPORT },
+    { id: PARTS_SESSION_ID, kind: "session" }
+  );
+  return conversation;
+}
+
+export async function openParts(page: Page, conversation: PartsConversation): Promise<void> {
+  await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
+  await expectPartsDrawn(page, conversation);
+}
+
+/** At the projects' 1280 px the navigation leaves the view under the pane's 768 px. */
+export async function widen(page: Page, width = 1_600): Promise<void> {
+  const viewport = page.viewportSize();
+  if (viewport === null) throw new Error("the page has no viewport to widen");
+  await page.setViewportSize({ height: viewport.height, width });
+}
+
+/** The fold of a call's header: the header's one control. */
+export function toolFold(call: Locator): Locator {
+  return call.getByTestId("agent-tool-header").getByRole("button");
 }

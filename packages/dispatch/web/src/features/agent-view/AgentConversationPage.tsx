@@ -55,6 +55,7 @@ import {
   ActivityPaneToggle,
   useDrawnAtLeast,
 } from "./ActivityPane";
+import { PillSheetContainer } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { type CallChild, sessionCommands, sessionSettingsView } from "./conversation";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
@@ -478,61 +479,63 @@ export function AgentConversationPage({
             </p>
           )}
           {}
-          <ErrorBoundary region="this conversation" resetKey={sessionId}>
-            <AgentRuntimeThread
-              activity={{
-                onOpenSubagents: setOpenedSubagents,
-                openedSubagents,
-                pills: !paneShown,
-                sessionName: label,
-                wide,
-              }}
-              announceAs={besideAnother ? label : undefined}
-              commands={commands}
-              conversation={conversation}
-              dispatchCards={dispatchCards}
-              empty={texts?.empty ?? NOTHING_YET_TEXT}
-              firstScreenReady={
-                replays > 0 || status === "not-answering" || status === "unavailable"
-              }
-              front={front}
-              history={history}
-              modes={modes}
-              notice={texts?.notice}
-              onPickMode={setPicked}
-              onSend={onSend}
-              onWindowEnd={onWindowEnd}
-              ownSendCount={ownSendCount}
-              sends={sends}
-              placeholder={
-                switchPending
-                  ? "Waiting for the session to answer the switch…"
-                  : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
-              }
-              replayCount={replays}
-              replayedIds={replayedIds}
-              resetKey={sessionId}
-              sendAgain={{ pending: sendingAgain, press: onSend }}
-              sendDisabled={switchPending}
-              sessionId={sessionId}
-              stop={{
-                control:
-                  status === "live" && turn?.running === true && turn.stoppable
-                    ? {
-                        busy: stopPress !== null && stopPress.result === undefined,
-                        press: () => void onStop(turn.turnId),
-                      }
-                    : undefined,
-                outcome: stopOutcome,
-                unavailable: stopUnavailable,
-              }}
-              stored={stored.data}
-              storedPending={stored.isPending}
-              streamStatus={status}
-              viewer={viewer?.kind === "user" ? viewer.login : undefined}
-              windowRead={windowRead}
-            />
-          </ErrorBoundary>
+          <PillSheetContainer.Provider value={viewRef}>
+            <ErrorBoundary region="this conversation" resetKey={sessionId}>
+              <AgentRuntimeThread
+                activity={{
+                  onOpenSubagents: setOpenedSubagents,
+                  openedSubagents,
+                  pills: !paneShown,
+                  sessionName: label,
+                  wide,
+                }}
+                announceAs={besideAnother ? label : undefined}
+                commands={commands}
+                conversation={conversation}
+                dispatchCards={dispatchCards}
+                empty={texts?.empty ?? NOTHING_YET_TEXT}
+                firstScreenReady={
+                  replays > 0 || status === "not-answering" || status === "unavailable"
+                }
+                front={front}
+                history={history}
+                modes={modes}
+                notice={texts?.notice}
+                onPickMode={setPicked}
+                onSend={onSend}
+                onWindowEnd={onWindowEnd}
+                ownSendCount={ownSendCount}
+                sends={sends}
+                placeholder={
+                  switchPending
+                    ? "Waiting for the session to answer the switch…"
+                    : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
+                }
+                replayCount={replays}
+                replayedIds={replayedIds}
+                resetKey={sessionId}
+                sendAgain={{ pending: sendingAgain, press: onSend }}
+                sendDisabled={switchPending}
+                sessionId={sessionId}
+                stop={{
+                  control:
+                    status === "live" && turn?.running === true && turn.stoppable
+                      ? {
+                          busy: stopPress !== null && stopPress.result === undefined,
+                          press: () => void onStop(turn.turnId),
+                        }
+                      : undefined,
+                  outcome: stopOutcome,
+                  unavailable: stopUnavailable,
+                }}
+                stored={stored.data}
+                storedPending={stored.isPending}
+                streamStatus={status}
+                viewer={viewer?.kind === "user" ? viewer.login : undefined}
+                windowRead={windowRead}
+              />
+            </ErrorBoundary>
+          </PillSheetContainer.Provider>
           <div
             className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`}
             hidden={openedSubagents.length > 0}

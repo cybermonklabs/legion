@@ -3,6 +3,7 @@ import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+import { toolFold } from "./agent-view-parts";
 import {
   agentRow,
   type FakeSession,
@@ -562,7 +563,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
+    await toolFold(tool).click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     // The next turn arrives as snapshots of one message. The host delivers a message's last few
@@ -2371,7 +2372,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expectSettledNear(thread);
     const before = await topmostTurn(page);
-    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
+    await toolFold(tool).click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2834,7 +2835,7 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
+    await toolFold(tool).click();
     await tool.getByTestId("agent-tool-raw-toggle").click();
 
     const args = tool.locator("pre");

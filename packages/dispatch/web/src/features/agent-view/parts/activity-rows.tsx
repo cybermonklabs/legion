@@ -1,6 +1,6 @@
 import type { AgentStreamPlanChange, AgentStreamToolCallView } from "@legion/contracts";
 import { Row } from "@legion/design/compositions";
-import { type ReactNode, useContext, useId, useState } from "react";
+import { type MouseEvent, type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
@@ -126,16 +126,20 @@ interface AskedTask {
   readonly agent?: string;
 }
 
+function AgentName({ agent }: { agent: string | undefined }): ReactNode {
+  return agent === undefined ? null : (
+    <>
+      <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
+        {agent}
+      </span>{" "}
+    </>
+  );
+}
+
 export function SubagentFacts({ child }: { child: CallChild }): ReactNode {
   return (
     <>
-      {child.agent === undefined ? null : (
-        <>
-          <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
-            {child.agent}
-          </span>{" "}
-        </>
-      )}
+      <AgentName agent={child.agent} />
       <SubagentState state={child.state} />
     </>
   );
@@ -143,11 +147,19 @@ export function SubagentFacts({ child }: { child: CallChild }): ReactNode {
 
 const NO_TRANSCRIPT = "no transcript recorded";
 
+function opensInPlace(event: MouseEvent<HTMLAnchorElement>): boolean {
+  return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+/** A subagent's row: its title, the link that opens its page where its runtime records a
+ *  transcript, with `children` beside it on its line and its last activity under it. */
 export function SubagentOpener({
+  activity,
   child,
   children,
   onOpen,
 }: {
+  activity?: string | undefined;
   child: CallChild;
   children: ReactNode;
   onOpen: ((child: CallChild) => void) | undefined;
@@ -155,20 +167,31 @@ export function SubagentOpener({
   const open = child.transcript === undefined ? undefined : onOpen;
   return (
     <Row
-      // The page opens over the transcript: the link only names the subagent.
-      href={open === undefined ? undefined : `#subagent-${child.id}`}
-      onClick={
+      // The page opens over the transcript: the fragment only names the subagent.
+      href={open === undefined ? undefined : `#subagent-${encodeURIComponent(child.id)}`}
+      onNavigate={
         open === undefined
           ? undefined
           : (event) => {
-              if (!(event.target instanceof Element) || event.target.closest("a") === null) return;
+              if (!opensInPlace(event)) return;
               event.preventDefault();
               open(child);
             }
       }
       title={child.title}
+      words={children}
     >
-      {/* The spaces keep the row's words apart in its text, which its boxes do not. */} {children}
+      {activity === undefined ? null : (
+        <>
+          {" "}
+          <TruncatedText
+            className={`block w-full min-w-0 text-xs ${textMutedOnCanvas}`}
+            title={activity}
+          >
+            {activity}
+          </TruncatedText>
+        </>
+      )}
       {open === undefined ? (
         <>
           {" "}
@@ -181,43 +204,44 @@ export function SubagentOpener({
 
 const SUBAGENT = "Subagent";
 
-function AskedTaskWords({ task }: { task: AskedTask }): ReactNode {
+function SubagentHeading(): ReactNode {
   return (
     <>
       <KindIcon kind="subagent" />
-      <span className="shrink-0 font-semibold">{SUBAGENT}</span>{" "}
-      <TruncatedText className="min-w-0 flex-1" title={task.title}>
-        {task.title}
-      </TruncatedText>{" "}
-      {task.agent === undefined ? null : (
-        <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
-          {task.agent}
-        </span>
-      )}
+      <span className="shrink-0 font-semibold">{SUBAGENT}</span>
     </>
   );
 }
-
-const ROW = `flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm ${textSecondaryOnCanvas}`;
 
 function SubagentRow({ child, children }: { child: CallChild; children?: ReactNode }): ReactNode {
   const reads = useContext(AgentReadsContext);
   return (
     <div
-      className="min-w-0"
+      className={`min-w-0 ${textSecondaryOnCanvas}`}
       data-state={child.state}
       data-subagent-id={child.id}
       data-testid="agent-subagent-row"
     >
       <SubagentOpener child={child} onOpen={reads?.openSubagent}>
-        <div
-          className={`flex min-w-0 flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnCanvas}`}
-        >
-          <KindIcon kind="subagent" />
-          <span className="shrink-0 font-semibold">{SUBAGENT}</span> <SubagentFacts child={child} />
-          {children === undefined ? null : <> {children}</>}
-        </div>
+        <SubagentHeading /> <SubagentFacts child={child} />
+        {children === undefined ? null : <> {children}</>}
       </SubagentOpener>
+    </div>
+  );
+}
+
+function AskedTaskRow({ children, task }: { children?: ReactNode; task: AskedTask }): ReactNode {
+  return (
+    <div className={`min-w-0 ${textSecondaryOnCanvas}`} data-testid="agent-subagent-row">
+      <Row
+        title={task.title}
+        words={
+          <>
+            <SubagentHeading /> <AgentName agent={task.agent} />
+            {children}
+          </>
+        }
+      />
     </div>
   );
 }
@@ -299,16 +323,9 @@ export function SubagentCall({
         {after}
       </SubagentRow>
     ) : (
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-x-2"
-        data-testid="agent-subagent-row"
-        key={key}
-      >
-        <div className={ROW}>
-          <AskedTaskWords task={each} />
-        </div>
-        {after === undefined ? null : <> {after}</>}
-      </div>
+      <AskedTaskRow key={key} task={each}>
+        {after}
+      </AskedTaskRow>
     );
   const [only] = listed;
   if (only !== undefined && rows === 1 && omitted === 0) {

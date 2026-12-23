@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -268,9 +268,7 @@ function headerOf(toolCallId: string): HTMLElement {
 }
 
 function foldOf(toolCallId: string): HTMLElement {
-  const fold = headerOf(toolCallId).querySelector<HTMLElement>('[data-row-part="mark"] button');
-  if (fold === null) throw new Error(`the call ${toolCallId} draws no fold`);
-  return fold;
+  return within(headerOf(toolCallId)).getByRole("button");
 }
 
 function withArguments(argsText: string): KeyedMessage[] {
@@ -2085,8 +2083,8 @@ test("a call of each kind draws its element, under a header that says its status
 
 function headerWords(toolCallId: string): [string, string] {
   const header = headerOf(toolCallId);
-  const name = header.querySelector('[data-row-part="words"]');
-  const title = header.querySelector(":scope > p > .truncate");
+  const name = header.querySelector('[data-row-part="title"]');
+  const title = header.querySelector('[data-slot="tool-fallback-title"]');
   return [name?.textContent ?? "", title?.textContent ?? ""];
 }
 
@@ -2107,6 +2105,8 @@ test("a call's header names its kind, then its title, or its tool's name where i
   expect(headerWords("untitled")).toEqual(["Tool", "mcp__legion__envoy_subscribe"]);
   expect(headerWords("child")).toEqual(["Subagent", "wait_agent"]);
   expect(headerWords("kindless")).toEqual(["lsp", ""]);
+  expect(foldOf("child")).toHaveAccessibleName("Subagent wait_agent");
+  expect(foldOf("kindless")).toHaveAccessibleName("lsp");
 });
 
 function rowWords(row: HTMLElement): string {
@@ -2263,8 +2263,8 @@ test("a subagent call's requested tasks are rows with no state while no child of
     const rows = within(callOf(id)).getAllByTestId("agent-subagent-row");
     expect(rows.map((row) => row.hasAttribute("data-state"))).toEqual([false, false]);
     expect(rows.map(rowWords)).toEqual([
-      "Subagent Read the logs explore",
-      "Subagent Count the files",
+      "Read the logs Subagent explore",
+      "Count the files Subagent",
     ]);
     expect(callOf(id)).toHaveTextContent("2 more tasks left out");
     expect(callOf(id)).not.toHaveTextContent("pending");
@@ -2851,7 +2851,7 @@ test("a folded run is one control in the accessibility tree, its members out of 
   await user.click(thread.getByRole("button", { name: "Read 3 files" }));
   expect(names(thread.getAllByRole("button", { name: /^Read/ }))).toEqual([
     "Read 3 files",
-    "Read Read a.txt",
+    "Read a.txt",
     expect.stringMatching(/^Read/),
     expect.stringMatching(/^Read/),
   ]);
@@ -2916,6 +2916,26 @@ test("a missing-turns line between two turns ends the run of calls before it", (
   expect(screen.getByTestId("agent-tool-group-toggle")).toHaveTextContent("Read 2 files");
   expect(callOf("r1").closest("[hidden]")).toBeNull();
   expect(callOf("r2").closest("[hidden]")).not.toBeNull();
+});
+
+test("the control that loads earlier turns keeps its Tab stop and says it is busy while it cannot load", async () => {
+  const user = userEvent.setup();
+  const load = mock(async () => {});
+  const draw = (disabled: boolean) => (
+    <Harness
+      earlierTurns={{ disabled, error: false, kind: "page", load }}
+      messages={threadOf(READS)}
+    />
+  );
+  const view = render(draw(true));
+  const control = screen.getByRole("button", { name: "Load earlier turns" });
+  expect(control).toHaveAttribute("aria-busy", "true");
+  expect(control).not.toHaveAttribute("disabled");
+  await user.click(control);
+  expect(load).not.toHaveBeenCalled();
+  view.rerender(draw(false));
+  await user.click(control);
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 function noticeFrame(

@@ -5,6 +5,7 @@
  */
 import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
 
+import { toolFold } from "./agent-view-parts";
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
@@ -107,9 +108,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(tools).toHaveCount(3);
   await expect(pending).toHaveCount(1);
   const replayed = view.locator('[data-message-id="replayed"]').getByTestId("agent-tool-call");
-  const disclosure = replayed.locator(
-    '[data-testid="agent-tool-header"] [data-row-part="mark"] button'
-  );
+  const disclosure = toolFold(replayed);
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
@@ -164,7 +163,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     const message = view.locator(`[data-message-id="${id}"]`);
     const tool = message.getByTestId("agent-tool-call");
     const preview = tool.getByTestId("agent-native-question");
-    const button = tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button');
+    const button = toolFold(tool);
     await publishAgentStreamFrame(
       sessionId,
       toolFrame(seq, id, JSON.stringify({ html: partial }), true)

@@ -58,35 +58,22 @@ function PinnedSubagentRow({
   const tools = subagent.toolCount;
   return (
     <li
+      className={textSecondaryOnCanvas}
       data-state={subagent.state}
       data-subagent-id={subagent.id}
       data-testid="agent-pinned-subagent"
     >
-      <SubagentOpener child={subagent} onOpen={onOpen}>
-        <div
-          className={`flex min-w-0 flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnCanvas}`}
-        >
-          <SubagentFacts child={subagent} />{" "}
-          {ran === undefined ? null : (
-            <>
-              <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
-                {ran}
-              </span>{" "}
-            </>
-          )}
-          {tools === undefined ? null : (
-            <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-              {tools} {tools === 1 ? "tool call" : "tool calls"}
-            </span>
-          )}
-        </div>{" "}
-        {subagent.activity === undefined ? null : (
-          <TruncatedText
-            className={`block w-full min-w-0 text-xs ${textMutedOnCanvas}`}
-            title={subagent.activity}
-          >
-            {subagent.activity}
-          </TruncatedText>
+      <SubagentOpener activity={subagent.activity} child={subagent} onOpen={onOpen}>
+        <SubagentFacts child={subagent} />{" "}
+        {ran === undefined ? null : (
+          <>
+            <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>{ran}</span>{" "}
+          </>
+        )}
+        {tools === undefined ? null : (
+          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+            {tools} {tools === 1 ? "tool call" : "tool calls"}
+          </span>
         )}
       </SubagentOpener>
     </li>

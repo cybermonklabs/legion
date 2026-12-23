@@ -1438,7 +1438,7 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   const live = userFrame(3, 3, "A turn before the replay");
   view.frame(live);
   const control = await thread.findByRole("button", { name: "Load earlier turns" });
-  expect(control).toHaveProperty("disabled", true);
+  expect(control).toHaveAttribute("aria-disabled", "true");
   expect(read).not.toHaveBeenCalled();
 
   answer(sockets.latest(), [live]);

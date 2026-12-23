@@ -8,7 +8,7 @@ import {
   PopoverPopup,
   PopoverTrigger,
 } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useRef, useState } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -26,6 +26,12 @@ import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 const POPOVER = "flex w-xs flex-col gap-2 font-normal";
 
+/** The live view's root, which the pills' sheet stands in: it covers the foot of its own view and
+ *  no column or pane beside it. */
+export const PillSheetContainer = createContext<RefObject<HTMLElement | null> | undefined>(
+  undefined
+);
+
 function ActivityPill({
   children,
   listName,
@@ -35,7 +41,7 @@ function ActivityPill({
   wide,
   words,
 }: {
-  children: (close: () => void) => ReactNode;
+  children: ReactNode;
   listName: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -51,7 +57,7 @@ function ActivityPill({
             <TruncatedText title={words}>{words}</TruncatedText>
           </PopoverTrigger>
           <PopoverPopup align="start" aria-label={listName} className={POPOVER} side="top">
-            {children(() => onOpenChange(false))}
+            {children}
           </PopoverPopup>
         </Popover>
       </span>
@@ -78,7 +84,7 @@ function SheetPill({
   testId,
   words,
 }: {
-  children: (close: () => void) => ReactNode;
+  children: ReactNode;
   listName: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -86,6 +92,7 @@ function SheetPill({
   words: string;
 }): ReactNode {
   const closeButton = useRef<HTMLButtonElement>(null);
+  const container = useContext(PillSheetContainer);
   const close = () => onOpenChange(false);
   return (
     <span className="flex min-w-0" data-testid={testId}>
@@ -93,6 +100,7 @@ function SheetPill({
         <DialogTrigger>{words}</DialogTrigger>
         <DialogPopup
           aria-label={listName}
+          container={container}
           className="flex flex-col gap-2"
           data-testid="agent-activity-sheet"
           initialFocus={closeButton}
@@ -111,7 +119,7 @@ function SheetPill({
               ×
             </Button>
           </div>
-          <div className="min-h-0 overflow-y-auto">{children(close)}</div>
+          <div className="min-h-0 overflow-y-auto">{children}</div>
         </DialogPopup>
       </Dialog>
     </span>
@@ -181,7 +189,7 @@ export function ActivityPills({
           wide={wide}
           words={planWords}
         >
-          {() => <TodoList plan={pinnedPlan(shownPlan)} title="To-do" />}
+          <TodoList plan={pinnedPlan(shownPlan)} title="To-do" />
         </ActivityPill>
       )}
       {shownSubagents === undefined ? null : (
@@ -193,16 +201,14 @@ export function ActivityPills({
           wide={wide}
           words={subagentsWords(subagentCounts(shownSubagents))}
         >
-          {(close) => (
-            <PinnedSubagents
-              foldFinished={false}
-              frame={shownSubagents}
-              onOpen={(child) => {
-                close();
-                onOpenSubagent(child);
-              }}
-            />
-          )}
+          <PinnedSubagents
+            foldFinished={false}
+            frame={shownSubagents}
+            onOpen={(child) => {
+              setSubagentsOpen(false);
+              onOpenSubagent(child);
+            }}
+          />
         </ActivityPill>
       )}
     </div>

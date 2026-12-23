@@ -294,9 +294,9 @@ export function SubagentPage({
         >
           Back
         </Button>{" "}
-        <TruncatedText className="min-w-0" title={parentName}>
+        <span className="line-clamp-2 min-w-0 wrap-anywhere" title={parentName}>
           {parentName}
-        </TruncatedText>{" "}
+        </span>{" "}
         <span aria-hidden="true" className={textMutedOnCanvas}>
           ›
         </span>{" "}

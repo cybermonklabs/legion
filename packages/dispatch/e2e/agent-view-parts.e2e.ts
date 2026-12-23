@@ -11,11 +11,12 @@ import type {
 import {
   callOf,
   expectPartsDrawn,
+  openParts,
   openPartsPane,
-  PARTS_SESSIONS,
   partsView,
-  seedParts,
+  seedWithShell,
   viewWidth,
+  widen,
 } from "./agent-view-parts";
 import {
   CLAUDE_TASK_CALL_ID,
@@ -23,20 +24,15 @@ import {
   PARTS_PLAN,
   PARTS_SESSION_ID,
   type PartsCall,
-  type PartsConversation,
   PLAN_CALL_ID,
-  partsConversation,
   RUN_CALL_IDS,
   RUN_CHILDREN,
   RUN_MESSAGE_ID,
   RUN_NOTICE_ID,
-  SHELL_LINE,
-  SHELL_REPORT,
   TASK_CALL_ID,
 } from "./agent-view-parts.frames";
 import { dragPointer } from "./agent-workspace";
-import { setLiveSessions } from "./agents";
-import { createAgentMessage, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
+import { publishAgentStreamFrame } from "./api";
 import { AXE_TAGS } from "./axe-tags";
 import { resizeTo } from "./frames";
 import { BESIDE_THE_PAGE, columnProblems } from "./page-column";
@@ -85,24 +81,6 @@ function rawLine(call: PartsCall): string {
   const line = call.argsText.split("\n")[1];
   if (line === undefined) throw new Error(`${call.id} has no member in its arguments`);
   return line.trim().replace(/,$/, "");
-}
-
-async function seedWithShell(subagents: "one" | "several"): Promise<PartsConversation> {
-  await setLiveSessions([...PARTS_SESSIONS]);
-  const asked = await createAgentMessage(PARTS_SESSION_ID, { body: SHELL_LINE, delivery: "steer" });
-  const conversation = partsConversation(Date.now(), asked.id);
-  await seedParts(conversation, subagents);
-  await replyToMessageDelivery(
-    asked.id,
-    { attempt: 1, body: SHELL_REPORT },
-    { id: PARTS_SESSION_ID, kind: "session" }
-  );
-  return conversation;
-}
-
-async function openParts(page: Page, conversation: PartsConversation): Promise<void> {
-  await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
-  await expectPartsDrawn(page, conversation);
 }
 
 const HEADED_CALLS = PARTS_CALLS.filter((call) => call.kind !== "plan" && call.kind !== "subagent");
@@ -193,13 +171,6 @@ async function expectNoAxeFinding(page: Page, what: string): Promise<void> {
     }
   }
   expect(findings, `axe findings in the parts view, ${what}`).toEqual([]);
-}
-
-/** At the projects' 1280 px the navigation leaves the view under the pane's 768 px. */
-async function widen(page: Page, width = 1_600): Promise<void> {
-  const viewport = page.viewportSize();
-  if (viewport === null) throw new Error("the page has no viewport to widen");
-  await page.setViewportSize({ height: viewport.height, width });
 }
 
 function matrixCall(kind: PartsCall["kind"], status: AgentStreamToolStatus): PartsCall {
@@ -416,6 +387,79 @@ test("the activity pane at the right of the transcript pins the to-do list and t
   }
 });
 
+/** Each row's title line: its title one line, and its words beside the title, in the transcript
+ *  always, in the activity pane where the title's first 6rem and the words fit. */
+async function rowLines(page: Page, cell: string): Promise<string[]> {
+  return partsView(page).evaluate((view, cell) => {
+    const problems: string[] = [];
+    const rows = view.querySelectorAll<HTMLElement>(
+      '[data-testid="agent-subagent-row"], [data-testid="agent-pinned-subagent"], [data-testid="agent-tool-header"]'
+    );
+    for (const row of rows) {
+      if (!row.checkVisibility()) continue;
+      const line = row.querySelector<HTMLElement>('[data-row-part="words"]');
+      const title = line?.querySelector<HTMLElement>('[data-row-part="title"]');
+      if (line == null || title == null) {
+        problems.push(`${cell}: a row draws no title line: ${row.textContent}`);
+        continue;
+      }
+      const name = (title.textContent ?? "").slice(0, 40);
+      const box = title.getBoundingClientRect();
+      const lineHeight = parseFloat(getComputedStyle(title).lineHeight);
+      if (box.height > lineHeight * 1.5) {
+        problems.push(`${cell}: "${name}" takes ${Math.round(box.height / lineHeight)} lines`);
+      }
+      const words = [...line.children].filter((child) => child !== title);
+      const beside = words.every((each) => each.getBoundingClientRect().top < box.bottom);
+      const natural = words
+        .flatMap((each) => [...each.children])
+        .reduce((sum, child) => sum + child.getBoundingClientRect().width + 8, -8);
+      const need = Math.round(
+        Math.min(96, (title.querySelector("[title]") ?? title).scrollWidth) + 8 + natural
+      );
+      const measures = `(needs ${need} of ${line.clientWidth} px)`;
+      if (row.closest('[data-testid="agent-activity-pane"]') === null) {
+        if (!beside)
+          problems.push(`${cell}: "${name}" wraps its words under its title ${measures}`);
+        continue;
+      }
+      if (need < line.clientWidth - 1 && !beside) {
+        problems.push(`${cell}: "${name}" wraps its words where they fit beside it ${measures}`);
+      }
+      if (need > line.clientWidth + 1 && beside) {
+        problems.push(
+          `${cell}: "${name}" keeps its words beside it where they do not fit ${measures}`
+        );
+      }
+    }
+    return problems;
+  }, cell);
+}
+
+// SLOW(>=2s): a replay of about fifty calls drawn, then its rows read in three layouts.
+test("a subagent's row and a call's header are each one line where the view's width allows, in the transcript and in the activity pane", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await openParts(page, conversation);
+    const pane = partsView(page).getByTestId("agent-activity-pane");
+    await expect(pane).toBeVisible();
+    const problems = await rowLines(page, "1440, pane open");
+    await pane.getByRole("button", { name: "Close the activity pane" }).click();
+    await expect(pane).toHaveCount(0);
+    problems.push(...(await rowLines(page, "1440, pane closed")));
+    await resizeTo(page, { height: 900, width: 1_280 });
+    problems.push(...(await rowLines(page, "1280")));
+    expect(problems).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): a replay of about fifty calls drawn in a wide view, then the subagents' frame
 // published live.
 test("once subagents finish, the pane folds them under Finished N below those still running, and their rows in the transcript say done", async ({
@@ -454,89 +498,6 @@ test("once subagents finish, the pane folds them under Finished N below those st
         .soft(callOf(page, child.toolCallId).locator(`[data-subagent-id="${child.id}"]`))
         .toContainText(phrase(SUBAGENT_WORDS.completed));
     }
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): a replay of about fifty calls drawn, a subagent's page opened twice and left.
-test("a subagent's row opens its own read-only page over the transcript, and Escape or its way back returns to the row that opened it", async ({
-  browser,
-}) => {
-  const conversation = await seedWithShell("several");
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await widen(page);
-    await openParts(page, conversation);
-    const child = conversation.severalRunning.subagents.find((each) => each.id === "ChronicPerch");
-    if (child === undefined) throw new Error("the fixture holds no ChronicPerch");
-    const row = callOf(page, TASK_CALL_ID)
-      .locator(`[data-subagent-id="${child.id}"]`)
-      .getByRole("link");
-    await row.click();
-
-    const opened = partsView(page).getByTestId("agent-subagent-page");
-    await expect(opened).toHaveAccessibleName(`Subagent ${child.title}`);
-    await expect(opened.getByTestId("agent-subagent-crumbs")).toContainText(child.title);
-    await expect(opened.getByTestId("agent-subagent-crumbs")).toContainText(child.agent ?? "");
-    await expect(opened).toContainText("Report the date");
-    await expect(opened.getByTestId("agent-subagent-transcript")).toContainText(
-      "Thu Dec 18 08:47:01 UTC 2026"
-    );
-    await expect(partsView(page).getByTestId("agent-composer")).toBeHidden();
-    await expect(partsView(page).getByTestId("agent-subagent-read-only")).toHaveText(
-      `Read-only: ${child.title}'s own session`
-    );
-    await page.keyboard.press("Escape");
-    await expect(opened).toHaveCount(0);
-    await expect(row).toBeFocused();
-    await expect(partsView(page).getByTestId("agent-composer")).toBeVisible();
-
-    const pinned = partsView(page)
-      .getByTestId("agent-activity-pane")
-      .locator(`[data-subagent-id="${child.id}"]`)
-      .getByRole("link");
-    await pinned.click();
-    await expect(opened).toBeVisible();
-    await opened.getByTestId("agent-subagent-back").click();
-    await expect(opened).toHaveCount(0);
-    await expect(pinned).toBeFocused();
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): a replay of about fifty calls drawn at a phone's width, then a subagent's page.
-test("on a phone a subagent page's way back cuts a long parent title to the view's width and names it whole @phone-only", async ({
-  browser,
-}) => {
-  const conversation = await seedWithShell("several");
-  const title =
-    `Parts ${"of a session titled by the first line of a long prompt ".repeat(30)}`.trim();
-  await setLiveSessions(
-    PARTS_SESSIONS.map((session) =>
-      session.session_id === PARTS_SESSION_ID ? { ...session, title } : session
-    )
-  );
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await openParts(page, conversation);
-    await callOf(page, TASK_CALL_ID)
-      .locator('[data-subagent-id="ChronicPerch"]')
-      .getByRole("link")
-      .click();
-    const opened = partsView(page).getByTestId("agent-subagent-page");
-    await expect(opened.getByTestId("agent-subagent-back")).toHaveAccessibleName(
-      `Back to ${title}`
-    );
-    const crumbs = opened.getByTestId("agent-subagent-crumbs");
-    await expect(crumbs).toContainText(title.slice(0, 20));
-    expect(
-      await crumbs.evaluate((row) => row.scrollWidth - row.clientWidth),
-      "the crumb row runs past its own width"
-    ).toBeLessThanOrEqual(0);
   } finally {
     await context.close();
   }
@@ -677,9 +638,36 @@ async function expectPillsAndSheet(page: Page): Promise<void> {
   const sheet = page.getByTestId("agent-activity-sheet");
   await expect(sheet).toHaveAccessibleName("To-do");
   await expect(sheet).toContainText(current);
+  expect(await sheetOffTheView(page, "the sheet")).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(press).toBeFocused();
+}
+
+/** A pill's sheet stands across the foot of the view that drew the pill: its own column or pane,
+ *  never another beside it. */
+async function sheetOffTheView(page: Page, cell: string): Promise<string[]> {
+  const placed = await partsView(page).evaluate((view) => {
+    const edges = (element: Element | null) => {
+      if (element === null) return null;
+      const { bottom, left, right } = element.getBoundingClientRect();
+      return { bottom, left, right };
+    };
+    return {
+      sheet: edges(view.querySelector('[data-testid="agent-activity-sheet"]')),
+      view: edges(view.querySelector('[data-testid="agent-conversation"]')),
+    };
+  });
+  const { sheet, view } = placed;
+  const across =
+    sheet !== null &&
+    view !== null &&
+    (["bottom", "left", "right"] as const).every(
+      (edge) => Math.abs(sheet[edge] - view[edge]) <= 0.5
+    );
+  return across
+    ? []
+    : [`${cell}: the sheet stands at ${JSON.stringify(placed)}, not across the view's foot`];
 }
 
 const PARTS_VIEW = `[data-testid="agent-live-view"][data-session-id="${PARTS_SESSION_ID}"]`;
@@ -754,7 +742,11 @@ async function paneProblems(page: Page, cell: string, needs: readonly string[]):
   return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
 }
 
-async function sheetProblems(page: Page, cell: string): Promise<string[]> {
+async function sheetProblems(
+  page: Page,
+  cell: string,
+  needs: readonly string[]
+): Promise<string[]> {
   await expect
     .poll(() => viewWidth(page), { message: `${cell}: the view is narrower than 768 px` })
     .toBeLessThan(768);
@@ -763,35 +755,27 @@ async function sheetProblems(page: Page, cell: string): Promise<string[]> {
     `${cell}: a view narrower than 768 px draws no pane`
   ).toHaveCount(0);
   await partsView(page).getByTestId("agent-todo-pill").getByRole("button").click();
-  const sheet = page.getByTestId("agent-activity-sheet");
+  const sheet = partsView(page).getByTestId("agent-activity-sheet");
   await expect(sheet).toBeVisible();
-  const placed = await sheet.evaluate((box) => {
-    const drawn = box.getBoundingClientRect();
-    const { clientHeight, clientWidth } = document.documentElement;
-    return {
-      bottom: drawn.bottom,
-      left: drawn.left,
-      right: drawn.right,
-      window: { height: clientHeight, width: clientWidth },
-    };
-  });
-  const acrossTheFoot =
-    Math.abs(placed.left) <= 0.5 &&
-    Math.abs(placed.right - placed.window.width) <= 0.5 &&
-    Math.abs(placed.bottom - placed.window.height) <= 0.5;
+  const problems = await columnProblems(
+    page,
+    cell,
+    {
+      beside: BESIDE_THE_VIEW,
+      column: "#main-content",
+      float: `${PARTS_VIEW} [data-testid="agent-activity-sheet"]`,
+    },
+    needs
+  );
+  problems.push(...(await sheetOffTheView(page, cell)));
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
-  return [
-    ...(acrossTheFoot
-      ? []
-      : [`${cell}: the sheet stands at ${JSON.stringify(placed)}, not across the window's foot`]),
-    ...(await drawnOnTheLiveRoute(page, cell)),
-  ];
+  return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
 }
 
 // SLOW(>=2s): a replay of about fifty calls drawn, then read in four layouts, with the pane closed
 // and opened again and the Open agents column dragged, reset and collapsed.
-test("the activity pane and the to-do pill's popover stand inside the page's column, clear of the Navigation and the Open agents column or its rail, and its sheet across the window's foot, at 1440 and 1280 px", async ({
+test("the activity pane, the to-do pill's popover and its sheet stand inside the page's column, clear of the Navigation and the Open agents column or its rail, at 1440 and 1280 px", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
@@ -831,12 +815,22 @@ test("the activity pane and the to-do pill's popover stand inside the page's col
     const start = await centerOf(handle);
     await dragPointer(page, handle, { x: start.x - 300, y: start.y });
     await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(480);
-    problems.push(...(await sheetProblems(page, "1440x900, Open agents at 480px")));
+    problems.push(
+      ...(await sheetProblems(page, "1440x900, Open agents at 480px", [
+        "Navigation",
+        "Open agents",
+      ]))
+    );
 
     await handle.dblclick();
     await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(240);
     await resizeTo(page, { height: 900, width: 1_280 });
-    problems.push(...(await sheetProblems(page, "1280x900, Open agents at 240px")));
+    problems.push(
+      ...(await sheetProblems(page, "1280x900, Open agents at 240px", [
+        "Navigation",
+        "Open agents",
+      ]))
+    );
 
     await openAgents.getByRole("button", { exact: true, name: "Collapse open agents" }).click();
     await expect(page.getByTestId("open-agents-rail")).toBeVisible();

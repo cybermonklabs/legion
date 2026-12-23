@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "@tailwindcss/node";
 import { Scanner } from "@tailwindcss/oxide";
 import { missingBuiltClasses } from "./classes-in-build-css";
+import { COLOR_FAMILIES, rawColorOffenders } from "./raw-color-pattern";
 
 const SRC = join(import.meta.dir, "../src");
 const TAILWIND = fileURLToPath(import.meta.resolve("tailwindcss/index.css"));
@@ -58,4 +59,16 @@ test("an app that imports the package's theme builds every class the package's c
   } finally {
     rmSync(app, { force: true, recursive: true });
   }
+});
+
+// A theme change recolours every component that names a token; a palette step keeps its own
+// colour in every theme.
+test("the package's components name each colour by a theme token, never a palette step", () => {
+  const step = new RegExp(`-(?:${COLOR_FAMILIES.join("|")})-\\d+\\b`);
+  const found = componentFiles().flatMap((file) =>
+    rawColorOffenders(readFileSync(file, "utf8"))
+      .filter(({ text }) => step.test(text))
+      .map(({ line, text }) => `${relative(SRC, file)}:${line}: ${text}`)
+  );
+  expect(found).toEqual([]);
 });

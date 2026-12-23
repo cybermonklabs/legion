@@ -86,6 +86,14 @@ function ToolFallbackRoot({
   );
 }
 
+/** The fold's name: the call's title, after the kind's word unless the title already starts
+ *  with it. */
+function foldName(label: string, title: string | undefined): string {
+  if (title === undefined) return label;
+  const [first = ""] = title.split(/\s/, 1);
+  return first.toLowerCase() === label.toLowerCase() ? title : `${label} ${title}`;
+}
+
 function ToolFallbackTrigger({
   artifact,
   controls,
@@ -95,7 +103,7 @@ function ToolFallbackTrigger({
   title,
 }: {
   artifact: AgentToolArtifact;
-  controls: string | undefined;
+  controls: string;
   label: string;
   onToggle: () => void;
   open: boolean;
@@ -107,36 +115,37 @@ function ToolFallbackTrigger({
     <Row
       data-slot="tool-fallback-trigger"
       data-testid="agent-tool-header"
-      fold={{
-        controls,
-        expanded: open,
-        label: title === undefined ? label : `${label} ${title}`,
-        onToggle,
-      }}
+      fold={{ controls, expanded: open, label: foldName(label, title), onToggle }}
       title={label}
-    >
-      {/* The spaces keep the header's words apart in its text, which a flex row's gaps do not. */}{" "}
-      <p className={`flex min-w-0 items-center gap-x-2 text-xs ${textSecondaryOnCanvas}`}>
-        <KindIcon kind={artifact.kind} />
-        <TruncatedText className="min-w-0 flex-1" title={title}>
-          {title}
-        </TruncatedText>{" "}
-        <span
-          className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}
-          data-slot="tool-fallback-status"
-        >
-          {TOOL_STATUS_WORDS[status]}
-        </span>
-        {ran === undefined ? null : (
-          <>
-            {" "}
-            <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>
-              {formatDuration(ran)}
-            </span>
-          </>
-        )}
-      </p>
-    </Row>
+      words={
+        <>
+          <KindIcon kind={artifact.kind} />
+          {/* A width of 0 leaves the title out of the line's least width: the line keeps the
+              kind, the status and the time whole and cuts the title. */}
+          <span
+            className={`w-0 min-w-0 flex-1 truncate text-xs ${textSecondaryOnCanvas}`}
+            data-slot="tool-fallback-title"
+            title={title}
+          >
+            {title}
+          </span>{" "}
+          <span
+            className={`shrink-0 text-xs ${status === "failed" ? dangerText : textMutedOnCanvas}`}
+            data-slot="tool-fallback-status"
+          >
+            {TOOL_STATUS_WORDS[status]}
+          </span>
+          {ran === undefined ? null : (
+            <>
+              {" "}
+              <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
+                {formatDuration(ran)}
+              </span>
+            </>
+          )}
+        </>
+      }
+    />
   );
 }
 
@@ -231,7 +240,7 @@ export function ToolFallback({
     <ToolFallbackRoot kind={artifact.kind} status={artifact.status} toolCallId={toolCallId}>
       <ToolFallbackTrigger
         artifact={artifact}
-        controls={open ? contentId : undefined}
+        controls={contentId}
         label={label}
         onToggle={() => setOpen(!open)}
         open={open}

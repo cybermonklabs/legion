@@ -1,4 +1,10 @@
-import type { AriaAttributes, ComponentPropsWithRef } from "react";
+import type {
+  AriaAttributes,
+  ComponentPropsWithRef,
+  MouseEvent,
+  MouseEventHandler,
+  ReactNode,
+} from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person, PersonAvatar } from "../forms/Person";
@@ -86,6 +92,12 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly layout?: "general";
   readonly title?: string;
   readonly href?: string;
+  /** A press on the title link, which the host may take in place of following `href`. */
+  readonly onNavigate?: MouseEventHandler<HTMLAnchorElement>;
+  /** Words that stand on the title's line, after it: the title is cut to keep the line, and the
+   *  words wrap under it only on a line under 24rem, where the title would get less than its 6rem
+   *  beside them. */
+  readonly words?: ReactNode;
   readonly depth?: number;
   readonly mark?: RowMark;
   readonly fold?: RowFold;
@@ -356,6 +368,27 @@ function CompactContent({
   );
 }
 
+// CardHeader's accent words take the same pair. The Link draws the theme's accent, which reads
+// 2.6:1 on a light row, under the 4.5:1 a title needs; the `!` wins over the Link's own class.
+const TITLE_LINK = "text-primary! dark:text-accent!";
+
+// A centred 44 px target at every width: it reaches a few pixels into the words, which fold the
+// row too.
+const FOLD_TARGET =
+  "relative before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-1/2";
+
+const WORDS_CONTROL =
+  "a[href], button, input, select, textarea, summary, [role='button'], [tabindex]";
+
+/** A press on the words folds the row as one on the fold does, unless it lands on a control in
+ *  the words or ends a selection of them. */
+function foldFromWords(event: MouseEvent<HTMLDivElement>, fold: RowFold) {
+  const control = event.target instanceof Element ? event.target.closest(WORDS_CONTROL) : null;
+  if (control !== null && event.currentTarget.contains(control)) return;
+  if (window.getSelection()?.isCollapsed === false) return;
+  fold.onToggle();
+}
+
 /** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactContent {...props} />;
@@ -363,6 +396,8 @@ export function Row(props: RowProps) {
     layout = "general",
     title,
     href,
+    onNavigate,
+    words,
     depth = 0,
     mark,
     fold,
@@ -381,16 +416,24 @@ export function Row(props: RowProps) {
   } = props;
   const message = rowMessage(status);
   const typedMark = mark !== undefined && !("bullet" in mark);
+  const attributed = kind !== undefined || author !== undefined || time !== undefined;
+  const margin = status !== undefined || attributed;
   const hasHeading =
     title !== undefined ||
+    words !== undefined ||
     mark !== undefined ||
     fold !== undefined ||
-    status !== undefined ||
-    kind !== undefined ||
-    author !== undefined ||
-    time !== undefined ||
+    margin ||
     (actions?.length ?? 0) > 0 ||
     (contextLines?.length ?? 0) > 0;
+  const titleWords =
+    words === undefined ? (
+      title
+    ) : (
+      <span className="block truncate" title={title}>
+        {title}
+      </span>
+    );
   return (
     <div
       {...host}
@@ -409,7 +452,7 @@ export function Row(props: RowProps) {
     >
       {hasHeading && (
         <div
-          className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] items-start gap-x-2 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)]"
+          className={`grid min-w-0 ${margin ? "grid-cols-[18px_minmax(0,1fr)_fit-content(40%)]" : "grid-cols-[18px_minmax(0,1fr)]"} items-start gap-x-2 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)]`}
           data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
@@ -421,12 +464,11 @@ export function Row(props: RowProps) {
               mark !== undefined && <Mark mark={mark} />
             ) : (
               <>
-                {/* On a phone the target reaches left of the mark column, not into the words. */}
                 <button
-                  aria-controls={fold.controls}
+                  aria-controls={fold.expanded ? fold.controls : undefined}
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
-                  className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
+                  className={`${FOLD_TARGET} flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm`}
                   data-design-focus=""
                   onClick={fold.onToggle}
                   type="button"
@@ -450,18 +492,42 @@ export function Row(props: RowProps) {
               </>
             )}
           </div>
-          <div className="col-start-2 row-start-1 min-w-0">
-            <div className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`} data-row-part="words">
-              <span className="min-w-0 wrap-anywhere">
-                {/* The theme's accent reads 2.6:1 on a light row, under the 4.5:1 its words need. */}
+          <div
+            className={`col-start-2 row-start-1 min-w-0 ${words === undefined ? "" : "@container/row-line"}`}
+          >
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: the words hand a press to the fold, which takes the keys. */}
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents: the fold beside the words takes the keys. */}
+            <div
+              className={`${GENERAL_LINE} min-w-0 text-sm leading-prose ${words === undefined ? "" : "gap-x-2 @max-[24rem]/row-line:flex-wrap"}`}
+              data-row-part="words"
+              onClick={fold === undefined ? undefined : (event) => foldFromWords(event, fold)}
+            >
+              <span
+                className={
+                  words === undefined
+                    ? "min-w-0 wrap-anywhere"
+                    : "flex min-w-0 max-w-max flex-[1000_1_6rem]"
+                }
+                data-row-part="title"
+              >
                 {href === undefined ? (
-                  title
+                  titleWords
                 ) : (
-                  <Link className="text-sky-700! dark:text-sky-400!" href={href}>
-                    {title}
+                  <Link
+                    className={`${words === undefined ? "" : "min-w-0"} ${TITLE_LINK}`}
+                    href={href}
+                    onClick={onNavigate}
+                  >
+                    {titleWords}
                   </Link>
                 )}
               </span>
+              {words === undefined ? null : (
+                <>
+                  {" "}
+                  <span className="flex flex-auto items-center gap-x-2">{words}</span>
+                </>
+              )}
             </div>
             {contextLines !== undefined && contextLines.length > 0 && (
               <div
@@ -485,24 +551,26 @@ export function Row(props: RowProps) {
               </div>
             )}
           </div>
-          {/* The issue outline's margin is right of the words, or under them on a phone. The
-              action line belongs to the words column, independently of the margin's status. */}
-          <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
-            <div
-              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
-              data-row-part="attribution"
-            >
-              {kind !== undefined && <Kind value={kind} />}
-              {author !== undefined && <Person value={author} />}
-              {time !== undefined && <Time value={time} />}
+          {margin && (
+            /* The issue outline's margin is right of the words, or under them on a phone. The
+               action line belongs to the words column, independently of the margin's status. */
+            <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
+              <div
+                className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
+                data-row-part="attribution"
+              >
+                {kind !== undefined && <Kind value={kind} />}
+                {author !== undefined && <Person value={author} />}
+                {time !== undefined && <Time value={time} />}
+              </div>
+              <div
+                className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-1 min-[761px]:ms-auto min-[761px]:w-45 min-[761px]:max-w-full min-[761px]:justify-end"
+                data-row-part="status"
+              >
+                {message !== undefined && <PlaceStatusMessage message={message} />}
+              </div>
             </div>
-            <div
-              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-1 min-[761px]:ms-auto min-[761px]:w-45 min-[761px]:max-w-full min-[761px]:justify-end"
-              data-row-part="status"
-            >
-              {message !== undefined && <PlaceStatusMessage message={message} />}
-            </div>
-          </div>
+          )}
         </div>
       )}
       {children}

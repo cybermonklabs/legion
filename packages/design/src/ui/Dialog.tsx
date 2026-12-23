@@ -137,6 +137,8 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
 
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
   className?: string;
+  /** The positioned element the dialog stands in: the popup and its backdrop cover it, not the
+   *  window. */
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;
@@ -152,10 +154,13 @@ export function DialogPopup({
   ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
+  const position = container === undefined ? "fixed" : "absolute";
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
-        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`} />
+        <BaseDialog.Backdrop
+          className={`${position} inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`}
+        />
       )}
       <BaseDialog.Popup
         {...props}
@@ -166,7 +171,7 @@ export function DialogPopup({
           onKeyDown?.(event);
           stopPopupKey(event);
         }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
+        className={`${position} ${MODAL_LAYER} ${PLACEMENTS[placement]} ${container === undefined ? "max-h-dvh" : "max-h-full"} overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

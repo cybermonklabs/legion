@@ -176,7 +176,16 @@ export function usePersonMarks(): PersonMarks {
 export const WITHDRAWN_LINE = `mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`;
 export const NOT_RUN = "Not run";
 
-export function PersonRoot({
+export const SendControls = createContext<SessionSends | null>(null);
+
+function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
+  const sends = useContext(SendControls);
+  if (sends === null) throw new Error("A held Send row needs SendControls");
+  const held = sends.pending.find((send) => send.rowKey === rowKey);
+  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
+}
+
+export function PersonFrame({
   children,
   held,
   marks: { dispatchTurn, heldSendRowKey, other },
@@ -201,42 +210,15 @@ export function PersonRoot({
       {...(unsaved ? ROW_MARKER : {})}
       {...root}
     >
-      {children}
+      <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${unsaved ? " opacity-80" : ""}`}>
+        {unsaved ? <PendingSendLabel /> : null}
+        {children}
+      </div>
+      {/* The held form draws no controls, so only the full form says how a held send stands. */}
+      {held !== undefined || heldSendRowKey === undefined ? null : (
+        <LiveSendStatus rowKey={heldSendRowKey} />
+      )}
     </div>
-  );
-}
-
-export function PersonBubble({
-  children,
-  marks: { heldSendRowKey, other },
-}: {
-  children: ReactNode;
-  marks: PersonMarks;
-}): ReactNode {
-  const unsaved = heldSendRowKey !== undefined;
-  return (
-    <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${unsaved ? " opacity-80" : ""}`}>
-      {unsaved ? <PendingSendLabel /> : null}
-      {children}
-    </div>
-  );
-}
-
-export function PersonFrame({
-  children,
-  held,
-  marks,
-  turn,
-}: {
-  children: ReactNode;
-  held?: HeldRoot;
-  marks: PersonMarks;
-  turn: string;
-}): ReactNode {
-  return (
-    <PersonRoot held={held} marks={marks} turn={turn}>
-      <PersonBubble marks={marks}>{children}</PersonBubble>
-    </PersonRoot>
   );
 }
 

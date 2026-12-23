@@ -83,6 +83,47 @@ test("Proposed text has 4.5:1 contrast in both schemes", async ({ page }, info) 
   }
 });
 
+test("the general Row's title link has 4.5:1 contrast in both schemes", async ({ page }, info) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const link = page
+      .getByTestId("general-row")
+      .getByRole("link", { name: "Retain the review layout", exact: true });
+    const witness = await paintWitness(link, "color");
+    await info.attach(`title-link-${scheme}`, {
+      body: JSON.stringify(witness),
+      contentType: "application/json",
+    });
+    expect.soft(witness.contrast, `${scheme} title link contrast`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+// The fine pointer of the desktop project: the target is 44 px where no coarse pointer asks it.
+test("the general Row's fold takes a 44 px target at every width", async ({ page }) => {
+  for (const width of WIDTHS) {
+    await openRows(page, width);
+    const fold = page
+      .getByTestId("general-row")
+      .getByRole("button", { name: "Unfold requirement", exact: true });
+    const reached = await fold.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const hits = (dx: number, dy: number) =>
+        button.contains(document.elementFromPoint(x + dx, y + dy));
+      return {
+        above: hits(0, -21.5),
+        below: hits(0, 21.5),
+        left: hits(-21.5, 0),
+        right: hits(21.5, 0),
+      };
+    });
+    expect
+      .soft(reached, `${width}px: the fold's target reaches 22 px from its centre`)
+      .toEqual({ above: true, below: true, left: true, right: true });
+  }
+});
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {

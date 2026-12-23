@@ -59,7 +59,6 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -95,9 +94,9 @@ import { settleDraftAttachment } from "./settle-draft-attachment";
 import {
   AssistantFrame,
   NOT_RUN,
-  PersonBubble,
-  PersonRoot,
+  PersonFrame,
   ReplyFrame,
+  SendControls,
   type TurnKind,
   turnKindOf,
   usePersonMarks,
@@ -108,15 +107,6 @@ import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-const SendControls = createContext<SessionSends | null>(null);
-
-function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
-  const sends = useContext(SendControls);
-  if (sends === null) throw new Error("A held Send row needs SendControls");
-  const held = sends.pending.find((send) => send.rowKey === rowKey);
-  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
-}
 
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
@@ -147,15 +137,12 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
 
 function PersonMessage({ turn }: { turn: string }): ReactNode {
   const marks = usePersonMarks();
-  const { heldSendRowKey, withdrawnBody } = marks;
+  const { withdrawnBody } = marks;
   return (
-    <PersonRoot marks={marks} turn={turn}>
-      <PersonBubble marks={marks}>
-        <CorrectedParts />
-        {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
-      </PersonBubble>
-      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
-    </PersonRoot>
+    <PersonFrame marks={marks} turn={turn}>
+      <CorrectedParts />
+      {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
+    </PersonFrame>
   );
 }
 
@@ -454,14 +441,11 @@ function HistoryPageButton({
   load?: (() => Promise<void>) | undefined;
 }): ReactNode {
   return (
-    <button
-      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
-      disabled={disabled}
-      onClick={load === undefined ? undefined : () => void load()}
-      type="button"
-    >
-      {label}
-    </button>
+    <div className="mt-1">
+      <Button onClick={load === undefined ? undefined : () => void load()} pending={disabled}>
+        {label}
+      </Button>
+    </div>
   );
 }
 

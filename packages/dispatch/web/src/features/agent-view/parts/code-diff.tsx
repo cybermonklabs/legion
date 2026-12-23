@@ -33,7 +33,7 @@ import type {
   AgentStreamDiffHunk,
   AgentStreamDiffLine,
 } from "@legion/contracts";
-import { type CSSProperties, type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import {
   diffAddedBg,
@@ -45,6 +45,13 @@ import {
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
 import { type CodeLanguage, codeLanguage, fileLanguage } from "../../refs/code-languages";
 import { type DrawnLine, drawnHunk, sideSource, useCodeTokens } from "./code-diff-lines";
+
+declare module "react" {
+  interface CSSProperties {
+    "--code-dark"?: string | undefined;
+    "--code-light"?: string | undefined;
+  }
+}
 
 const GUTTER: Readonly<Record<AgentStreamDiffLine["kind"], string>> = {
   added: "+",
@@ -82,8 +89,7 @@ function LineText({ line }: { line: DrawnLine }): ReactNode {
         className={`${token === undefined ? "" : "proof-code-token"}${changed ? " underline decoration-2 underline-offset-2" : ""}`}
         data-changed={changed ? "" : undefined}
         key={from}
-        // design-allow styleProp: the two custom properties a token's colours set need the cast React's `CSSProperties` asks of a custom key; the literal holds only them.
-        style={{ "--code-dark": token?.dark, "--code-light": token?.light } as CSSProperties}
+        style={{ "--code-dark": token?.dark, "--code-light": token?.light }}
       >
         {text}
       </span>
