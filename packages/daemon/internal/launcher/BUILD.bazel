@@ -152,10 +152,10 @@ go_test(
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
-        ":postgres_locale",
     ],
     deadline = 900,  # keep
     embed = [":launcher"],

@@ -262,23 +262,27 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
-	if err != nil {
-		s.writeEnvoyError(w, r, err)
+	sessions, ok := s.rosterSessions(w, r)
+	if !ok {
 		return nil, false
 	}
-	hidden, err := s.hiddenRosterSession(r, sessions)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	// Every session the registry holds a record of, whatever its state; the row decides what
-	// the subscriber reads as, so this is no longer the list of the live ones.
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
 		registered[session.SessionID] = session
 	}
-
+	ids := make([]string, 0, len(interests))
+	for id := range interests {
+		if _, hasRosterRow := registered[id]; hasRosterRow {
+			ids = append(ids, id)
+		}
+	}
+	visible, err := s.visibleSessionIDs(r, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	view := rosterView{server: s, request: r}
+	defer view.close()
 	result := make([]subscriber, 0, len(interests))
 	for _, interest := range interests {
 		matched := matchingTopics(interest.Topics, bases...)
@@ -297,13 +301,17 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.Via = matched[0]
 		}
 		if session, ok := registered[interest.SessionID]; ok {
-			if hidden != nil && hidden(session) {
+			if _, allowed := visible[interest.SessionID]; !allowed {
 				continue
 			}
-			entry.Title = session.Title
-			entry.State = session.State
-			entry.Live = session.State == envoy.StateLive
-			entry.LastSeen = session.LastSeen
+			if view.confirm(session.SessionID, session.State, session.MarkedAt) {
+				entry.Title = session.Title
+				entry.State = session.State
+				entry.Live = session.State == envoy.StateLive
+				if session.State != envoy.StateSuspended || session.LastSeen != 0 {
+					entry.LastSeen = session.LastSeen
+				}
+			}
 		}
 		result = append(result, entry)
 	}

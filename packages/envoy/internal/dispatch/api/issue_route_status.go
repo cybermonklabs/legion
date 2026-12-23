@@ -478,8 +478,8 @@ func buildRouteRoster(listed []envoy.Session) routeRoster {
 
 // reach judges one route against the roster: null for no route, unknown with the roster's reason
 // when the listener gave no list, live with the holder when a live session receives it,
-// holder_unresponsive with that same holder when the session that receives it has missed its
-// heartbeats, no_holder otherwise. A stored route that no longer parses reaches nobody.
+// holder_unresponsive with the holder when that session is unresponsive or suspended, and
+// no_holder otherwise. A stored route that no longer parses reaches nobody.
 //
 // An unresponsive holder is named, not dropped: the message is stored for it and waits, so a
 // reader that wants "nobody is working this" must ask for no_holder, which excludes it.
@@ -506,7 +506,7 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 	switch r.state(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
-	case envoy.StateUnresponsive:
+	case envoy.StateUnresponsive, envoy.StateSuspended:
 		return model.IssueRouteReach{
 			RouteStatus: new(model.RouteHolderUnresponsive), RouteHolder: &holder,
 		}

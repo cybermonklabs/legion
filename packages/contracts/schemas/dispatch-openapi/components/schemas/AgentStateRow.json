@@ -42,7 +42,8 @@
     "state": {
       "enum": [
         "live",
-        "unresponsive"
+        "unresponsive",
+        "suspended"
       ],
       "type": "string"
     },

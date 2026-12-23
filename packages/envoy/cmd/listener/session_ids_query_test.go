@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// filteredQueryAtEdge asks a route as one session of project, after the edge has admitted it.
 func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, project string) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := ciphertoken.Caller{Session: sessionID, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
@@ -28,7 +27,6 @@ func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, pr
 	return response
 }
 
-// readFilteredQuery decodes the JSON body after checking the requested status.
 func readFilteredQuery[T any](t *testing.T, response *http.Response, path string, status int) T {
 	t.Helper()
 	defer response.Body.Close()
@@ -42,8 +40,6 @@ func readFilteredQuery[T any](t *testing.T, response *http.Response, path string
 	return answer
 }
 
-// TestTheSessionsQueryAnswersOnlyTheNamedSessions holds the id selection, list refusals,
-// existing directory and title filters, and edge project scope to the same session records.
 func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	t.Parallel()
 	const route = "/v1/sessions"
@@ -77,7 +73,7 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	register(t, d, "z_live", session.SessionEntry{MachineID: "test-machine", Title: "reviewer", Dir: "/test/work", Projects: []string{"OTHER"}})
 	register(t, d, "not_named", session.SessionEntry{MachineID: "test-machine", Title: "writer", Dir: "/elsewhere", Projects: []string{"OUT"}})
 
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{})
 	check := func(requestPath string, want ...string) []listenerwire.SessionInfo {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -111,11 +107,10 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	}
 }
 
-// TestTheSessionsQueryRefusesMoreIdsThanItsBound checks the wire bound on distinct nonempty ids.
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{})
 	get := func(path string) *http.Response {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

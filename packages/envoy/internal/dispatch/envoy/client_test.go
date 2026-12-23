@@ -1225,6 +1225,9 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	if sessions, err := client.Sessions(ctx); err != nil || len(sessions) != 0 {
 		t.Fatalf("Sessions = %#v, %v; want none", sessions, err)
 	}
+	if _, err := New(listener.URL, WithSuspendedRoster()).Sessions(ctx); err != nil {
+		t.Fatalf("Sessions with suspension: %v", err)
+	}
 	if _, err := client.Session(ctx, "s1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Session(s1) error = %v, want ErrNotFound: a stopped session is no registry entry", err)
 	}
@@ -1243,7 +1246,7 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[string][]string{
-		"/v1/sessions":             {"include=unresponsive,suspended"},
+		"/v1/sessions":             {"include=unresponsive", "include=unresponsive,suspended"},
 		"/v1/registry/s1":          {"include=unresponsive", "include=unresponsive,stopped"},
 		"/v1/roles/legion-planner": {"include=unresponsive"},
 	}

@@ -374,8 +374,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 
 // A subscriber whose session is no longer live is shown with the last heartbeat the listener still
 // knows for it, which is later than its interest row's updated_at, and with that updated_at when
-// the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
-// straight from the listener, so this asks the handler body with no database behind it.
+// the listener sends none. A live subscriber keeps its session's own last_seen.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
@@ -387,10 +386,10 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
 	})
 	listener.lastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
-
-	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	database := storetest.Open(t)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "has subscribers")
+	response := dispatchRequest(t, newSubscribersHandler(t, database, envoyURL), http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -618,6 +617,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	}, []map[string]any{{"session_id": "planner", "title": "planner", "last_seen": 200}})
 	handler := newSubscribersHandler(t, database, envoyURL)
 	refuse := func(path string, answer func(http.ResponseWriter)) {
+		seedExec(t, database, "expire any stored listener answer", `update route_roster set expires_at = now() - interval '1 minute'`)
 		listener.mu.Lock()
 		defer listener.mu.Unlock()
 		listener.refuseList = func(w http.ResponseWriter, read string) bool {

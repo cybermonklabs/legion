@@ -86,7 +86,7 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 // The registration list arrives sorted by session ID. A replacement keeps its position.
 // Only the registration rows have directory data. A directory filter may replace one of those
 // rows with its mark, but cannot add a session that the registration list did not match.
-func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, scope *edgeScope, hold *privateHold, titleFilter string, showProjects, allowNewRows bool) ([]listenerwire.SessionInfo, error) {
+func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, showProjects, allowNewRows bool) ([]listenerwire.SessionInfo, error) {
 	registered := len(rows)
 	for _, mark := range marked {
 		info := mark.info
@@ -99,16 +99,27 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 		if err != nil {
 			return nil, err
 		}
-		if hidden || !strings.Contains(info.Title, titleFilter) {
+		if hidden {
 			continue
 		}
 		if showProjects {
 			info.Projects = &mark.scope.projects
 		}
 		i, found := slices.BinarySearchFunc(rows[:registered], info.SessionID, compareSessionID)
+		if found && (!showProjects || rows[i].Projects == nil || slices.Equal(*rows[i].Projects, mark.scope.projects)) {
+			rows[i].State, rows[i].MarkedAt, rows[i].Projects = info.State, info.MarkedAt, info.Projects
+			continue
+		}
+		if !allowNewRows || !strings.Contains(info.Title, titleFilter) {
+			continue
+		}
+		info.Roles, err = hold.roles(scope.roles(held[info.SessionID]))
+		if err != nil {
+			return nil, err
+		}
 		if found {
 			rows[i] = info
-		} else if allowNewRows {
+		} else {
 			rows = append(rows, info)
 		}
 	}
@@ -123,20 +134,9 @@ func compareSessionID(info listenerwire.SessionInfo, id string) int {
 }
 
 func decodeSuspendedRegistration(id string, data []byte) suspendedRegistration {
-	var mark struct {
-		native.SessionMarkState
-		Title      string          `json:"title"`
-		Host       string          `json:"host"`
-		Visibility json.RawMessage `json:"visibility"`
-	}
-	if !utf8.Valid(data) || json.Unmarshal(data, &mark) != nil {
-		return suspendedRegistration{}
-	}
-	if len(mark.Title) > 256 || len(mark.Host) > 64 {
-		return suspendedRegistration{}
-	}
-	at := mark.StandingTime()
-	if at == "" {
+	mark, err := native.DecodeSessionMark(data)
+	if err != nil || !mark.Standing || mark.MarkedAt == "" || !utf8.Valid(data) ||
+		len(mark.Title) > 256 || len(mark.Host) > 64 {
 		return suspendedRegistration{}
 	}
 	var visibility struct {
@@ -154,7 +154,7 @@ func decodeSuspendedRegistration(id string, data []byte) suspendedRegistration {
 	}
 	return suspendedRegistration{
 		info: listenerwire.SessionInfo{
-			SessionID: id, State: listenerwire.SessionSuspended, MarkedAt: at,
+			SessionID: id, State: listenerwire.SessionSuspended, MarkedAt: mark.MarkedAt,
 			Title: mark.Title, Host: mark.Host,
 			Roles: []string{}, Topics: []string{}, Capabilities: []string{},
 		},

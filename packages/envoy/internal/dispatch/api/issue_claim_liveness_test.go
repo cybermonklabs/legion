@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -454,18 +455,26 @@ func TestASuspendedSessionKeepsItsIssueClaimAfterPresenceExpires(t *testing.T) {
 		currentHolder(t, handler, held) != "session-two" {
 		t.Fatalf("registration-only control did not take the gone holder's claim: %d %s", response.Code, response.Body.String())
 	}
-	standing := "2026-12-22T08:09:10.123456789Z"
-	served.deps.SessionSuspendedSince = func(_ context.Context, id string) (string, error) {
+	standing, unreadable := true, false
+	served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
 		if id != "session-two" {
 			t.Errorf("looked up %q, want only the claim holder", id)
 		}
-		return standing, nil
+		if unreadable {
+			return false, "", errors.New("session mark has an unreadable state")
+		}
+		return standing, "", nil
 	}
 	if response := claim(held, "session-three"); response.Code != http.StatusConflict ||
 		!strings.Contains(response.Body.String(), "is suspended") || currentHolder(t, handler, held) != "session-two" {
 		t.Fatalf("a standing mark did not protect the claim: %d %s", response.Code, response.Body.String())
 	}
-	standing = ""
+	standing, unreadable = false, true
+	if response := claim(held, "session-three"); response.Code != http.StatusServiceUnavailable ||
+		currentHolder(t, handler, held) != "session-two" {
+		t.Fatalf("an unreadable mark freed the claim: %d %s", response.Code, response.Body.String())
+	}
+	unreadable = false
 	if response := claim(held, "session-three"); response.Code != http.StatusOK ||
 		currentHolder(t, handler, held) != "session-three" {
 		t.Fatalf("the ended mark still protects the old claim: %d %s", response.Code, response.Body.String())

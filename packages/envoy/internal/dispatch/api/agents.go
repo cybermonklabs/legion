@@ -11,16 +11,28 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type agentResponse struct {
-	envoy.Session
-	OpenAsks       int     `json:"open_asks"`
-	LastActivity   *string `json:"last_activity"`
-	SuspendedSince string  `json:"suspended_since,omitempty"`
+	SessionID      string                  `json:"session_id"`
+	Title          string                  `json:"title"`
+	Dir            string                  `json:"dir"`
+	MachineID      string                  `json:"machine_id"`
+	Host           string                  `json:"host"`
+	MachineLabel   string                  `json:"machine_label,omitempty"`
+	TmuxPlace      *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
+	Roles          []string                `json:"roles"`
+	Capabilities   []string                `json:"capabilities"`
+	LastSeen       int64                   `json:"last_seen"`
+	State          string                  `json:"state"`
+	OpenAsks       int                     `json:"open_asks"`
+	LastActivity   *string                 `json:"last_activity"`
+	SuspendedSince string                  `json:"suspended_since,omitempty"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -132,14 +144,26 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
-	listed, hidden, ok := s.rosterSessions(w, r)
+	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
 	}
-	// The roster's list is every read's, so filter and sort one copy.
-	sessions := slices.Clone(listed)
-	if hidden != nil {
-		sessions = slices.DeleteFunc(sessions, hidden)
+	ids := make([]string, 0, len(listed))
+	for _, session := range listed {
+		ids = append(ids, session.SessionID)
+	}
+	visible, err := s.visibleSessionIDs(r, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	view := rosterView{server: s, request: r}
+	defer view.close()
+	sessions := make([]envoy.Session, 0, len(listed))
+	for _, session := range listed {
+		if _, allowed := visible[session.SessionID]; allowed && view.confirm(session.SessionID, session.State, session.MarkedAt) {
+			sessions = append(sessions, session)
+		}
 	}
 	if len(sessions) == 0 {
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
@@ -151,7 +175,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		}
 		return sessions[left].SessionID < sessions[right].SessionID
 	})
-	sessionIDs := make([]string, len(sessions))
+	sessionIDs := ids[:len(sessions)]
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
@@ -171,20 +195,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		var lastActivity *string
 		var suspendedSince string
 		if session.State == envoy.StateSuspended {
-			if s.deps.SessionSuspendedSince == nil {
-				continue
-			}
-			ctx, cancel := s.clock().WithTimeout(r.Context(), routeRosterTimeout)
-			stamp, err := s.deps.SessionSuspendedSince(ctx, session.SessionID)
-			cancel()
-			if err != nil {
-				s.writeEnvoyError(w, r, err)
-				return nil, false
-			}
-			if stamp == "" || stamp != session.MarkedAt {
-				continue
-			}
-			suspendedSince = stamp
+			suspendedSince = session.MarkedAt
 		}
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = timestampPtr(&createdAt)
@@ -192,11 +203,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		// A listener that predates the "host" field (packages/envoy/internal/session's
 		// SessionEntry.Host) answers with none; fall back to the routing machine_id rather
 		// than showing an empty machine on the Agents page during a partial rollout.
-		session.Host = cmp.Or(session.Host, session.MachineID)
-		session.Projects = nil
-		session.MarkedAt = ""
 		rows = append(rows, agentResponse{
-			Session:        session,
+			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir,
+			MachineID: session.MachineID, Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel,
+			TmuxPlace: session.TmuxPlace, Roles: session.Roles, Capabilities: session.Capabilities,
+			LastSeen: session.LastSeen, State: session.State,
 			OpenAsks:       openAsks[session.SessionID],
 			LastActivity:   lastActivity,
 			SuspendedSince: suspendedSince,
@@ -205,18 +216,16 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	return rows, true
 }
 
-// rosterSessions returns the shared listener roster in the listener's order and, where needed,
-// a predicate for rows the viewer must not see. Callers must copy the roster before changing it.
-func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, func(envoy.Session) bool, bool) {
+func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, nil, false
+		return nil, false
 	}
 
 	roster, err := s.readRouteRoster(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, nil, false
+		return nil, false
 	}
 	if !roster.answered && s.lifetime.Err() != nil {
 		// The shared fetch uses the process lifetime, so its failure during shutdown says
@@ -228,40 +237,71 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		// Retry-After instead of reporting the listener as unreachable.
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return nil, nil, false
+			return nil, false
 		}
 		s.writeEnvoyError(w, r, roster.err)
-		return nil, nil, false
+		return nil, false
 	}
-	hidden, err := s.hiddenRosterSession(r, roster.sessions)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, nil, false
-	}
-	return roster.sessions, hidden, true
+	return roster.sessions, true
 }
 
-func (s *server) hiddenRosterSession(r *http.Request, sessions []envoy.Session) (func(envoy.Session) bool, error) {
-	if !slices.ContainsFunc(sessions, func(session envoy.Session) bool {
-		return session.Projects != nil || session.State == envoy.StateSuspended
-	}) {
+func (s *server) visibleSessionIDs(r *http.Request, ids []string) (map[string]struct{}, error) {
+	if len(ids) == 0 {
 		return nil, nil
 	}
-	request, _, _, err := s.requestViewerOf(r)
+	r, viewer, _, err := s.requestViewerOf(r)
 	if err != nil {
 		return nil, err
 	}
-	seen := projectSeen(request.Context())
-	return func(session envoy.Session) bool {
-		if session.Projects == nil {
-			return session.State == envoy.StateSuspended
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+		select candidate.id from unnest($1::text[]) as candidate(id)
+		where `+access.SessionClause("candidate.id", "$2"), ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := make(map[string]struct{}, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
 		}
-		return hiddenRosterProjects(*session.Projects, seen)
-	}, nil
+		visible[id] = struct{}{}
+	}
+	return visible, rows.Err()
 }
 
-func hiddenRosterProjects(projects []string, seen func(string) bool) bool {
-	return len(projects) != 0 && !slices.ContainsFunc(projects, seen)
+// rosterView confirms marks only for rows admitted by the viewer's session access clause.
+// Display reads omit unavailable marks; a claim write makes its own authoritative read.
+type rosterView struct {
+	server  *server
+	request *http.Request
+	marks   context.Context
+	cancel  context.CancelFunc
+}
+
+func (v *rosterView) close() {
+	if v.cancel != nil {
+		v.cancel()
+	}
+}
+
+func (v *rosterView) confirm(id, state, markedAt string) bool {
+	if state != envoy.StateSuspended {
+		return true
+	}
+	read := v.server.deps.SessionSuspension
+	if read == nil || markedAt == "" {
+		return false
+	}
+	if v.marks == nil {
+		v.marks, v.cancel = v.server.clock().WithTimeout(v.request.Context(), routeRosterTimeout)
+	}
+	if v.marks.Err() != nil {
+		return false
+	}
+	standing, stamp, err := read(v.marks, id)
+	return err == nil && standing && stamp == markedAt
 }
 
 // agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
@@ -277,7 +317,7 @@ type agentStateRow struct {
 	MachineLabel string   `json:"machine_label,omitempty"`
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
-	State        string   `json:"state" enum:"live,unresponsive"`
+	State        string   `json:"state" enum:"live,unresponsive,suspended"`
 	LastSeen     *int64   `json:"last_seen"`
 }
 
@@ -301,7 +341,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessions, hidden, ok := s.rosterSessions(w, r)
+	sessions, ok := s.rosterSessions(w, r)
 	if !ok {
 		return
 	}
@@ -317,12 +357,24 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		_, named := roles[role]
 		return named
 	}
-	rows := []agentStateRow{}
+	selected := make([]envoy.Session, 0, len(query.ID)+len(query.Role))
+	candidates := make([]string, 0, cap(selected))
 	for _, session := range sessions {
-		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
-			continue
+		if _, named := ids[session.SessionID]; named || slices.ContainsFunc(session.Roles, holdsNamedRole) {
+			selected = append(selected, session)
+			candidates = append(candidates, session.SessionID)
 		}
-		if hidden != nil && hidden(session) {
+	}
+	visible, err := s.visibleSessionIDs(r, candidates)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	view := rosterView{server: s, request: r}
+	defer view.close()
+	rows := []agentStateRow{}
+	for _, session := range selected {
+		if _, allowed := visible[session.SessionID]; !allowed || !view.confirm(session.SessionID, session.State, session.MarkedAt) {
 			continue
 		}
 		row := agentStateRow{
@@ -330,7 +382,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,
 			Capabilities: session.Capabilities, State: session.State,
 		}
-		if session.State != envoy.StateLive {
+		if session.State == envoy.StateUnresponsive || (session.State == envoy.StateSuspended && session.LastSeen != 0) {
 			row.LastSeen = &session.LastSeen
 		}
 		rows = append(rows, row)

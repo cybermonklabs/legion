@@ -74,8 +74,8 @@ import {
   sendKind,
   sendMethod,
 } from "../conversation/send-request";
-import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { listedAgentState, useAgentRows } from "../refs/agent-registry";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -345,6 +345,7 @@ function SentOutcomes({
 /** A recipient's state before Send, as the registry's newest answer reads it. */
 type RecipientState =
   | "running"
+  | "suspended"
   | "unresponsive"
   | "unlisted"
   | "unlisted alone"
@@ -353,7 +354,7 @@ type RecipientState =
 
 /** The words of a recipient's state before Send. The registry's own mark says an unresponsive
  *  session's state only in a tooltip, so what the server does with the message is said here, in
- *  the Agents page's words for such a session (`AgentUnresponsiveNote`): it has not ended, and the
+ *  the Agents page's words for such a session (`AgentAvailabilityNote`): it has not ended, and the
  *  message is stored until it answers. A session the registry does not list may be stopped, and
  *  then the Envoy listener knows it and the message is stored for it, or the listener may not
  *  know it at all; only the server can tell the two apart. So its words name both outcomes, and
@@ -361,6 +362,7 @@ type RecipientState =
  *  out as a broadcast can: its receipt says whether delivery was stored or failed. */
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
+  suspended: "A message can wake this session",
   unknown: "Running state unknown",
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
@@ -511,7 +513,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       if (commentOwner !== undefined) return "unlisted on issue";
       return recipients.length > 1 ? "unlisted" : "unlisted alone";
     }
-    return agent.state === "unresponsive" ? "unresponsive" : "running";
+    return listedAgentState(agent.state);
   };
 
   const beginSend = (key: string) => {
@@ -786,12 +788,10 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                           sessionId={sessionId}
                           storedTitle={titleOf(sessionId)}
                         />{" "}
-                        <AgentUnresponsiveNote
+                        <AgentAvailabilityNote
                           lastSeen={listed.get(sessionId)?.last_seen}
                           state={
-                            listed.get(sessionId)?.state === "unresponsive"
-                              ? "unresponsive"
-                              : "running"
+                            state === "unresponsive" || state === "suspended" ? state : "unknown"
                           }
                         />
                         <span>

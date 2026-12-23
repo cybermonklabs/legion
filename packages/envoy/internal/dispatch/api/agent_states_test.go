@@ -14,9 +14,14 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // tmuxPlaceWire is a whole ten-member place object as the listener sends it: the agents list
@@ -97,20 +102,21 @@ func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
 	t.Parallel()
 	const stamp = "2026-12-22T08:09:10.123456789Z"
 	rig := newStatesRig(t,
-		map[string]any{"session_id": "private-live", "title": "private running title", "projects": []string{"PRIV"}, "state": "live"},
-		map[string]any{"session_id": "private-sleep", "title": "private suspended title", "host": "private host", "projects": []string{"PRIV"}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": "private-live", "title": "private running title", "projects": []string{"OPEN", "PRIV"}, "state": "live"},
+		map[string]any{"session_id": "private-sleep", "title": "private suspended title", "host": "private host", "projects": []string{"OPEN", "PRIV"}, "state": "suspended", "marked_at": stamp},
 		map[string]any{"session_id": "public-live", "title": "public title", "projects": []string{"OPEN"}, "state": "live"},
 	)
 	createTestProject(t, rig.handler, "PRIV", "OPEN")
 	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, rig.served.deps.Store, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	reads := 0
 	active := stamp
-	rig.served.deps.SessionSuspendedSince = func(_ context.Context, id string) (string, error) {
+	rig.served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
 		reads++
 		if id != "private-sleep" {
-			return "", fmt.Errorf("unexpected mark lookup of %s", id)
+			return false, "", fmt.Errorf("unexpected mark lookup of %s", id)
 		}
-		return active, nil
+		return active != "", active, nil
 	}
 	path := "/api/v1/agents"
 	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
@@ -139,6 +145,103 @@ func TestAgentsRosterHidesPrivateLiveAndSuspendedTitles(t *testing.T) {
 			!strings.Contains(answer.Body.String(), "public title") {
 			t.Errorf("outside viewer at %s got %d %s; want the public title alone", query, answer.Code, answer.Body.String())
 		}
+	}
+}
+
+func TestAgentReadsDiscardEndedMarksWithoutLosingHistory(t *testing.T) {
+	t.Parallel()
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	const id = "ses-suspend-accept"
+	const title = "marked-only-session-title"
+	rig := newStatesRig(t,
+		map[string]any{"session_id": id, "title": title, "projects": []string{}, "state": "suspended", "marked_at": stamp},
+		statesSession("ses-neighbor", statesSeen),
+	)
+	active := stamp
+	rig.served.deps.SessionSuspension = func(context.Context, string) (bool, string, error) { return active != "", active, nil }
+	states := []string{"/api/v1/agents/states?id=", "/api/v2/agents/states?id="}
+	known := []string{"/api/v1/agents/known?id=", "/api/v2/known-sessions?id="}
+	reads := []string{"/api/v1/agents"}
+	for _, prefix := range append(states, known...) {
+		reads = append(reads, prefix+id+"&id=ses-neighbor")
+	}
+	check := func(path string, showTitle, showID bool) {
+		t.Helper()
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		body := answer.Body.String()
+		if answer.Code != http.StatusOK || strings.Contains(body, title) != showTitle ||
+			strings.Contains(body, id) != showID || !strings.Contains(body, "ses-neighbor") {
+			t.Errorf("%s: %d %s; want title=%t and marked ID=%t, with the ordinary neighbor", path, answer.Code, body, showTitle, showID)
+		}
+		if strings.Contains(path, "/states?") && strings.Contains(body, `"state":"suspended"`) != showTitle {
+			t.Errorf("%s: %s; suspended state should only accompany a confirmed mark", path, body)
+		}
+	}
+	for _, path := range reads {
+		check(path, true, true)
+	}
+	for _, value := range []string{"2026-12-22T10:11:12Z", ""} {
+		active = value
+		for _, path := range reads {
+			check(path, false, false)
+		}
+	}
+	seedExec(t, rig.served.deps.Store, "a historical conversation", `insert into messages (issue_key, author, body, target)
+		values (null, '{"kind":"user","id":"alice"}', 'Are you still there?', 'session:ses-suspend-accept')`)
+	for _, prefix := range known {
+		check(prefix+id+"&id=ses-neighbor", false, true)
+	}
+}
+
+func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
+	t.Parallel()
+	const id = "ses-mark-display"
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	rig := newStatesRig(t, map[string]any{
+		"session_id": id, "title": "roster title", "host": "roster host",
+		"state": "suspended", "marked_at": stamp, "projects": []string{"PRIV"},
+	})
+	createTestProject(t, rig.handler, "PRIV", "OPEN")
+	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, rig.served.deps.Store, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	key := createTestIssue(t, rig.handler, "OPEN", "One issue")
+	rig.listener.mu.Lock()
+	rig.listener.interests[id] = []string{issueSubscriberBase(key) + ".>"}
+	rig.listener.mu.Unlock()
+	client := bustest.HeldClient(t, testnats.URL(t), bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	marks := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
+		Bucket: "envoy_session_marks", Storage: natsgo.MemoryStorage,
+	})
+	_, err := marks.Put("mark."+id, []byte(`{"state":{"standing":{}},"marked_at":"`+stamp+
+		`","host":"direct mark host","title":"direct mark title","visibility":{"projects":["PRIV"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.served.deps.SessionSuspension = client.SessionSuspension
+	subscribers := "/api/v1/issues/" + key + "/subscribers"
+	for _, route := range []string{
+		"/api/v1/agents", "/api/v1/agents/states?id=" + id, "/api/v2/agents/states?id=" + id,
+		"/api/v1/agents/known?id=" + id, "/api/v2/known-sessions?id=" + id,
+		subscribers,
+	} {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, "alice")
+		body := answer.Body.String()
+		if answer.Code != http.StatusOK || !strings.Contains(body, "roster title") ||
+			strings.Contains(body, "direct mark title") || strings.Contains(body, "direct mark host") {
+			t.Errorf("%s: %d %s; want the roster title and no direct mark fields", route, answer.Code, body)
+		}
+		barred := dispatchRequest(t, rig.handler, http.MethodGet, route, nil, "bob")
+		if body := barred.Body.String(); barred.Code != http.StatusOK || strings.Contains(body, "roster title") ||
+			strings.Contains(body, "roster host") || strings.Contains(body, "direct mark title") || strings.Contains(body, "direct mark host") {
+			t.Errorf("barred viewer at %s: %d %s; want no private display fields", route, barred.Code, body)
+		}
+	}
+	if err := marks.Delete("mark." + id); err != nil {
+		t.Fatal(err)
+	}
+	answer := dispatchRequest(t, rig.handler, http.MethodGet, subscribers, nil, "alice")
+	if body := answer.Body.String(); answer.Code != http.StatusOK || strings.Contains(body, "roster title") || !strings.Contains(body, id) {
+		t.Errorf("after mark end, subscribers: %d %s; want the saved interest without a title", answer.Code, body)
 	}
 }
 

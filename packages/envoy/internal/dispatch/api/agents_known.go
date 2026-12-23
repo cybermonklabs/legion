@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -15,7 +16,9 @@ import (
 type knownSession struct {
 	SessionID string  `json:"session_id"`
 	Title     *string `json:"title"`
-	projects  []string
+	state     string
+	markedAt  string
+	history   bool
 }
 
 // knownSessions is GET /api/v1/agents/known's answer: the asked sessions Dispatch has any record
@@ -26,8 +29,9 @@ type knownSessions struct {
 
 // knownSessionsStatement answers, in one statement, which of the session ids $1 names Dispatch
 // holds any record of, in the order of $1, with the title the registry copy holds. Each record is
-// read through an index keyed by the session, so a batch of a hundred ids costs a hundred probes
-// of each index and never a scan of a table that grows with use:
+// read through an index keyed by the session, or for a pending mention through the partial index
+// of the pending attempts alone, so a batch of a hundred ids costs a hundred probes of each index
+// and never a scan of a table that grows with use:
 //
 //   - the registry copy: the route_roster row's sessions, the listener's last list of live and
 //     unresponsive sessions that GET /api/v1/agents lists (migration 0159), read whatever its age,
@@ -38,7 +42,12 @@ type knownSessions struct {
 //   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051).
 //   - message deliveries: an attempt to deliver a message to the session, a broadcast copy among
 //     them (message_deliveries_session, 0051).
-//   - comment deliveries: a mention delivered to the session (comment_deliveries_session, 0146).
+//   - comment deliveries: a mention delivered to the session (comment_deliveries_session, 0146),
+//     or a mention of the session still pending, whose attempt names the session by its target
+//     alone until the relay sends it and writes session_id (comment_deliveries_pending, a partial
+//     index of the pending attempts alone, so its rows stay as few as the sends in flight). A
+//     mention the relay gave up on with no answer names no session, and counts no more than any
+//     other mention that was never delivered.
 //   - the conversation's files and images (artifacts_session_id, 0071).
 //   - ask followers: an ask the session follows, whose answers Dispatch delivers to it
 //     (ask_followers_session_id).
@@ -59,26 +68,31 @@ type knownSessions struct {
 // A session whose only trace is a live registration younger than the stored copy (at most
 // routeRosterTTL old) has no record here yet; a caller asks this route only for the sessions the
 // live registry, GET /api/v1/agents, does not list.
-const knownSessionsStatement = `
+var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
-		       entry->>'session_id' as id, nullif(entry->>'title', '') as title, entry->'projects' as projects
+		       entry->>'session_id' as id, nullif(entry->>'title', '') as title,
+		       entry->>'state' as state, entry->>'marked_at' as marked_at
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		where entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array'
 		order by entry->>'session_id'
 	)
-	select asked.id, listed.title, listed.projects
+	select asked.id, listed.title, coalesce(listed.state, ''), coalesce(listed.marked_at, ''),
+	       case when listed.state = 'suspended' then history.recorded else false end
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
-	where listed.id is not null
-	   or exists (select 1 from events e
-	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
-	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
-	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
-	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
-	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
+	cross join lateral (
+		select exists (select 1 from events e
+		              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
+		   or exists (select 1 from messages m
+		              where m.in_reply_to is null and m.target = 'session:' || asked.id)
+		   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
+		   or exists (select 1 from comment_deliveries c
+		              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
+		   or exists (select 1 from artifacts a where a.session_id = asked.id)
+		   or exists (select 1 from ask_followers f where f.session_id = asked.id) as recorded
+	) history
+	where (listed.id is not null or history.recorded) and ` + access.SessionClause("asked.id", "$2") + `
 	order by asked.position`
 
 // knownSessionIDMax is the longest session id, in bytes, GET /api/v1/agents/known answers for. The
@@ -143,7 +157,11 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 		}
 	}
 
-	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids)
+	r, viewer, _, err := s.requestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +169,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	sessions := []knownSession{}
 	for rows.Next() {
 		var session knownSession
-		if err := rows.Scan(&session.SessionID, &session.Title, &session.projects); err != nil {
+		if err := rows.Scan(&session.SessionID, &session.Title, &session.state, &session.markedAt, &session.history); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
@@ -159,17 +177,20 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(sessions, func(session knownSession) bool { return len(session.projects) > 0 }) {
-		return sessions, nil
+	rows.Close()
+	view := rosterView{server: s, request: r}
+	defer view.close()
+	visible := sessions[:0]
+	for _, session := range sessions {
+		switch {
+		case view.confirm(session.SessionID, session.state, session.markedAt):
+			visible = append(visible, session)
+		case session.history:
+			session.Title = nil
+			visible = append(visible, session)
+		}
 	}
-	request, _, _, err := s.requestViewerOf(r)
-	if err != nil {
-		return nil, err
-	}
-	seen := projectSeen(request.Context())
-	return slices.DeleteFunc(sessions, func(session knownSession) bool {
-		return hiddenRosterProjects(session.projects, seen)
-	}), nil
+	return visible, nil
 }
 
 // knownSessionsV2Query is GET /api/v2/known-sessions's query: the session ids asked about, as GET

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/nats-io/nats.go"
@@ -27,6 +26,9 @@ func ReadSessionMark(ctx context.Context, request SessionMarkRequest, id string)
 		return nil, nil
 	case "":
 		if operation := msg.Header.Get("KV-Operation"); operation == "" || operation == "PUT" {
+			if len(msg.Data) == 0 {
+				return nil, fmt.Errorf("session mark is empty")
+			}
 			return msg.Data, nil
 		}
 		return nil, nil
@@ -35,16 +37,12 @@ func ReadSessionMark(ctx context.Context, request SessionMarkRequest, id string)
 	}
 }
 
-// SessionSuspendedSince does not return the host or title. Obtain those through a roster
-// request whose viewer is allowed to see the session.
-func (c *Client) SessionSuspendedSince(ctx context.Context, id string) (string, error) {
+// SessionSuspension reads the standing state and display time, not a host or title.
+func (c *Client) SessionSuspension(ctx context.Context, id string) (standing bool, markedAt string, err error) {
 	data, err := ReadSessionMark(ctx, c.requestConfirmed, id)
-	if err != nil {
-		return "", err
+	if err != nil || data == nil {
+		return false, "", err
 	}
-	var record native.SessionMarkState
-	if json.Unmarshal(data, &record) != nil {
-		return "", nil
-	}
-	return record.StandingTime(), nil
+	mark, err := native.DecodeSessionMark(data)
+	return mark.Standing, mark.MarkedAt, err
 }

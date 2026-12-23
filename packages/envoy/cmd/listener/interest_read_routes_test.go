@@ -22,22 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The two routes that read one session's interest record - GET /v1/registry/<session_id> and GET
-// /v1/interests/<session_id> - read a record the interest cache misses through to the bucket, and
-// on a bus that went silent without closing the connection that read would wait out the JetStream
-// MaxWait (10 s), as long as this listener's HTTP write timeout. Each must answer such a read as
-// the named 503 with Retry-After: 1 inside the caller's 5 s attempt, and never as a session with
-// no topics.
-//
-// GET /v1/sessions makes no such read: it joins the interest copy (store.Registry.Cached), so a
-// silent bus holds nothing back and it answers the copies it has. That is what it must do here -
-// serve, at once, with each session's cached topics - because a listing that read one record per
-// row would hold the whole list, which every Dispatch mention and broadcast reads, behind a
-// bucket that does not answer.
-//
-// Each row has its own relay and caches. One live session has no interest record, so a
-// single-record read of it must reach the bucket. The other session's record is cached.
-// The same requests before the freeze answer from the cache or from the reachable bucket.
 func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -62,7 +46,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return sessionsHandler(state.registry, state.sessions, nil, nil)
+				return sessionsHandler(state.registry, state.sessions, nil, nil, sessionListingOptions{})
 			},
 		},
 		{

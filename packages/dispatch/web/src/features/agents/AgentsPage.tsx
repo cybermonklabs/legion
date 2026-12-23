@@ -69,8 +69,8 @@ import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../deliver
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
-import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, type AgentPart, useAgentText } from "../refs/AgentName";
+import { listedAgentState, useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -737,10 +737,7 @@ function AgentRow({
             messaging, so the row says which it is rather than looking like any other: its
             name's mark alone is a ring a reader would have to hover. */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentAvailabilityNote lastSeen={agent.last_seen} state={listedAgentState(agent.state)} />
           <span className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}>
             {agent.last_activity === null ? (
               "No Dispatch activity"

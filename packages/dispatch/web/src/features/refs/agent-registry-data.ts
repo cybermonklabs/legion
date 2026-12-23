@@ -12,7 +12,11 @@ import { partyOfAddress, sessionOfAddress } from "./party-mention";
  *  read naming it succeeded and does not list it. `unknown`: no successful read naming it yet, or
  *  the latest one failed. A row from a server that names no state is `running`, which is what
  *  membership alone ever meant. */
-export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
+export type AgentState = "running" | "unresponsive" | "suspended" | "not-running" | "unknown";
+
+export function listedAgentState(state: string): "running" | "unresponsive" | "suspended" {
+  return state === "unresponsive" || state === "suspended" ? state : "running";
+}
 
 /**
  * A session as either read lists it, by the fields a states reader may draw: the states read's

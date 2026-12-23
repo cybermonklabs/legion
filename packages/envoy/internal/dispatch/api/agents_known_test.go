@@ -30,6 +30,11 @@ const (
 	knownMention      = "s-ended-mention"
 	knownFile         = "s-ended-file"
 	knownFollower     = "s-ended-follower"
+	// knownPendingMention's only record is a pending mention, whose attempt names the session by
+	// its target alone until the relay sends it; knownGivenUp's is a mention the relay gave up on
+	// with no answer, which names no session and is no record of one.
+	knownPendingMention = "s-pending-mention"
+	knownGivenUp        = "s-given-up-mention"
 	// knownPersonOnly is a person's login spelled like a session id: an event that person wrote
 	// is no record of a session.
 	knownPersonOnly = "s-person-only"
@@ -89,6 +94,16 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 			)
 			insert into ask_followers (ask_id, session_id) select id, $1 from ask`,
 			[]any{knownFollower}},
+		{"a pending mention of a session and one given up with no answer", `with comment as (
+				insert into comments (issue_key, author, body)
+				values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'Over to the two sessions.')
+				returning id
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			select id, 'session:' || $1::text, 1, 'aside', null, 'pending' from comment
+			union all
+			select id, 'session:' || $2::text, 1, 'aside', null, 'failed' from comment`,
+			[]any{knownPendingMention, knownGivenUp}},
 	} {
 		if _, err := database.Pool.Exec(ctx, write.statement, write.args...); err != nil {
 			t.Fatalf("write %s: %v", write.what, err)
@@ -153,6 +168,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 		"a message targeted at the session":    knownConversation,
 		"a message delivery to the session":    knownDelivery,
 		"a comment delivery to the session":    knownMention,
+		"a pending mention of the session":     knownPendingMention,
 		"a file of the session's conversation": knownFile,
 		"an ask the session follows":           knownFollower,
 	} {
@@ -169,6 +185,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	for what, id := range map[string]string{
 		"an id no agent ever held":                 knownNever,
 		"a person's login that reads as a session": knownPersonOnly,
+		"a mention given up with no answer":        knownGivenUp,
 	} {
 		t.Run(what, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(id), nil, "alice")
@@ -211,6 +228,32 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	if len(counted) != 1 {
 		t.Fatalf("asking about %d sessions made %d round trips, want one:\n%s",
 			len(ids), len(counted), strings.Join(roundTripLines(counted), "\n"))
+	}
+}
+
+func TestKnownSessionWithoutCredentialScopeIsVisibleOnlyToItself(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	seedExec(t, rig.database, "a private project exists", `insert into projects (key, name, default_assignee, owner, visibility)
+		values ('PRIV', 'Private', 'alice', 'alice', 'private')`)
+	seedExec(t, rig.database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	seedExec(t, rig.database, "a fresh registration with no credential scope", `
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'title', 'unscoped registration')), now(), now()+interval '1 hour')`,
+		brokerTestSession)
+	route := knownSessionsPath(brokerTestSession)
+	caller := newBrokerCaller(t)
+	const token = "own-registry-scope"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	own := rig.serve(caller.presenting(t, http.MethodGet, route, token, nil))
+	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), "unscoped registration") {
+		t.Fatalf("own session: %d %s", own.Code, own.Body.String())
+	}
+	barred := httptest.NewRequest(http.MethodGet, route, nil)
+	barred.Header.Set("X-Dispatch-User", "alice")
+	other := rig.serve(barred)
+	if other.Code != http.StatusOK || strings.Contains(other.Body.String(), brokerTestSession) {
+		t.Fatalf("another viewer saw the unscoped registration: %d %s", other.Code, other.Body.String())
 	}
 }
 

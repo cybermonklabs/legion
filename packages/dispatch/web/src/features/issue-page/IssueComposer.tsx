@@ -119,12 +119,14 @@ const TARGET_STATE_WORDS: AgentStateWords = {
   labels: {
     "not-running": CONTROL_LABELS.not_running,
     running: CONTROL_LABELS.agent_running,
+    suspended: "Suspended",
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: CONTROL_LABELS.unresponsive,
   },
   notes: {
     "not-running": "",
     running: "",
+    suspended: "",
     unknown: "",
     unresponsive: CONTROL_LABELS.agent_unresponsive_note,
   },

@@ -62,7 +62,7 @@ export const IssueClaimSchema = z
  * gone, and still the holder), `gone` (past the horizon, or no registration at all), or
  * `unknown` when the Envoy listener gave the read no list to judge it by.
  */
-export type IssueClaimHolderState = "live" | "unresponsive" | "gone" | "unknown";
+export type IssueClaimHolderState = "live" | "unresponsive" | "suspended" | "gone" | "unknown";
 
 /**
  * What an issue read says about the session holding its claim. It is resolved on read from the

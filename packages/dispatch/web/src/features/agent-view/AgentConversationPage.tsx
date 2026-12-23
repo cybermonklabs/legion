@@ -31,8 +31,8 @@ import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentStates } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, useAgentText } from "../refs/AgentName";
+import { listedAgentState, useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
@@ -107,7 +107,7 @@ const STATUS: Record<Presence, PresenceView> = {
  *  down - brings no list, so it neither ends a fact nor starts one: only a later read that returns
  *  a list does. A frame of the session's does not either, so a session that still streams keeps
  *  the list's word until the list says otherwise. */
-type ListFact = "gone" | "unresponsive";
+type ListFact = "gone" | "unresponsive" | "suspended";
 
 /**
  * What the header's presence says, or undefined for none. The stream's status stands as it is
@@ -116,7 +116,7 @@ type ListFact = "gone" | "unresponsive";
  * of the list changes them, and the transcript goes on saying the silence beneath them. Over a
  * connection that stands, a session the registry's last list no longer holds reads as that fact
  * rather than Live. A session the list holds as unresponsive gets no presence: the header's
- * `AgentUnresponsiveNote` names its state and when it was last seen, and is the header's word on
+ * `AgentAvailabilityNote` names its state and when it was last seen, and is the header's word on
  * it, where Live would deny what the list says and Not answering would deny the turns it may
  * still stream. No frame ends either of the list's facts, and no failed read of the list does:
  * only the next list a read returns. The note reads the same kept rows, so a refilling or
@@ -127,7 +127,7 @@ function livePresence(
   listFact: ListFact | undefined
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
-  if (listFact === "unresponsive") return undefined;
+  if (listFact === "unresponsive" || listFact === "suspended") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
 
@@ -156,7 +156,7 @@ export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be mis
 /** What the transcript says, in its empty slot and above its turns alike, while the registry's
  *  last list holds the session as unresponsive - alone, or after the relay's text where the relay
  *  says the session is silent too (`silenceTexts`): why the list says so, and that the session has
- *  not ended - it keeps its roles and claims (`AgentUnresponsiveNote`). It says nothing of the
+ *  not ended - it keeps its roles and claims (`AgentAvailabilityNote`). It says nothing of the
  *  stream, which the list does not show: turns may still arrive under it, and a refused view gets
  *  none. No frame ends the list's word, so the line stays true above turns that arrive under it. */
 export const MISSED_HEARTBEATS_TEXT =
@@ -183,6 +183,7 @@ interface SilenceTexts {
  *  above turns, since it promises nothing about the transcript. */
 const LIST_FACT_TEXT: Record<ListFact, string> = {
   gone: LEFT_LIST_TEXT,
+  suspended: "This session is suspended. A message can wake it.",
   unresponsive: MISSED_HEARTBEATS_TEXT,
 };
 
@@ -287,12 +288,12 @@ export function AgentConversationPage({
   // What the registry's last list says of the session, read from the kept rows: it holds the
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
-  // the header's `AgentUnresponsiveNote`, which reads the same kept rows: the header never reads
+  // the header's `AgentAvailabilityNote`, which reads the same kept rows: the header never reads
   // Live beside that note. The header's presence reads it over a connection that stands; the
   // empty slot and the line read it, after the relay's word, whatever the socket does.
   const listFact: ListFact | undefined =
-    agent?.state === "unresponsive"
-      ? "unresponsive"
+    agent?.state === "unresponsive" || agent?.state === "suspended"
+      ? agent.state
       : agent === undefined && seenListed === sessionId
         ? "gone"
         : undefined;
@@ -570,9 +571,9 @@ export function AgentConversationPage({
           </span>
         )}
         {agent === undefined ? null : (
-          <AgentUnresponsiveNote
+          <AgentAvailabilityNote
             lastSeen={agent.last_seen ?? undefined}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+            state={listedAgentState(agent.state)}
           />
         )}
         <PinButton

@@ -187,9 +187,9 @@ type holderLiveness struct {
 // cycle rather than deciding from a snapshot that does not describe the holder.
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-// It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
-// and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
-// one fewer for that process's other requests, and a row lock held across it stalls every
+// fetchHolderLiveness makes cross-service reads before the caller holds a lock or a DB connection.
+// A connection held across a read is one fewer for the process's other requests, and a row lock
+// held across it stalls every
 // process that writes the issue. An unreachable or unconfigured listener is a 503, never
 // "unknown, therefore free" — Dispatch does not hand one session's work to another on a
 // transport error, which is also why only the read answers "unknown" and goes on. Only a
@@ -207,14 +207,14 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		}
 		return holderLiveness{}, err
 	}
-	if s.deps.SessionSuspendedSince != nil && session.State != envoy.StateLive {
+	if s.deps.SessionSuspension != nil && session.State != envoy.StateLive {
 		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
 		defer cancel()
-		stamp, markErr := s.deps.SessionSuspendedSince(markCtx, holder.Actor.ID)
+		standing, _, markErr := s.deps.SessionSuspension(markCtx, holder.Actor.ID)
 		if markErr != nil {
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
 		}
-		if stamp != "" {
+		if standing {
 			return holderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateSuspended}}, nil
 		}
 	}

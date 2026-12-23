@@ -75,14 +75,8 @@ type AgentNameProps = AgentSubject &
  *  Inbox's compose dialog also draws beside such a recipient before Send. */
 export const UNRESPONSIVE_KEEPS_MESSAGES = "messages sent to it are stored until it answers";
 
-/**
- * The visible mark beside an unresponsive session on a surface that lists sessions (the Agents
- * page's row, its live conversation's header). The state mark alone is a ring a reader must
- * hover to read, and this state is the one a person has to act on - wait for the session, or
- * decide it is lost - so it is also said in words, with the heartbeat it was last seen at.
- * Renders nothing for any other state, so a page of running sessions stays quiet.
- */
-export function AgentUnresponsiveNote({
+/** The visible status beside a session that has stopped registering or is suspended. */
+export function AgentAvailabilityNote({
   className,
   lastSeen,
   state,
@@ -92,6 +86,16 @@ export function AgentUnresponsiveNote({
   state: AgentState;
 }): ReactNode {
   const tooltips = useTooltips();
+  if (state === "suspended") {
+    return (
+      <span
+        className={`${className ?? ""} shrink-0 text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
+        data-testid="agent-suspended"
+      >
+        Suspended
+      </span>
+    );
+  }
   if (state !== "unresponsive") {
     return null;
   }
