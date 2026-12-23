@@ -21,11 +21,6 @@ import (
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
-		if !cfg.Actor {
-			var stop context.CancelFunc
-			ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
-			defer stop()
-		}
 		return launcher.Run(ctx, cfg)
 	})
 }
@@ -61,6 +56,11 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+		if !*actor {
+			var stop context.CancelFunc
+			ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer stop()
+		}
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
