@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// baseTask is a task of the plans the tests of a task's base read: its id, the ids it needs, the
-// branch its first start gave it ("" for the issue's own) and the role of each of its steps.
 type baseTask struct {
 	id     string
 	needs  []string
@@ -16,8 +14,6 @@ type baseTask struct {
 	roles  []string
 }
 
-// basePlan is a plan of planIssue at generation 1 holding tasks, each running, each step typed as
-// Legion's own roles type it (plan.BuiltinRoles).
 func basePlan(tasks ...baseTask) StoredPlan {
 	roles := plan.BuiltinRoles()
 	stored := StoredPlan{Version: PlanVersion{Issue: planIssue, Generation: 1, Version: 1}, Steps: map[string][]PlanStep{}}
@@ -31,17 +27,6 @@ func basePlan(tasks ...baseTask) StoredPlan {
 	return stored
 }
 
-// The base of each task's pull request. A and B need nothing, C needs B, D needs A and C, and E,
-// `tester` alone, needs D and r; r, `reviewer` alone, needs D. So E is the one task no task needs,
-// the task that merges, and r is a task with a need and no step of the type implementation that does
-// not merge. A, B and E are based on the default branch: two tasks that need none and the task that
-// merges. C is based on its one need's branch, B's. D, which needs two tasks, is based on its join
-// branch, its own branch and claim.JoinBranchSuffix, where the work of both is joined. r is based on
-// the default branch: its pull request shows the joined work of its needs, which its review reads.
-// The one task of a plan of one is based on the default branch.
-//
-// The fault it catches is D's pull request against A's branch, which shows C's work as D's (its
-// control: BaseOf answering the first need's branch).
 func TestTheBaseOfATask(t *testing.T) {
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(
@@ -70,14 +55,6 @@ func TestTheBaseOfATask(t *testing.T) {
 	}
 }
 
-// The base of a task the plan does not hold, and of a task with one need the plan does not hold, is
-// an error naming it, never the default branch: plan.Validate refuses such a plan, so a plan that
-// holds one is a defect, and the default branch would be a silent wrong base. Of A, which needs
-// nothing, C, which needs B, and z, which needs C, the base of x is an error naming x, and the base
-// of C, whose one need B the plan does not hold, an error naming B.
-//
-// The fault it catches is a wrong base answered with no error (its control: BaseOf answering the
-// default branch for both, as it did).
 func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(

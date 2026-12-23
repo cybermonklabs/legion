@@ -41,16 +41,6 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-// An issue whose running step is of a role the issue's plan defines stands at step, which no role
-// of Legion's works, so each path that brings a worker back to its work reads the role of the
-// running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -168,12 +158,6 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	})
 }
 
-// Each other reader of the workflow that names the worker of an issue's phase reads the role
-// of the running step (OpenStepsOf, the stored run), so at step it names the role of that step:
-// the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
-// move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
-// implementer (tellChecks), and the closing sentence of the architect's task for a root carried
-// at step, whose worker the daemon starts itself (writeCarriedPhase).
 func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
@@ -251,8 +235,6 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-// The architect's catch-up names the role that runs a member at step, beside its phase: step alone
-// does not say which role of the issue's plan works it. A member at a phase of Legion's names none.
 func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

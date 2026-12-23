@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// TestExpediteDueIndexReadsStayFlatAsProjectGrows holds ExpeditePauseStopRowsTx's custom plan,
-// one of Verification v10's excepted forms, to that form's rule: it reads outbox by an index scan
-// bounded by the rows' due time, with no Seq Scan and no bitmap heap scan, and its reads stay flat
-// (pgplan.RequireOutboxGrowth) when the project's outbox grows tenfold. The bounded scan may be
-// outbox_due's (next_at > $4) or outbox_project_kind_due's: pause_stop rows name the supervise kind
-// as a literal, so that partial index's (project, kind, next_at) holds the whole filter.
 func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
