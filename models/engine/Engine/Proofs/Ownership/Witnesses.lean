@@ -3,7 +3,8 @@ import Engine.Proofs.Ownership.Train
 
 namespace Engine.V7.Contracts.Ownership
 
-open Engine.V6 TimedFleet RuleRunner (SenderState)
+open Engine.V6 TimedFleet
+open RuleRunner (SenderState)
 
 private def consRun (s : RuleRunner.State) (p : Part) (e : RuleRunner.Event) (tail : Runner Original)
     (move : RuleRunner.Step Original s p e (tail.state 0))
@@ -37,7 +38,8 @@ private theorem tickMove (s : RuleRunner.State) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
     RuleRunner.Step Original s .daemon (.fleet .tick) (tick s) := by
   refine .fleet _ (.native (.tick _)) mode ungapped trivial (.inl rfl) ?_ ?_
-  · cases s.native.limits <;> simp_all [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal]
+  · cases configured : s.native.limits <;>
+      simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered]
   · unfold RuleRunner.Rules.permitsDrainFleet
     split
     · trivial
@@ -90,7 +92,8 @@ private theorem bareKeeps (f : TimedFleet.State) (z : NativeFinalization.State) 
   intro i absent
   cases absent
 
-private def intakePrefix {s t f next e} (move : NativeFinalization.Step s f e.inputOwner e t next)
+private def intakePrefix {s t f next} (e : NativeFinalization.Event)
+    (move : NativeFinalization.Step s f e.inputOwner e t next)
     (raw : e.isInput) (tail : Runner Original) (starts : tail.state 0 = bare next t)
     (senderAtBoot : tail.sender 0 = {}) : Runner Original :=
   consRun (bare f s) e.inputOwner (.trainInput e) tail
@@ -114,10 +117,10 @@ theorem independentPassWitness :
   obtain ⟨implementation, candidate, selfPass, _, verifier, approval, _, _⟩ :=
     NativeFinalization.independentPassControl
   let accept := approvalRun approval
-  let passed := intakePrefix verifier trivial accept rfl rfl
-  let selfPassed := intakePrefix selfPass trivial passed rfl rfl
-  let declared := intakePrefix candidate trivial selfPassed rfl rfl
-  let r := intakePrefix implementation trivial declared rfl rfl
+  let passed := intakePrefix (.pass ⟨0, 7, 11⟩ 3 5) verifier trivial accept rfl rfl
+  let selfPassed := intakePrefix (.pass ⟨0, 7, 11⟩ 3 4) selfPass trivial passed rfl rfl
+  let declared := intakePrefix (.candidate ⟨0, 7, 11⟩ 13) candidate trivial selfPassed rfl rfl
+  let r := intakePrefix (.implementation ⟨0, 7, 11⟩ 3 4) implementation trivial declared rfl rfl
   let input : InputTrace := ⟨fun _ => none, fun _ => none, {}⟩
   have approved : (project r input).trainApproved 4 0 7 11 :=
     (projectedTrainApproval r input 4 ⟨0, 7, 11⟩).mpr ⟨13, rfl, approval⟩
@@ -138,10 +141,10 @@ theorem configuredBootWitness :
   let r := tickRun boot rfl rfl (bootKeeps _)
   let input : InputTrace := ⟨fun _ => none, fun _ => none, {}⟩
   refine ⟨r, input, ?_, ?_, rfl, ?_, by decide, noGitRead r 0 rfl ?_ _⟩
-  · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, fun _ found => by cases found,
-      fun _ found => by cases found, rfl, rfl⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+    all_goals intro _ found; cases found
   · simp [CausalInputs, FitsInputs, NativeInputsFit, nativeInputAt, r, tickRun, input, InputTrace.at,
-      Seen, timedEvent, RuleRunner.Event.capturedFleet, boot]
+      Seen, timedEvent, RuleRunner.Event.capturedFleet, boot, ticks]
   all_goals intro e bad; cases bad
 
 #print axioms configuredBootWitness

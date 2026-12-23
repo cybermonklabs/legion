@@ -106,9 +106,27 @@ theorem capturedModeFence (r : Runner Original) (input : InputTrace) (n issue : 
   · simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using read.2.1
   · simpa [project, ProjectedModeLedger, still, NativeDrain.State.ledger, NativeDrain.address] using written
 
+theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue epoch : Nat)
+    (mode : OpaqueModeDrain.Mode) (configured : (r.state n).native.limits.isSome = true)
+    (taken : r.event n = .drain (.finishSwitch issue epoch mode)) :
+    ∀ addr effect, ((project r input).modeLedger n issue).effects addr = some effect →
+      ∃ d, ((project r input).modeLedger n issue).nativeDispositions addr = some d ∧
+        ((project r input).modeLedger (n+1) issue).nativeDispositions addr = some d := by
+  have native := r.nativeStepAt n _ taken (by intro a bad; cases bad)
+  obtain ⟨_, covered, unchanged, _, _⟩ := native.drainEffect.finishCovered
+  have remains : (r.state (n+1)).native.limits.isSome = true := by rw [native.keepsLimits]; exact configured
+  intro addr effect found
+  have queued : ((r.state n).native.drain.rows issue).effects addr = some effect := by
+    simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using found
+  obtain ⟨d, disposed⟩ := covered addr effect queued
+  change ((r.state n).native.drain.rows issue).dispositions addr = some d at disposed
+  exact ⟨d, by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using disposed,
+    by simpa [project, ProjectedModeLedger, remains, NativeDrain.State.ledger, unchanged] using disposed⟩
+
 #print axioms attachedCommitFence
 #print axioms attachedFinishFence
 #print axioms attachedDisposition
 #print axioms capturedModeFence
+#print axioms nativeFinishFence
 
 end Engine.V7.Contracts.Ownership
