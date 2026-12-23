@@ -1219,7 +1219,7 @@ func TestTheAllowListAdmitsExactlyItsEntries(t *testing.T) {
 		kind := strings.TrimPrefix(fmt.Sprintf("%T", statement), "pgmigrate.")
 		row, ok := allowList[kind]
 		if !ok {
-			t.Errorf("pgmigrate names the statement kind %s, which the allow-list here does not: add its row to this test and its case to largeTableRule", kind)
+			t.Errorf("pgmigrate names the statement kind %s, which the allow-list here does not: add its row to this test and its case to sizeCheck", kind)
 			continue
 		}
 		cases = append(cases, judged{what: "the zero value of " + kind, migration: plain, statement: statement, admitted: row == allowAdmitted})

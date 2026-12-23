@@ -13,6 +13,13 @@ MEASUREMENTS = [
     "TestSessionTitlesBootScale",
 ]
 
+# The tests of the rule over a change's added migrations share this name prefix: store_test, whose
+# eternal timeout keeps it out of a pull request's run, skips them, and added_migrations_test, with
+# a moderate one, runs them, so each pull request's own run reaches the rule and a new test of it
+# cannot land in store_test alone.
+# keep
+ADDED_MIGRATIONS = "^TestAddedMigrations"
+
 go_library(
     name = "store",
     srcs = [
@@ -106,8 +113,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
-        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -115,6 +120,8 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = [
+        "added_migrations_rows_test.go",
+        "added_migrations_test.go",
         "after_merge_states_rollback_test.go",
         "agent_artifacts_migration_test.go",
         "agent_token_expiry_migration_test.go",
@@ -178,6 +185,7 @@ go_test(
         "health_retirement_test.go",
         "identity_test.go",
         "index_builds_base_test.go",
+        "index_builds_guard_names_test.go",
         "index_builds_guard_test.go",
         "index_builds_step_test.go",
         "issue_resolved_test.go",
@@ -196,6 +204,8 @@ go_test(
         "lock_discipline_test.go",
         "machine_login_revocations_sendable_test.go",
         "machine_login_revocations_test.go",
+        "marked_build_mentions_created_test.go",
+        "marked_build_mentions_rule_test.go",
         "marked_build_mentions_test.go",
         "meaning_vectors_artifact_asks_test.go",
         "meaning_vectors_attach_repair_test.go",
@@ -353,7 +363,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS),
+        anchored(MEASUREMENTS) + "|" + ADDED_MIGRATIONS,
     ],  # keep
     data = glob(["testdata/**"]) + [
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
@@ -474,6 +484,22 @@ go_test_part(
     ],
 )
 
+# ADDED_MIGRATIONS, the rule over a change's added migrations, in each pull request's own run: a
+# part inherits store_test's deadline and eternal timeout, which keep it out of that run, so it
+# gives both of its own.
+# keep
+go_test_part(
+    name = "added_migrations_test",
+    timeout = "moderate",
+    of = "store_test",
+    args = [
+        "-test.run",
+        ADDED_MIGRATIONS,
+    ],
+    deadline = 300,
+    race = "on",
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
@@ -498,7 +524,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
-        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
     ],
 )
 

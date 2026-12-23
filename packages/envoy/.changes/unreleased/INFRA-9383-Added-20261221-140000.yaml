@@ -5,24 +5,27 @@ body: |-
   records such a marked build as owed and goes on; it builds a smaller one in the step within one
   30-second budget for the run's small builds, and records the rest as owed. The job builds the
   owed indexes one at a time, outlives a stopped process, and gives way only to a migration that
-  waits for a lock on its table. Before it applies anything, the runner refuses a pending migration
-  that would build or rebuild an index of a table larger than 64 MiB in its transaction, and it
-  measures a table again right before each statement it admitted by that table's size, refusing
-  the statement there where the run filled the table past the bound. The runner and CI refuse at
-  any size a form whose effect the guard cannot place in the run's order, such as a statement
-  other than a data statement in a `do` or function body, dynamic SQL the reader cannot read, a
-  temporary relation or one outside `public`, and a change of `search_path`, and each object
-  through which a later statement runs a function it does not name, such as an operator, a cast or
-  an aggregate. A reviewed entry of `store.AdmittedAnySize`, by the checksum of its text, admits a
-  landed text as written and lifts a `do` body's DDL that depends on data or on the server.
+  waits for a lock on its table. The runner refuses a pending migration that would build or
+  rebuild an index of a table larger than 64 MiB in its transaction, and it measures the relation
+  PostgreSQL resolves for each statement it judges by size right before that statement, reading
+  its facts from the catalog there, so a refusal applies none of that migration. The runner and CI
+  refuse at any size a form whose effect the guard cannot place in the run's order, such as a
+  statement other than a data statement in a `do` or function body, dynamic SQL the reader cannot
+  read, a temporary relation or one outside `public`, a change of `search_path` or of a setting CI
+  pins to read a statement's scans, `create materialized view`, and each object through which a
+  later statement runs a function it does not name, such as an operator, a cast or an aggregate.
+  A reviewed entry of `store.AdmittedAnySize`, by the checksum of its text, admits a landed text
+  as written and lifts a `do` body's DDL that depends on data or on the server.
   `store.SupersededMigrations` lets a later release record a refused migration without running it.
-  CI refuses an added migration that builds or rebuilds an index of a table of its base without
-  `concurrently`, asks for a `-- pgmigrate:large-table-reviewed` reason on a plain unique build and
-  a unique or primary-key constraint, and asks for it on every table for a rewrite, a `cluster`,
-  each attach, partition of and `reindex`, and a statement that stores an expression naming a
-  function outside `pg_catalog`. Every process writes `dispatch: an index build is overdue` each hour
-  for an index owed more than 6 hours, and the job writes `dispatch: an index build failed` for a
-  build that a retry does not fix.
+  A new store target, `added_migrations_test`, applies each migration a pull request adds to a
+  database migrated from its base with a row in every table, and reads the catalog after each
+  statement: it refuses a plain build or `reindex` of an index of the base, asks for a
+  `-- pgmigrate:large-table-reviewed` reason on a unique key, a primary-key or exclusion
+  constraint, and on every table for a rewrite, a `cluster`, each attach, partition of and
+  `reindex`, and a stored expression that depends on a function outside `pg_catalog`, and refuses
+  a later migration that relies on a marked build's key. Every process writes
+  `dispatch: an index build is overdue` each hour for an index owed more than 6 hours, and the job
+  writes `dispatch: an index build failed` for a build that a retry does not fix.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

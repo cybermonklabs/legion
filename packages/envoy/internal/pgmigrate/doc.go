@@ -153,85 +153,29 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// Dispatch's store alone also holds each migration the change adds, one whose version the base
-// lacks, to [CheckAdded]: the command's stores table sets checkAdded on its row, so the rule is not
-// tied to [StatementRule], and the broker's and the event store's added migrations are not read.
-// [CheckEdits] counts the added migrations ([EditCheck.Added]), and [EditCheck.Write] prints that
-// count and each of CheckAdded's refusals. CheckAdded reads each added migration with the guard's
-// reader and list: [ReadPlaced], statement by statement, its do and function bodies included, and
-// the body of each function or procedure it calls that an earlier migration of the head defines
-// ([FollowCalls] over [DefinedBelow]), as a body of the calling migration. It refuses, with no
-// waiver, each statement [AnySizeRefusal] refuses (among them a statement of a body or an execute
-// other than a data statement), a text the reader refuses and a call it cannot follow, except what
-// an entry of the caller's [AdmittedTexts] lifts where it names the migration's version and the
-// checksum of its text's tokens at the head ([TokenChecksum]; Dispatch's list:
-// store.AdmittedAnySize), so an edit of a statement of a listed text fails until its entry moves,
-// and an edit of a comment or of spacing moves none. A landed text's entry admits it as written: it
-// is not judged, and each table it changes by DDL counts as a table of the base from it on. A new
-// entry, which a pull request that adds DDL depending on data or on the server adds with a reason
-// the review reads, lifts only the refusal of its do bodies' DDL ([BodyDDL]): in a body written in
-// a dollar quote and outside any block with an exception clause, a statement written out or an
-// execute with no using of a plain-shape template whose names are literal and whose arguments are
-// each a declared variable or a string or number constant with no type, ::, cast or collate.
-// CheckAdded judges each such statement as a top-level statement, under a waiver that the entry's
-// reason stands as, and each table it changes counts as a table of the base from it on, since a
-// branch of the body decides whether it ran; a function's body is never lifted, and every other
-// rule holds the whole
-// text. Every name is public's, so it keeps one map of public's tables by name: the base's, as its
-// text leaves them (a top-level rename or drop takes the old name away), then each table the change
-// creates, drops or renames, in order. A create table if not exists, a temporary table and a table
-// of another schema never make a table the change creates. A table the change creates becomes the
-// base's once the change attaches a table of the base to it, makes one its inheritance child, or
-// writes rows into it from a table of the base by a statement of the change (insert … select,
-// create table … as, select … into, update … from); the guard measures each table again right
-// before each statement it judges by size, which meets every other way rows reach it. A name the
-// map does not hold, and a placeholder, counts as a table of the base. An attach or a partition of
-// that makes a partition tree deeper than one level is refused at any size, from the base's replay
-// and the change, in either order, and so are a create or alter domain whose check or default
-// applies, by a call, an operator or a cast, a function outside pg_catalog or one of [RunsQuery]'s,
-// other than nextval, currval and setval, and a create or alter of an operator, an operator class
-// or family, a cast, an aggregate, or a type that names a function. It reads an index's name
-// against each index a base statement builds, names by its constraint, renames to or renames a
-// constraint to, and each name PostgreSQL gives a base table's key (<table>_pkey, <table>_…_key,
-// <table>_…_excl). On a table of the base it
-// refuses a non-unique index build without concurrently but on only a partitioned table, a reindex
-// table, and a reindex index of any index but one the change alone built by that name on a table it
-// creates. Each of these has a marked build as its route, and no comment changes them, a
-// -- squawk-ignore line among them. A unique index build without concurrently, a unique constraint
-// and an inline unique, whose other route is a marked unique build, a primary-key or exclusion
-// constraint (an added primary-key column among them) and an alter index other than set, reset or
-// rename of an index the change did not build on a table it creates have no cheap route on a table
-// of the base. A rewrite (set expression, set logged or unlogged, set access method), a column type
-// change, an added column that is stored generated, identity, of a serial type or with a default
-// calling a function other than now, statement_timestamp and transaction_timestamp, and cluster
-// have none on any table, one the change creates included, since each can widen a table the change
-// filled after the guard measured it and then rebuild every index of the table over the wider heap.
-// Nor do, on any table, each attach partition, partition of and reindex, which build indexes from
-// the definitions the catalog holds, and a statement that names a function outside pg_catalog or
-// one of [RunsQuery]'s, other than nextval, currval and setval, in an expression PostgreSQL stores
-// and runs again ([Placed.NamedFunctions]: an index's expression or predicate, on only too, an
-// exclusion element, a constraint, a default, a generated column, a type change's using, a
-// partition key or bound; not a policy's using or with check). Each of them passes only where a
-// -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the statement before
-// it and its first token; its reason says that the table stays below the guard's bound in
-// production, through the statement for a rewrite, a cluster, a statement that names such a
-// function or a build from stored definitions, or, for a table above the bound before the
-// statement, that the release accepts the guard's refusal, and the guard judges the statement
-// at the step either way. A key that a waived unique key of any form adds is one a later migration
-// may name only where no marked build declares the same key: the store's later-migrations rule
-// counts a marked build's key as that build's whatever other unique key also holds it.
-// An added column of a domain type is left to the guard where no pg_catalog type bears its name:
-// text cannot tell a domain from a base type. An alter table subcommand the reader does not
-// classify (UnclassifiedAlter) is the store's
-// TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to refuse, in any migration of the
-// embedded set.
+// The migrations a change adds to Dispatch's store are judged by the store, not here: its target
+// //packages/envoy/internal/dispatch/store:added_migrations_test applies them through the runner
+// and the guard to a database migrated from the change's base, with a row in every table, and
+// reads the catalog after each statement (internal/dispatch/store/README.md, "Migration
+// guardrails"). This package gives that rule the guard's reader and list: [ReadPlaced] and
+// [ReadPieces] for each statement's kind, its written target and its place, [AnySizeRefusal] for
+// the forms refused at any size, [BodyDDL] for what a new entry of a list of [AdmittedTexts] lifts,
+// and [TokenChecksum] for the entry's text. A format template that holds a %I is never lifted: a
+// name a placeholder gives can be the relation a foreign key references or the index a constraint
+// takes, which no rule could then read, so a %L or a %s stands only for a value. Among the forms
+// refused at any size are a change of search_path, standard_conforming_strings or a setting the
+// store's CI pins to read a statement's scans (enable_partition_pruning, constraint_exclusion,
+// max_parallel_workers_per_gather, debug_parallel_query and track_counts), a change of a setting
+// whose name is not one plain name, a reset all, and create or refresh materialized view, which the
+// reader leaves unclassified since PostgreSQL runs the view's query before it builds its indexes.
 //
-// The same target then runs Dispatch's store's release-order command
+// //packages/envoy:edited_migrations then runs Dispatch's store's release-order command
 // (./internal/dispatch/store/cmd/release-order) with --previous-release <commit>, the newest
 // legion-envoy-v* release in the base's history, whatever edited-migrations returned
 // (packages/envoy/scripts/edited-migrations-step.sh), and fails where either command fails. It
-// refuses a retirement of a marked build's index, a rename or schema move of its table, a rename or
-// drop of a column the index names and a table made again under its dropped table's name, unless
+// refuses a retirement of a marked build's index, a drop, rename, alter index or reindex of it, a
+// rename or schema move of its table, a rename or drop of a column the index names and a table made
+// again under its dropped table's name, unless
 // that release lists the index as no longer owed (internal/dispatch/store/README.md, "Retired
 // indexes"). It is the store's command, so this package imports nothing of Dispatch.
 //
@@ -293,8 +237,8 @@
 // broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
 // reading to libpg_query's on every migration of Dispatch's set, bodies included.
 // [SignificantTokens] exports the scanner's tokens, each word and quoted name with its value as the
-// reader reads a name, for Dispatch's large-table guard, which reads from them the indexes a run
-// gives a partitioned table it creates without compiling libpg_query at a boot.
+// reader reads a name, for Dispatch's store, whose later-migrations rule reads a statement's written
+// targets from them with no libpg_query.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,

@@ -6,9 +6,9 @@ import "github.com/sjawhar/envoy/internal/pgmigrate"
 // sha256 of each text's tokens (pgmigrate.TokenChecksum, comments and spacing set aside) and the
 // version it ships under, each with the reason its review read
 // (store/README.md, "Migration guardrails"). A landed text (Landed), which predates these rules,
-// the guard and CI's pgmigrate.CheckAdded admit as written: the guard follows no body of it, so
-// each fact of a relation its statements other than data statements change is unknown for the
-// rest of the run, and the runner measures that relation at each later statement as any other. A
+// the guard and CI's added_migrations_test admit as written: the guard follows no body of it, so
+// each name its statements write counts as named for the rest of the run, and the runner measures
+// that relation at each later statement the guard judges by size. A
 // new entry comes with the pull request of DDL that depends on the data or on the server, which
 // needs a do body, and lifts only that body's DDL (pgmigrate.BodyDDL): every other rule applies to
 // its text. An edit of a listed text's statements changes its checksum, so it comes with its entry.

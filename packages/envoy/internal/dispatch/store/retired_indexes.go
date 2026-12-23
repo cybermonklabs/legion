@@ -103,10 +103,10 @@ const NoLongerOwedIndexesFile = "packages/envoy/internal/dispatch/store/no_longe
 // NoLongerOwedIndexes names, as "schema.name", each index a marked build declares that this release
 // no longer reads, one a line of the embedded no_longer_owed_indexes.txt (a line starting "#" is a
 // comment). The owed set leaves each out, so neither the job builds it nor the check reports it.
-// Only a later release retires it (RetiredIndexes), renames its table, moves it to another schema,
-// renames a column it names, drops such a column or drops its table and creates one of that name
-// again, and only once a released build lists it, since the release before may still serve
-// (ReleaseOrderRefusals).
+// Only a later release retires it (RetiredIndexes), drops, renames, alters or reindexes it, renames
+// its table, moves it to another schema, renames a column it names, drops such a column or drops
+// its table and creates one of that name again, and only once a released build lists it, since the
+// release before may still serve (ReleaseOrderRefusals).
 func NoLongerOwedIndexes() []string {
 	return NoLongerOwedIndexesIn(noLongerOwedIndexesText)
 }
