@@ -1,0 +1,310 @@
+import { Badge } from "@legion/design/ui";
+import type { ColumnDef } from "@tanstack/react-table";
+import { ScatterChart } from "echarts/charts";
+import { GridComponent, TooltipComponent } from "echarts/components";
+import { init, use } from "echarts/core";
+import { SVGRenderer } from "echarts/renderers";
+import { useEffect, useRef, useState } from "react";
+import type { RoundsResponse } from "../../../../server/views/rounds";
+import type { RoundReceipt } from "../../../../server/views/rounds-model";
+import { useTimeWindow } from "../../lib/time-window";
+import type { ViewProps } from "../../routes";
+import {
+  ActivityTable,
+  duration,
+  Figures,
+  pullHref,
+  RecordTime,
+  SourcesRead,
+  sourceLink,
+  titleCase,
+  useActivityView,
+  ViewState,
+} from "../status-since/presentation";
+
+use([ScatterChart, GridComponent, TooltipComponent, SVGRenderer]);
+
+const clock = new Intl.DateTimeFormat("en", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+  hourCycle: "h23",
+});
+const attention = [
+  "failure",
+  "timed_out",
+  "changes_requested",
+  "action_required",
+  "startup_failure",
+];
+function RoundChart({ rows, from, to }: { rows: RoundReceipt[]; from: number; to: number }) {
+  const element = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!element.current) return;
+    const node = element.current;
+    const chart = init(node, undefined, { renderer: "svg" });
+    const theme = getComputedStyle(node);
+    const muted = theme.getPropertyValue("--color-text-muted").trim();
+    const accent = theme.getPropertyValue("--color-danger").trim();
+    const foreground = theme.getPropertyValue("--color-text").trim();
+    const bg = theme.getPropertyValue("--color-bg").trim();
+    const border = theme.getPropertyValue("--color-border").trim();
+    chart.setOption({
+      useUTC: true,
+      animation: false,
+      grid: { left: 53, right: 18, top: 10, bottom: 28 },
+      tooltip: {
+        renderMode: "richText",
+        confine: true,
+        trigger: "item",
+        backgroundColor: bg,
+        textStyle: { color: foreground },
+      },
+      xAxis: {
+        type: "time",
+        min: from,
+        max: to,
+        splitNumber: 3,
+        axisLabel: { color: muted, hideOverlap: true },
+        axisLine: { lineStyle: { color: border } },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: "category",
+        data: ["Checks", "Reviews"],
+        axisLabel: { color: muted },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: true, lineStyle: { color: border } },
+      },
+      series: [
+        {
+          type: "scatter",
+          encode: { x: 0, y: 1, tooltip: [2, 3], itemName: 2 },
+          data: rows.map((row) => ({
+            value: [
+              Math.max(from, row.at),
+              row.kind === "review" ? 1 : 0,
+              `${row.label || titleCase(row.kind)} · ${titleCase(row.verdict)}`,
+              `${clock.format(row.at)} UTC`,
+            ],
+            symbol: attention.includes(row.verdict.toLowerCase()) ? "triangle" : "circle",
+            symbolSize: 8,
+            itemStyle: {
+              color: attention.includes(row.verdict.toLowerCase()) ? accent : foreground,
+            },
+          })),
+        },
+      ],
+    });
+    const resize = new ResizeObserver(() => chart.resize());
+    resize.observe(node);
+    return () => {
+      resize.disconnect();
+      chart.dispose();
+    };
+  }, [rows, from, to]);
+  return (
+    <figure className="rounded-lg border border-border bg-surface px-2 pt-2">
+      <div
+        ref={element}
+        role="img"
+        aria-label="Time of each recorded review and check. Triangles mark verdicts that need attention. Exact times and verdicts are in the table."
+        className="h-28 w-full"
+      />
+      <figcaption className="px-2 pb-2 text-xs text-text-muted">
+        UTC · Triangles mark failures or requests for changes.
+      </figcaption>
+    </figure>
+  );
+}
+
+interface RoundRow extends RoundReceipt {
+  gapMs: number | null;
+  priorSource?: string;
+}
+const columns: ColumnDef<RoundRow>[] = [
+  {
+    id: "name",
+    accessorFn: (r) => `${titleCase(r.kind)} ${r.label}`,
+    header: "Record",
+    cell: ({ row: { original: r } }) => (
+      <a href={r.source} className={`${sourceLink} block max-w-md`}>
+        <span className="block line-clamp-2 font-medium">{r.label || titleCase(r.kind)}</span>
+        <small className="text-xs text-text-muted">
+          {titleCase(r.kind)}
+          {r.revision ? ` · ${r.revision.slice(0, 6)}` : ""}
+        </small>
+      </a>
+    ),
+  },
+  {
+    id: "verdict",
+    accessorFn: (r) => titleCase(r.verdict),
+    header: "Verdict",
+    cell: ({ getValue }) => <Badge>{String(getValue())}</Badge>,
+  },
+  {
+    accessorKey: "at",
+    header: "UTC",
+    enableGlobalFilter: false,
+    cell: ({ row: { original: r } }) => (
+      <>
+        <RecordTime at={r.at} />
+        {r.started_at_ms === null && r.kind === "check" && (
+          <small className="block text-xs text-text-muted">Seen</small>
+        )}
+        {r.ended_at_ms !== null && r.started_at_ms !== null && r.ended_at_ms >= r.started_at_ms && (
+          <small className="block text-xs text-text-muted">
+            {duration(r.ended_at_ms - r.started_at_ms)}
+          </small>
+        )}
+      </>
+    ),
+  },
+  {
+    accessorKey: "gapMs",
+    header: "Gap",
+    enableGlobalFilter: false,
+    cell: ({ row: { original: r } }) =>
+      r.gapMs === null ? (
+        "—"
+      ) : (
+        <a
+          href={r.priorSource}
+          className={`${sourceLink} tabular-nums`}
+          title="Open the previous attempt"
+        >
+          {duration(r.gapMs)}
+        </a>
+      ),
+  },
+];
+
+export function RoundsView(props: ViewProps) {
+  const window = useTimeWindow();
+  const [choice, setChoice] = useState(
+    () => new URLSearchParams(globalThis.location.search).get("pull") ?? ""
+  );
+  const query = useActivityView<RoundsResponse>(
+    "rounds",
+    props,
+    {
+      from: window.from,
+      to: window.to,
+      pull: choice,
+    },
+    true
+  );
+  const data = query.data;
+  const selected = data?.selected;
+  const rounds = selected?.rounds ?? [];
+  const reviews = rounds.filter((record) => record.kind === "review").length;
+  const gaps = new Map(selected?.gaps.map((gap) => [gap.beforeId, gap]));
+  const sources = new Map(
+    selected?.rounds.filter((row) => row.kind === "check").map(({ id, source }) => [id, source])
+  );
+  return (
+    <section
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
+      aria-labelledby="rounds-heading"
+    >
+      <h1 id="rounds-heading" className="text-xl font-semibold sm:text-2xl">
+        What did reviews and checks find?
+      </h1>
+      {data ? (
+        <>
+          <Figures
+            items={[
+              { value: data.pulls.length, label: "Pull requests" },
+              { value: query.isPlaceholderData ? "—" : reviews, label: "Reviews here" },
+              {
+                value: query.isPlaceholderData ? "—" : rounds.length - reviews,
+                label: "Checks here",
+              },
+            ]}
+          />
+          <SourcesRead at={data.readAt} />
+          {selected ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                <select
+                  aria-label="Pull request"
+                  className="min-h-10 w-full max-w-xl truncate rounded-md border border-border-strong bg-bg px-2 text-sm sm:w-auto"
+                  value={
+                    query.isPlaceholderData && choice
+                      ? choice
+                      : `${selected.pull.repo}/${selected.pull.number}`
+                  }
+                  onChange={(event) => {
+                    const pull = event.currentTarget.value;
+                    const url = new URL(globalThis.location.href);
+                    url.searchParams.set("pull", pull);
+                    globalThis.history.replaceState(null, "", url);
+                    setChoice(pull);
+                  }}
+                >
+                  {data.pulls.map((pull) => (
+                    <option key={pullHref(pull)} value={`${pull.repo}/${pull.number}`}>
+                      #{pull.number} · {pull.title || pull.repo}
+                    </option>
+                  ))}
+                </select>
+                {!query.isPlaceholderData && (
+                  <a href={pullHref(selected.pull)} className={`${sourceLink} text-sm`}>
+                    Open in GitHub
+                  </a>
+                )}
+              </div>
+              {query.isPlaceholderData ? (
+                <ViewState error={null} />
+              ) : selected.rounds.length > 0 ? (
+                <>
+                  <RoundChart rows={selected.rounds} from={data.from} to={data.to} />
+                  <p className="text-xs text-text-muted">
+                    Gaps connect repeated attempts of the same check only when both times are
+                    recorded.
+                  </p>
+                  <ActivityTable
+                    key={pullHref(selected.pull)}
+                    rows={selected.rounds.map((r) => {
+                      const gap = r.kind === "check" ? gaps.get(r.id) : undefined;
+                      return {
+                        ...r,
+                        gapMs: gap?.gapMs ?? null,
+                        priorSource: gap ? sources.get(gap.afterId) : undefined,
+                      };
+                    })}
+                    columns={columns}
+                    description="Review and check rounds"
+                    matches="name, type or verdict"
+                    empty="No records."
+                    initialSorting={[{ id: "at", desc: false }]}
+                    numeric={["gapMs"]}
+                    pageSize={4}
+                  />
+                </>
+              ) : (
+                <div className="rounded-lg border border-border bg-surface p-4">
+                  <p className="font-medium">No recorded rounds in this window</p>
+                  <p className="mt-1 text-sm text-text-muted">
+                    No GitHub review or check records link to this pull request in the selected
+                    time.
+                  </p>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-text-muted">
+              Dispatch recorded no pull requests credited to this tree.
+            </p>
+          )}
+        </>
+      ) : (
+        <ViewState error={query.error} />
+      )}
+    </section>
+  );
+}
