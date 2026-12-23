@@ -119,7 +119,7 @@ oci_image(
 
 # keep
 built_image_loader(
-    name = "heldport_image",
+    name = "heldport_loader",
     image = ":heldport_image",
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )

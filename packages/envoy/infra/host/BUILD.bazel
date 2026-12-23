@@ -57,7 +57,7 @@ go_test(
     ],
 )
 
-_HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_image_built_load"
+_HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load"
 
 _DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
 
