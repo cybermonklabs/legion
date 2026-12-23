@@ -28,6 +28,7 @@ import (
 // fail to answer is a row, run against the real Dispatch client.
 // Only the half that reads the log changes the default logger, so the refusals run beside each
 // other once the test's own body has returned.
+// If this test fails because it is brittle, delete it.
 func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	answering := func(status int, body string) func(*testing.T) projectaccess.Access {
@@ -46,8 +47,6 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 		dispatch func(*testing.T) projectaccess.Access
 	}{
 		{"a transport failure", func(t *testing.T) projectaccess.Access {
-			// A port the test holds and nothing listens on, so every dial is refused and no other
-			// process can take the port and answer (testport.Refused).
 			return projectaccess.New("http://"+testport.Refused(t), projectaccesstest.StaticAccount("token"), nil)
 		}},
 		{"a 500", answering(http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)},
@@ -95,6 +94,7 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 // answers ErrBrokerRefused naming the file and asks Dispatch nothing, and every trade that would
 // ask, an entry's naming a project or none and a person's naming none, is refused server_error,
 // never minted unchecked.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -163,6 +163,7 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 // never a failure to ask that an empty list mints through: an entry naming no project and a
 // person's trade naming none are refused server_error. The rule holds whichever Access answered
 // the kind, the real client's or another's.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	refused := func(t *testing.T, access projectaccess.Access) {

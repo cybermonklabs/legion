@@ -17,15 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// tokenAnswered is what one row of TestEachAnswerToAPersonalTokenCarriesItsExpiry reads of an
-// answer: its status, its headers and, for an answer it recorded, its body.
 type tokenAnswered struct {
 	status int
 	header http.Header
 	body   string
 }
 
-// answeredBy is a recorded answer as a row reads it.
 func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 	return tokenAnswered{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
@@ -70,8 +67,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		}
 		return decodeBody[agentTokenResponse](t, minted)
 	}
-	// listedExpiry is expires_at of the token id names, as GET /api/v1/me/agent-tokens answers it:
-	// the text itself, not the instant it names.
 	listedExpiry := func(id string) string {
 		t.Helper()
 		listed := asPerson(http.MethodGet, "/api/v1/me/agent-tokens", nil)
@@ -106,7 +101,6 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
-	// upgrade is the GET /ws/live upgrade with the token, read as the 101 the dial was answered.
 	upgrade := func(t *testing.T, token string) tokenAnswered {
 		t.Helper()
 		conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer(token))
@@ -177,12 +171,10 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	resolveBody := map[string]any{"actor": sessionActor()}
 
 	for _, row := range []struct {
-		name   string
-		answer func(t *testing.T) tokenAnswered
-		status int
-		// code is the refusal code the answer must carry, and "" when none is checked.
-		code string
-		// expires is the header the answer must carry, and "" for an answer that carries none.
+		name    string
+		answer  func(t *testing.T) tokenAnswered
+		status  int
+		code    string
 		expires string
 		// replayed is an answer that must be a replay (Idempotency-Replayed: ?1), since a repeat run
 		// afresh would name its own credential's expiry too.

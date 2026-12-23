@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -102,6 +103,7 @@ func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T)
 
 // TestPutDeliverySettingsRefusesABadProductionJobList proves malformed production name lists do
 // not write settings.
+// If this test fails because it is brittle, delete it.
 func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

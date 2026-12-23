@@ -19,8 +19,6 @@ package consumernames
 // share a key, and a family's rows are exactly those whose key begins F/.
 const IntakeConsumersTable = "intake_consumers"
 
-// pgSentinelPrefix begins every Postgres store sentinel's key (PGSentinelKey). It holds a '.',
-// which no family holds, so no family's record key begins with it.
 const pgSentinelPrefix = "envoy.sentinel/"
 
 // PGSentinelKey is the key of family's sentinel row: envoy.sentinel/<family>, for example

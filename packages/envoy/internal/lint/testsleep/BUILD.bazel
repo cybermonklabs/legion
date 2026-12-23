@@ -1,17 +1,44 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "testsleep",
-    srcs = ["testsleep.go"],
-    embedsrcs = ["sleeps.txt"],
+    srcs = [
+        "judge.go",
+        "list.go",
+        "prune.go",
+        "relation.go",
+        "scope.go",
+        "testsleep.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/testsleep",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",
     ],
-    deps = [
-        "//packages/envoy/internal/lint/internal/astread",
-        "//packages/envoy/internal/lint/internal/report",
-        "@org_golang_x_tools//go/analysis",
+)
+
+# The lists' test: every package's go_sleeps.txt, through //:go_sleeps_tree, and the seed against
+# the lists and the seed at the change base, which @testsleep_base holds as bytes (base.bzl), keyed
+# on LEGION_BASE_SHA: the key holds the bytes it compares and not the base's commit id. It follows
+# the maps since the base in the order they apply, which @moves_since_base reads at fetch time
+# (moves.bzl), and it fails where this package still holds the one list sleeps.txt, which its glob
+# takes. list_test.go says what each state of the base's repository compares.
+go_analysis_test(
+    name = "testsleep_test",
+    size = "small",
+    srcs = ["list_test.go"],
+    data = glob(
+        ["sleeps.txt"],
+        allow_empty = True,
+    ) + [
+        "seed.txt",  # keep
+        "//:go_sleeps_tree",  # keep
+        "@moves_since_base//:moves.json",  # keep
+        "@testsleep_base//:base",  # keep
     ],
+    env = {
+        "TESTSLEEP_BASE_STATE": "$(rlocationpath @testsleep_base//:base)",
+        "TESTSLEEP_MOVES": "$(rlocationpath @moves_since_base//:moves.json)",
+    },
+    deps = [":testsleep"],
 )

@@ -75,7 +75,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		return count
 	}
 
-	// The root's architect's release runs out the attempts: its notice is queued on the root.
 	rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": rootArchitect.grant(t), "issues": []string{child}}, nil),
 		http.StatusConflict, "CHILD_RELEASE_STALLED")
@@ -83,8 +82,6 @@ func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
 		t.Fatalf("stalled notices on the root %s after its architect's exhausting release = %d, want 1", root, got)
 	}
 
-	// C's architect's later release is refused as stalled; whatever architect its answer names
-	// must be one a stalled notice was queued for.
 	sub := newLiveClaimIn(t, h, root, own, claim.RoleArchitect)
 	answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": sub.grant(t), "issues": []string{child}}, nil)
 	body := answer.Body.String()

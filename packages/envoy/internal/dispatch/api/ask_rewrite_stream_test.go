@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// ageHeartbeat dates the ask id's run back by age, its start and its heartbeat both, as that much
-// time with no beat leaves it.
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -29,9 +27,6 @@ func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	}
 }
 
-// pressStopped is alice's Rewrite of the ask id on a process that stops right after the press
-// commits: no goroutine of the run runs, so nothing beats its heartbeat and no model call goes.
-// It answers the run the press started.
 func (rig *rewriteRig) pressStopped(id string) string {
 	rig.t.Helper()
 	rig.served.detached.Stop()
@@ -41,7 +36,6 @@ func (rig *rewriteRig) pressStopped(id string) string {
 	return rig.runRow(id).run
 }
 
-// streamFrames splits an event stream's text into its frames, each `<event> <data>`.
 func streamFrames(text string) []string {
 	var frames []string
 	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {
@@ -108,8 +102,6 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	target := "/api/v1/asks/" + id + "/rewrites/stream"
-	// Each stream runs until the run ends, so the other two read on goroutines of their own while
-	// alice reads hers; their requests are built here, on the test's goroutine.
 	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -216,7 +208,6 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 	}
 }
 
-// recordMS is the whole milliseconds a run record's field holds.
 func recordMS(t *testing.T, record map[string]string, field string) int64 {
 	t.Helper()
 	ms, err := strconv.ParseInt(record[field], 10, 64)
@@ -390,7 +381,6 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The build before's press, its upsert as it stands at 6fa6a547 (ask_rewrite.go).
 	if tag, err := rig.database.Pool.Exec(context.Background(), `
 		insert into ask_rewrites (ask_id, run, state, asked_by, original)
 		values ($1, $2, 'rewriting', $3, $4)

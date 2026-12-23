@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// closeWaitsState is a state holding a merged issue in verifying, held under close_waits, beside
-// an issue at work and a held row of a word every reader of `admission.held` knows.
 func closeWaitsState() State {
 	return State{
 		Issues: map[string]Issue{

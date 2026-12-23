@@ -1,16 +1,5 @@
 package api
 
-// The state table of revocation on a socket: a socket resolves its credential again every
-// CredentialCheck, one second, apart from the live socket's fifteen-second defaultStreamHeartbeat,
-// and the check reads the process's identity cache and a broker token's kept answer, so a
-// revocation committed on one process closes the sockets it opened on another at the first check
-// after the other's entry ends. The table's rows run on two processes over one database, A and B,
-// each a pool of its own, the revocation through A and the socket on B, with fake clocks for B's
-// cache and its checks. The rest of the file holds the broker-token address-bucket check
-// (TestTheSocketCheckSpendsNoAddressBucket), the 15-second heartbeat check beside the 1-second
-// credential check (TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck), and the live
-// socket's own part, which writes no frame and takes no subscribe once its context ends.
-
 import (
 	"bytes"
 	"context"
@@ -49,28 +38,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// checkPerson is the person every cookie row of the state table signs in.
 const checkPerson = "a.person@d.example"
 
-// tokenRead is the text of the statement a personal token's lookup sends (lookUpPersonalToken),
-// distinct from agentTokenUse's update, which a row counts by the token's SHA-256.
 const tokenRead = "from agent_tokens"
 
-// endedIssuer is the sign-in issuer of the state table's processes: it refuses every refresh, as
-// an issuer that no longer grants the person does, so a confirmation that has lapsed ends the
-// sign-in (identity.Membership). Every confirmation stands until a row lapses it, so only that
-// row's request asks it anything.
 type endedIssuer struct{}
 
 func (endedIssuer) Refresh(context.Context, string) (oidc.Session, error) {
 	return oidc.Session{}, oidc.ErrGrantRefused
 }
 
-// cacheClock is a process's identity-cache clock: the process's fake, with Now read through reads
-// (verifierClock), which counts each read and can hold the reads made from a moment on. A check
-// reads the cache's clock first whenever the cache holds an entry for its credential
-// (identity.Cache.Session and Token), so a row reads the process between a check's start and its
-// answer.
 type cacheClock struct {
 	*clocktest.Fake
 	reads *verifierClock
@@ -78,14 +55,6 @@ type cacheClock struct {
 
 func (c cacheClock) Now() time.Time { return c.reads.now() }
 
-// checkProcess is one Dispatch server process of the state table, as cmd/dispatch builds one under
-// a sign-in issuer: a pool of its own on the pair's database (storetest.TracedStore, a traced
-// pool of its own on that database), whose statements counter sees; a cookie
-// identity confirming membership with endedIssuer; and one identity cache on the process's fake
-// clock that the identity, its membership and the API share, read through reads. Its sockets
-// resolve their caller every check on that fake (Deps.CredentialCheck, Deps.Clock), and their
-// pings and read deadlines run on fakes no one moves, so no ping goes out and no pong the runner
-// holds back ends a socket: the checks a row moves through are the fake's alone.
 type checkProcess struct {
 	database  *store.Store
 	counter   *statementCounter
@@ -98,9 +67,7 @@ type checkProcess struct {
 	handler   http.Handler
 	server    *httptest.Server
 	sockets   *servedSockets
-	// served is the server register mounted, whose socketCheckBound a row sets before the
-	// process takes a socket.
-	served *server
+	served    *server
 }
 
 func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *checkProcess {
@@ -151,8 +118,6 @@ func newCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	}
 }
 
-// serve answers one request on the process: method on target, with body as its JSON when it is not
-// nil, carrying the headers of credential.
 func (p *checkProcess) serve(t *testing.T, method, target string, body any, credential http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader io.Reader = http.NoBody
@@ -175,19 +140,15 @@ func (p *checkProcess) serve(t *testing.T, method, target string, body any, cred
 	return response
 }
 
-// wsURL is the process's address for a socket at path.
 func (p *checkProcess) wsURL(path string) string {
 	return "ws" + strings.TrimPrefix(p.server.URL, "http") + path
 }
 
-// openLive opens GET /ws/live on the process with credential and reads it.
 func (p *checkProcess) openLive(t *testing.T, credential http.Header) *socketClient {
 	t.Helper()
 	return openLiveSocketAt(t, gws.DefaultDialer, p.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), credential).read()
 }
 
-// openDocument opens the document socket of artifactID on the process with credential, as the
-// dashboard's editor does, and closes it when the test ends.
 func (p *checkProcess) openDocument(t *testing.T, artifactID string, credential http.Header) *syncedPeer {
 	t.Helper()
 	peer := &syncedPeer{wsURL: p.wsURL("/ws/doc/" + artifactID), sockets: p.sockets, headers: credential, artifactID: artifactID, doc: crdt.New()}
@@ -196,9 +157,6 @@ func (p *checkProcess) openDocument(t *testing.T, artifactID string, credential 
 	return peer
 }
 
-// signOut is the writes of a sign-out on the process (internal/dispatch/routes, authLogout, which
-// this package cannot reach): checkPerson's sessions revoked and their sign-in forgotten, then the
-// process's own entries for them dropped.
 func (p *checkProcess) signOut(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -211,9 +169,6 @@ func (p *checkProcess) signOut(t *testing.T) {
 	p.cache.ForgetLogin(checkPerson)
 }
 
-// checkPair is two processes on one database, A and B, and checkPerson signed in on it: a session
-// generation, a refresh token and a membership confirmed now, written through the database's own
-// stores, so neither process has read the cookie before a row presents it.
 type checkPair struct {
 	a, b     *checkProcess
 	database *store.Store
@@ -253,8 +208,6 @@ func newCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration)
 	}
 }
 
-// mint mints a personal token of checkPerson's on A through the route a person mints one on,
-// with body naming its name, scopes and expiry, and answers its id and secret.
 func (p *checkPair) mint(t *testing.T, body map[string]any) (id, secret string) {
 	t.Helper()
 	response := p.a.serve(t, http.MethodPost, "/api/v1/me/agent-tokens", body, p.cookie)
@@ -265,8 +218,6 @@ func (p *checkPair) mint(t *testing.T, body map[string]any) (id, secret string) 
 	return minted.ID, minted.Token
 }
 
-// createSpec gives checkPerson an issue whose spec she can open, created on A with her cookie, and
-// answers the spec's document.
 func (p *checkPair) createSpec(t *testing.T) string {
 	t.Helper()
 	if response := p.a.serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.cookie); response.Code != http.StatusCreated {
@@ -281,11 +232,6 @@ func (p *checkPair) createSpec(t *testing.T) string {
 	}](t, created).PrimaryArtifactID
 }
 
-// endSignInAsMembershipDoes ends checkPerson's sign-in on A as its membership check does: their
-// confirmation is dated two hours back, past identity.MembershipMaxAge, A's clock moves past any
-// entry it holds for them, and their next request on A refreshes the confirmation with the issuer,
-// which refuses it, so A's Membership ends the sign-in (GroupRule.End: their sessions revoked, the
-// refresh token forgotten) and drops A's entry. The request is refused.
 func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 	t.Helper()
 	if _, err := p.database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, checkPerson); err != nil {
@@ -297,12 +243,6 @@ func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 	}
 }
 
-// socketClosesAtNext moves reads.fake to next, the first check at or past the end of the entry that
-// held the socket's caller, holding that check's first read of reads until the row has seen the
-// check after it armed, which the server arms as it takes next and takes only once the check before
-// next has returned with the caller still resolving: the socket is open then, so no check before
-// next closed it. It then lets the read go; the caller reads the close that check makes, and a
-// product that waits on the server's clock before it closes a refused socket leaves it open there.
 func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, check time.Duration, open func() bool, what string) {
 	t.Helper()
 	awaitArmedAt(t, reads.fake, "the check of "+what+" at its entry's end", next)
@@ -319,10 +259,6 @@ func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, chec
 	release()
 }
 
-// brokerChecksWhileOpen moves fake through n checks of socket, one broker-token live socket, from
-// first, waiting at each check that misses the verifier's kept answer for its fresh answer to
-// reach the check (awaitSocketKeptEnd) before moving fake to the next check (which falls at the
-// check's deadline, kept end plus CredentialCheck).
 func brokerChecksWhileOpen(t *testing.T, fake *clocktest.Fake, rig *documentSocketTokenRig, socket *liveSocket, first, kept time.Time, n int, check time.Duration, open func() bool, what string) {
 	t.Helper()
 	at := first
@@ -351,7 +287,6 @@ func brokerChecksWhileOpen(t *testing.T, fake *clocktest.Fake, rig *documentSock
 	}
 }
 
-// registeredLiveSocket is rig's one live socket, once the server has registered it.
 func registeredLiveSocket(t *testing.T, rig *documentSocketTokenRig) *liveSocket {
 	t.Helper()
 	var socket *liveSocket
@@ -366,12 +301,6 @@ func registeredLiveSocket(t *testing.T, rig *documentSocketTokenRig) *liveSocket
 	return socket
 }
 
-// awaitSocketKeptEnd waits until the kept end socket's broker-token checks share
-// (brokerSocketKept) is until, or socket has ended. callerStillResolves sets that end only once
-// the broker's live answer has reached the check, so a row that waits on it moves its clock to
-// the check's deadline only once the check can no longer take that deadline for its answer. A
-// read of the verifier's clock tells the row less: answerCache.remember's read comes before the
-// answer reaches the check.
 func awaitSocketKeptEnd(t *testing.T, socket *liveSocket, until time.Time, what string) {
 	t.Helper()
 	kept, ok := socket.ctx.Value(brokerSocketKeptKey{}).(*brokerSocketKept)
@@ -381,22 +310,11 @@ func awaitSocketKeptEnd(t *testing.T, socket *liveSocket, until time.Time, what 
 	waitUntil(t, what, func() bool { return ended(socket.ctx.Done()) || kept.get().Equal(until) })
 }
 
-// keptAnswers is the bound on how many times n checks of one credential, from the open, read it
-// again, each read starting an entry or a kept answer that stands entry. A check's reads land on
-// its own moment where the row waits for it to return (socketChecksResolve), and on its own or the
-// next one's where the row moves on once it has read the verifier's clock (brokerChecksWhileOpen),
-// so the read that finds an entry ended comes at its end or one check after, and the entry it
-// keeps starts there or one check later still: entries stand entry to entry and two checks. The
-// upgrade's entry starts at the open, so the first read again is at its end or one check after.
-// Most is the count where every entry stands entry, least where every one stands two checks more.
-// A check that read the credential each time, or an entry that stood longer, falls outside.
 func keptAnswers(n int, entry, check time.Duration) (least, most int) {
 	checks := int(entry / check)
 	return (n-checks)/(checks+2) + 1, (n + 1) / checks
 }
 
-// requireKept fails when got, what n checks of one credential did, is outside keptAnswers' bound
-// for entries that stand entry: once at each entry's end, or one check after it.
 func requireKept(t *testing.T, what string, got, n int, entry, check time.Duration) {
 	t.Helper()
 	least, most := keptAnswers(n, entry, check)
@@ -406,7 +324,6 @@ func requireKept(t *testing.T, what string, got, n int, entry, check time.Durati
 	t.Logf("%s %d times, once at the end of each %s entry (%d to %d)", what, got, entry, least, most)
 }
 
-// ended reports whether done has closed.
 func ended(done <-chan struct{}) bool {
 	select {
 	case <-done:
@@ -526,15 +443,12 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	t.Parallel()
 	const check = time.Second
 
-	// liveRow is a row whose credential opens a live socket on pair's B and is revoked through A.
 	liveRow := func(t *testing.T, pair *checkPair, credential func(*checkPair) http.Header, revoke func(*testing.T, *checkPair), entry time.Duration, refusedCode string) {
 		t.Helper()
 		presented := credential(pair)
 		opened := pair.b.clock.Now()
 		client := pair.b.openLive(t, presented)
 		revoke(t, pair)
-		// The revocation committed with B's clock standing at the open: the row's bound is read
-		// from that moment.
 		next := opened.Add(entry)
 		socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, client.open, "the live socket")
 		socketClosesAtNext(t, pair.b.reads, next, check, client.open, "the live socket")
@@ -546,7 +460,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 			t.Fatalf("a request on B after the close: status=%d body=%s, want 401 %s", response.Code, response.Body.String(), refusedCode)
 		}
 	}
-	// documentRow is a row whose cookie opens a document socket on B and whose sign-in A ends.
 	documentRow := func(t *testing.T, end func(*testing.T, *checkPair)) {
 		t.Helper()
 		pair := newCheckPair(t, check)
@@ -559,7 +472,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, open, "the document socket")
 		socketClosesAtNext(t, pair.b.reads, next, check, open, "the document socket")
 		testwait.Receive(t, "the document socket's close at the first check after its cookie's entry ended", peer.connection().Ended)
-		// The room goes on without the peer: an edit after the close lands in the room.
 		if _, err := replaceDocumentText(pair.b.database, pair.b.documents, artifactID, "written after the close", model.Actor{Kind: "user", ID: "another@d.example"}); err != nil {
 			t.Fatalf("edit the document after the close: %v", err)
 		}
@@ -641,12 +553,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	})
 	t.Run("7 a personal token's expiry closes its live socket at the first check after it", func(t *testing.T) {
 		t.Parallel()
-		// B's database clock stands at one moment (databaseClockAt), and the token expires four
-		// seconds after it, so B's upgrade reads four seconds left however long the mint and the
-		// open took: B's entry for the token is cut to them, less than its five seconds, and the
-		// first check at or past them is the fourth. The expiry then moves to the moment B's clock
-		// stands at, as that clock passing it would read, so that check misses the entry and its
-		// lookup reads the token expired, which is what a refusal of it reads.
 		const life = 4 * time.Second
 		database := storetest.Open(t)
 		at := databaseNow(t, database.Pool).Add(time.Minute)
@@ -671,8 +577,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
 			presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil))).read()
 		rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-		// The verifier keeps the upgrade's answer AffirmativeCacheTTL from the upgrade, the token's
-		// own expiry being an hour on (liveNamedToken).
 		hold := ciphertoken.AffirmativeCacheTTL
 		next := opened.Add(hold)
 		socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(check), next, check, client.open, "the broker token's live socket")
@@ -695,9 +599,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		client := process.openLive(t, personCookie)
 		since := process.counter.mark()
 		socketChecksResolve(t, process.served, process.clock, process.reads, opened.Add(check), opened.Add(22*check), check, client.open, "the cookie's live socket")
-		// The 21st check's being taken says the first 20 found the session resolving; each entry
-		// stands five checks from the read that kept it, so 20 checks read the session once at each
-		// entry's end (keptAnswers) and at no other.
 		requireKept(t, "20 checks of the cookie's live socket read its session", process.counter.count(since, actorReadText, checkPerson), 20, identity.IdentityCacheTTL, check)
 		client.sentNothingUnread(t, "the cookie's live socket across its checks")
 	})
@@ -746,9 +647,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	})
 }
 
-// strangerAtTheSocketsAddress answers a function that sends GET /api/v1/whoami to rig's server
-// with a broker token of the caller's own naming, from 127.0.0.1, the address the rig's sockets
-// connect from and the verifier keys their bucket on (auth.ForwardedAddress drops the port).
 func strangerAtTheSocketsAddress(t *testing.T, rig *documentSocketTokenRig) func(token string) *httptest.ResponseRecorder {
 	t.Helper()
 	stranger := newBrokerCaller(t)
@@ -801,12 +699,6 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-// socketCheckWaitsOnAFlight reports whether a goroutine of the process waits in a select under a
-// live socket's broker-token check (callerStillResolves, through
-// ciphertoken.Verifier.LiveKeptUntil). The one select on that path is the verifier's wait on the
-// flight the check opened or joined. No state the row can read shows that wait: the check's last
-// act the row sees before it is its read of the verifier's clock, which comes before the check's
-// look at the cache and its join.
 func socketCheckWaitsOnAFlight() bool {
 	return goroutinesParkedIn("select", "ciphertoken.(*Verifier).LiveKeptUntil(", "api.(*server).callerStillResolves(") > 0
 }
@@ -873,8 +765,6 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	}
 	asked := rig.broker.Count()
 
-	// The kept answer ends on the verifier's clock alone, so the request, not the socket's
-	// check, opens the token's flight, and is held in it before the bucket is read.
 	cacheClock.fake.Set(keptEnd)
 	holdNext.Store(true)
 	request := caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
@@ -931,9 +821,6 @@ func TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck(t *testing.T
 	}
 }
 
-// pickState is where a pickHold holds a live socket's writer: at a look that found nothing
-// waiting, or at one that found a hub frame waiting and the stream empty, which is the look after
-// the pick took a stream frame ahead of a hub frame (liveSocket.write's taken).
 type pickState int
 
 const (
@@ -941,16 +828,11 @@ const (
 	pickTaken
 )
 
-// pickHold holds a live socket's writer at its beforePick, between its look at the hub's queue and
-// its pick, in a state pickState names. holdNext arms one hold, waitHeld waits until the writer is
-// held and answers where, and release lets it pick.
 type pickHold struct {
 	armed  atomic.Bool
 	held   chan pickState
 	resume chan struct{}
-	// done ends every hold when the test ends, ahead of the rig's cleanups, which wait for the
-	// socket's writer.
-	done chan struct{}
+	done   chan struct{}
 }
 
 func newPickHold(t *testing.T) *pickHold {
@@ -959,7 +841,6 @@ func newPickHold(t *testing.T) *pickHold {
 	return hold
 }
 
-// beforePick is the socket's.
 func (h *pickHold) beforePick(socket *liveSocket, takesStream bool) {
 	var state pickState
 	switch {
@@ -986,8 +867,6 @@ func (h *pickHold) beforePick(socket *liveSocket, takesStream bool) {
 
 func (h *pickHold) holdNext() { h.armed.Store(true) }
 
-// waitHeld waits until the writer is held and answers where. Its one bound is the test binary's
-// deadline (testwait.Receive).
 func (h *pickHold) waitHeld(t *testing.T) pickState {
 	t.Helper()
 	return testwait.Receive(t, "the writer held at its pick", h.held)
@@ -995,9 +874,6 @@ func (h *pickHold) waitHeld(t *testing.T) pickState {
 
 func (h *pickHold) release() { h.resume <- struct{}{} }
 
-// refusedSocketRig is a live socket rig whose person a row ends (endableIdentity), with its checks
-// on fake, the server's clock, its pings on pings and its read deadlines on a fake no one moves,
-// and its writer's picks held by writer.
 type refusedSocketRig struct {
 	*liveSocketRig
 	person *endableIdentity
@@ -1021,8 +897,6 @@ func newRefusedSocketRig(t *testing.T, listen func(net.Listener) net.Listener) *
 	return rig
 }
 
-// openHeld opens a socket with its writer held at its first, idle, pick, and answers the page, the
-// socket, and the count of the pings the page has read.
 func (rig *refusedSocketRig) openHeld(t *testing.T) (*socketClient, *liveSocket, *atomic.Int32) {
 	t.Helper()
 	rig.person.ended.Store(false)
@@ -1041,8 +915,6 @@ func (rig *refusedSocketRig) openHeld(t *testing.T) (*socketClient, *liveSocket,
 	return client, socket, pinged
 }
 
-// refuse ends the person and moves the server's clock to the socket's next check, which refuses
-// them and cancels the socket's context, and waits for that end.
 func (rig *refusedSocketRig) refuse(t *testing.T, socket *liveSocket) {
 	t.Helper()
 	rig.person.ended.Store(true)
@@ -1118,7 +990,6 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 			if rig.writer.waitHeld(t) == pickTaken {
 				break
 			}
-			// The pick took the hub frame, and both went out in order.
 			client.refusal(t, "hub", "INVALID_FRAME")
 			client.event(t, "stream")
 		}
@@ -1155,9 +1026,6 @@ func TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// slowIntrospectTransport wraps http.DefaultTransport for the broker-token verifier so a row can
-// hold an introspection until the row releases it or the request's context ends, or fail it
-// outright to stand in for an unreachable broker.
 type slowIntrospectTransport struct {
 	mu      sync.Mutex
 	holding bool
@@ -1166,8 +1034,6 @@ type slowIntrospectTransport struct {
 	failErr error
 }
 
-// hold holds every later introspection until the returned release runs or the request's context
-// ends, signalling each held request on started.
 func (tr *slowIntrospectTransport) hold(t *testing.T) (started <-chan struct{}, release func()) {
 	t.Helper()
 	ch := make(chan struct{}, 8)
@@ -1187,7 +1053,6 @@ func (tr *slowIntrospectTransport) hold(t *testing.T) (started <-chan struct{}, 
 	return ch, release
 }
 
-// failWith makes every later introspection fail immediately with err without reaching the stub.
 func (tr *slowIntrospectTransport) failWith(err error) {
 	tr.mu.Lock()
 	tr.failErr = err
@@ -1215,9 +1080,6 @@ func (tr *slowIntrospectTransport) RoundTrip(r *http.Request) (*http.Response, e
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// heldUpgrade is a socket's upgrade a row dials while something the upgrade waits on is held
-// (dialHeld): answered closes once the dial has returned, and conn, response and err are what it
-// returned, read only after that close.
 type heldUpgrade struct {
 	answered chan struct{}
 	conn     *gws.Conn
@@ -1225,11 +1087,6 @@ type heldUpgrade struct {
 	err      error
 }
 
-// dialHeld dials the socket at url, the live socket or a document socket, with header on a
-// goroutine of its own, for a row that moves the server's clock while the upgrade waits for the
-// broker, with no handshake timeout of the dialer's own, as dialLive dials. The dial's connection
-// closes when the test ends, which also ends a handshake still waiting for the server's answer, and
-// the cleanup waits for the dial to return.
 func dialHeld(t *testing.T, url string, header http.Header) *heldUpgrade {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -1318,14 +1175,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the broker introspection to enter the slow broker stand-in", started)
 
-		// Inside the second after keptEnd the socket still delivers frames. The hold is armed
-		// before "inside" is queued, so it catches the writer either at the idle pick after it
-		// has written "inside" or at a pick before it took "inside", with "inside" still on the
-		// hub's queue. In that second case the hold is armed again while the writer is held, so
-		// it catches the writer's next pick and none the writer has already passed, and the
-		// writer is let go: it takes "inside", writes it, and is held at the idle pick after it.
-		// Each hold is armed while the writer has yet to take "inside", so the writer always
-		// comes to a pick the hold catches, and no wait for the hold can last forever.
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		writer.holdNext()
 		if !socket.Send(liveRefusal("inside", "INVALID_FRAME", "inside the grace second")) {
@@ -1342,14 +1191,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client.refusal(t, "inside", "INVALID_FRAME")
 
-		// Hold the writer at its next idle pick, advance to keptEnd + 1 s while the broker
-		// stand-in is still held, queue a frame after the deadline, and let the writer go: the
-		// context must already be cancelled with errCredentialExpired so no frame goes out and
-		// the socket closes with contracts.LiveSocketMaxAgeClose without waiting on the broker.
-		// The hold is armed while the writer is held at its idle pick after "inside", so it
-		// catches the writer's next pick and none the writer has already passed. The writer is
-		// let go once "wake" is queued: it takes "wake", writes it, finds nothing queued at its
-		// next pick, and is held there, so the wait for the hold cannot last forever.
 		writer.holdNext()
 		if !socket.Send(liveRefusal("wake", "INVALID_FRAME", "wake before deadline")) {
 			t.Fatal("the socket refused the wake frame")
@@ -1361,12 +1202,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 				state, len(socket.queue))
 		}
 		fake.Set(keptEnd.Add(check))
-		// The check's deadline on the fake clock ends the socket here. The stand-in holds the
-		// introspection until release() or until the introspection's own context ends, which the
-		// rig's verifier bounds at the test's give-up (testwait.BoundArm, in introspectTimeout's
-		// place); without the deadline the socket would end only there, and the wait for its end
-		// below would give up. The writer is released only after the cancel and the late frame's
-		// queue, so the frame cannot race the cancel.
 		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the broker is held", socket.ctx.Done())
 		if got := rig.broker.Count() - askedAtOpen; got != 0 {
 			t.Fatalf("the slow broker stand-in had already answered %d times before the close, want 0 (still held)", got)
@@ -1378,11 +1213,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 				code, messages, contracts.LiveSocketMaxAgeClose)
 		}
 
-		// The check gave up at its deadline and left the introspection it opened running. Once
-		// the broker stand-in answers, that answer is kept, so the next request on the token
-		// reads it and asks the broker nothing. The rig's verifier holds that introspection until
-		// the test gives up (testwait.BoundArm), so however long a busy runner takes between hold
-		// and release(), the broker is reached.
 		release()
 		asked := askedAtOpen + 1
 		waitUntil(t, "the socket check's introspection to reach the broker once released", func() bool {
@@ -1427,8 +1257,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			})
 		}
 
-		// Expire the verifier's cache entry while the server's clock still stands short of
-		// keptEnd, so another request opens the singleflight first and holds at the slow broker.
 		started, release := transport.hold(t)
 		cacheClock.fake.Set(keptEnd)
 		whoamiDone := make(chan *httptest.ResponseRecorder, 1)
@@ -1439,8 +1267,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}()
 		testwait.Receive(t, "the other request's introspection to enter the slow broker stand-in", started)
 
-		// Fire the socket's check at keptEnd; it misses the cache and joins the in-flight
-		// singleflight with deadline keptEnd + 1 s.
 		awaitArmedAt(t, fake, "the socket's check at keptEnd", keptEnd)
 		beforeReads := cacheClock.reads.Load()
 		fake.Set(keptEnd)
@@ -1448,8 +1274,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			return cacheClock.reads.Load() > beforeReads
 		})
 
-		// Advancing to keptEnd + 1 s closes the socket with reopen while the other request is
-		// still waiting on the slow broker.
 		fake.Set(keptEnd.Add(check))
 		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the other request's flight is held", socket.ctx.Done())
 		if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
@@ -1461,10 +1285,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			t.Fatalf("the other request returned early (%d) while the broker stand-in was still held", rec.Code)
 		default:
 		}
-		// The broker answers here. The rig's verifier holds the introspection until the test
-		// gives up (testwait.BoundArm, in introspectTimeout's place), so the broker's answer
-		// reaches the other request however long a busy runner takes between the hold and the
-		// release().
 		release()
 		rec := testwait.Receive(t, "the other request to finish once the broker answers", whoamiDone)
 		if rec.Code != http.StatusOK {
@@ -1495,9 +1315,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the introspection to reach the broker stand-in", started)
 
-		// The rig's verifier holds the introspection until the test gives up (testwait.BoundArm,
-		// in introspectTimeout's place), so the broker's answer reaches it however long a busy
-		// runner takes between hold and release().
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		release()
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
@@ -1524,10 +1341,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the first renewal introspection to reach the broker stand-in", started)
 
-		// Answer live at keptEnd + 500 ms so the new kept answer ends at keptEnd + 5.5 s. The
-		// rig's verifier holds the introspection until the test gives up (testwait.BoundArm, in
-		// introspectTimeout's place), so the broker's answer reaches it however long a busy runner
-		// takes between hold and release().
 		renewedAt := keptEnd.Add(500 * time.Millisecond)
 		nextKeptEnd := renewedAt.Add(ciphertoken.AffirmativeCacheTTL)
 		fake.Set(renewedAt)
@@ -1538,11 +1351,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client.refusal(t, "still-open", "INVALID_FRAME")
 
-		// Checks at +6 s .. +10 s hit the renewed cache; after +10 s the socket wakes at
-		// nextKeptEnd (+10.5 s) rather than waiting until +11 s, so drive +6 s .. +9 s with
-		// socketChecksResolve, then +10 s directly, and wait for the check armed at nextKeptEnd
-		// alone, which a socket that did not wake there never arms. That check fires the
-		// introspection before its +11.5 s deadline.
 		lastHit := keptEnd.Add(5 * check)
 		socketChecksResolve(t, rig.served, fake, rig.verifierClock, keptEnd.Add(check), lastHit, check, client.open, "the broker token's live socket")
 		beforeReads := rig.verifierClock.reads.Load()
@@ -1596,18 +1404,11 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		const token = "a-token-whose-broker-stalls-at-the-upgrade"
 		rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
 
-		// The verifier keeps no answer for the token yet, so the upgrade's verification opens
-		// the token's introspection, which the stand-in holds.
 		started, release := transport.hold(t)
 		upgrade := dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
 			presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil)))
 		testwait.Receive(t, "the upgrade's introspection to enter the slow broker stand-in", started)
 
-		// While the broker holds the upgrade, no check of its socket may be armed: one armed then
-		// would fire at 1 s, join the upgrade's introspection with its deadline at 2 s, and there
-		// cancel the socket's context, the parent of the upgrade's own, so the upgrade would be
-		// answered 503 BROKER_UNAVAILABLE. Read the server's clock for one after the span below,
-		// then move it 2.5 s past the open in one step.
 		testwait.Span(t, 300*time.Millisecond, "the socket's check goroutine starts before the upgrade's handler, and nothing "+
 			"orders the moment it would arm its first check against the stand-in's signal: it sets no state before "+
 			"that arm, no later action of the server follows it, and synctest does not reach the server's real "+
@@ -1619,9 +1420,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		fake.Set(answeredAt)
 
-		// The rig's verifier holds the introspection until the test gives up (testwait.BoundArm,
-		// in introspectTimeout's place), so the broker's answer reaches the upgrade however long a
-		// busy runner takes between hold and release().
 		release()
 		testwait.Receive(t, "the server's answer to the upgrade once the broker answers", upgrade.answered)
 		if upgrade.err != nil {
@@ -1634,13 +1432,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client.refusal(t, "admitted", "INVALID_FRAME")
 
-		// The upgrade's verification left the broker's answer kept from answeredAt for 5 s, and
-		// the socket's first check falls one check after that verification returned, where it
-		// reads that kept answer and asks the broker nothing.
 		awaitSocketKeptEnd(t, socket, answeredAt.Add(ciphertoken.AffirmativeCacheTTL), "the kept answer the upgrade's verification left")
-		// The socket's age (liveSocketAge) runs on the same clock. It is armed as the upgrade
-		// returns, often before the first check, and falls at least contracts.LiveSocketMinAge after
-		// answeredAt, so the row waits for a deadline before it; Armed lists deadlines earliest first.
 		first := answeredAt.Add(check)
 		aged := answeredAt.Add(contracts.LiveSocketMinAge)
 		armed := testwait.Until(t, "the socket's first check armed, before its age at "+aged.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
@@ -1707,13 +1499,10 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
 	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(check), keptEnd, check, client.open, "the broker token's live socket")
 
-	// The socket's check at the kept answer's end misses the cache and opens the flight, which the
-	// broker stand-in holds.
 	started, release := transport.hold(t)
 	fake.Set(keptEnd)
 	testwait.Receive(t, "the socket check's introspection to enter the slow broker stand-in", started)
 
-	// A request on the same token inside that second misses the cache and joins the flight.
 	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
 	beforeReads := rig.verifierClock.reads.Load()
 	whoamiDone := make(chan *httptest.ResponseRecorder, 1)
@@ -1726,7 +1515,6 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 		return rig.verifierClock.reads.Load() > beforeReads
 	})
 
-	// The check's deadline passes while the broker is still held: the socket closes for a reopen.
 	fake.Set(keptEnd.Add(check))
 	testwait.Receive(t, "the socket's context to end at the kept answer's end + 1 s while the broker is held", socket.ctx.Done())
 	if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {

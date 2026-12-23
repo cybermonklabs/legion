@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keptAskQuestion and keptAskAnswer are the question of the ask TestAnAgentCannotDropAnAnsweredAsk
-// answers and the words its person answers it with.
 const (
 	keptAskQuestion = "Which name do we ship?"
 	keptAskAnswer   = "Ship the name we have."
@@ -39,20 +37,13 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 	handler, database := blockAskHandler(t)
 	personalToken := personalTokenHolding(t, database, model.ScopePerson)
 	writes := []struct {
-		name string
-		// path is the route the write goes to, on the issue and its spec.
-		path func(issueKey, artifactID string) string
-		body map[string]any
-		// upload is set on a whole-document replacement, which names the token of the version it
-		// replaces (storeArtifact).
-		upload bool
-		// refusal is what the refusal says after its ask's node and question, %s being the block's
-		// address.
+		name    string
+		path    func(issueKey, artifactID string) string
+		body    map[string]any
+		upload  bool
 		refusal string
-		// taken is the status the person's write is answered with, and holds what the spec holds
-		// once it is.
-		taken int
-		holds string
+		taken   int
+		holds   string
 	}{
 		{
 			name:    "an edit that drops the block",
@@ -104,8 +95,6 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				issue := createInteractionIssue(t, handler, project, "An answered decision", original)
 				askID := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"chosen": keptAskQuestion})["chosen"]
 				answerDecisionBlock(t, handler, askID, "alice", []string{"Keep"}, keptAskAnswer, nil)
-				// The answer writes one version, the block's kept state alone (R3); the agent's write
-				// is read against the document as that version left it.
 				requireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
 				path := write.path(issue.Key, issue.PrimaryArtifactID)
 				body := map[string]any{"actor": sessionActor()}
@@ -151,14 +140,11 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				if strings.Contains(spec, ":::ask{#chosen") || !strings.Contains(spec, write.holds) {
 					t.Fatalf("the spec after the person's %s %s = %q, want no ask block chosen and %q", write.name, person.name, spec, write.holds)
 				}
-				// The person's removal stays: one asserted removed_by from the ask's node to them.
 				if held := removalsOfAsk(t, database, askID); len(held) != 1 || !held[0].Asserted ||
 					held[0].ToKind != graphstore.KindPerson || held[0].ToID != "alice" {
 					t.Fatalf("the person's %s %s left the removals %+v on the ask's node, want one asserted to alice", write.name, person.name, held)
 				}
 
-				// The person writes the ask's block back; the settlement that binds the ask's row to
-				// it retracts the removal.
 				back := person.send(t, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 					"actor": sessionActor(), "name": "spec.md", "content": original,
 					"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
@@ -176,7 +162,6 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 	}
 }
 
-// removalsOfAsk is every removed_by tuple of askID's node, in the order they were appended.
 func removalsOfAsk(t *testing.T, database *store.Store, askID string) []graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.History(context.Background(), database.Pool, graphstore.KindAsk, askID, graphstore.TupleRemovedBy)
@@ -186,8 +171,6 @@ func removalsOfAsk(t *testing.T, database *store.Store, askID string) []graphsto
 	return held
 }
 
-// requireAnswerInSpec fails t unless the spec, as GET .../text reads it, holds its ask block chosen,
-// and its asks member holds the person's answer on that block.
 func requireAnswerInSpec(t *testing.T, handler http.Handler, spec, when string) {
 	t.Helper()
 	text := agentText(t, handler, spec)

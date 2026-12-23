@@ -24,15 +24,11 @@ func TestEachChangeOfTheWaitIsDueAtOnce(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("the close_wait_publish rows after the merge = %+v, want the entry's one", rows)
 	}
-	// The row waits on the backoff a failed attempt leaves, as the executor's own failure writes
-	// it (daemon's outbox backoff): it is due two minutes out.
 	backoff := rig.now.Add(2 * time.Minute)
 	if _, err := rig.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", rows[0].id, backoff); err != nil {
 		t.Fatalf("stand the publish row on its backoff: %v", err)
 	}
 
-	// A change of what the close waits for: the first read of the checks, which stores a wait
-	// naming the check and the production assessment in place of the unread one the entry stored.
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
 	after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
@@ -100,7 +96,6 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	}
 	rig.dueAt(rows[0].id, rig.now.Add(2*time.Minute))
 
-	// The withdrawal of the one defect leaves the close waiting for nothing: the issue closes.
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
 	rig.stands(waitRoot, phase.Done, "done")

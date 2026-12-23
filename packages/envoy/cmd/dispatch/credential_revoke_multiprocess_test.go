@@ -448,7 +448,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	t.Run("a personal token's expiry", func(t *testing.T) {
 		t.Parallel()
 		person := signInOn(t, a, "token.expiry@d.example")
-		expiry := expiryDatabaseNow(t, pair.database).Add(30 * time.Second)
+		expiry := expiryDatabaseNow(t, pair.database).Add(personalTokenTestLifetime)
 		var minted expiringToken
 		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "expires", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint the token: %v", err)

@@ -121,7 +121,6 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	makeAnswersProjectPrivate(t, f)
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
-	// newAsOfRig runs no outbox beside its server, so the fixture runs one of its own.
 	f.publishOutboxItself(t)
 
 	target := withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut)
