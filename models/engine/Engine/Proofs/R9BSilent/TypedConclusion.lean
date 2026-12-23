@@ -1,4 +1,3 @@
-import Engine.Proofs.R9BSilent.DrainProgress
 import Engine.Proofs.R9BSilent.WorkDrainResolution
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent

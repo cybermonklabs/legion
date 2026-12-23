@@ -26,6 +26,9 @@ import Engine.Proofs.R9BSilent.TypedProvenance
 import Engine.Proofs.R9BSilent.SilentFence
 import Engine.Proofs.R9BSilent.RetentionClock
 import Engine.Proofs.R9BSilent.AbortRetirement
+import Engine.Proofs.R9ARecovery.PreTicketOutcome
+import Engine.Proofs.R9BSilent.RefusalDutyCoverage
+import Engine.Proofs.R9BSilent.ParentDutyCoverage
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -179,6 +182,13 @@ theorem selectedReplacementSettlesDueWork (r : Runner Original) (boot : Boots r)
       (currentArchitectHasAdmittedSlot r boot m attempt owed.key current reader) reader
 
 
+/-- A pending inherited nudge must keep offering service on one exact
+cancelled attempt and successor, not a succession of unrelated rows. -/
+def InheritedNudgeOffers (r : Runner Original) (n id : Nat) : Prop :=
+  ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id → ∃ worker,
+    ∀ j ≥ k, ∃ m ≥ j, ∃ stamp, (r.state m).carriedWorkerNudgeEnabled worker id stamp ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.applyCarriedWorkerNudge worker id)
+
 /-- If no intervening authorized outcome changes the installed reader,
 the clock, nudge and receipt services select its exact replacement. The
 stability assumptions apply only before that replacement is selected. -/
@@ -188,8 +198,7 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
     (configured : ∀ k, (r.state k).native.limits = some limits)
     (mode : (r.state n).keepsMode (r.state n).fleet)
     (due : owed.deadline ≤ (timed (r.state n)).now)
-    (inheritedProgress : ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id →
-      ∃ m ≥ n, ∃ stamp, (world (r.state m)).daemon.nudged id = some stamp)
+    (inheritedOffers : InheritedNudgeOffers r n id)
     (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
       (world (r.state k)).dispatch.obligations id = some owed ∧
       (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
@@ -229,8 +238,12 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
           cases known : (world (r.state k)).daemon.nudged id with
           | none => rfl
           | some t => exact (absent ⟨k, later, t, known⟩).elim
-        exact ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live,
-          fun inherited => absent (inheritedProgress k later inherited)⟩)
+        refine ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live, ?_⟩
+        intro inherited
+        obtain ⟨worker, offers⟩ := inheritedOffers k later inherited
+        obtain ⟨m, after, stamp, _, _, wrote⟩ :=
+          R9ARecovery.recurringCarriedWorkerNudgeIsApplied r service.1 k worker id offers
+        exact absent ⟨m+1, Nat.le_trans later (Nat.le_trans after (Nat.le_succ _)), stamp, wrote⟩)
     exact absent ⟨k + 1, Nat.le_trans later (Nat.le_succ k), _, (selectedNudgeUsesSample r k id limits (configured k) selected).1⟩
   obtain ⟨nudgeAt, nudgeLater, nudge, noted⟩ := eventualNudge
   let start := max readAt nudgeAt
@@ -254,8 +267,7 @@ theorem stableReaderSettlesSilentDuty (r : Runner Original) (input : InputTrace)
     (configured : ∀ k, (r.state k).native.limits = some limits)
     (mode : (r.state n).keepsMode (r.state n).fleet)
     (due : owed.deadline ≤ (timed (r.state n)).now)
-    (inheritedProgress : ∀ k ≥ n, (r.state k).pendingInheritedWorkerNudge id →
-      ∃ m ≥ n, ∃ stamp, (world (r.state m)).daemon.nudged id = some stamp)
+    (inheritedOffers : InheritedNudgeOffers r n id)
     (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
       (world (r.state k)).dispatch.obligations id = some owed ∧
       (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
@@ -268,7 +280,7 @@ theorem stableReaderSettlesSilentDuty (r : Runner Original) (input : InputTrace)
       ArchitectOwed (r.state (m + 1)) owed.key := by
   have initially := (stable n (Nat.le_refl _) (fun j lower earlier => (Nat.not_lt_of_ge lower earlier).elim)).1
   obtain ⟨m, after, selected⟩ := stableReaderEventuallyReplaces r boot n id owed attempt limits
-    service configured mode due inheritedProgress stable
+    service configured mode due inheritedOffers stable
   obtain ⟨stamp, wrote, sampled, grace, ended, owedNext⟩ :=
     selectedReplacementSettlesDueWork r boot n m id owed attempt initially after selected
   exact ⟨m, after, stamp, wrote, sampled, grace, ended, owedNext⟩
