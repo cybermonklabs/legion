@@ -63,6 +63,7 @@ type bootConfig struct {
 	NATSDisabled               bool
 	NATSReplicas               int
 	TestHooksEnabled           bool
+	TestCutoverHoldDirectory   string
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int
 	SettleDelay                time.Duration

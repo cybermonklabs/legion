@@ -2961,13 +2961,15 @@ of two things:
   does not have the events route yet, any other 4xx with a Dispatch error code, a refusal of the
   transport (for example a TLS alert), or an answer whose body is not a page of events.
 
-Dispatch's events route answers `200` for an issue that it does not hold, and it makes its
-refusals (the credential answers, the `400 INVALID_QUERY`, the `no route` 404) for every request
-alike, so those refusals are not about one issue. A 5xx can be about one issue: an ask event in
-its log whose stored payload Dispatch cannot read answers `500` for that log alone. The boot then
-waits on that issue, and the error it logs at each attempt names it (`prepare who set the label of
-<KEY> for admission: …`). To let the boot complete, move that issue out of `triage`, to `todo`,
-or take its `legion` label off: the next attempt reads no log for it, and the listing applies.
+An issue history read returns `404 ISSUE_NOT_FOUND` if the daemon cannot read the issue's project.
+The history route also gives this answer for a missing issue when it checks project visibility.
+With no private project, an unrestricted caller bypasses that check and gets an empty event log for a missing issue.
+If project access was lost after the [boot's credential check](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), check the project's grant for the person in `BROKER_EXCHANGE_ACCOUNTS`.
+
+A `500` can be about one issue: an ask event in its log whose stored payload Dispatch cannot read makes that log read fail.
+The boot waits on that issue and logs `prepare who set the label of <KEY> for admission`.
+To let the boot complete, move the issue to `todo` or remove its `legion` label.
+The next attempt does not read the issue's log.
 
 ### A recorded issue whose listing needs a status source
 
