@@ -1,23 +1,26 @@
 -- 20261222210717_delivery_intents.up.sql
 --
--- delivery_intents holds one row per delivery of a post to an addressee, committed in the write's
--- own transaction beside its event and attempt row (or, for a pending attempt an older build left
--- with none, by the outbox's adoption, outbox/intents_adoption.go), and relayed by the outbox after
--- the commit: comment mentions (at create and on an edit that adds a mention), direct messages to a
--- session or a role, broadcast copies, and Retries of a mention or of a message.
+-- delivery_intents holds one row per delivery of a post to an addressee, relayed by the outbox
+-- after its commit: comment mentions (at create and on an edit that adds a mention), direct
+-- messages to a session or a role, broadcast copies, and Retries of a mention or of a message.
+-- The write commits it in its own transaction beside the attempt row; a create or an edit names
+-- the event it appends, and a Retry names the post's creating event. For a pending attempt
+-- an older build left with no intent, the outbox's adoption writes it (outbox/intents_adoption.go).
 --
 -- post_kind, post_id, target and attempt name the attempt row the intent settles
 -- (comment_deliveries by comment, target and attempt; message_deliveries by message and attempt),
 -- keyed uniquely so each attempt has at most one intent. dedupe_id is the idempotency key the send
 -- carries (not unique, since a Retry repeats its mention's or message-and-mode's key). event_id,
--- event_owner and event_seq carry the ordering key of the post's event (nullable only for an
--- attempt an older build left whose event the relay does not find). claimed_at mirrors the attempt
+-- event_owner and event_seq carry the ordering key of the post's event. event_id is null, and
+-- event_seq 0, where no event is found: for an attempt an older build left whose event the
+-- adoption does not find (event_owner is null too), and for a message Retry whose creating event
+-- is not stored (loadMessageFirstEvent). claimed_at mirrors the attempt
 -- row's claim while the relay holds it, keeping older builds' senders off the attempt during a
 -- rolling update, and first_tried_at dates the relay's first try of the intent, which the
 -- listener take-over window is counted from. receipt_event_id is the comment.delivery or
 -- message.delivery event the relay's settle appended for the attempt, null where it appended none;
 -- a request waiting for the relay's outcome names it among the events its write reached its
--- audience through (write_recipients), as the base's request named the receipt its own send wrote.
+-- audience through (write_recipients).
 -- delivery_intents_event_id lets a batch read the intents of the events it holds, and
 -- delivery_intents_pending on next_attempt_at where state is pending lets the intent pass read
 -- the intents due now.
@@ -30,17 +33,17 @@
 -- comment), so past-time reads (asof) keep only mentions present at the cut. It is nullable with
 -- no default, a catalog-only change.
 --
--- comment_deliveries.requested_by is the actor whose Retry opened or resumed the attempt, as
--- message_deliveries.requested_by is for a message's (migration 0054): the relay names it as the
--- actor of the attempt's comment.delivery receipt and of its graph write, and names the comment's
--- author where it is null - an attempt the comment's create or edit opened, or an older build's.
+-- comment_deliveries.requested_by is the actor whose Retry opened the attempt or last resumed it.
+-- The relay names it as the actor of the attempt's comment.delivery receipt and of its graph
+-- write, and names the comment's author where it is null - an attempt the comment's create or
+-- edit opened, or an older build's.
 -- It is nullable with no default, a catalog-only change.
 --
--- Expand only: one new table with its indexes and trigger, and two nullable columns with no
--- default, on comment_mentions and comment_deliveries. The release before this one neither reads
--- nor writes delivery_intents, comment_mentions.added_at or comment_deliveries.requested_by
--- (internal/dispatch/store/README.md, "Rolling releases"). This migration refuses and rewrites no
--- row.
+-- Expand only: one new table with its indexes, its trigger and the trigger's function, and two
+-- nullable columns with no default, on comment_mentions and comment_deliveries. The release before
+-- this one neither reads nor writes delivery_intents, comment_mentions.added_at or
+-- comment_deliveries.requested_by (internal/dispatch/store/README.md, "Rolling releases"). This
+-- migration refuses and rewrites no row.
 --
 -- The two alters take ACCESS EXCLUSIVE on comment_mentions and then on comment_deliveries in one
 -- transaction, so the second waits while the first is held, and every read of comment_mentions
