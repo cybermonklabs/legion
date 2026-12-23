@@ -1,37 +1,63 @@
 engine biome(1.0)
 language js(typescript, jsx)
 
+// Grit matches the whole captured string or template chunk. Require token boundaries within it.
 predicate report_class($text) {
   or {
     and {
-      $text <: r"(?:^|[\s:'\"`])!?-?(?:[mp][xysetrbl]?|gap(?:-[xy])?|space-[xy]|scroll-[mp][xysetrbl]?)-(?:5|7|9|\d{2,}|\d*\.\d+|\[(?:-?[.\d]|calc\()[^\s\]]*\])!?(?:$|[\s'\"`])",
+      $text <: r"(?s).*(?:^|[\s:'\"`])!?-?(?:[mp][xysetrbl]?|gap(?:-[xy])?|space-[xy]|scroll-[mp][xysetrbl]?)-(?:5|7|9|\d{2,}|\d*\.\d+|\[(?:-?[.\d]|calc\()[^\s\]]*\])!?(?:$|[\s'\"`]).*",
       register_diagnostic(span=$text, message="design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px (Tailwind steps 1, 2, 3, 4, 6 or 8).")
     },
     and {
-      $text <: r"(?:^|[\s:'\"`])!?rounded(?:-(?:[tblrse]{1,2}))?(?:-(?:sm|xl|\d+xl|\[(?:-?[.\d]|calc\()[^\s\]]*\]))?!?(?:$|[\s'\"`])",
+      $text <: r"(?s).*(?:^|[\s:'\"`])!?rounded(?:-(?:[tblrse]{1,2}))?(?:-(?:sm|xl|\d+xl|\[(?:-?[.\d]|calc\()[^\s\]]*\]))?!?(?:$|[\s'\"`]).*",
       register_diagnostic(span=$text, message="design/corner: Use rounded-md for controls, rounded-lg for cards, rounded-xs for checkbox marks or rounded-full for round marks.")
     },
     and {
-      $text <: r"(?:^|[\s:'\"`])!?-?z-(?:\d+|\[(?:-?\d|calc\()[^\s\]]*\])!?(?:$|[\s'\"`])",
+      $text <: r"(?s).*(?:^|[\s:'\"`])!?-?z-(?:\d+|\[(?:-?\d|calc\()[^\s\]]*\])!?(?:$|[\s'\"`]).*",
       register_diagnostic(span=$text, message="design/layer: Use z-(--layer-popup), --layer-modal, --layer-popup-in-modal or --layer-notice instead of a numeric layer.")
     },
     and {
-      $text <: r"(?:^|[\s:'\"`])!?(?:text-(?:base|lg|\d+xl|\[(?:length:)?[.\d][^\s\]]*\])(?:/[^\s'\"`]+)?|leading-(?:\d+(?:\.\d+)?|none|tight|snug|normal|relaxed|loose|\[(?:-?[.\d]|calc\()[^\s\]]*\])|font-(?:thin|extralight|light|bold|extrabold|black)|uppercase)!?(?:$|[\s'\"`])",
+      $text <: r"(?s).*(?:^|[\s:'\"`])!?(?:text-(?:base|lg|\d+xl|\[(?:length:)?[.\d][^\s\]]*\])(?:/[^\s'\"`]+)?|leading-(?:\d+(?:\.\d+)?|none|tight|snug|normal|relaxed|loose|\[(?:-?[.\d]|calc\()[^\s\]]*\])|font-(?:thin|extralight|light|bold|extrabold|black)|uppercase)!?(?:$|[\s'\"`]).*",
       register_diagnostic(span=$text, message="design/type: Use text-xs (12/16), text-sm (14/20), text-sm leading-prose (14/22) or text-xl (20/28), at weight 400, 500 or 600.")
     },
     and {
-      $text <: r"(?:^|[\s:'\"`])!?(?:bg|border(?:-[tblrsexy])?|text|ring(?:-offset)?|outline|fill|stroke|decoration|caret|accent|divide|shadow|from|via|to)-(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|taupe|mauve|mist|olive)-\d+|\[(?:color:)?(?:#|(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\()[^\s\]]*\])(?:/[^\s'\"`]+)?!?(?:$|[\s'\"`])",
+      $text <: r"(?s).*(?:^|[\s:'\"`])!?(?:bg|border(?:-[tblrsexy])?|text|ring(?:-offset)?|outline|fill|stroke|decoration|caret|accent|divide|shadow|from|via|to)-(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|taupe|mauve|mist|olive)-\d+|\[(?:color:)?(?:#|(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\()[^\s\]]*\])(?:/[^\s'\"`]+)?!?(?:$|[\s'\"`]).*",
       register_diagnostic(span=$text, message="design/colour: Use a named design colour role, such as bg-surface or text-muted, instead of a palette value.")
     }
   }
+}
+
+// Match a literal value or shorthand, not a function or a mix containing named tokens.
+pattern literal_spacing() {
+  r"(?i)^[\"']?\s*(?:(?:auto|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|%|d?v[wh])?)(?:\s+|[\"']?$)){1,4}[\"']?$"
+}
+
+pattern allowed_spacing() {
+  r"(?i)^[\"']?\s*(?:(?:auto|[+-]?(?:(?:0+(?:\.0+)?|\.0+)(?:px|r?em|ch|%|d?v[wh])?|(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem))(?:\s+|[\"']?$)){1,4}[\"']?$"
+}
+
+predicate off_scale_weight($value) {
+  $value <: or {
+    JsNumberLiteralExpression(),
+    JsUnaryExpression(argument=JsNumberLiteralExpression()) where { $value <: r"^[+-]\s*\S+$" },
+    JsStringLiteralExpression() where {
+      $value <: r"(?i)^[\"']\s*(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|bold|bolder|lighter)\s*[\"']$"
+    }
+  },
+  not $value <: r"^[\"']?\s*(?:\+\s*)?(?:400|500|600)(?:\.0+)?\s*[\"']?$"
 }
 
 predicate report_literal($name, $value) {
   or {
     and {
       $name <: r"^[\"']?(?:(?:margin|padding|scrollMargin|scrollPadding|scroll-margin|scroll-padding)(?:[A-Z-][a-zA-Z-]*)?|(?:row|column)[Gg]ap|(?:row-|column-)?gap)[\"']?$",
-      $value <: r"^[\"']?-?(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.[0-9]+)(?:px|r?em|ch|%|v[wh]|dvh|dvw)?[\"']?$",
-      not $value <: r"^[\"']?-?(?:(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem)[\"']?$",
+      $value <: or {
+        JsStringLiteralExpression(),
+        JsNumberLiteralExpression(),
+        JsUnaryExpression(argument=JsNumberLiteralExpression())
+      },
+      $value <: literal_spacing(),
+      not $value <: allowed_spacing(),
       register_diagnostic(span=$name, message="design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px, or a named spacing token.")
     },
     and {
@@ -57,10 +83,7 @@ predicate report_literal($name, $value) {
           $value <: r"^[\"']?(?:[.\d]+(?:px|r?em|%)?|normal)[\"']?$",
           not $value <: r"^[\"'](?:16|20|22|28)px[\"']$"
         },
-        and {
-          $name <: r"^[\"']?font(?:Weight|-weight)[\"']?$",
-          $value <: r"^[\"']?(?:[123789]00|bold|bolder|lighter)[\"']?$"
-        },
+        and { $name <: r"^[\"']?font(?:Weight|-weight)[\"']?$", off_scale_weight($value) },
         and {
           $name <: r"^[\"']?text(?:Transform|-transform)[\"']?$",
           $value <: r"^[\"']uppercase[\"']$"
