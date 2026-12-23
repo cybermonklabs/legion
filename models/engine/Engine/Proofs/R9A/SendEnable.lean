@@ -36,24 +36,29 @@ private theorem sendCapture (s : RuleRunner.State) (id : SessionId) (ticket : St
   let w := NativeDrain.world before
   have readAttempt : w.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := pending.2.2
   have markSent : after.sent id = some () := by simp [after, outgoing, put]
+  have exactOutbox : (NativeDrain.world after).daemon.runtimeOutbox id = some ticket.key := by
+    simp [after, outgoing, NativeDrain.world, put]
   refine ⟨fun i x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, other⟩ effect queued
     cases kind <;> try cases queued
     by_cases thisId : other = id
     · subst other
-      change NativeDrain.captureQueue s.native.drain before after (.send id) i (.executionGrant, id) = _ at queued
-      unfold NativeDrain.captureQueue at queued
-      simp only [ite_true, readAttempt] at queued
+      change (if id = id then
+        match w.daemon.attempts id, (s.native.drain.rows i).effects (.start, id) with
+        | some a, some old =>
+          if a.key.issue = i ∧ after.sent id = some () then some { old with kind := .executionGrant } else none
+        | _, _ => none
+        else none) = some effect at queued
+      simp only [readAttempt, ite_true] at queued
       cases source : (s.native.drain.rows i).effects (.start, id) with
-      | none => rw [source] at queued; cases queued
+      | none => rw [source] at queued; contradiction
       | some old =>
         rw [source] at queued
         by_cases thisIssue : ticket.key.issue = i
         · subst i
-          simp only [markSent, and_self, ite_true] at queued
+          simp [markSent] at queued
           have same : intent = old := Option.some.inj (stored.symm.trans source)
           subst old
-          have effectEq := Option.some.inj queued
           subst effect
           refine ⟨?_, executionFresh, row, found, active⟩
           have idEq : intent.id = id := congrArg Prod.snd identity
@@ -62,12 +67,14 @@ private theorem sendCapture (s : RuleRunner.State) (id : SessionId) (ticket : St
     · simp [NativeDrain.captureQueue, thisId] at queued
   · rintro i ⟨kind, other⟩ took
     cases kind <;> try cases took
-    change NativeDrain.captureCommit before after (.send id) i (.start, other) = true at took
-    unfold NativeDrain.captureCommit at took
+    change (decide (id = other ∧ after.sent other = some ()) &&
+      (w.daemon.attempts other).any (fun a =>
+        decide (a.key.issue = i ∧ (NativeDrain.world after).daemon.runtimeOutbox other = some a.key))) = true at took
     have sameId : id = other := (of_decide_eq_true (Bool.and_eq_true_iff.mp took).1).1
     subst other
     rw [readAttempt] at took
-    have issue : ticket.key.issue = i := (of_decide_eq_true (Bool.and_eq_true_iff.mp took).2).1
+    have issue : ticket.key.issue = i := by
+      simpa [markSent, exactOutbox] using took
     subst i
     refine ⟨?_, ?_⟩
     · intro actual present
