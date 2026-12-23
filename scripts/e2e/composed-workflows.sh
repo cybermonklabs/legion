@@ -22,12 +22,8 @@ control_patch=
 history_input=
 archives=${LEGION_E2E_COMPOSED_ARCHIVES:-}
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
-# v-in-flight's seed: writers (the default, the pinned earlier writers' database, which the public
-# hosted run uses) or real-copy (a private copy of a real project's database that
-# LEGION_E2E_COMPOSED_V87_COPY names, in a private Job only).
 seed=writers
 seed_given=
-# The released legion-v28.13.1 asset the way back boots on the paused copy, by its published digest.
 v28_release_url=https://github.com/cybermonklabs/legion/releases/download/legion-v28.13.1/legion-linux-amd64.tar.gz
 v28_release_sha256=ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059
 v28_release=
@@ -122,7 +118,6 @@ case "$seed" in
   writers) ;;
   real-copy)
     [[ -n "$holds_case" && -z "$capture_early" ]] || refuse_input '--seed real-copy is only for the obsolete-holds candidate case'
-    # A hosted run uploads its evidence, and the copy's records must stay in the private Job.
     [[ "${GITHUB_ACTIONS:-}" != true ]] || refuse_input '--seed real-copy runs only in a private Job, never a hosted run'
     copy=${LEGION_E2E_COMPOSED_V87_COPY:-}
     copy=${copy#file://}
@@ -133,8 +128,6 @@ case "$seed" in
   *) refuse_input "unknown seed $seed (writers or real-copy)" ;;
 esac
 if [[ -n "$archives" ]]; then
-  # Staged archives give the trees. The candidate case also needs the commit graph for its
-  # ancestry checks, from --history-repo (which may be a tree-less partial clone); the captures need none.
   if [[ -n "$capture_early$holds_capture" ]]; then
     [[ -z "$history_input" ]] || refuse_input 'a capture reads LEGION_E2E_COMPOSED_ARCHIVES without --history-repo'
   else
@@ -193,8 +186,6 @@ archive_holds_revision() {
   printf '%s  %s\n' "$expected" "$file" >>"$evidence/verified-input-archives.sha256"
 }
 
-# revision_migrations <revision>: the paths of the daemon's migration files in that revision, from
-# its verified staged archive where the run has archives, else from the history repository.
 revision_migrations() {
   local dir=packages/daemon/internal/store/migrations
   if [[ -n "$archives" ]]; then
@@ -243,16 +234,12 @@ if [[ -n "$holds_case" ]]; then
     predecessor=$(jq -r .predecessor "$holds_pins")
     holds_revisions=("$predecessor")
     provisional_reasons=
-    # The continuation with real agents takes its staging route from these inputs; a run that names
-    # none says "real-agent step not run" in its receipts and is provisional.
     if [[ -z "${LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL:-}${LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE:-}${LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL:-}" ]]; then
       holds_provisional=true
       provisional_reasons+="${provisional_reasons:+; }the real-agent step did not run"
     fi
     holds_revisions+=("$holds_head" "$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   fi
-  # The revisions whose trees are built: the four writers, and for the candidate case the
-  # predecessor and the candidate itself.
   built_revisions=("$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   if [[ -z "$capture_early" ]]; then built_revisions+=("$predecessor" "$holds_head"); fi
   history=
@@ -299,8 +286,6 @@ if [[ -n "$holds_case" ]]; then
     --slurpfile pins "$evidence/obsolete-holds-pins.json" \
     '{candidate:$head, writer:$writer, unattested_writer:$attest, planner_writer:$planner,
       pins:$pins[0], control:$control, provisional:$provisional}' >"$evidence/obsolete-holds-builds.json"
-  # The way back boots the released legion-v28.13.1 itself: its asset, staged beside the archives
-  # or fetched from the public release, and held to the digest that release published.
   v28_release=$scratch/legion-v28.13.1-legion-linux-amd64.tar.gz
   if [[ -n "$archives" && -f "$archives/legion-v28.13.1-legion-linux-amd64.tar.gz" ]]; then
     cp -- "$archives/legion-v28.13.1-legion-linux-amd64.tar.gz" "$v28_release"
@@ -313,7 +298,6 @@ if [[ -n "$holds_case" ]]; then
     refuse_input "the legion-linux-amd64.tar.gz staged for legion-v28.13.1 is not the one that release published"
   printf '%s  %s\n' "$v28_release_sha256" legion-v28.13.1-legion-linux-amd64.tar.gz >"$evidence/v28-release-archive.sha256"
   if [[ "$seed" == real-copy ]]; then
-    # The copy's records reach this run's evidence; it stays in the private Job's output.
     printf '%s\n' 'Private: this evidence holds records of a real project. Never upload it, attach it, commit it or quote it.' \
       >"$evidence/PRIVATE-DO-NOT-UPLOAD"
   fi
@@ -395,8 +379,6 @@ if [[ -n "$holds_case" ]]; then
   fi
   sha256sum "$tarball" >"$evidence/candidate-archive.sha256"
   tar -xf "$tarball" -C "$candidate"
-  # The proof runs the dispatch command line client from this tree, so its workspace packages must
-  # resolve here; a link to the checkout's node_modules does not resolve them.
   (cd "$candidate" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/candidate-bun-install.log" 2>&1 ||
     refuse_input "bun install in the candidate tree failed; see $evidence/candidate-bun-install.log"
   if [[ -n "$capture_early" ]]; then cp "$root/$chain_harness" "$candidate/$chain_harness"; fi
@@ -414,9 +396,6 @@ if [[ -n "$holds_case" ]]; then
     sha256sum "$step_runs" >"$evidence/v87-omitted-migration.sha256"
     mv "$step_runs" "$scratch/omitted-step-runs.up.sql"
   elif [[ "$control" == v87-widen-no-way-back ]]; then
-    # One column more in a migration with no way back, and the fixed list of what those
-    # migrations write (v87NoWayBackAdded) unchanged: the early way back's schema comparison
-    # finds that one definition unexpected.
     widened="$candidate/packages/daemon/internal/store/migrations/20261202073007_answer_questions_holds_decision.up.sql"
     [[ -s "$widened" ]] || refuse_input 'the candidate does not embed the no-way-back migration to widen'
     printf '\nalter table answer_questions add column v87_widen_control text;\n' >>"$widened"

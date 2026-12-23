@@ -61,8 +61,6 @@ go_test(
     ],
 )
 
-# Job test-arm64: the control patch of composed-workflows.sh that mutates this package's embedded
-# architect.md, applied to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_composed_workflows_v87_drop_owner_hint",
