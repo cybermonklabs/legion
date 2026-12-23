@@ -1,5 +1,6 @@
 <clickhouse>
-    <profiles><default/></profiles>
+    <!-- The Docker fixture allocated two CPUs. Keep two query workers on larger hosts. -->
+    <profiles><default><max_threads>2</max_threads></default></profiles>
     <quotas><default/></quotas>
     <users>
         <default>

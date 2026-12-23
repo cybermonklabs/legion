@@ -17,7 +17,7 @@ if [[ -n $LEGION_REPLICA ]]; then
   cp "$runfiles/$CLICKHOUSE_FIXTURE_REPLICA" "$dir/config.d/replica.xml"
   cat > "$dir/config.d/zz-service.xml" <<'XML'
 <clickhouse>
-    <interserver_http_host replace="1" from_env="CLICKHOUSE_HOST"/>
+    <interserver_http_host replace="1" from_env="CLICKHOUSE_PEER_HOST"/>
     <zookeeper>
         <node>
             <host replace="1">127.0.0.1</host>

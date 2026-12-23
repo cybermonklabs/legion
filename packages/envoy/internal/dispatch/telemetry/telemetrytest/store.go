@@ -6,14 +6,11 @@
 // (StartReader). It publishes recorded owner events through each producer's ordinary route
 // (Route), a case directory at a time (Case), and waits until the reader has stored every message.
 //
-// By default both servers run in containers of the test's own, on a Docker network of their own,
-// and the reader in a third, which a helper process runs for the test binary (storeimage.go). A
-// test given running servers (Options) uses those instead, as a builds Job's sidecars are, and a
-// test given a reader binary runs the reader as a subprocess. A store of two replicas
-// (Options.Replicas) runs two ClickHouse servers and one Keeper, the events database replicated
-// across both, and the reader reaches them by one name that resolves to both, as the deployment's
-// copier reaches its two replicas through a headless Service; StopServer, KillServer and
-// StartServer take one server down and bring it back.
+// Bazel starts the declared servers before the test. The fixture runs the declared Redpanda
+// Connect binary when a test needs a reader, after the migrations. The standalone Docker rig
+// uses the image helper instead. For two replicas, both servers share a Keeper and the reader
+// reaches them through one name, as it does through a headless Service in a deployment.
+// StopServer, KillServer and StartServer take one replica down and bring it back.
 package telemetrytest
 
 import (
@@ -127,12 +124,8 @@ func sizedServerConfig(t testing.TB, memory int64) string {
 	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
-// EnvOptions are the Options the environment names, so every package whose tests run the store
-// reads the same settings: a running store (a builds Job's sidecars: TELEMETRY_CLICKHOUSE_URL,
-// TELEMETRY_CLICKHOUSE_NATIVE, TELEMETRY_NATS_URL), a reader binary (TELEMETRY_READER_BIN), or the
-// images a Bazel target loads (TELEMETRY_CLICKHOUSE_IMAGE, TELEMETRY_NATS_IMAGE,
-// TELEMETRY_READER_IMAGE). With none set, Start runs its own servers from the images the store
-// image helper names, and StartReader runs its reader image.
+// EnvOptions reads the server addresses and reader runfile that Bazel declares. The standalone
+// rig can give it running servers and a binary path instead, or name images for the helper.
 func EnvOptions() Options {
 	reader := os.Getenv("TELEMETRY_READER_BIN")
 	if runfile := os.Getenv("TELEMETRY_READER_RUNFILE"); runfile != "" {
