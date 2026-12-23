@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const fixtureHealthyExporter = `[{"metric":{"project_id":"example-project","cluster":"example-cluster","namespace":"pod-owner-metrics","job":"pod-owner-metrics","podview_exporter_health":"1"},"value":[1797959700,"1"]}]`
+
 func TestConcurrentBindingsShareOneRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan struct{}, 2)
@@ -21,7 +23,7 @@ func TestConcurrentBindingsShareOneRefresh(t *testing.T) {
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
 			case <-finish:
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"vector","result":[]}}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"vector","result":` + fixtureHealthyExporter + `}}`))}, nil
 			}
 		})}
 		reader := New(t.Context(), Config{Project: "example-project", Locations: exampleLocations}, client, time.Now, nil)
@@ -44,4 +46,26 @@ func TestConcurrentBindingsShareOneRefresh(t *testing.T) {
 			t.Errorf("remaining caller lost the shared refresh: %v", err)
 		}
 	})
+}
+
+func TestBindingsDistinguishDarkExporterFromEmptyRoster(t *testing.T) {
+	for _, tc := range []struct {
+		name, samples string
+		unavailable   bool
+	}{
+		{"dark", `[]`, true},
+		{"healthy empty", fixtureHealthyExporter, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+				body := `{"status":"success","data":{"resultType":"vector","result":` + tc.samples + `}}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			reader := New(t.Context(), Config{Project: "example-project", Locations: exampleLocations}, client, time.Now, nil)
+			bindings, err := reader.Bindings(t.Context())
+			if len(bindings) != 0 || (err != nil) != tc.unavailable {
+				t.Fatalf("bindings = %v, error = %v, want no binding and unavailable = %t", bindings, err, tc.unavailable)
+			}
+		})
+	}
 }

@@ -20,8 +20,7 @@ export function claimHoldingFromRead(
   liveness: ClaimHolderLiveness | undefined
 ): ClaimHolding {
   const state = registry.state(claim.actor.id);
-  const listed = state === "running" || state === "unresponsive";
-  return claimHolds(claim, listed ? registry.titles : undefined, {
+  return claimHolds(claim, registry.titles, {
     holder_state:
       liveness?.holder_state ??
       (state === "running" ? "live" : state === "unresponsive" ? "unresponsive" : "unknown"),
@@ -43,16 +42,23 @@ function holderLastSeen(
   return lastSeen === undefined ? null : new Date(lastSeen).toISOString();
 }
 
-// Without an issue read, the Unclaimed filter can only judge a listed unresponsive holder
-// whose last heartbeat dates the grace period.
+// The authorized issue listing can confirm a holder is gone. Without it, only a
+// visible unresponsive holder whose grace period has passed is takeable.
 export function claimIsTakeable(
   claim: IssueClaim,
   registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">,
-  now: number = Date.now()
+  now: number = Date.now(),
+  liveness?: ClaimHolderLiveness | null
 ): boolean {
+  const holding = claimHoldingFromRead(claim, registry, liveness ?? undefined);
   return (
-    claimHoldingFromRead(claim, registry, undefined) === "unresponsive" &&
-    claimTakeableNow({ holder_state: "unresponsive" }, registry.lastSeen(claim.actor.id), now)
+    holding === "lapsed" ||
+    (holding === "unresponsive" &&
+      claimTakeableNow(
+        liveness ?? { holder_state: "unresponsive" },
+        registry.lastSeen(claim.actor.id),
+        now
+      ))
   );
 }
 
@@ -143,7 +149,8 @@ export function ClaimChip({
   const heard: ClaimHolderLiveness =
     liveness?.holder_state == null ? { holder_state: "unresponsive" } : liveness;
   const holding = claimHoldingFromRead(claim, registry, liveness);
-  const holderState = holding === "holds" ? "running" : holding === "lapsed" ? "not-running" : holding;
+  const holderState =
+    holding === "holds" ? "running" : holding === "lapsed" ? "not-running" : holding;
   const lapsed = holding === "lapsed";
   const unresponsive = holding === "unresponsive";
   const lastSeen = registry.lastSeen(claim.actor.id);

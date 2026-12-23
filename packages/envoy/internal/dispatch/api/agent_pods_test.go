@@ -337,6 +337,10 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 		query := r.PostForm.Get("query")
 		switch {
 		case strings.Contains(query, "kube_customresource_sandbox_info"):
+			items = append(items, map[string]any{
+				"metric": map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"},
+				"value":  []any{now.Unix(), "1"},
+			})
 			for _, binding := range bindings {
 				items = append(items, map[string]any{"metric": binding, "value": []any{now.Unix(), "1"}})
 			}
@@ -464,4 +468,58 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			t.Errorf("the reader was asked for HIDDEN's pod without HIDDEN's session: %+v", asked)
 		}
 	}
+}
+
+func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			world := newDriveRig(t)
+			world.rig.served.deps.PodView = agentPodDemandReader(t, world)
+			target := prefix + "/agents/pods?id=" + driveSession
+			reader := world.brokerSend("a read-only token", world.readOnly)
+			writer := world.brokerSend("a writing token", world.writer)
+			demand := func() int {
+				t.Helper()
+				var count int
+				if err := world.raw.Pool.QueryRow(t.Context(), `select count(*) from podview_metric_cache where session_id = $1`, driveSession).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			refused := world.rig.serve(reader.request(t, target))
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ReadOnlyToken.Name() {
+				t.Errorf("read-only GET answered %d %s; want READ_ONLY_TOKEN", refused.Code, refused.Body.String())
+			}
+			if got := demand(); got != 0 {
+				t.Errorf("read-only GET wrote %d demand records", got)
+			}
+			authorized := world.rig.serve(writer.request(t, target))
+			if authorized.Code != http.StatusOK || demand() != 1 {
+				t.Errorf("authorized GET = %d %s; want one demand record", authorized.Code, authorized.Body.String())
+			}
+		})
+	}
+}
+
+func agentPodDemandReader(t *testing.T, world *driveWorld) *podview.Reader {
+	t.Helper()
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		items := []map[string]any{}
+		if strings.Contains(r.PostForm.Get("query"), "kube_customresource_sandbox_info") {
+			items = append(items,
+				map[string]any{"metric": map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"}, "value": []any{time.Now().Unix(), "1"}},
+				map[string]any{"metric": agentPodBinding(driveSession, "example-pod", "reader"), "value": []any{time.Now().Unix(), "1"}},
+			)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": items}})
+	}))
+	testcleanup.Add(t, monitor.Close)
+	return podview.New(t.Context(), podview.Config{
+		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
+		MonitoringAPI: monitor.URL, BigQueryAPI: monitor.URL, SpendTable: "example-project.spend.why",
+	}, monitor.Client(), time.Now, world.rig.database.Pool)
 }

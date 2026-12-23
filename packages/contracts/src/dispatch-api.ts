@@ -78,6 +78,7 @@ export * from "./dispatch-api-history";
 export * from "./dispatch-api-history-absent";
 export * from "./dispatch-api-inbox";
 export * from "./dispatch-api-issues";
+export type { IssueClaimLiveness } from "./dispatch-api-issues";
 export * from "./dispatch-api-limits";
 export * from "./dispatch-api-live";
 export * from "./dispatch-api-messages";

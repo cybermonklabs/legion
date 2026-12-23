@@ -18,7 +18,7 @@ func init() {
 		readRowDrives["GET /api/v2"+v2] = drive
 	}
 	for _, path := range []string{
-		"", "/agents", "/agents/pods", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
@@ -147,7 +147,7 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
+	for _, pattern := range []string{"/agents/pods", "/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]
 		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
 		getWriteDrives["GET /api/v2"+pattern] = drive

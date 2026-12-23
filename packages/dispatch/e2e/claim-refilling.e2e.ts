@@ -94,9 +94,7 @@ test("a refilling agent list never lapses a session's claim on the chip or in th
   }
 });
 
-test("the issue read can confirm a stopped holder, but the filtered table cannot", async ({
-  browser,
-}) => {
+test("the issue read and the table confirm a stopped holder", async ({ browser }) => {
   const key = await seedSessionClaim();
   const unclaimed = await createIssue({ project: "CORE", title: "Nobody holds this" });
   await setLiveSessions([]);
@@ -108,11 +106,11 @@ test("the issue read can confirm a stopped holder, but the filtered table cannot
     await page.goto("/projects/CORE/issues");
     const table = page.getByRole("table", { name: "Project issues table" });
     const claimed = table.locator(`[data-issue-row="${key}"]`);
-    await expect(claimed.getByTestId("issue-claim")).toHaveAttribute("title", /Running state unknown/);
+    await expect(claimed.getByTestId("issue-claim")).toHaveAttribute("title", /no longer running/);
     await pickFilterOption(page, "Claimed by", "Nobody or lapsed");
     await expect(page).toHaveURL(/unclaimed=1/);
     await expect(table.locator(`[data-issue-row="${unclaimed.key}"]`)).toBeVisible();
-    await expect(claimed).toHaveCount(0);
+    await expect(claimed).toBeVisible();
     await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
   } finally {
     await alice.close();

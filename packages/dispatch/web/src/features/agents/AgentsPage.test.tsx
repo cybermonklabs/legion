@@ -1024,8 +1024,8 @@ test("a row's hover names the pod a labelled session runs in, where its name dif
   }
 });
 
-test("a labelled session's row shows its pod: state, last turn, use against limits, spend and logs", async () => {
-  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+test("a bound session without a machine label shows its pod telemetry", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
   const row: AgentPodRow = {
     cpu_cores: 0.4,
     cpu_limit_cores: 4,
@@ -1055,7 +1055,7 @@ test("a labelled session's row shows its pod: state, last turn, use against limi
       return found;
     });
 
-    expect(page.listAgentPods).toHaveBeenCalledWith([pod.session_id]);
+    expect(page.listAgentPods).toHaveBeenCalledWith(expect.arrayContaining([pod.session_id]));
     expect(line.getAttribute("data-agent-pod")).toBe("example-pod-a");
     expect(line.querySelector("[data-pod-state]")?.textContent).toBe(
       "killed for memory · 3 restarts"

@@ -110,7 +110,7 @@ export function claimText(
     return `${name(actorLabel(claim.actor, titles))} since ${claim.at}${marker}`;
   }
   const liveness = holderLiveness(claim, agents, read);
-  const holding = claimHolds(claim, titles?.has(claim.actor.id) ? titles : undefined, liveness);
+  const holding = claimHolds(claim, titles, liveness);
   const takeableAt = claimTakeableAt(liveness);
   const unresponsive =
     liveness.holder_state === "unresponsive" && liveness.last_seen != null

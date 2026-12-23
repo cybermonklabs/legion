@@ -217,6 +217,15 @@ test("unclaimed excludes a claim whose holder is missing from the agent list", a
     expect(hook.result.current.activeFilters.map((filter) => filter.label)).toEqual(["Unclaimed"]);
     expect(hook.result.current.matches(issue(), 0)).toBe(true);
     expect(hook.result.current.matches(heldBy(unlisted), 0)).toBe(false);
+    expect(
+      hook.result.current.matches(
+        {
+          ...heldBy(unlisted),
+          claim_liveness: { holder_state: "gone", last_seen: null, takeable_at: null },
+        },
+        0
+      )
+    ).toBe(true);
     await waitFor(() => expect(hook.result.current.matches(heldBy(quiet), 0)).toBe(true));
     expect(hook.result.current.matches(heldBy(unlisted), 0)).toBe(false);
     expect(hook.result.current.matches(heldBy(running), 0)).toBe(false);

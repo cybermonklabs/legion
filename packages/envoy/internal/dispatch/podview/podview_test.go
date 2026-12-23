@@ -471,6 +471,8 @@ func TestBindingsUseOnlyTheProtectedExporterAndWholeLocation(t *testing.T) {
 	here := exampleLocations[0]
 	prometheus := fakePrometheus(t, map[string][]map[string]any{
 		"kube_customresource_sandbox_info": {
+			sample(map[string]string{"project_id": "example-project", "cluster": here.Cluster, "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"}, "1"),
+			sample(map[string]string{"project_id": "example-project", "cluster": other.Cluster, "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"}, "1"),
 			binding(podA, "session-a", here, nil),
 			binding(podA, "session-b fan-key", other, nil),
 			binding(podB, "too many pieces", here, nil),

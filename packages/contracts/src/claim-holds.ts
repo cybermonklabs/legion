@@ -14,21 +14,17 @@ import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "./dispatch-api-constants";
  *   agent is not a mistake the next read undoes (dispatch://INFRA-392). The server refuses
  *   another agent's take until `takeable_at` (`claimTakeableAt`), which a surface showing this
  *   state names, so a reader knows whether to wait or to pick the issue up.
- * - `lapsed`: a session's claim whose holder is gone - the listener calls it `gone`, or the
- *   loaded registry does not list it at all - which is exactly when the server lets any agent
- *   take the issue.
- * - `unknown`: a session's claim with no registry to judge it against (`titles` undefined: not yet
- *   loaded, or it could not be read). Treating that as lapsed would mark every claim free whenever
- *   the listener is unreachable.
+ * - `lapsed`: the issue read confirms that the session holding the claim is gone. The server
+ *   lets another agent take the issue.
+ * - `unknown`: neither the issue read nor the visible registry establishes the holder's state.
+ *   The session could have ended, be hidden, or be unreachable.
  */
 export type ClaimHolding = "holds" | "unresponsive" | "lapsed" | "unknown";
 
 /**
  * What the reader knows about the holder's own registry record: the `holder_state`, `last_seen`
- * and `takeable_at` an issue read carries beside its claim, as far as the reader has them. A
- * reader with no such read - a list row, a server that predates the fields - passes none and is
- * judged by the registry's titles alone, which name every session the listener still holds a
- * record of, live or unresponsive.
+ * and `takeable_at` an issue read carries beside its claim, as far as the reader has them.
+ * A reader with no such answer can use a listed session as positive evidence, never its absence.
  */
 export type ClaimHolderLiveness = Partial<
   Pick<IssueDetails, "holder_state" | "last_seen" | "takeable_at">
@@ -64,10 +60,7 @@ export function claimHolds(
   if (state != null && isHolderState(state)) {
     return HOLDING_OF[state];
   }
-  if (titles === undefined) {
-    return "unknown";
-  }
-  return titles.has(claim.actor.id) ? "holds" : "lapsed";
+  return titles?.has(claim.actor.id) ? "holds" : "unknown";
 }
 
 /**

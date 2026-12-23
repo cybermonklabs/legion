@@ -2,6 +2,7 @@ package podview
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,9 +13,10 @@ import (
 )
 
 const (
-	ownerExporterName = "pod-owner-metrics"
-	ownerExporter     = `,namespace="` + ownerExporterName + `",job="` + ownerExporterName + `"`
-	bindingFailureTTL = 15 * time.Second
+	ownerExporterName   = "pod-owner-metrics"
+	ownerExporter       = `,namespace="` + ownerExporterName + `",job="` + ownerExporterName + `"`
+	exporterHealthLabel = "podview_exporter_health"
+	bindingFailureTTL   = 15 * time.Second
 )
 
 var (
@@ -78,7 +80,12 @@ func (r *Reader) refreshBindings() (map[string]Binding, error) {
 	var sandboxes, pods []promSample
 	group.Go(func() error {
 		var err error
-		sandboxes, err = r.instantQuery(groupCtx, r.currentOwnerSeries("kube_customresource_sandbox_info", `,recorded_omp_session!=""`), now)
+		query := r.currentOwnerSeries("kube_customresource_sandbox_info", `,recorded_omp_session!=""`) +
+			` or label_replace(` + r.freshOwnerExporter() + `, "` + exporterHealthLabel + `", "1", "job", ".+")`
+		sandboxes, err = r.instantQuery(groupCtx, query, now)
+		if err == nil {
+			err = r.checkOwnerExporter(sandboxes)
+		}
 		return err
 	})
 	if r.cfg.PersonDomain != "" {
@@ -99,6 +106,27 @@ func (r *Reader) refreshBindings() (map[string]Binding, error) {
 	r.bindings, r.bindingsErr, r.bindingsAt = bindings, err, now
 	r.seriesMu.Unlock()
 	return bindings, err
+}
+func (r *Reader) freshOwnerExporter() string {
+	up := `up{project_id=` + strconv.Quote(r.cfg.Project) + ownerExporter + `}`
+	return `((` + up + ` == 1) and (timestamp(` + up + `) > time() - 90))`
+}
+
+func (r *Reader) checkOwnerExporter(samples []promSample) error {
+	healthy := make(map[string]bool, len(r.cfg.Locations))
+	for _, sample := range samples {
+		labels := sample.metric
+		if labels[exporterHealthLabel] == "1" && sample.value == 1 && labels["project_id"] == r.cfg.Project &&
+			labels["namespace"] == ownerExporterName && labels["job"] == ownerExporterName {
+			healthy[labels["cluster"]] = true
+		}
+	}
+	for _, at := range r.cfg.Locations {
+		if !healthy[at.Cluster] {
+			return fmt.Errorf("the pod owner exporter has no fresh successful scrape in cluster %q", at.Cluster)
+		}
+	}
+	return nil
 }
 
 func (r *Reader) currentOwnerSeries(metric, extra string) string {

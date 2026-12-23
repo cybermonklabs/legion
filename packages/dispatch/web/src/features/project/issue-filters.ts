@@ -94,7 +94,9 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
       return (
         (!needsYou || issue.open_asks > 0) &&
         (!unread || issueIsUnread(issue, lastReadSequence)) &&
-        (!unclaimed || issue.claim === null || claimIsTakeable(issue.claim, registry)) &&
+        (!unclaimed ||
+          issue.claim === null ||
+          claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)) &&
         (!roots || issue.parent === null) &&
         (query === "" ||
           issue.key.toLocaleLowerCase().includes(query) ||

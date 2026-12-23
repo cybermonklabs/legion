@@ -344,15 +344,13 @@ var readRowDrives = map[string]rowDrive{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{"total.oldest_lacking_seconds", "the same wait, over every kind"},
 		}},
-	"GET " + goingCataloguePath:         {target: goingCataloguePath, fromMemory: "the catalogue is built from the table when it is registered"},
-	"GET /api/v1/related-checks":        {target: "/api/v1/related-checks", statement: statementOf(`\bfrom\s+related_checks\b`)},
-	"GET /api/v1/near-copy-checks":      {target: "/api/v1/near-copy-checks?project=$project", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
-	"GET /api/v1/near-copy-checks/{id}": {target: "/api/v1/near-copy-checks/$nearCopy", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
-	"GET /api/v1/going/capability":      {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
-	"GET /api/v1/agents":                {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
-	"GET /api/v1/agents/known":          {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
-	"GET /api/v1/agents/pods": {target: "/api/v1/agents/pods?id=$session", status: http.StatusServiceUnavailable,
-		fromMemory: "this fixture configures no pod view, which the route answers before it reads the listener's list"},
+	"GET " + goingCataloguePath:                {target: goingCataloguePath, fromMemory: "the catalogue is built from the table when it is registered"},
+	"GET /api/v1/related-checks":               {target: "/api/v1/related-checks", statement: statementOf(`\bfrom\s+related_checks\b`)},
+	"GET /api/v1/near-copy-checks":             {target: "/api/v1/near-copy-checks?project=$project", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
+	"GET /api/v1/near-copy-checks/{id}":        {target: "/api/v1/near-copy-checks/$nearCopy", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
+	"GET /api/v1/going/capability":             {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
+	"GET /api/v1/agents":                       {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
+	"GET /api/v1/agents/known":                 {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/states":                {target: "/api/v1/agents/states?id=$session", statement: statementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
@@ -469,6 +467,11 @@ var readRowDrives = map[string]rowDrive{
 // are declared, by pattern, the measures went first and its read wrote the timeline's warning
 // (envoy-go-race-api job 139500583275).
 var getWriteDrives = map[string]rowDrive{
+	"GET /api/v1/agents/pods": {
+		target:    "/api/v1/agents/pods?id=" + driveSession,
+		statement: statementOf(`\binsert\s+into\s+podview_metric_cache\b`),
+		stored:    "select count(*) from podview_metric_cache where session_id = '" + driveSession + "'",
+	},
 	"GET /api/v1/delivery/timeline": {
 		target:    "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",
 		statement: statementOf(`\binsert\s+into\s+delivery_run_warnings\b`),
@@ -1085,6 +1088,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		if world == nil {
 			world = newDriveRig(t)
 			world.seedWrites(t)
+			world.rig.served.deps.PodView = agentPodDemandReader(t, world)
 			worlds[version] = world
 		}
 		writer := world.brokerSend("the writing token", world.writer)

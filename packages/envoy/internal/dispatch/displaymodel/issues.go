@@ -29,12 +29,13 @@ type IssueSummary struct {
 	// without the key carries neither on any row and pays for no read of them. With it, a row
 	// standing in neither status, or whose events do not reach back to the move, carries neither
 	// as well, since a field the marshaller leaves out when empty is never null.
-	MovedAt    *time.Time            `json:"moved_at,omitempty"`
-	MovedBy    *model.Actor          `json:"moved_by,omitempty"`
-	Assignee   *string               `json:"assignee"`
-	Claim      *model.IssueClaim     `json:"claim"`
-	Components model.IssueComponents `json:"components"`
-	Route      *string               `json:"route"`
+	MovedAt       *time.Time                `json:"moved_at,omitempty"`
+	MovedBy       *model.Actor              `json:"moved_by,omitempty"`
+	Assignee      *string                   `json:"assignee"`
+	Claim         *model.IssueClaim         `json:"claim"`
+	ClaimLiveness *model.IssueClaimLiveness `json:"claim_liveness,omitempty"`
+	Components    model.IssueComponents     `json:"components"`
+	Route         *string                   `json:"route"`
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`

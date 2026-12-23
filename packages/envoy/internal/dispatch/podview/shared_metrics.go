@@ -227,7 +227,7 @@ func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
 		}
 	}
 
-	finishCtx, cancelFinish := context.WithTimeout(r.lifetime, metricsDBTimeout)
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.lifetime), metricsDBTimeout)
 	defer cancelFinish()
 	if err != nil || len(ids) == 0 {
 		if err != nil {

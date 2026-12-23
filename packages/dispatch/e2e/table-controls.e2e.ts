@@ -6106,7 +6106,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
 });
 
 // SLOW(>=2s): the project List opened with the registry's read held, and its Claimed by filter read before and after that read answers.
-test("the project List waits for the agent list before counting takeable claims and excludes omitted holders", async ({
+test("the project List waits for the agent list before counting takeable claims", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -6155,7 +6155,7 @@ test("the project List waits for the agent list before counting takeable claims 
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   for (const route of held.splice(0)) await route.continue();
-  await expect.poll(claimOptions).toContain("Nobody or lapsed, 1 issue");
+  await expect.poll(claimOptions).toContain("Nobody or lapsed, 2 issues");
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 

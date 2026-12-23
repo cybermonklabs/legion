@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { api } from "../../api/client";
+import { api, isNotOfferedYet } from "../../api/client";
 import type { AgentPodRow } from "../../api/types";
 
 // Cloud Monitoring samples Kubernetes system metrics once a minute.
@@ -22,10 +22,11 @@ export function useAgentPods(sessionIds: readonly string[]): {
     () => new Map((pods.data ?? []).map((pod) => [pod.session_id, pod])),
     [pods.data]
   );
-  const error = pods.isError
-    ? pods.error instanceof Error
-      ? pods.error.message
-      : "network error"
-    : undefined;
+  const error =
+    pods.isError && !isNotOfferedYet(pods.error)
+      ? pods.error instanceof Error
+        ? pods.error.message
+        : "network error"
+      : undefined;
   return useMemo(() => ({ error, rows }), [error, rows]);
 }

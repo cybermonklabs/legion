@@ -1424,12 +1424,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const labelledSessions = useMemo(
-    () =>
-      agents.filter((agent) => (agent.machine_label ?? "") !== "").map((agent) => agent.session_id),
-    [agents]
-  );
-  const pods = useAgentPods(labelledSessions);
+  const sessions = useMemo(() => agents.map((agent) => agent.session_id), [agents]);
+  const pods = useAgentPods(sessions);
   // The page reads the fetch state of the two reads that place a row in its group for its hold
   // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
   // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
