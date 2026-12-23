@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The same universe includes a file and its descendants: a union of paths from two trees, or
-// splitter output, need not be a tree git can put in one index without dropping an ancestor.
 func TestMatchPathspec(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

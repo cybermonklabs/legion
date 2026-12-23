@@ -30,10 +30,6 @@ func besideMap() manifest.Manifest {
 	return splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-*")
 }
 
-// A file_split runs the map's splitter from the map's registry directory on the tree's copy of
-// the shared file: each entry lands at its own path, the skeleton replaces the shared file, and
-// every other path is left as it was. Applied again, it changes nothing, and a tree with no shared
-// file is left as it is.
 func TestSplitTransform(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -261,10 +257,6 @@ func TestSplitTransform(t *testing.T) {
 	})
 }
 
-// A joiner names a start for each run of an entry: an entry of several runs names its path once
-// per run, in ascending line order, and the join gives back every start. Starts of one path out of
-// that order, a path the starts name again after another path, and a start after the shared file's
-// last line fail the join.
 func TestJoinNamesAStartForEachRun(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

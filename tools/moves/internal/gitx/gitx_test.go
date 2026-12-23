@@ -26,8 +26,6 @@ func open(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
-// EditTree moves a file, deletes one and adds a new blob through a temporary index, and leaves
-// the checkout's own index and work tree as they were.
 func TestEditTreeMovesAndDeletes(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -82,8 +80,6 @@ func TestEditTreeMovesAndDeletes(t *testing.T) {
 	}
 }
 
-// A bare store, as jj keeps when not colocated, has no work tree, and EditTree's deletions and
-// additions work there as in a checkout.
 func TestEditTreeInABareStore(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -102,9 +98,6 @@ func TestEditTreeInABareStore(t *testing.T) {
 	}
 }
 
-// MergeTree runs the one merge-tree of the carry and reads every unmerged entry from its output:
-// three stages for a two-sided content conflict, one for a directory-rename conflict, none for a
-// clean merge. Base and theirs are given as trees, as the carry gives T(B) and T(H).
 func TestMergeTreeReportsConflicts(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -179,8 +172,6 @@ func TestMergeTreeReportsConflicts(t *testing.T) {
 	})
 }
 
-// PatchRenames reads each rename that git diff declares, with a path Git quotes reversed as git
-// apply reads it, under both core.quotePath settings, and takes neither a copy nor an edit for one.
 func TestPatchRenamesReadsGitHeaders(t *testing.T) {
 	testrepo.Isolate(t)
 	const source = "from space\tquote\"back\\slash é.txt"
@@ -261,8 +252,6 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 	}
 }
 
-// In a jj checkout that is not colocated, git cannot find a repository from the checkout's root,
-// and Open takes the store jj names.
 func TestOpenNonColocatedJJ(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)

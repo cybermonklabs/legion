@@ -1,7 +1,3 @@
-// Package gitx runs git for the carry: one runner with a fixed environment, reads of trees and
-// blobs, edits of a tree through a temporary index, and the carry's one merge-tree run. Every
-// command reads git's store by --git-dir, so it works in a git checkout and in a jj workspace,
-// colocated or not.
 package gitx
 
 import (
@@ -22,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
-// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there. JJ
-// says the checkout is a jj workspace, and Colocated that it is one git checks out too: its
-// root is git's toplevel, and its store git's own.
 type Repo struct {
 	Dir, GitDir   string
 	JJ, Colocated bool
@@ -36,13 +28,6 @@ type quotedCause struct{ error }
 func (e quotedCause) Error() string { return refuse.Path(e.error.Error()) }
 func (e quotedCause) Unwrap() error { return e.error }
 
-// Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
-// answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
-// git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
-// there, is that git checkout. A colocated workspace's store is git's own --absolute-git-dir:
-// Open runs no jj command there that loads the repository, since one would import git's moved
-// HEAD and clear a rebase in progress before the carry's checks read it. Only a workspace that is
-// not colocated asks jj for its store (`jj git root`).
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -151,14 +136,10 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 	return stdout.Bytes(), nil
 }
 
-// Run runs git with args against this Repo's store, from its root, with stdin (nil for none) as
-// its standard input, and returns its standard output. A failure names the command, its exit and
-// its standard error.
 func (r *Repo) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	return r.exec(ctx, nil, stdin, args...)
 }
 
-// Line runs git and returns its output with surrounding space removed.
 func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
 	out, err := r.Run(ctx, nil, args...)
 	return strings.TrimSpace(string(out)), err
@@ -172,17 +153,14 @@ func exitCode(err error) int {
 	return -1
 }
 
-// Commit is the SHA of the commit rev names, or an error where rev names none.
 func (r *Repo) Commit(ctx context.Context, rev string) (string, error) {
 	return r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 }
 
-// Tree is the SHA of the tree rev names (a commit's tree, or a tree).
 func (r *Repo) Tree(ctx context.Context, rev string) (string, error) {
 	return r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
 }
 
-// Exists reports whether rev names an object, such as MERGE_HEAD in a merge in progress.
 func (r *Repo) Exists(ctx context.Context, rev string) (bool, error) {
 	_, err := r.Run(ctx, nil, "rev-parse", "-q", "--verify", "--end-of-options", rev)
 	if exitCode(err) == 1 {
@@ -191,8 +169,6 @@ func (r *Repo) Exists(ctx context.Context, rev string) (bool, error) {
 	return err == nil, err
 }
 
-// MergeBases lists every merge base of a and b (git merge-base --all), none for unrelated
-// histories.
 func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
 	out, err := r.Run(ctx, nil, "merge-base", "--all", a, b)
 	if exitCode(err) == 1 && len(bytes.TrimSpace(out)) == 0 {
@@ -204,9 +180,6 @@ func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
-// SingleMergeBase returns the sole merge base of head and target. It preserves unreadable or
-// incomplete history, unrelated histories and criss-cross histories as distinct refusals, so
-// callers do not report a failed history read as a verified tree difference.
 func (r *Repo) SingleMergeBase(ctx context.Context, head, target string) (string, error) {
 	bases, err := r.MergeBases(ctx, head, target)
 	if err != nil {
@@ -257,8 +230,6 @@ func (r *Repo) shallowState(ctx context.Context) string {
 	return shallow
 }
 
-// HistoryRecovery names a way to recover missing history. A jj fetch cannot deepen
-// a shallow non-colocated store, so that workspace needs a complete checkout.
 func (r *Repo) HistoryRecovery(ctx context.Context) string {
 	jjStore := r.JJ && !r.Colocated
 	if jjStore && r.shallowState(ctx) == "true" {
@@ -285,7 +256,6 @@ func (r *Repo) HistoryRecovery(ctx context.Context) string {
 	return "run `git fetch --all`; if Git still cannot read the history, use a fresh checkout with complete history"
 }
 
-// IsAncestor reports whether commit a is an ancestor of commit b, or b itself.
 func (r *Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	_, err := r.Run(ctx, nil, "merge-base", "--is-ancestor", a, b)
 	if exitCode(err) == 1 {
@@ -294,13 +264,10 @@ func (r *Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	return err == nil, err
 }
 
-// Entry is one entry of a tree, as git ls-tree prints it: its mode, its type (blob, or commit for
-// a submodule), its object and its full path.
 type Entry struct {
 	Mode, Type, OID, Path string
 }
 
-// LsTree lists every non-tree entry of tree, recursively, in git's order.
 func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 	out, err := r.Run(ctx, nil, "ls-tree", "-r", "-z", "--full-tree", tree)
 	if err != nil {
@@ -321,12 +288,10 @@ func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 	return entries, nil
 }
 
-// Blob is the content of the blob oid.
 func (r *Repo) Blob(ctx context.Context, oid string) ([]byte, error) {
 	return r.Run(ctx, nil, "cat-file", "blob", oid)
 }
 
-// Blobs reads the content of each blob of oids in one git cat-file --batch, keyed by its id.
 func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, error) {
 	if len(oids) == 0 {
 		return map[string][]byte{}, nil
@@ -367,7 +332,6 @@ func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, err
 	return blobs, nil
 }
 
-// Short is a commit id cut to 12 characters for a message.
 func Short(id string) string {
 	if len(id) > 12 {
 		return id[:12]
@@ -375,15 +339,11 @@ func Short(id string) string {
 	return id
 }
 
-// HashBlob writes data into the store as a blob and returns its id.
 func (r *Repo) HashBlob(ctx context.Context, data []byte) (string, error) {
 	out, err := r.Run(ctx, data, "hash-object", "-w", "--stdin")
 	return strings.TrimSpace(string(out)), err
 }
 
-// HashBlobs writes each of contents into the store as a blob in one git process and returns their
-// ids in the same order: each is written to a file of a temporary directory, and git
-// hash-object --stdin-paths reads them with --no-filters, so the ids are HashBlob's.
 func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, error) {
 	if len(contents) == 0 {
 		return nil, nil
@@ -413,8 +373,6 @@ func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, erro
 	return ids, nil
 }
 
-// Edit is one change to a tree's entry: Delete removes Path, otherwise Path is set to the object
-// OID with mode Mode.
 type Edit struct {
 	Path   string
 	Mode   string
@@ -422,10 +380,6 @@ type Edit struct {
 	Delete bool
 }
 
-// EditTree applies edits to tree through a temporary index file, deletions first, and returns
-// the new tree. The checkout's own index and work tree are not read or written. Every edit goes
-// through one git update-index --index-info, which a bare store (jj's own, when not colocated)
-// takes as a checkout does: a deletion is a mode-0 entry.
 func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -462,8 +416,6 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return strings.TrimSpace(string(out)), err
 }
 
-// CheckoutTree materializes tree in an empty directory through a temporary index. Neither
-// the checkout's own index nor its work tree is read or written.
 func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
 	scratch, err := os.MkdirTemp("", "legion-carry-checkout-")
 	if err != nil {
@@ -478,11 +430,6 @@ func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
 	return err
 }
 
-// SelectPaths returns the paths selected by git's pathspecs, using temporary indexes and the
-// empty blob without reading or writing the checkout's index or files. Paths are split into
-// layers by the number of their ancestors also in paths: update-index --index-info replaces a
-// file/directory conflict, so a path and its ancestor must never share an index. Each layer uses
-// one update-index and one ls-files. With no pathspecs, git selects every path.
 func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[string]bool, error) {
 	if len(paths) == 0 {
 		return nil, nil
@@ -545,8 +492,6 @@ var scratchIdentity = []string{
 	"GIT_COMMITTER_NAME=legion-carry", "GIT_COMMITTER_EMAIL=legion-carry@localhost.invalid", "GIT_COMMITTER_DATE=1700000000 +0000",
 }
 
-// CommitTree makes a commit of tree with parents and message, with env (an identity, say) added
-// to the environment, and returns its id. No ref names it.
 func (r *Repo) CommitTree(ctx context.Context, env []string, tree string, parents []string, message string) (string, error) {
 	args := []string{"commit-tree", tree}
 	for _, p := range parents {
@@ -567,9 +512,6 @@ func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	return r.CommitTree(ctx, scratchIdentity, rev, nil, "legion-carry: a tree for merge-tree\n")
 }
 
-// Stage is one unmerged entry merge-tree reports: its mode, object, path and stage number. The
-// number is merge-tree's representation (1 base, 2 first input, 3 second input), not a Git index
-// role; an adapter translates it before writing the index.
 type Stage struct {
 	Mode   string
 	OID    string
@@ -577,9 +519,6 @@ type Stage struct {
 	Path   string
 }
 
-// MergeResult is what the one merge-tree run gives: the merged tree (conflicted files holding
-// diff3 marker text), whether it merged clean, every unmerged entry, and the distinct paths of
-// those entries.
 type MergeResult struct {
 	Tree       string
 	Clean      bool
@@ -587,13 +526,6 @@ type MergeResult struct {
 	Stages     []Stage
 }
 
-// MergeTree merges ours and theirs over base in one run of
-//
-//	git -c merge.conflictStyle=diff3 -c merge.directoryRenames=conflict merge-tree --write-tree -z --no-messages --merge-base=<base> <ours> <theirs>
-//
-// Each argument may name a commit or a tree. Without --name-only, the run prints the tree and
-// then a "<mode> <object> <stage>\t<path>" record for each unmerged entry, which is exactly what
-// git update-index --index-info takes, so the stages come from the run itself.
 func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeResult, error) {
 	var commits [3]string
 	for i, rev := range []string{base, ours, theirs} {
@@ -641,8 +573,6 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 	return result, nil
 }
 
-// Grep lists the paths of tree whose content holds any of the fixed strings, among the paths
-// pathspecs selects (every path for none). Binary files are skipped.
 func (r *Repo) Grep(ctx context.Context, tree string, fixed []string, pathspecs []string) ([]string, error) {
 	if len(fixed) == 0 {
 		return nil, nil
@@ -674,8 +604,6 @@ func (r *Repo) Grep(ctx context.Context, tree string, fixed []string, pathspecs 
 	return paths, nil
 }
 
-// DiffPaths lists every path whose entry differs between the trees of a and b, with no rename
-// detection.
 func (r *Repo) DiffPaths(ctx context.Context, a, b string) ([]string, error) {
 	out, err := r.Run(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b)
 	if err != nil {
@@ -690,9 +618,6 @@ func (r *Repo) DiffPaths(ctx context.Context, a, b string) ([]string, error) {
 	return paths, nil
 }
 
-// DiffNames compares a and b with git diff --no-renames --exit-code, restricted to pathspecs.
-// Exit 0 means no paths differ, exit 1 names the differing paths, and any other failure remains
-// an error rather than a verified difference.
 func (r *Repo) DiffNames(ctx context.Context, a, b string, pathspecs []string) ([]string, error) {
 	args := append([]string{"diff", "--no-renames", "--exit-code", "--name-only", "-z", a, b, "--"}, pathspecs...)
 	out, err := r.Run(ctx, nil, args...)
