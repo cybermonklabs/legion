@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list (c-limits),
@@ -1771,13 +1772,12 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 	process := cmdtest.Start(t, "Dispatch", cmd)
 	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
-	deadline := time.Now().Add(180 * time.Second)
-	for {
+	return testwait.Until(t, "Dispatch to answer 200 on /healthz", func() (string, bool) {
 		if response, err := client.Get(base + "/healthz"); err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return base
+				return base, true
 			}
 		}
 		select {
@@ -1785,11 +1785,8 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 			t.Fatalf("Dispatch exited before it was healthy:\n%s", process.Output.String())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Dispatch was not healthy within 180 s:\n%s", process.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return process.Output.String(), false
+	})
 }
 
 // TestTheIssueListSeedWritesProductionsShape seeds the issue list's corpus as `loadgen

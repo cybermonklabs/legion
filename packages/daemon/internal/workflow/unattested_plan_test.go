@@ -18,17 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// unattestedReason is the reason the workflow gives for task, whose one step is the implementer and
-// whose work no step attests.
 func unattestedReason(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: "task " + task + " has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs " + task + " with a tester or reviewer step and no step of the type implementation."}
 }
 
-// seedInForce writes version 1 of planDocument as LEGION-208's plan in force at generation 1, as a
-// release before the check of attestation took it from the architect of LEGION-208: one task a
-// whose steps are words, each `role` or `role:key`, with the type plan.BuiltinRoles gives its role,
-// waiting at no act.
 func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -45,17 +39,6 @@ func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 	})
 }
 
-// The workflow holds each version of an owner's plan to R24, each implementation task with a step
-// that attests its work, in the three cases compareVersion sorts a give into. New input is refused,
-// unspent, writing nothing, with one Info line, event plan_refused_unattested, naming the version,
-// each refused task and its reason: a first plan with such a task, and a later version that adds
-// one, changes one (its steps, only its text or only its needs), or takes off the step that
-// attested it. Stored input is taken with one Warn line, event plan_would_refuse, naming each such
-// task and its reason: the version in force given again, and a later version that leaves such a
-// task as the plan in force held it (plan.CompareTasks does not list it). The controls are a later
-// version that attests the task, and a first plan that attests it, each taken with no line of
-// either. LEGION-208 stands admitted, before its work, and the plan in force, where a row has one,
-// is version 1, which the architect of LEGION-208 gave before this check.
 func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing.T) {
 	t.Parallel()
 	task := func(t *testing.T, id string, words ...string) plan.Task {
@@ -65,12 +48,12 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 	}
 	for _, tc := range []struct {
 		name    string
-		inForce []string // the steps of task a in version 1, none for no plan in force
+		inForce []string
 		version int
 		tasks   func(t *testing.T) []plan.Task
 		refused []plan.Refusal
 		warned  []plan.Refusal
-		rows    [3]int // issue_plans, plan_tasks and plan_steps after the give: one task row of each id, one step row of each place
+		rows    [3]int
 	}{
 		{name: "a first plan with a task no step attests", version: 1,
 			tasks:   func(t *testing.T) []plan.Task { return []plan.Task{task(t, "a", "implementer")} },
@@ -91,8 +74,6 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 				return []plan.Task{a, b}
 			},
 			refused: []plan.Refusal{unattestedReason("b")}, rows: [3]int{1, 1, 2}},
-		// a is left as it was, and would be warned of; b is new, so the give is refused for b
-		// alone, and nothing is logged as warned, since nothing is taken.
 		{name: "a later version that leaves one such task as it was and adds another", inForce: []string{"implementer"}, version: 2,
 			tasks: func(t *testing.T) []plan.Task {
 				a, b := task(t, "a", "implementer"), task(t, "b", "implementer")
@@ -163,26 +144,16 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 	}
 }
 
-// The workflow judges a version's attestation at the steps it will run (compareVersion): a step the
-// version keeps keeps the type stored with it, the type the engine judges it at
-// (record.AttestingStep), and only a step the version writes takes the type its role has now.
-// Version 1 of LEGION-208's plan was stored before the deployment changed the type of the role
-// checker: task a, and task b, `checker`, needing a, b's step stored at the type planning. The
-// engine's deployment now gives checker the type review. A later version that takes a's reviewer
-// off and leaves b as it was is refused naming a, since b's stored planning step attests nothing,
-// and stores nothing; a give again of version 1, a with the one step implementer, is taken with one
-// warning naming a. The controls are the same gives over a version 1 whose b was stored at the type
-// review, where b attests a: the later version and the give again are each taken with no line.
 func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		aSteps  []string  // the steps of task a in version 1
-		bType   plan.Type // the type b's step checker is stored at in version 1
+		aSteps  []string
+		bType   plan.Type
 		version int
 		refused []plan.Refusal
 		warned  bool
-		rows    [3]int // issue_plans, plan_tasks and plan_steps after the give
+		rows    [3]int
 	}{
 		{name: "a later version that takes a's reviewer off, b stored at planning", aSteps: []string{"implementer", "reviewer"}, bType: plan.TypePlanning, version: 2,
 			refused: []plan.Refusal{unattestedReason("a")}, rows: [3]int{1, 2, 3}},
@@ -252,23 +223,13 @@ func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) 
 	}
 }
 
-// A give whose plan in force the issue's first step passes over, one only earlier owners gave, is
-// judged as the run's first plan (compareVersion), whatever the route read before the fact: a task
-// no step attests in it is refused with the reason of attestation, stores nothing and logs no
-// warning. Version 2, given by the architect of the tree LEGION-209 stood in, holds the lone
-// implementer, and LEGION-209 moves to a tree of its own before the fact. Its new architect gives
-// a version that leaves the task as it was, read by the route as a version it compares with: read
-// against version 2 itself, a later version or an older one; or read against version 1, an earlier
-// version of the same architect, which version 2 followed between the route's read and the fact.
-// The control is a later version given by the architect of the tree version 2 was given in, which
-// compares it with version 2 and takes it with a warning.
 func TestAGiveOverAPlanAnEarlierOwnerGaveIsJudgedAsAFirstPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		tree    string
 		version int
-		read    int // the version in force the route read before the fact, as intake.HeldPlan holds it
+		read    int
 		refused bool
 	}{
 		{name: "the owner changed, a later version read against version 2", tree: "LEGION-209", version: 3, read: 2, refused: true},
@@ -314,10 +275,6 @@ func TestAGiveOverAPlanAnEarlierOwnerGaveIsJudgedAsAFirstPlan(t *testing.T) {
 	}
 }
 
-// A line of either event names the tasks a version leaves unattested and their reasons, the first
-// plan.MostReasons of them, and gives the reason that counts the rest as left_out, never as a
-// task's reason (unattestedArgs). The plan is a chain of 25 tasks with the one step implementer,
-// each needing the next.
 func TestALineOfAnUnattestedPlanNamesTheFirstTasksAndGivesTheCountOfTheRestApart(t *testing.T) {
 	t.Parallel()
 	var chain plan.Plan

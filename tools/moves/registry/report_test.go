@@ -29,11 +29,6 @@ func asksMove() manifest.Manifest {
 	}
 }
 
-// A merged-range run (a merge group, a manual main run) checks each registry entry against its
-// parent, not the whole group's tip against its base. A head run (a pull request, any other run CI
-// names) and a local run still check the whole branch: committing the map before the mechanical
-// move is valid, but adding an unrelated edit after the move is not. Explicit fixture ranges
-// do not read origin/main. A native run with no range uses origin/main and the checkout's head.
 func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -204,8 +199,6 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	}
 }
 
-// A run that names a mode names its whole range and a mode the check has, and in head mode the
-// head it names is the one the checkout stands on: anything else fails, and checks no map.
 func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -243,30 +236,39 @@ func setRange(t *testing.T, mode, base, head string) {
 	}
 }
 
-func fixtureProjector(t *testing.T) []string {
+func fixtureProjector(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
-		return []string{runfile(t, "LEGION_REGISTRY_PROJECTOR")}
+		return runfile(t, "LEGION_REGISTRY_PROJECTOR")
 	}
-	source, err := filepath.Abs("../internal/registryinputs/main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	goExe := "go"
+	exe := ""
 	if runtime.GOOS == "windows" {
-		goExe += ".exe"
+		exe = ".exe"
 	}
-	return []string{filepath.Join(runtime.GOROOT(), "bin", goExe), "run", source}
+	bin := filepath.Join(t.TempDir(), "registryinputs"+exe)
+	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-o", bin, "../internal/registryinputs")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build the projector: %v\n%s", err, out)
+	}
+	return bin
 }
 
-func projectFixture(t *testing.T, projector []string, dir, mode, base, head string) (check.Report, error) {
+func projectFixture(t *testing.T, projector, dir, mode, base, head string) (check.Report, error) {
 	t.Helper()
 	if mode == "" {
 		mode = "head"
 	}
+	out, err := projectInputs(t, projector, dir, mode, base, head)
+	if err != nil {
+		return check.Report{}, err
+	}
+	return compareProjected(t, out, mode)
+}
+
+func projectInputs(t *testing.T, projector, dir, mode, base, head string) (string, error) {
+	t.Helper()
 	out := t.TempDir()
-	args := append(slices.Clone(projector[1:]), dir, out)
-	cmd := exec.CommandContext(t.Context(), projector[0], args...)
+	cmd := exec.CommandContext(t.Context(), projector, dir, out)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
@@ -276,8 +278,13 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 		return false
 	}), "LEGION_BASE_SHA="+base, "REGISTRY_MODE="+mode, "REGISTRY_HEAD_SHA="+head)
 	if log, err := cmd.CombinedOutput(); err != nil {
-		return check.Report{}, fmt.Errorf("read registry comparison: %w: %s", err, log)
+		return "", fmt.Errorf("read registry comparison: %w: %s", err, log)
 	}
+	return out, nil
+}
+
+func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
+	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
 		t.Fatalf("selector returned state %q and mode %q, want a %s comparison", data.State, data.Mode, mode)
@@ -289,7 +296,7 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 	return compareDeclared(t.Context(), repo, data.Entries)
 }
 
-func matchDeclared(t *testing.T, projector []string, dir, mode, base, head string, native check.Report, nativeErr error) {
+func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
 	t.Helper()
 	got, err := projectFixture(t, projector, dir, mode, base, head)
 	if nativeErr != nil || err != nil {
@@ -334,10 +341,6 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 	return string(out), err
 }
 
-// With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
-// whatever range the environment names: stand-ins for git and jj, first on PATH, log every run
-// and fail, and the fact leaves their log empty, where the same test without it runs them. The
-// fact of another value fails the test.
 func TestRegistryMovesWithNoBase(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
 	for _, tool := range []string{"git", "jj"} {
