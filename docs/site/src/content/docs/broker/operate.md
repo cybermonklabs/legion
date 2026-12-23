@@ -1663,24 +1663,6 @@ broker rolls, an older replica answers a narrowed token's introspection inactive
 a subject token, and a revoke or a retire that replica makes still ends the token. A Dispatch or a
 listener of an older build refuses a narrowed token's project scope, so it answers the token `401`.
 
-### Bind the actor pilot
-
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
-The value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login.
-The setting grants the dedicated account one fixed project and session.
-Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`; a broker that does not understand actor bindings must not exchange its token.
-If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
-
-The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
-The session exchanges its Google token with a proof of the registered key at `POST /v1/oauth/token`; it gets no launcher credential.
-The answer carries `binding_id`, `owner` and `binding_generation`.
-After bootstrap the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`, where `id` is the returned binding ID.
-Renewal needs no Google token.
-
-The registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with the same actor UID, session and generation to refuse future mints and make the generation's issued tokens inactive.
-Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
-
 A machine holding a Google identity token — a Compute Engine VM, a pod on Google Kubernetes
 Engine, or anything a workload identity pool mints one for — trades that token at the broker's
 token exchange for a Dispatch access token and the machine login that trade mints. It holds no
@@ -1915,6 +1897,24 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
+
+## Bind the actor pilot
+
+Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
+The value `subject` is the account ID in Google's signed `sub` claim.
+Give the registrar a service login.
+The setting grants the dedicated account one fixed project and session.
+Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
+If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
+
+The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
+The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
+The answer carries `binding_id`, `owner` and `binding_generation`.
+To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
+
+To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
+End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
+Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
 ## Registered-session delegation
 
