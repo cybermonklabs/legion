@@ -1,0 +1,212 @@
+import Engine.Contracts
+
+namespace Engine.V7.Proofs.R12b
+
+open Engine.V6 Contracts
+
+private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def config : NativeTiming.Limits := {}
+private def before : RuleRunner.State := {
+  fleet := { fleet := { Fleet.AdmissionFixture.created with engine := {
+    Fleet.AdmissionFixture.created.engine with world := {
+      dispatch := Fleet.AdmissionFixture.created.engine.world.dispatch.createIssue 1 none todo.row } } } }
+  merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  mode := OpaqueModeDrain.initial .a2
+  native := { limits := some config } }
+
+private def eligible : RuleRunner.EligibilityVerdict := {
+  issue := 0, eligibility := ⟨todo.row.basis, true⟩, source := .other, ordinal := 1 }
+private def edit : RuleRunner.EligibilityVerdict := {
+  issue := 0, eligibility := ⟨todo.row.basis, false⟩, source := .blockerEdit 1, ordinal := 2, edit := some .add }
+
+private def publish (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict) : TimedFleet.State :=
+  { s.fleet with fleet := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility v.issue (some v.eligibility) } }
+
+private theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+    (authorization : v.authorized s) : TimedFleet.Step s.fleet .dispatch v.event (publish s v) := by
+  obtain ⟨_, _, row, found, basis, _⟩ := authorization
+  have samePayload : (⟨row.row.basis, v.eligibility.blockersHold⟩ : Admission.Eligibility) = v.eligibility := by
+    rcases field : v.eligibility with ⟨stamp, holds⟩
+    rw [field] at basis
+    cases basis
+    rfl
+  unfold publish
+  rw [← samePayload]
+  exact .base s.fleet .dispatch (.admission (.eligibility v.issue)) _
+    (.admission _ _ _ _ (.eligibility _ v.issue row v.eligibility.blockersHold found) trivial trivial) trivial trivial
+
+private def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+    (next : TimedFleet.State) : RuleRunner.State :=
+  { s with
+    fleet := next
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
+    native := { s.native.captureFleet s.fleet v.event next with
+      blockers := fun i => if i = v.issue then v.nextBlockers s else s.native.blockers i
+      lastVerdict := put s.native.lastVerdict v.issue (some v.ordinal) } }
+
+private theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+    (rules : Rules) (next : TimedFleet.State)
+    (frame : (world s).dispatch.issues = (NativeDrain.world next).dispatch.issues) :
+    rules.permitsDrainFleet s v.event next := by
+  unfold RuleRunner.Rules.permitsDrainFleet
+  split
+  · trivial
+  · refine ⟨fun i row found => ⟨row, (congrFun frame i).symm.trans found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> cases impossible
+
+private theorem eligibilityStep {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+    (unbound : s.modeIssue = none) (authorization : v.authorized s) (rules : Rules)
+    (lost : ¬ rules.losesVerdict v) :
+    RuleRunner.Step rules s .dispatch (.eligibility v) (after s v (publish s v)) :=
+  .eligibility _ _ authorization (.native (publishMove authorization)) (by simp [publish, put])
+    (Or.inl ⟨lost, rfl⟩) (by simp [RuleRunner.State.keepsMode, unbound])
+    (permitVerdict _ _ _ _ rfl)
+
+private def prior := after before eligible (publish before eligible)
+
+private theorem initialVerdict : eligible.authorized before := by
+  refine ⟨rfl, ?_, todo, rfl, rfl, trivial⟩
+  simp [before, eligible, RuleRunner.EligibilityVerdict.nextBlockers]
+
+private theorem openBlocker : edit.authorized prior := by
+  refine ⟨rfl, ?_, todo, rfl, rfl, ?_⟩
+  · constructor
+    · intro impossible
+      cases impossible
+    · intro all
+      obtain ⟨row, found, resolved⟩ := all 1 (by simp [edit, prior, after, before, eligible,
+        RuleRunner.EligibilityVerdict.nextBlockers])
+      have same : todo = row := Option.some.inj (show some todo = some row from found)
+      subst row
+      rcases resolved with done | ⟨_, landed⟩
+      · cases done
+      · cases landed.2.1
+  · exact ⟨by decide, by decide, by intro absent; cases absent⟩
+
+/-- Both configured runners execute the same typed add. Dispatch has the
+same blocker relation and new issuance ordinal in the two successors. Only
+the daemon's cached eligibility is stale in the selected control. -/
+theorem typedBlockerEditFork :
+    ∃ initial source good bad : RuleRunner.State, ∃ positive changed : RuleRunner.EligibilityVerdict,
+      RuleRunner.Step Original initial .dispatch (.eligibility positive) source ∧
+      RuleRunner.Step Original source .dispatch (.eligibility changed) good ∧
+      RuleRunner.Step { admission := .usesStaleBlockerVerdict } source .dispatch (.eligibility changed) bad ∧
+      changed.source = .blockerEdit 1 ∧ changed.edit = some .add ∧
+      (world source).dispatch.issues 0 = (world bad).dispatch.issues 0 ∧
+      (fleet source).eligibility 0 = some ⟨todo.row.basis, true⟩ ∧
+      (fleet good).eligibility 0 = some ⟨todo.row.basis, false⟩ ∧
+      (fleet bad).eligibility 0 = some ⟨todo.row.basis, true⟩ ∧
+      good.native.blockers 0 = [1] ∧ bad.native.blockers 0 = [1] ∧
+      good.native.lastVerdict 0 = some 2 ∧ bad.native.lastVerdict 0 = some 2 := by
+  let badRules : Rules := { admission := .usesStaleBlockerVerdict }
+  have old := eligibilityStep rfl initialVerdict Original (by simp [RuleRunner.Rules.losesVerdict, eligible])
+  have good := eligibilityStep rfl openBlocker Original (by simp [RuleRunner.Rules.losesVerdict, edit])
+  have bad : RuleRunner.Step badRules prior .dispatch (.eligibility edit) (after prior edit prior.fleet) :=
+    .eligibility _ _ openBlocker (.native (publishMove openBlocker)) rfl (Or.inr ⟨rfl, rfl⟩)
+      (by intro i h; cases h) (permitVerdict _ _ _ _ rfl)
+  exact ⟨before, prior, _, _, eligible, edit, old, good, bad, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private def currentGood := after prior edit (publish prior edit)
+private def stale := after prior edit prior.fleet
+private def reservation : Admission.Reservation := ⟨3, ⟨0, 0⟩, todo.row.basis, .needsGrant⟩
+
+private theorem staleFirst (j : IssueId) (row : Issue) (route : Admission.Route)
+    (candidate : stale.fleet.fleet.admission.candidate j row route) :
+    stale.fleet.fleet.admission.precedesOrTies 0 .needsGrant j route := by
+  by_cases same : j = 0
+  · subst j
+    have found : some todo = some row := candidate.1.1
+    cases Option.some.inj found
+    cases route with
+    | needsGrant => exact Admission.State.precedesSelf _ _ _
+    | alreadyWorking =>
+      rcases candidate.2.1 with h | h | h | h <;> cases h
+  · have found := candidate.1.2.2
+    change put (fun _ : IssueId => none) 0 (some (⟨todo.row.basis, true⟩ : Admission.Eligibility)) j =
+      some ⟨row.row.basis, true⟩ at found
+    simp [put, same] at found
+
+private theorem goodHasNoCandidate (i : IssueId) (row : Issue) (route : Admission.Route) :
+    ¬ currentGood.fleet.fleet.admission.candidate i row route := by
+  intro candidate
+  by_cases same : i = 0
+  · subst i
+    have impossible : some (⟨todo.row.basis, false⟩ : Admission.Eligibility) =
+        some ⟨row.row.basis, true⟩ := candidate.1.2.2
+    exact Bool.noConfusion (congrArg Admission.Eligibility.blockersHold (Option.some.inj impossible))
+  · have found := candidate.1.2.2
+    change put (put (fun _ : IssueId => none) 0 (some (⟨todo.row.basis, true⟩ : Admission.Eligibility))) 0
+      (some ⟨todo.row.basis, false⟩) i = some ⟨row.row.basis, true⟩ at found
+    simp [put, same] at found
+
+/-- The actual admission transition refuses to allocate from the edited
+original view, but has a legal one-slot reservation from the stale view. -/
+theorem typedBlockerAdmissionOutcomes :
+    (∀ t, ¬ TimedFleet.Step currentGood.fleet .daemon (.base (.admission (.reserve 3))) t) ∧
+    ∃ t, TimedFleet.Step stale.fleet .daemon (.base (.admission (.reserve 3))) t ∧
+      t.fleet.occupied = [reservation] ∧ t.fleet.grants 3 = some reservation := by
+  constructor
+  · intro t move
+    have projected : Admission.Step currentGood.fleet.fleet.admission .daemon (.reserve 3) t.fleet.admission :=
+      Fleet.stepProjectsAdmission (TimedFleet.projectsFleet move)
+    generalize t.fleet.admission = endpoint at projected
+    cases projected
+    exact goodHasNoCandidate _ _ _ (by assumption)
+  · have ready : stale.fleet.fleet.admission.candidate 0 todo .needsGrant :=
+      ⟨⟨rfl, rfl, rfl⟩, rfl, by intro res h; cases h⟩
+    have moved := TimedFleet.Step.base stale.fleet .daemon (.admission (.reserve 3)) _
+      (.admission _ _ _ _ (.reserve _ 0 3 todo .needsGrant ready (by decide) rfl staleFirst)
+        trivial ⟨0, rfl⟩) trivial trivial
+    exact ⟨_, moved, rfl, rfl⟩
+
+/-- The stale view permits a real reservation in the configured runner,
+including the native queue entry for the same admission grant address. -/
+theorem staleBlockerViewReserves :
+    ∃ t : RuleRunner.State,
+      RuleRunner.Step { admission := .usesStaleBlockerVerdict } stale .daemon
+        (.fleet (.base (.admission (.reserve 3)))) t ∧
+      (fleet t).occupied = [reservation] ∧ (fleet t).grants 3 = some reservation := by
+  obtain ⟨_, t, moved, held, registered⟩ := typedBlockerAdmissionOutcomes
+  let rules : Rules := { admission := .usesStaleBlockerVerdict }
+  let event : TimedFleet.Event := .base (.admission (.reserve 3))
+  let recorded : RuleRunner.State := {
+    stale with
+    fleet := t
+    native := stale.native.captureFleet stale.fleet event t }
+  have drain : rules.permitsDrainFleet stale event t := by
+    have issueFrame := TimedFleet.writesOnlyOwnedFacts moved (.core .issue) (by decide)
+    refine ⟨fun i x found => ⟨x, (congrFun issueFrame i).trans found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect authored
+      cases kind <;> try cases authored
+      change (if decide (3 = id ∧ stale.fleet.fleet.grants id = none) &&
+        (t.fleet.grants id).any (fun res => decide (res.key.issue = i)) then
+          ((world stale).dispatch.issues i).map
+            (fun x => ⟨id, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩)
+        else none) = some effect at authored
+      by_cases atAddress : id = 3
+      · subst id
+        rw [registered] at authored
+        by_cases atIssue : i = 0
+        · subst i
+          have exactEffect : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+            Option.some.inj authored
+          subst effect
+          exact ⟨rfl, rfl, todo, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+        · simp [reservation, Ne.symm atIssue] at authored
+      · simp [Ne.symm atAddress] at authored
+    · rintro i ⟨kind, id⟩ consumed
+      cases kind <;> cases consumed
+  have step : RuleRunner.Step rules stale .daemon (.fleet event) recorded :=
+    .fleet _ (.native moved) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
+      ⟨trivial, trivial⟩ drain
+  exact ⟨recorded, step, held, registered⟩
+
+#print axioms staleBlockerViewReserves
+
+#print axioms typedBlockerAdmissionOutcomes
+#print axioms typedBlockerEditFork
+
+end Engine.V7.Proofs.R12b
