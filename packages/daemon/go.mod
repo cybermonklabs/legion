@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.75.0
 	github.com/aws/smithy-go v1.28.6
 	github.com/coder/acp-go-sdk v0.20.0
+	github.com/cybermonklabs/legion/packages/daemon/stockgit v0.0.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
@@ -284,6 +285,10 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../envoy
+
+// stockgit is a standalone public module. The daemon builds it from this checkout
+// both in the root workspace and with GOWORK=off.
+replace github.com/cybermonklabs/legion/packages/daemon/stockgit => ./stockgit
 
 // A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to the
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
