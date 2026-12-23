@@ -8,7 +8,9 @@ body: |-
   waits for a lock on its table. The runner refuses a pending migration that would build or
   rebuild an index of a table larger than 64 MiB in its transaction, and it measures the relation
   PostgreSQL resolves for each statement it judges by size right before that statement, reading
-  its facts from the catalog there, so a refusal applies none of that migration. The runner and CI
+  its facts from the catalog there, so a refusal applies none of that migration. Migrations are
+  refused before any applies where the connection's `search_path` resolves to schemas other than
+  `pg_catalog` and then `public`, the session's temporary schema aside. The runner and CI
   refuse at any size a form whose effect the guard cannot place in the run's order, such as a
   statement other than a data statement in a `do` or function body, dynamic SQL the reader cannot
   read, a temporary relation or one outside `public`, a change of `search_path` or of a setting CI

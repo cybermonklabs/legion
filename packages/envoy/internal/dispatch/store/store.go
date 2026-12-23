@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -762,24 +763,39 @@ const migrationSchema = "public"
 
 // refuseAnotherSchema reads current_schema(), the schema the runner creates schema_migrations and
 // every migration's unqualified objects in, and refuses one that is not migrationSchema, a null
-// one included, so that nothing is applied in a schema where the set cannot be applied whole.
+// one included, so that nothing is applied in a schema where the set cannot be applied whole. It
+// also refuses a search_path that resolves to other schemas than pg_catalog and then
+// migrationSchema, the session's temporary schema aside: the large-table guard judges each
+// unqualified name of a migration as PostgreSQL resolves it in those two alone (searchPath), so
+// another schema on the path could hold the relation or the type a name resolves to, which the
+// guard does not read.
 // tx must be pinned (pgmigrate.Pin) first, so that it reads the schema under the values every
 // migration is applied under: the values that RESET gives session_authorization, role and
 // search_path. A connection option, the login's default or the database's default can name
 // another schema there, and so can a schema named for the login that stands first under "$user";
 // a session SET cannot, so a read on an unpinned pooled connection could answer another schema
-// than the one the migrations would be created in.
+// than the one the migrations would be created in. It names each function and operator it calls
+// with pg_catalog, so no schema of the path it judges can stand in for one.
 func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
 	var schema *string
-	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&schema); err != nil {
+	var path string
+	var resolved []string
+	if err := tx.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'),
+		array(select n.nspname::pg_catalog.text from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality p(name, ord)
+			join pg_catalog.pg_namespace n on n.nspname operator(pg_catalog.=) p.name
+			where n.oid operator(pg_catalog.<>) pg_catalog.pg_my_temp_schema()
+			order by p.ord)`).Scan(&schema, &path, &resolved); err != nil {
 		return fmt.Errorf("read the schema the migrations would be created in: %w", err)
 	}
-	const remedy = "give the connection a search_path whose first schema that exists is public, as search_path=public in " + DSNSetting + " does"
+	const remedy = "give the connection a search_path that resolves to pg_catalog and then public alone, as search_path=public in " + DSNSetting + " does"
 	if schema == nil {
 		return fmt.Errorf("migrations refused, none applied: the connection's search_path names no schema that exists, so current_schema() is null and no schema was found to create the migrations in, and Dispatch's migrations name schema %s; %s", migrationSchema, remedy)
 	}
 	if *schema != migrationSchema {
 		return fmt.Errorf("migrations refused, none applied: the migrations would be created in schema %q, the connection's current_schema(), and Dispatch's migrations name schema %s; %s", *schema, migrationSchema, remedy)
+	}
+	if !slices.Equal(resolved, []string{"pg_catalog", migrationSchema}) {
+		return fmt.Errorf("migrations refused, none applied: the connection's search_path %q resolves to the schemas %s, the session's temporary schema aside, and the large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in pg_catalog and then %s alone; %s", path, strings.Join(resolved, ", "), migrationSchema, remedy)
 	}
 	return nil
 }

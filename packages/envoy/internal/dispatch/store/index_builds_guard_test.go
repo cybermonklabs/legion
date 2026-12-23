@@ -1705,6 +1705,11 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 			pending: []string{"create or replace function ib_k(int) returns void language plpgsql as $k$ begin perform 1; end $k$", "select ib_k(1)"}},
 		{name: "(d) a call of a body of data statements", before: []string{`create function ib_d() returns void language plpgsql as $d$ begin update things set note = note; end $d$`},
 			pending: []string{"select ib_d()"}},
+		{name: `(e) a pending harmless overload of a domain named "int4[]" beside the catalog's integer[] overload that builds`,
+			before:  []string{`create domain "int4[]" as integer`, `create function ib_k(integer[]) returns void language plpgsql as $k$ begin perform 1; end $k$`},
+			direct:  []string{`create or replace function ib_k(integer[]) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`},
+			pending: []string{`create function ib_k("int4[]") returns void language plpgsql as $k$ begin perform 1; end $k$`, "select ib_k(array[1])"},
+			refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
 	} {
 		above := row
 		above.name, above.bound = row.name+", above the bound", guardEveryTable

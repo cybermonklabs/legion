@@ -336,6 +336,97 @@ func TestReadStatementsKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 	}
 }
 
+// An overload's Args writes each part of a parameter type's name bare where it is a plain
+// lower-case identifier, a keyword included, and otherwise in double quotes with each " doubled, as
+// quote_ident writes an identifier, so a quoted name holding a dot, a quote, [], %type or a comma
+// reads apart from the type syntax it looks like, every spelling of one type reads alike, and
+// libpg_query's tree reads the same.
+func TestReadStatementsKeepsAnOverloadsArgsApartFromTypeSyntax(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ parameters, args string }{
+		{"integer[]", "int4[]"},
+		{"int array", "int4[]"},
+		{"pg_catalog.int4[]", "int4[]"},
+		{`"int4[]"`, `"int4[]"`},
+		{`public."int4[]"`, `"int4[]"`},
+		{`"int4[]"[]`, `"int4[]"[]`},
+		{`s."int4[]"`, `s."int4[]"`},
+		{"s.b", "s.b"},
+		{`"s"."b"`, "s.b"},
+		{`"s.b"`, `"s.b"`},
+		{`"x"".y"`, `"x"".y"`},
+		{`"x""".y`, `"x""".y`},
+		{"t.c%type", "t.c%type"},
+		{`"t.c%type"`, `"t.c%type"`},
+		{"int, text", "int4, text"},
+		{`"int4, text"`, `"int4, text"`},
+		{"Mixed", "mixed"},
+		{`"Mixed"`, `"Mixed"`},
+		{"char", "bpchar"},
+		{`"char"`, "char"},
+	} {
+		t.Run(row.parameters, func(t *testing.T) {
+			t.Parallel()
+			sql := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
+			f, ok := readsAsLibpgQueryDoes(t, sql)[0].(CreateFunction)
+			if !ok || f.Args != row.args {
+				t.Fatalf("%q reads Args %q, want %q", sql, f.Args, row.args)
+			}
+		})
+	}
+}
+
+// PostgreSQL's writing of each overload (pg_get_functiondef), which the guard reads for a function
+// a recorded migration defines, reads as the Args of the text that defined it: for types of
+// pg_catalog, a domain whose name needs quoting, an array of it, a domain of another schema, and
+// the types a quoted name looks like, each overload's Args its own.
+func TestTheCatalogsWritingOfEachOverloadReadsAsItsTextsArgs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `create schema ib_s;
+		create domain "int4[]" as integer;
+		create domain ib_s."int4[]" as integer;
+		create domain "ib_s.b" as integer;
+		create domain ib_s.b as integer;
+		create domain "x"".y" as integer;
+		create domain "Mixed" as integer;
+		create domain "int4, text" as integer`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ parameters, args string }{
+		{"integer[]", "int4[]"},
+		{`"int4[]"`, `"int4[]"`},
+		{`"int4[]"[]`, `"int4[]"[]`},
+		{`ib_s."int4[]"`, `ib_s."int4[]"`},
+		{`"ib_s.b"`, `"ib_s.b"`},
+		{"ib_s.b", "ib_s.b"},
+		{`"x"".y"`, `"x"".y"`},
+		{`"Mixed"`, `"Mixed"`},
+		{"int, text", "int4, text"},
+		{`"int4, text"`, `"int4, text"`},
+		{"character varying, timestamp with time zone, double precision", "varchar, timestamptz, float8"},
+	} {
+		text := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
+		if _, err := conn.Exec(ctx, text); err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		var written string
+		if err := conn.QueryRow(ctx, "select pg_get_functiondef(to_regprocedure($1::text))", "ib_f("+row.parameters+")").Scan(&written); err != nil {
+			t.Fatalf("PostgreSQL's writing of ib_f(%s): %v", row.parameters, err)
+		}
+		for _, sql := range []string{text, written} {
+			statements, err := ReadStatements(sql)
+			if err != nil {
+				t.Fatalf("ReadStatements(%q): %v", sql, err)
+			}
+			if f, ok := statements[0].(CreateFunction); !ok || f.Args != row.args {
+				t.Errorf("%q reads Args %q, want %q", sql, f.Args, row.args)
+			}
+		}
+	}
+}
+
 func TestReadStatementsReadsBodies(t *testing.T) {
 	t.Parallel()
 	tbl := RelationName{Name: "t"}
@@ -941,6 +1032,24 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 			t.Fatalf("FollowCalls = %#v, want %#v", followed, want)
 		}
 	})
+	t.Run("each overload of the types a quoted name looks like", func(t *testing.T) {
+		t.Parallel()
+		define := defines(
+			definition(t, "create function ib_f(integer[]) returns void language plpgsql as $$ begin create index x on t (c); end $$"),
+			definition(t, `create function ib_f("int4[]") returns void language sql as $$ create index y on t (c) $$`),
+		)
+		followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []FollowedStatement{
+			{Function: RelationName{Name: "ib_f"}, Statement: IndexBuildStatement{Table: RelationName{Name: "t"}, Index: RelationName{Name: "x"}, Definition: "(c)", Names: []string{"c"}}},
+			{Function: RelationName{Name: "ib_f"}, Statement: IndexBuildStatement{Table: RelationName{Name: "t"}, Index: RelationName{Name: "y"}, Definition: "(c)", Names: []string{"c"}}},
+		}
+		if !reflect.DeepEqual(followed, want) {
+			t.Fatalf("FollowCalls = %#v, want %#v", followed, want)
+		}
+	})
 	t.Run("a qualified call of an unqualified definition", func(t *testing.T) {
 		t.Parallel()
 		calls := callsOf(t, "select public.ib_f()")
@@ -1048,6 +1157,46 @@ func TestDefinedBelowGivesTheLastDefinitionOfEachArgsBelowAVersion(t *testing.T)
 	}
 	if none := define(RelationName{Name: "ib_nowhere"}); len(none) != 0 {
 		t.Fatalf("DefinedBelow(set, 30) gives %#v for a name no migration defines", none)
+	}
+}
+
+// A quoted name can look like other type syntax: its decoded parts, joined, read as another type's.
+// DefinedBelow keeps the overload of each such type beside the other's, and FollowCalls reads both
+// bodies, while a definition under another spelling of the same type replaces the one before it.
+func TestDefinedBelowKeepsTheOverloadOfEachTypeAQuotedNameLooksLike(t *testing.T) {
+	t.Parallel()
+	both := []string{"select 10", "select 20"}
+	for _, row := range []struct {
+		first, second string
+		bodies        []string
+	}{
+		{"integer[]", `"int4[]"`, both},
+		{"s.b", `"s.b"`, both},
+		{`"x"".y"`, `"x""".y`, both},
+		{"t.c%type", `"t.c%type"`, both},
+		{"int, text", `"int4, text"`, both},
+		{"integer[]", "int array", []string{"select 20"}},
+		{`"int4[]"`, `public."int4[]"`, []string{"select 20"}},
+	} {
+		t.Run(row.first+" then "+row.second, func(t *testing.T) {
+			t.Parallel()
+			set := []Migration{
+				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
+				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
+			}
+			define := DefinedBelow(set, 30)
+			var bodies []string
+			for _, f := range define(RelationName{Name: "ib_f"}) {
+				bodies = append(bodies, strings.TrimSpace(f.Body))
+			}
+			if !slices.Equal(bodies, row.bodies) {
+				t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, row.bodies)
+			}
+			followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
+			if err != nil || len(followed) != len(row.bodies) {
+				t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, row.bodies)
+			}
+		})
 	}
 }
 
@@ -1378,7 +1527,8 @@ func TestReadStatementsReadsEachOnConflictPostgreSQLRuns(t *testing.T) {
 	}{
 		{"with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) search depth first by n set ord insert into t select n from r on conflict (k) do nothing", []Statement{onT}},
 		{"with recursive r(set) as (select 1 union all select set + 1 from r where set < 2) search depth first by set set ord insert into t select set from r on conflict (k) do nothing", []Statement{onT}},
-		{`with recursive r(set, n) as (select 1, 1 union all select set + 1, n + 1 from r where set < 2) search breadth first by set, n set "set" insert into t select set from r on conflict (k) do nothing`, []Statement{onT}},
+		{"with recursive r(set, n) as (select 1, 1 union all select set + 1, n + 1 from r where set < 2) search breadth first by set, n set ord insert into t select set from r on conflict (k) do nothing", []Statement{onT}},
+		{`with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) search depth first by n set "set" insert into t select n from r on conflict (k) do nothing`, []Statement{onT}},
 		{"with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) cycle n set looped using path insert into t select n from r on conflict (k) do nothing", []Statement{onT}},
 		{"with d as (insert into t values (1) on conflict (k) do nothing returning k) select k into t2 from d", []Statement{onT, CreateTable{Table: name("t2")}}},
 		{"create table t2 as with d as (insert into t values (1) on conflict (k) do nothing returning k) select k from d", []Statement{onT, CreateTable{Table: name("t2")}}},

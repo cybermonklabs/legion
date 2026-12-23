@@ -30,7 +30,8 @@ import (
 // statement writes, its size and its entry's condition from the catalog (guardPlan,
 // measureVerdict), and the guard's read before the run reads the same at the step only for a
 // statement whose relation and facts no earlier statement of the run named (runGuard.fresh), which
-// keeps its measure only where it admits it at or below the bound (stepRefusals). The reader
+// keeps its measure only where it admits it at or below the bound, and inside a do body a check of
+// the settings where it admits it for good (stepRefusals). The reader
 // refuses a definition or a relation of every other schema, so a relation's name is public's
 // relation, and a type's, a domain's or a function's name public's or pg_catalog's, a function by
 // every overload of its name, but for an added column's type or a default's call written with
@@ -288,9 +289,10 @@ func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRel
 // A landed text the store's list admits it does not judge (admit). For a new text the list names
 // it lifts only the refusal of a do body's DDL (pgmigrate.BodyDDL), which it judges as a top-level
 // statement and measures inside the body right before the statement that runs it, so a loop or a
-// branch measures it each time; a loop or a branch of the body decides whether and when it ran, so
-// each lifted statement names what it names for each other lifted statement of the body and for
-// the rest of the run.
+// branch measures it each time, and one it judges by no measure it checks there by the settings
+// alone (settingsCheck), since a statement of the body before it can move them; a loop or a branch
+// of the body decides whether and when it ran, so each lifted statement names what it names for
+// each other lifted statement of the body and for the rest of the run.
 func (g *runGuard) judgeMigration(read migrationRead) []error {
 	if read.admitted {
 		g.admit(read)
@@ -306,7 +308,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 		}
 		for _, each := range planned {
 			measures = append(measures, each)
-			if g.fresh(st, each, body) {
+			if !each.decided && g.fresh(st, each, body) {
 				g.atStep = append(g.atStep, stepMeasure{each, m.Version, len(measures) - 1})
 			}
 		}
@@ -336,6 +338,9 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 					}
 				}
 				refusal, planned := g.judge(m, p.Statement, &body)
+				if refusal == nil && len(planned) == 0 {
+					planned = []measure{g.settingsCheck(m, p.Statement)}
+				}
 				for n := range planned {
 					planned[n].piece, planned[n].at, planned[n].inBody = i, p.At, true
 					planned[n].refusal.Statement += ", in a do body"
@@ -363,6 +368,16 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 	}
 	g.planMigration(read, measures)
 	return refusals
+}
+
+// settingsCheck is the measure of st, a statement of migration m lifted out of a do body that judge
+// judges by no measure, which reads only the settings the runner pinned (measure.decided).
+func (g *runGuard) settingsCheck(m pgmigrate.Migration, st pgmigrate.Statement) measure {
+	ref, _ := tableOf(st)
+	if ref == nil {
+		ref = &tableRef{}
+	}
+	return measure{decided: true, refusal: *g.refusal(m, st, *ref, "", fixPublicNames)}
 }
 
 // planMigration puts read's migration in the plan with its top-level statements' texts and
@@ -490,9 +505,10 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 // stepRefusals reads, in one statement under run (guardRead), the verdict of each measure the
 // catalog before the run decides (fresh), as the catalog stands at the step (stepVerdict), and
 // returns the refusal of each statement a verdict refuses. A statement it admits with its table
-// above the bound, or at any size, keeps no measure in the plan: no earlier statement of the run
-// sets what its verdict read, and a table above the bound stays above it. One it admits at or below
-// the bound keeps its measure, since the run may fill the table before it.
+// above the bound, or at any size, keeps no measure in the plan but a settings check inside a do
+// body (unplan): no earlier statement of the run sets what its verdict read, and a table above the
+// bound stays above it. One it admits at or below the bound keeps its measure, since the run may
+// fill the table before it.
 func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string) ([]error, error) {
 	if len(g.atStep) == 0 {
 		return nil, nil
@@ -538,8 +554,10 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	return refusals, nil
 }
 
-// unplan takes each of decided out of its migration's measures in the plan; the migration stays in
-// the plan for its settings checks (planMigration).
+// unplan takes each of decided out of its migration's measures in the plan, but one inside a do
+// body, which stays as a check of the settings alone (measure.decided): a statement of the body
+// before it, such as a set local role, can move them, and no top-level settings check stands
+// between the two. The migration stays in the plan for its settings checks (planMigration).
 func (g *runGuard) unplan(decided []stepMeasure) {
 	numbers := map[int][]int{}
 	for _, m := range decided {
@@ -549,9 +567,14 @@ func (g *runGuard) unplan(decided []stepMeasure) {
 		planned := g.plan.migrations[version]
 		var kept []measure
 		for n, m := range planned.measures {
-			if !slices.Contains(taken, n) {
-				kept = append(kept, m)
+			switch {
+			case !slices.Contains(taken, n):
+			case m.inBody:
+				m.decided = true
+			default:
+				continue
 			}
+			kept = append(kept, m)
 		}
 		planned.measures = kept
 		g.plan.migrations[version] = planned

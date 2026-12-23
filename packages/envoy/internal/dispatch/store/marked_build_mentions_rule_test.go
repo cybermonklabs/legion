@@ -141,6 +141,34 @@ func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 	}
 }
 
+// PostgreSQL keeps the overload of a domain named "int4[]" apart from the overload of integer[], so a
+// later migration's harmless overload of that domain leaves standing the base's integer[] overload
+// whose body runs an insert … on conflict on a marked unique build's key, and a call of it with an
+// integer array runs that body. A plain unique build holds the key, so the real run succeeds and
+// only the rule's read of the body names the call. The controls are a domain of another name, and
+// a redefinition of the integer[] overload spelled int[], which replaces its body.
+func TestAddedMigrationsCallOfAnOverloadAQuotedTypeNameLeavesStandingReliesOnTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	base := func(domain string) []string {
+		return []string{ibTables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\ncreate domain " + domain + " as integer;\n" +
+			"create function ib_f(integer[]) returns void language plpgsql as $$ " + ibUpsertBody + " $$"}
+	}
+	harmless := func(definition string) string {
+		return definition + " returns void language plpgsql as $$ begin return; end $$"
+	}
+	const call = "select ib_f(array[1])"
+	runLaterRows(t, []laterRow{
+		{name: `a harmless overload of the domain "int4[]"`,
+			laterCase: laterCase{base: base(`"int4[]"`), files: []string{ibBuild, harmless(`create function ib_f("int4[]")`), call}},
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "control: a harmless overload of a domain of another name",
+			laterCase: laterCase{base: base("ib_d"), files: []string{ibBuild, harmless("create function ib_f(ib_d)"), call}},
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "control: a harmless redefinition of the integer[] overload spelled int[]",
+			laterCase: laterCase{base: base(`"int4[]"`), files: []string{ibBuild, harmless("create or replace function ib_f(int[])"), call}}},
+	})
+}
+
 // changeBaseNoLongerOwed is the change base's list of indexes no longer owed (NoLongerOwedIndexesIn),
 // read where applyOrderSets reads the base's migrations: with git at DISPATCH_MIGRATION_BASE, else
 // in the directory of @dispatch_migrations_base that changeBaseDirectory checks, whose paths must

@@ -463,14 +463,19 @@ type pgType struct {
 	pct        bool // %type
 }
 
-// identity is the type as CreateFunction.Args writes it: its schema where written, but the
-// pg_catalog and public a type name may carry, and [] for an array.
+// identity is the type as CreateFunction.Args writes it: each part of its name as quotedPart writes
+// it, its schema where written but the pg_catalog and public a type name may carry, then %type, and
+// [] for an array.
 func (t pgType) identity() string {
 	parts := t.parts
 	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public") {
 		parts = parts[1:]
 	}
-	name := strings.Join(parts, ".")
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		quoted[i] = quotedPart(part)
+	}
+	name := strings.Join(quoted, ".")
 	if t.pct {
 		name += "%type"
 	}
@@ -478,6 +483,24 @@ func (t pgType) identity() string {
 		name += "[]"
 	}
 	return name
+}
+
+// quotedPart is a decoded name part as PostgreSQL's quote_ident writes it, but that a keyword stays
+// bare, since no parser reads an identity, which is only compared: bare where it is a plain
+// lower-case identifier, else in double quotes with each " doubled, so no part's bytes read as a
+// schema's dot, %type, an array's [], the comma between two types or another part.
+func quotedPart(part string) string {
+	plain := part != ""
+	for i, c := range part {
+		if !(c >= 'a' && c <= 'z' || c == '_' || i > 0 && c >= '0' && c <= '9') {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return part
+	}
+	return `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
 }
 
 // name is the type's decoded last name, which may hold any byte a quoted identifier holds.

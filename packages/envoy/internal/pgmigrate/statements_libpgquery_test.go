@@ -344,11 +344,19 @@ func objectParts(object *pg_query.Node) []string {
 	return nil
 }
 
+// plainIdentifier is a name part that quote_ident writes bare, but for a keyword.
+var plainIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
 // typeIdentity is a parameter's type as CreateFunction.Args writes it.
 func typeIdentity(tn *pg_query.TypeName) string {
 	parts := stringParts(tn.Names)
 	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public") {
 		parts = parts[1:]
+	}
+	for i, part := range parts {
+		if !plainIdentifier.MatchString(part) {
+			parts[i] = `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
+		}
 	}
 	s := strings.Join(parts, ".")
 	if tn.PctType {

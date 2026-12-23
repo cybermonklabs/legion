@@ -264,7 +264,7 @@ type PlaceholderConstraint struct {
 // call can be followed.
 type CreateFunction struct {
 	Name     RelationName
-	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written and [] for an array, comma-separated, names, defaults and out columns left out: an overload's identity
+	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written and [] for an array, each name part bare where it is a plain lower-case identifier and else double-quoted with each " doubled (quotedPart), comma-separated, names, defaults and out columns left out: an overload's identity
 	Language string // lower case: plpgsql and sql are read; another language is not
 	Body     string
 	// refusal is a rule of AnySizeRefusal its text meets: its own set option of

@@ -22,7 +22,9 @@ const measureSQLState = "DG001"
 
 // guardPlan is what the runner reads as it applies a run (guardRun): by version, each pending
 // migration's top-level statements' texts, and a measure of each statement the guard judges by
-// size that its read at the step did not decide and admit above the bound (stepRefusals). An
+// size that its read at the step did not decide and admit above the bound (stepRefusals), or,
+// inside a do body, a check of the settings alone for a lifted statement it did or that it judges
+// by no measure (measure.decided). An
 // earlier statement of the run, or of the statement's do body, may fill its table, through a view,
 // a trigger, a join, a loop or a call, or set what its name denotes or a fact its entry reads, so
 // the runner reads them right before the statement, in its migration's transaction, and refuses
@@ -52,8 +54,10 @@ type measuredMigration struct {
 // relation's inheritance tree. condition is the SQL of the entry's condition, a text that says why
 // the statement is refused, null where it is admitted, and "" for a statement refused above the
 // bound whatever else. build says the statement is a plain build, whose fix is the partitioned
-// table's where PostgreSQL resolves its table to one. refusal is the statement's refusal but for
-// what the measure reads.
+// table's where PostgreSQL resolves its table to one. decided says the measure reads only the
+// settings the runner pinned: the guard's read at the step admitted its lifted statement for good
+// (unplan), or the guard judges it by no measure (runGuard.settingsCheck). refusal is the
+// statement's refusal but for what the measure reads.
 type measure struct {
 	piece     int
 	at        int
@@ -64,6 +68,7 @@ type measure struct {
 	build     bool
 	anySize   bool
 	inBody    bool
+	decided   bool
 	refusal   LargeTableRefusal
 }
 
@@ -88,14 +93,16 @@ type guardSettings struct {
 	path, schemas string
 }
 
-// resolvedGuardSchemas is the SQL text of the oids of the schemas search_path resolves to. A SET
-// ROLE leaves search_path's text as it was and can still change what "$user" resolves to, so the
-// guard compares these too. It leaves out the session's temporary schema, which a landed
-// migration's own temporary table brings into being; what that schema holds is read by
-// temporaryShadow instead, since PostgreSQL searches it first for a relation's or a type's name.
+// resolvedGuardSchemas is the SQL text of the oids of the schemas search_path resolves to, in its
+// order, but the session's temporary schema. A SET ROLE leaves search_path's text as it was and can
+// still change what "$user" resolves to, so the guard compares these too. current_schemas lists the
+// temporary schema where search_path names pg_temp, from the moment a landed migration's own
+// temporary table brings it into being, so it is left out by its oid; what it holds is read by
+// temporaryShadow instead.
 const resolvedGuardSchemas = `(select coalesce(pg_catalog.array_agg(dispatch_measure_n.oid order by dispatch_measure_p.ord), array[]::pg_catalog.oid[])::pg_catalog.text
 	from pg_catalog.unnest(pg_catalog.current_schemas(false)) with ordinality dispatch_measure_p(name, ord)
-	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname = dispatch_measure_p.name)`
+	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname = dispatch_measure_p.name
+	where dispatch_measure_n.oid <> pg_catalog.pg_my_temp_schema())`
 
 // temporaryShadow is the SQL text of what a relation or a type of the session's temporary schema
 // shadows, null where none does: one that bears the name of a relation or a type of another schema
@@ -357,12 +364,17 @@ const measureStatementTemplate = `declare dispatch_measure_verdict pg_catalog.te
 `
 
 // inBodyVerdict is the query of the in-body measure's verdict: what moved of the settings the
-// runner pinned (settingsMoved), else pass where m's verdict (stepVerdict) admits the statement,
-// else the verdict's text, or null where the name resolves to no relation.
+// runner pinned (settingsMoved), else pass where m reads the settings alone (decided) or m's
+// verdict (stepVerdict) admits the statement, else the verdict's text, or null where the name
+// resolves to no relation.
 func inBodyVerdict(m measure, bound int64, pinned guardSettings) string {
+	verdict := "pg_catalog.jsonb_build_object('refuse', false)"
+	if !m.decided {
+		verdict = stepVerdict(m, bound)
+	}
 	return "select case when dispatch_measure_q.dispatch_measure_m is not null then pg_catalog.jsonb_build_object('moved', dispatch_measure_q.dispatch_measure_m)::pg_catalog.text " +
 		"when pg_catalog.jsonb_extract_path_text(dispatch_measure_q.dispatch_measure_v, 'refuse') = 'false' then 'pass' " +
-		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + stepVerdict(m, bound) + " as dispatch_measure_v, " +
+		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + verdict + " as dispatch_measure_v, " +
 		settingsMoved(pinned) + " as dispatch_measure_m) dispatch_measure_q"
 }
 

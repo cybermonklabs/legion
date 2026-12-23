@@ -77,8 +77,9 @@ So each migration's schema change must fit in what is left of the deadline.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a leased background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
 
 **Migrations require the public schema.**
-After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public` (`refuseAnotherSchema` in `store.go`).
-It refuses another schema or SQL null before creating or changing `schema_migrations` or applying a migration.
+After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public`, and `search_path` to resolve to `pg_catalog` and then `public` alone, the session's temporary schema aside (`refuseAnotherSchema` in `store.go`).
+It refuses another schema, SQL null or another resolved path before creating or changing `schema_migrations` or applying a migration.
+The large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in `pg_catalog` and `public`, so another schema on the path could hold the relation or the type a name resolves to, which the guard does not read.
 Server startup, operator commands that migrate, and `dispatch-seed` without `--no-migrate` use this guard.
 Some migrations name `public` explicitly; creating the unqualified objects elsewhere could leave a partial migration before one of those statements fails.
 
@@ -94,11 +95,12 @@ begin read only;
 set local session_authorization to default;
 set local role to default;
 set local search_path to default;
-select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema;
+select current_user as effective_user, current_setting('search_path') as search_path, current_schema() as migration_schema,
+  current_schemas(true) as resolved_schemas;
 rollback;
 ```
 
-`migration_schema` must be `public`.
+`migration_schema` must be `public`, and `resolved_schemas` must be `{pg_catalog,public}`.
 Correcting the connection does not move or remove objects left by an earlier partial migration.
 `envoy-dispatch versions` (`store.CheckVersions`) judges recorded identities, not this public-schema requirement.
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
@@ -342,7 +344,7 @@ A migration's header that adds an index of a table above the bound states how th
 
 **The runner reads each statement the guard judges by size right before it.**
 The guard's plan (`guardPlan`) lists each pending migration with a measure of each statement the guard judges by size, but one its read at the step admitted above the bound or at any size; the runner applies each such migration as its statements' texts, in their order and in its one transaction, with a `do` block before each measured statement that has PostgreSQL resolve the name the statement writes (`to_regclass`, an index's to its table through `pg_index`), read its relkind and its size (`pg_total_relation_size`, summed over `pg_partition_tree` for a partitioned table and over the inheritance tree at any depth for a statement that recurses) and the statement's condition from the catalog, names every object schema-qualified, so no `search_path` changes what it reads, and raises SQLSTATE `DG001` where it refuses the statement there.
-Before each statement after the first, and in each measure inside a body, a `do` block also refuses the statement at any size, with the same SQLSTATE, where `search_path` differs from the reset value `pgmigrate.Locking.Pin` gives it, or resolves to other schemas than at the migration's start (as after a `set local role` whose role has a schema of its name, which leaves the setting's text as it was), or `standard_conforming_strings` differs from `pgmigrate.StandardConformingStrings`, whatever route an earlier statement took to move it, such as an update of a view over `pg_settings` or a `set_config` inside a query string, which the reader does not read.
+Before each top-level statement after the first, and inside a body right before each statement the guard lifts, whatever it measures of it, a block also refuses the statement at any size, with the same SQLSTATE, where `search_path` differs from the reset value `pgmigrate.Locking.Pin` gives it, or resolves to other schemas than at the migration's start, the session's temporary schema aside (as after a `set local role` whose role has a schema of its name, which leaves the setting's text as it was), or `standard_conforming_strings` differs from `pgmigrate.StandardConformingStrings`, or a temporary relation or type bears the name of one of a schema the path reaches, whatever route an earlier statement took, such as an update of a view over `pg_settings` or a `set_config` inside a query string, which the reader does not read.
 The runner returns that as the statement's `*store.LargeTableRefusal`: the migration applies nothing, and the run's earlier migrations stay applied, so a table the run fills past the bound, through a join, a loop, a trigger or a view, is refused at the statement that would build or rewrite it there.
 At top level a relation the catalog does not hold at that point is not judged, and PostgreSQL fails the statement itself; inside a body the measure refuses it, since its verdict reads null.
 A migration of one statement runs its own text unchanged; a non-transactional migration keeps its own path.
