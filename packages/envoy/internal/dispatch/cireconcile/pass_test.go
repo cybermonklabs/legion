@@ -224,8 +224,8 @@ func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 
 // A head is taken up only once its event is UnreadGrace old, so its own webhooks have reached the
 // listener first: a head whose event is moments old is neither taken up nor stamped. A new head
-// commit of a pull request a pass took up is unread again, with no writer saying so: the row's head
-// moved and its CI read did not. A closed and a merged pull request are taken up by no pass.
+// commit of a pull request a pass took up is unread again because its write clears the stamp.
+// A closed and a merged pull request are taken up by no pass.
 func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -272,8 +272,8 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 	// The pull request is pushed to: a new head commit is unread again. Its event is a minute after
 	// the row's, so the write is the newer and applies, and it is still past the grace.
 	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", pastGrace.Add(time.Minute))
-	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != fresh.sha {
-		t.Fatalf("the head write touched the CI read: %q, want it left at %q", read, fresh.sha)
+	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != "" {
+		t.Fatalf("the head write kept the old CI read stamp %q, want it cleared", read)
 	}
 	h.pass()
 	if line := h.passLine(); number(t, line, "heads_unread") != 1 || number(t, line, "heads_recorded") != 1 {

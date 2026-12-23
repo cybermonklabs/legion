@@ -320,12 +320,8 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
-// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
-// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
-// the head the reconcile took up. An unread head is one way the CI reconcile takes a head up; it
-// also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
-// head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
+// A committed head change or reopen clears ci_read_sha (the commit the CI reconcile last took
+// up). An old stamp must not carry over when a commit becomes the head again.
 //
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
@@ -1075,6 +1071,15 @@ const headWriteApplies = `(excluded.event_at is null or stored.event_at is null 
 var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "excluded.read_via is not null",
 	"$17::boolean", "stored.head_before_sha", headComparisons{headColumn: "head_sha", stateColumn: "state", merged: "'merged'"})
 
+// Use the head and state selected by the upsert, not the incoming copy. An unordered event can
+// leave the stored head in place.
+var upsertCIReadStamp = func() string {
+	columns := strings.Split(headLaidColumns, ", ")
+	head, state := upsertHeadRules[slices.Index(columns, "head_sha")], upsertHeadRules[slices.Index(columns, "state")]
+	return "case when (" + head + ") is distinct from stored.head_sha or " +
+		"(stored.state <> 'open' and (" + state + ") = 'open') then null else stored.ci_read_sha end"
+}()
+
 var upsertHeadReplaced = headCopyOfReplaced("$17::boolean", "stored.head_before_sha", "head_sha")
 
 const insertHeadForAttribution = `
@@ -1140,6 +1145,7 @@ var upsertHeadQuery = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''))
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
+		ci_read_sha = ` + upsertCIReadStamp + `,
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,

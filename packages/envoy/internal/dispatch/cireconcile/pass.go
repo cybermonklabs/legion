@@ -36,6 +36,7 @@ type unreadHead struct {
 	repo        string
 	number      int
 	sha         string
+	eventAt     pgtype.Timestamptz
 	stamped     bool
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
@@ -45,11 +46,9 @@ type unreadHead struct {
 // up, which differ only in whether a stamped head is among them.
 //
 // unreadHeadsQuery reads the open heads no pass has taken up since an event moved them: a row
-// whose ci_read_sha is not its head_sha. Every write of a row's head -- the `pull_request` event's,
-// the delivery reconcile's read, a read-through -- moves head_sha and leaves ci_read_sha where it
-// was, so a new head commit is unread with no writer having to say so, and a write that does not
-// move the head leaves a head the pass took up as it is. The partial index of migration
-// 20261130021129, pull_request_heads_ci_unread, holds exactly the rows its where clause reads, so
+// whose ci_read_sha is not its head_sha. A write that changes the head or reopens its pull
+// request clears the stamp, even if the same commit becomes the head again. The partial index
+// of migration 20261130021129, pull_request_heads_ci_unread, holds exactly the rows its where clause reads, so
 // the read never touches a head a pass has taken up, nor a closed or merged pull request.
 // openHeadsQuery reads every open head, stamped or not, as the pass that listed every open pull
 // request read every open head at each pass; it reads the open rows through the partial index
@@ -72,7 +71,7 @@ type unreadHead struct {
 // is null.
 const (
 	headsQuerySelect = `
-	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	select h.repo, h.number, h.head_sha, h.event_at, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
@@ -124,7 +123,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.eventAt, &head.stamped, &head.expiresAt); err != nil {
 			return nil, held, err
 		}
 		heads = append(heads, head)
@@ -133,8 +132,8 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 }
 
 // stampRead marks head taken up: its row's ci_read_sha becomes the head it was taken up at, and
-// only where the row still holds that head, so a head an event moved since the pass read the row
-// stays unread for the next pass, and a stamped head the round beside the older listener takes up
+// only where the row still holds that open head at the listed event, so an older pass cannot
+// stamp its read after the pull request has moved away and returned. A stamped head the round beside the older listener takes up
 // again costs no write unless its deadline moves. Its row's ci_record_expires_at moves to when the
 // record that carried the head, put at created, leaves the bucket (recordExpiry), and never back:
 // a key's MaxAge runs from its latest put, so a record the listener wrote again lives on, and
@@ -156,8 +155,9 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where repo = $1 and number = $2 and head_sha = $3
+		  and state = 'open' and event_at is not distinct from $5::timestamptz
 		  and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))
-	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created)); err != nil {
+	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), head.eventAt); err != nil {
 		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -227,8 +227,9 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 		    ci_record_expires_at = greatest(ci_record_expires_at,
 		      coalesce($4::timestamptz, now() + make_interval(secs => $5::float8)))
 		where repo = $1 and number = $2 and head_sha = $3
+		  and state = 'open' and event_at is not distinct from $6::timestamptz
 		returning ci_record_expires_at
-	`, head.repo, head.number, head.sha, deadline, age.Seconds()).Scan(&expires)
+	`, head.repo, head.number, head.sha, deadline, age.Seconds(), head.eventAt).Scan(&expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.Timestamptz{}, false
 	}
@@ -457,6 +458,16 @@ type winningRow struct {
 	sha     string
 	eventAt *time.Time
 	former  bool
+}
+
+func (row winningRow) sameHeadEvent(other winningRow) bool {
+	if row.repo != other.repo || row.state != other.state || row.sha != other.sha || row.former != other.former {
+		return false
+	}
+	if row.eventAt == nil || other.eventAt == nil {
+		return row.eventAt == other.eventAt
+	}
+	return row.eventAt.Equal(*other.eventAt)
 }
 
 // authoritativeHeadQuery reads the row of pull request $2 that wins across the case spellings of
@@ -1158,7 +1169,7 @@ func deadlineText(at pgtype.Timestamptz) string {
 // good (ci_gave_up_sha) never comes back. The row that wins across the case spellings of its pull
 // request's repository is the one read (authoritativeRow), the deadline longest passed first.
 const dueHeadsQuery = `
-	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	select h.repo, h.number, h.head_sha, h.event_at, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
@@ -1178,7 +1189,7 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.eventAt, &head.stamped, &head.expiresAt); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)

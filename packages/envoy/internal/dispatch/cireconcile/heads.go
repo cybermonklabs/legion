@@ -74,9 +74,10 @@ type Writer interface {
 // import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
 // linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
 type (
-	headRecord   = cistore.HeadRecord
-	bucketMarks  = cistore.Marks
-	headCarriage = cistore.Carriage
+	headRecord        = cistore.HeadRecord
+	bucketMarks       = cistore.Marks
+	headCarriage      = cistore.Carriage
+	retirementOutcome = cistore.Retirement
 )
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {

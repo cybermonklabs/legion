@@ -975,6 +975,105 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	}
 }
 
+func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	standing, err := h.reconciler.openHead(h.ctx, h.pool, request.Head, time.Time{})
+	if err != nil || !standing.former {
+		t.Fatalf("observe A as a former head: %+v, %v", standing, err)
+	}
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA {
+		t.Fatalf("the returned head was not stamped: %+v", row)
+	}
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.reconciler.verifyFormer(h.ctx, writer, request, retirementFields(request))
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale former-head read stranded the current, stamped head: record %+v", state)
+	}
+}
+
+func TestAHeadThatReturnedAfterRetirementIsUnreadAgain(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("A returned without a new check or a read of B, but its old read stamp survived: %+v", row)
+	}
+	// The record watch can renew the returned head's expiry when it sees the stop.
+	// Set that deadline past the normal take-up grace so the expiry scan cannot repair the stamp.
+	h.exec(`update pull_request_heads set event_at = now() - interval '1 hour',
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the returned head")
+	}
+	if next := h.waitForRequest(request.Revision); next.Head != request.Head || next.ClaimID == request.ClaimID {
+		t.Fatalf("the returned head did not start a new episode: retired %+v, next %+v", request, next)
+	}
+}
+
+func TestANamedPullReadCannotRetireAHeadRestoredDuringTheRead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+	h.duringProofRead(namedPullPath, h.verifyPass, func() {
+		h.push(gitHubRepository, 7, headSHA, head(8).sha)
+		h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	})
+	state, _, _ := h.record()
+	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+		!h.listing().holds(request.Head, request.Revision) {
+		t.Fatalf("the stale named-pull answer retired a head restored during the read: record %+v", state)
+	}
+}
+
+func TestAStaleCarriageCannotStampARestoredRetiredHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.reconciler.startRead = true
+	writer := h.interposeProofWriter()
+	interleaved := false
+	writer.afterCarries = func(carriage cistore.Carriage) {
+		if !carriage.Carried || carriage.Stopped {
+			t.Fatalf("the old take-up did not see the current, carried head: %+v", carriage)
+		}
+		interleaved = true
+		writer.afterCarries = nil
+		h.push(gitHubRepository, 7, headSHA, head(8).sha)
+		h.verifyPass()
+		h.requireProofStop(request)
+		h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	}
+	h.pass()
+	if !interleaved {
+		t.Fatal("the ordinary pass never read the live carriage before the two pushes")
+	}
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("the ordinary pass used pre-retirement carriage to stamp the returned head: %+v", row)
+	}
+}
+
 func TestACurrentPullRequestKeepsItsRunningSuiteVerifyRequest(t *testing.T) {
 	t.Parallel()
 	checkHeldRunningSuite(t, false)
