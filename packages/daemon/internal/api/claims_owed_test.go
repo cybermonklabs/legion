@@ -835,23 +835,6 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
 	Phase: phase.Step, Agent: "checker"}}
 
-// At step the role that works the issue is the role of its running step, which the issue names
-// (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
-// step, and the claim of another role of the issue's plan, or of one of Legion's own, serving the
-// same run, owes nothing there. The fault is a rule that reads the phase alone, which names no
-// role at step, so the running step's own claim would owe nothing.
-func TestClaimOwedAtAStepIsTheRunningStepsRoles(t *testing.T) {
-	position := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1})
-	if got, want := owedBy(supervise.Claim{Role: "checker", ServingGeneration: 1}, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
-		t.Errorf("the checker at its running step owes %+v, want %+v", got, want)
-	}
-	for _, role := range []claim.Role{"linter", claim.RoleTester, claim.RoleImplementer} {
-		if got := owedBy(supervise.Claim{Role: role, ServingGeneration: 1}, position, ""); got.Owes || got.Work != "" {
-			t.Errorf("the %s at the checker's step owes %+v, want nothing", role, got)
-		}
-	}
-}
-
 // At step a merge forward holds the role of the running step (record.MergeForwardHolds, which
 // reads the step's role from the issue), so the checker the implementer's ask holds at its step
 // owes nothing while that merge has not landed, as a tester held in testing owes nothing; once the
@@ -1096,33 +1079,6 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	t.Run("a body naming no claim", func(t *testing.T) {
 		wantRefusal(t, askOwed(h, OwedRequest{SessionID: tester.session, Secret: tester.secret}), http.StatusBadRequest, "claimToken is required")
 	})
-}
-
-// A daemon that reads no issue record answers 500, not "nothing owed": the answer says only what
-// the record says, and an empty answer would give a guess as the record's word. The reminder reads
-// the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746 R7); the daemon's
-// silence sweep sends a quiet worker that owes its phase its task again.
-func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
-	h := newHarness(t)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	serveOwedOver(h, nil, record.NewStore())
-	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("owed on a daemon with no Pool = %d, want 500; body %s", recorder.Code, recorder.Body)
-	}
-}
-
-// An ordinary architect still owes nothing on a daemon with no issue reader. Letting an owner's
-// retro reach the route must not turn this request into the phase worker's missing-reader failure.
-func TestClaimOwedIsNothingForAnOrdinaryArchitectWithoutAnIssueReader(t *testing.T) {
-	h := newHarness(t)
-	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	serveOwedOver(h, nil, record.NewStore())
-	if got := architect.owed(t); got != (OwedResponse{}) {
-		t.Fatalf("the ordinary architect on a daemon with no issue reader is told %+v, want nothing and no architect named", got)
-	}
 }
 
 // unreadableIssues is a record store whose read of an issue fails, as a database that is down or

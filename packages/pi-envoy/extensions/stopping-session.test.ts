@@ -305,8 +305,7 @@ describe("a stopping session gives back its role claims before it deletes its re
       ]);
       expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: secondInstance });
       expect(await stopWithSigterm(second)).toBe(143);
-    },
-    60_000
+    }
   );
 
   test("a stop whose release never answers still deletes the record and frees no claim", async () => {
@@ -337,5 +336,5 @@ describe("a stopping session gives back its role claims before it deletes its re
     ]);
     expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: firstInstance });
     expect(await stopWithSigterm(second)).toBe(143);
-  }, 60_000);
+  });
 });

@@ -26193,7 +26193,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
-      useRowGuard(60_000);
       const decoder = new TextDecoder();
       const originalSeed = process.env.NATS_NKEY_SEED;
       process.env.ENVOY_NATS_URL = server.url;
@@ -26228,7 +26227,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         if (originalSeed === undefined) delete process.env.NATS_NKEY_SEED;
         else process.env.NATS_NKEY_SEED = originalSeed;
       }
-    }, 60_000);
+    });
   }
 );
 

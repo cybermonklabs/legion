@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import type { Cleanup, Request } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { DISPATCH_FIRST_ENTRY } from "../src/transcript-messages";
@@ -471,7 +470,6 @@ test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch message
 test.skipIf(skip)(
   "the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started",
   async () => {
-    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     const brief = [
@@ -518,7 +516,6 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "after omp restarts on the session it resumes, the live view's replay holds the turns it held before",
   async () => {
-    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     await session.command({ type: "prompt", message: "What is the first question?" });
@@ -623,7 +620,6 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "after omp moves off the session and back onto it, the replay holds each turn once, the newest last",
   async () => {
-    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     await session.command({ type: "prompt", message: "What is the first question?" });

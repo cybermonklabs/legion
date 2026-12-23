@@ -9,7 +9,6 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, span, until } from "@legion/test-fixtures/wait";
@@ -301,7 +300,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   };
 
   beforeAll(async () => {
-    useRowGuard(180_000);
     stack = await startEnvoyStack({
       work: stackDirectory,
       listenerEnv: {
@@ -317,12 +315,12 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
       ENVOY_SESSION_ROLE_SESSION: BYSTANDER,
     });
     await bystander.send({ op: "start", session: BYSTANDER });
-  }, 180_000);
+  });
 
   afterAll(async () => {
     for (const client of clients) client.forget();
     await stack?.stop();
-  }, 120_000);
+  });
 
   const shownNoAlert = async (
     witness: OmpClient,
@@ -349,7 +347,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a session pod's role keeps its topic when the pod is killed and its session relaunched", async () => {
-    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_owner_${RUN}`;
     const launch = {
@@ -404,10 +401,9 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
 
     await bystanderShownNoAlert(second);
-  }, 240_000);
+  });
 
   test("a claim on a new session after a relaunch follows the role's topic again", async () => {
-    useRowGuard(240_000);
     const live = requireStack();
     const before = `ses_rt_controller_a_${RUN}`;
     const after = `ses_rt_controller_b_${RUN}`;
@@ -435,10 +431,9 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await waitFor("the new controller session to show its alert", () => second.shown(secondAlert));
 
     await bystanderShownNoAlert(second);
-  }, 240_000);
+  });
 
   test("a session that resumes while another session holds its role is shown none of the role's backlog", async () => {
-    useRowGuard(240_000);
     const live = requireStack();
     const holder = `ses_rt_left_${RUN}`;
     const taker = `ses_rt_taker_${RUN}`;
@@ -479,11 +474,10 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await shownNoAlert(resumed, holder, other);
 
     await bystanderShownNoAlert(other);
-  }, 240_000);
+  });
 
   // If this test fails because it is brittle, delete it.
   test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
-    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_standing_${RUN}`;
     const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
@@ -524,5 +518,5 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     );
 
     await bystanderShownNoAlert(second);
-  }, 240_000);
+  });
 });
