@@ -25,8 +25,6 @@ func refused(t *testing.T, o outcome, kind, dir, head, status string) {
 	}
 }
 
-// The carry refuses a modified tracked file, a merge in progress, and a rebase in progress, each
-// sign of one on its own, before it writes anything.
 func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 	testrepo.Isolate(t)
 	for _, tc := range []struct {
@@ -119,7 +117,6 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 	}
 }
 
-// A criss-cross history has two merge bases, and the carry refuses it, naming both.
 func TestCarryRefusesMultipleMergeBases(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"f.txt": "f\n"})
@@ -145,8 +142,6 @@ func TestCarryRefusesMultipleMergeBases(t *testing.T) {
 	}
 }
 
-// A branch that added a file at a path the move puts a moved file is refused before anything is
-// written, naming the path, rather than having its file overwritten.
 func TestCarryRefusesOccupiedDestination(t *testing.T) {
 	testrepo.Isolate(t)
 	h := newRename(t, map[string]string{newDir + "/asks.go": "package asks\n\n// ExistingDestination is the branch's own file.\nconst ExistingDestination = 1\n"})
@@ -170,8 +165,6 @@ func twoSided(t *testing.T) (rename, string) {
 	return h, newDir + "/settle.go"
 }
 
-// A two-sided conflict on a moved file exits 2, names the path and the next command, and leaves
-// git's index holding stages 1 (T(B)), 2 (the branch side) and 3 (U), so git commit refuses.
 func TestCarryRefusesTwoSidedConflictStagesIndex(t *testing.T) {
 	testrepo.Isolate(t)
 	h, path := twoSided(t)
@@ -215,11 +208,6 @@ func largerTargetChange(t *testing.T) (rename, string) {
 	return h, newDir + "/settle.go"
 }
 
-// The same conflict in a jj workspace, colocated and not, exits 2 and leaves @ as the merge
-// [H, U] holding a jj conflict, which jj git push refuses, with no ref or bookmark of the carry's.
-// The report names the sides as jj labels them and the resolve tools that take each, checked
-// against the markers jj writes and the versions those tools give, where the branch's change is
-// the smaller and where the target's is.
 func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)
@@ -354,11 +342,6 @@ func gitConflicted(t *testing.T, dir string) []string {
 	return paths
 }
 
-// A jj carry leaves exactly the paths git's carry leaves conflicted, and exits 2 where git does:
-// a one-stage file-location entry (a file the branch added under a directory main renamed, which
-// jj's merge alone would take clean), outside and inside the move's writes; the same beside a
-// content conflict in the move; and a conflict git finds through a rename, whose branch edit jj
-// keeps in the conflict. jj's merge decides no path's content.
 func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
 	testrepo.RequireJJ(t)
 	testrepo.Isolate(t)

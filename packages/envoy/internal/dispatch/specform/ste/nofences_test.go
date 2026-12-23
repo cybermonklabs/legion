@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// NoFences writes each fence marker of a text as white space, byte for byte: the run of backticks
-// or tildes at the start of a line, the word right after it, such as a language, and the next run
-// of as many on the line, which closes it. So Lint reads each line of what NoFences writes, and the
-// words after a marker are words. A run inside a line, and two backticks, are no fence marker, and
-// NoFences leaves them. The control: Lint reads the same text with its markers as fences, and finds
-// nothing.
 func TestNoFencesWritesEachFenceMarkerAsWhiteSpace(t *testing.T) {
 	for _, test := range []struct{ text, want string }{
 		{"```sh Run it. ```", "      Run it.    "},

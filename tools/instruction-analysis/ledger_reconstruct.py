@@ -24,8 +24,6 @@ def _safe_relative(path):
 
 class Repositories:
     def __init__(self, mappings):
-        # Check each configured origin against the actual Git checkout and deny
-        # dotfiles before any history read. No Git is consulted for an unmapped cwd.
         self.history = GitHistory(mappings)
         by_prefix = {mapping['source_prefix'].rstrip('/') + '/': mapping for mapping in mappings}
         self.mappings = [(prefix, root, _origin(by_prefix[prefix]),

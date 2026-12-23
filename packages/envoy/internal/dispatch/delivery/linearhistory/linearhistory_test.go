@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A deploy records its run's head as its commit where the head is a whole commit: 40 hex digits in
-// a repository whose objects GitHub names in SHA-1, 64 in one it names in SHA-256. Any other head
-// records the run id, padded to 40.
 func TestADeployRecordsAWholeHeadOfEitherObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, head := range []string{strings.Repeat("c3", 20), strings.Repeat("c3", 32)} {

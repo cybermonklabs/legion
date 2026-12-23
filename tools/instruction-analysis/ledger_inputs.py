@@ -44,7 +44,6 @@ _INVOCATION_FOOTER = re.compile(
         'tool when skill instructions call for it.') + _SKILL_SUFFIX)
 _READ_LINE = r'(?:[Ll]?[0-9]+(?:(?:-|\.\.)(?:[Ll]?[0-9]+)?|\+[Ll]?[0-9]+)?|-[0-9]+)'
 _READ_LINES = rf'{_READ_LINE}(?:,:?{_READ_LINE})*'
-# Shared with ClickHouse's RE2 match(), so raw and stored call anchors select the same paths.
 _SKILL_FILE_READ = (rf'(?:^|[/\\])SKILL\.md'
                     rf'(?::(?:(?i:raw)(?::{_READ_LINES})?|{_READ_LINES}(?::(?i:raw))?|(?i:conflicts|img)))?$')
 _RESET = 'reset_boundary'
@@ -88,7 +87,6 @@ def _target_inventory(keys, query, batch_size):
     for batch in _chunks(keys, batch_size):
         registry = {_key(row): _baseline(row) for row in _query(
             query, f'SELECT {_REGISTRY_FIELDS} FROM sessions_latest WHERE {_keys_filter(batch, "path")}')}
-        # None means there was no registry entry; {} means there was one but no usable baseline.
         yield from ((key, registry.get(key)) for key in batch)
 
 
@@ -98,7 +96,6 @@ def _query(query, sql):
 
 
 def _inventory(start, end, hosts, query):
-    # An overlapping session without an assistant message still belongs in the census.
     names = ', '.join(map(ch_string, sorted(hosts)))
     where = (f"format = 'omp' AND host IN ({names}) AND notEmpty(path) AND "
              f"started_at < toDateTime64('{sql_time(end)}', 6, 'UTC') AND "
@@ -114,12 +111,10 @@ def _inventory(start, end, hosts, query):
 
 
 def _field(column, limit=_MAX_STORE_FIELD):
-    # A withheld body is distinct from an empty body; don't truncate and call it exact.
     return f'if(length({column}) <= {limit}, {column}, NULL)'
 
 
 def _before(column, end):
-    # Retain pre-window ancestry and turn numbers; null times cannot set the window.
     return f"({column} IS NULL OR {column} < toDateTime64('{sql_time(end)}', 6, 'UTC'))"
 
 
@@ -138,8 +133,6 @@ def _store(keys, end, query, registered):
             rows_left -= 1
             for field in ('text', 'payload'):
                 if value := row.get(field):
-                    # Repeated reads of one exact body share one copy in memory,
-                    # but remain separate history events.
                     if value not in bodies:
                         bodies[value] = value
                         text_left -= len(value.encode('utf-8'))
@@ -154,8 +147,6 @@ def _store(keys, end, query, registered):
                      'entry_id, parent_id, block_index, digest'
     collect(f'SELECT {context_fields}, {_field("payload")} AS payload '
             f'FROM system_prompts FINAL WHERE {where} AND {_before("ts", end)}', contexts)
-    # Only this protected context payload has the recorded summary, unlike the
-    # display messages. Project just the exact bounded summary and the kept ID.
     summary = _field("JSONExtractString(payload,'summary')")
     collect(f'''SELECT {context_fields}, multiIf(
                 kind = 'compaction', toJSONString(map('firstKeptEntryId',
@@ -260,8 +251,6 @@ def _retained_summary(summary):
 def _override(data):
     if not isinstance(data, dict):
         return False
-    # Ordinary experiments include tool gates and logging flags. Their presence,
-    # even with `on: true`, does not say the system prompt was overridden.
     features = data.get('features')
     override = features.get('system_prompt_override') if isinstance(features, dict) else None
     return (data.get('systemPromptOverride') is True or
@@ -275,8 +264,6 @@ def _successful_read(row):
 
 
 def _skill_result(path, text, line, ts, record=None):
-    # This banner is in the model-visible text of a successful skill read. The
-    # banner's path, not the file installed today, identifies the returned body.
     match = _SKILL_HEADER.match(text) if isinstance(text, str) else None
     if not match or _PRUNED.search(text[match.end():]) or incomplete_instruction_text(text):
         return _event('skill_gap', line, ts, record,
@@ -291,8 +278,6 @@ def _direct_path(details):
 
 
 def _direct_skill(text, line, ts, record=None, *, path=None):
-    # Match the pinned Oh My Pi autoload and user-invocation templates, not
-    # prose that merely mentions a Skill: line. User arguments may span lines.
     body = text
     if isinstance(text, str):
         header = _INVOCATION_HEADER.match(text)
@@ -385,7 +370,6 @@ def _store_events(context, messages, calls, results):
                 events.append(_event('digest', line, ts, row, digest=digest))
             else:
                 events.append(_event('prompt_gap', line, ts, row))
-    # ClickHouse may have several normalized messages for one provider call.
     lines = {}
     for row in messages:
         line = row['raw_line']
@@ -482,8 +466,6 @@ def _skill_patch_targets(kind, data, ids, observed):
     """Find previously delivered skill text that a persisted maintenance record replaces."""
     if not isinstance(data, dict):
         return
-    # A malformed element makes Oh My Pi skip the entire record. A well-formed
-    # patch for the wrong entry kind is ignored without skipping its siblings.
     if kind == 'tool_result_prune':
         results = data.get('results')
         if not isinstance(results, list) or not all(
@@ -517,8 +499,6 @@ def _skill_patch_targets(kind, data, ids, observed):
                     any(key in message_fields for key in _ASSISTANT_PATCH_FIELDS) or
                     ('content' in message_fields and not isinstance(content, list))):
                 continue
-            # A prune marker withholds the result even if this record also
-            # writes the original body back. No valid patch can clear it.
             if 'prunedAt' in message_fields:
                 pruned.add(entry_id)
                 replacements.setdefault(entry_id, None)
@@ -602,8 +582,6 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             raise SourceError(f'raw journal {reason}')
         errors[reason] += 1
         skipped.add(line)
-        # An unreadable row may have revised an earlier entry on any branch.
-        # A stored turn position does not prove what that turn received.
         events.append(_event('history_gap', line, None))
         if line in turn_times:
             events.append(_event('turn', line, turn_times[line], experiment_unresolved=True))
@@ -677,8 +655,6 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             elif kind in ('entry_patch', 'tool_result_prune') and in_history:
                 for target_id in _skill_patch_targets(kind, data, ids, observed_skills):
                     target, _ = observed_skills.pop(target_id)
-                    # This mutation is not a second branch entry. Preserve the
-                    # record's identity via the ordinary link below.
                     events.append(_event('skill_patch', line, ts, target_line=target['line']))
         elif typ == 'custom_message' and entry.get('customType') == 'skill-prompt':
             skill_path = _direct_path(entry.get('details'))
@@ -737,8 +713,6 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
         if entry_id:
             overrides[entry_id] = active
         if not in_history:
-            # Later lines may prove that the earlier ancestry was replaced. Ignore
-            # their text, but keep their link when an earlier-timestamp child needs it.
             event = None
         if event is not None:
             if not entry_id:
@@ -776,8 +750,6 @@ class _RateLimitedReader(io.RawIOBase):
         size = min(len(buffer), self.remaining, self.rate, _JOURNAL_READ_BLOCK)
         if not size:
             return 0
-        # Throttle the actual disk read, including BufferedReader read-ahead.
-        # Stop at the file size observed at open, not a moving end of file.
         time.sleep(size / self.rate)
         count = self.stream.readinto(memoryview(buffer)[:size])
         self.remaining -= count
@@ -813,8 +785,6 @@ def _local(key, root, parse, rate):
 
 
 def _legion(key, source, parse):
-    # LegionSessions owns the host -> service routing. Its general read() joins
-    # unlimited parts; apply a server-side byte ceiling before returning any part.
     host, _, raw_file = key
     paths = {raw_file}
     if '/sessions/' in raw_file:
@@ -847,8 +817,6 @@ def _legion(key, source, parse):
 
 
 def _missing_store_ancestry(events):
-    # The store omits some journal entries. A parent must have a chain
-    # reaching an explicit root, and each link must be on an earlier line.
     linked = {}
     for event in events:
         line = event['line']
@@ -916,8 +884,6 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
         records = _inventory(start.isoformat(), end.isoformat(), hosts, query)
     for batch, registry, stored in _store_batches(_chunks(records, batch_size), end.isoformat(), query):
         if stored is None:
-            # Only the independent inventory is usable when the store read
-            # exceeded its budget. No partially collected anchors are trusted.
             inventory = registry.keys()
             contexts, messages, calls, results, system = ({}, {}, {}, {}, {})
         else:
@@ -926,7 +892,6 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
         for key in batch:
             events, kept = _store_events(contexts.pop(key, ()), messages.pop(key, ()),
                                          calls.get(key, ()), results.pop(key, ()))
-            # Duplicate store revisions do not imply a second delivery.
             deliveries = defaultdict(set)
             compactions = {event['line'] for event in events if event['kind'] == 'compaction'}
             for row in system.pop(key, ()):
@@ -939,8 +904,6 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
                     if not any(e['line'] == line and e['kind'] == 'reset' for e in events):
                         events.append(_event('reset', line, row.get('ts')))
                 elif line not in compactions:
-                    # Older imports preserve the fact of compaction, but not
-                    # the kept entry ID. Never use their display summary as text.
                     compactions.add(line)
                     events.append(_event('compaction', line, row.get('ts'), first_kept_line=None))
             for line, matches in deliveries.items():

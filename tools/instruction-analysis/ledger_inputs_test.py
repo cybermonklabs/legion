@@ -95,7 +95,6 @@ class Store:
         if 'FROM messages' in sql:
             return iter(self.messages)
         if 'FROM calls' in sql or 'FROM tool_calls' in sql:
-            # Model the old skill-URI-only query as well as the query admitting the explicit file fixtures.
             return (r for r in self.calls if r['skill_path'].startswith('skill://') or 'SKILL' in sql)
         raise AssertionError(f'unexpected query: {sql}')
 
@@ -185,8 +184,6 @@ class LedgerInputsTest(unittest.TestCase):
             context(2, 'system-prompt', 'recorded prompt', index=0, entry_id='prompt'),
         ]
         answer = context(6, 'assistant-tools', {}, entry_id='answer', parent_id='prompt')
-        # Other evidence has usable ancestry in every case. The digest refers to
-        # the known body so a missing-text gap cannot account for the probe.
         detached_prompt = [{**item, 'raw_line': 3, 'entry_id': ''} for item in prompt]
         digest = context(4, 'system-prompt-digest', 'd', parent_id='omitted')
         cases = [
@@ -605,7 +602,6 @@ class LedgerInputsTest(unittest.TestCase):
         self.assertEqual([(e['kind'], e['line']) for e in raw['events']][-2:], [('reset', 5), ('turn', 6)])
 
     def test_direct_delivery_uses_the_pinned_skill_templates(self):
-        # Oh My Pi v18.18.6-sami.20261221-233719: prompts/skills/{autoload,user-invocation}.md.
         path = '/fixture/example/SKILL.md'
         skill = '# Verify\n\nUse the receipt.'
         autoload = '# Verify\n\nUse the receipt.\n\n---\n\nSkill: /fixture/example/SKILL.md'

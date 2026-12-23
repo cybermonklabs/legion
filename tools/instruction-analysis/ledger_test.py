@@ -109,7 +109,6 @@ class LoadedLedgerTest(unittest.TestCase):
 
     def test_c_loaded_negative_control_is_rejected(self):
         ledger = module(self)
-        # Same fixtures and assertions, real exporter; deliberately drop the compaction input.
         with tempfile.TemporaryDirectory() as tmp:
             build = ledger.build_ledger
 
@@ -117,7 +116,6 @@ class LoadedLedgerTest(unittest.TestCase):
                 return build((dict(s, events=[e for e in s['events'] if e['kind'] != 'compaction'])
                               for s in sessions), *args, **kwargs)
 
-            # Check case assertions in a plain TestCase so subTest failures propagate.
             control = LoadedLedgerTest()
             control.subTest = lambda **_: nullcontext()
             with patch.object(ledger, 'build_ledger', without_compaction):

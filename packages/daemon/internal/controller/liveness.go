@@ -18,58 +18,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// probeTimeout bounds one role lookup, so a hung listener answers Unknown rather than holding the
-// caller.
 const probeTimeout = 10 * time.Second
 
-// Liveness is what the Envoy listener says of the registered controller session.
 type Liveness string
 
 const (
-	// Live: the listener names the session as the controller role's holder, which it does only
-	// for a holder inside its live window.
-	Live Liveness = "live"
-	// Gone: the role is unheld or expired, held by another session, or its holder reached the
-	// listener's gone horizon.
-	Gone Liveness = "gone"
-	// Unknown: the listener could not answer — unreachable, a refusal other than 404, or a body
-	// the probe cannot read — or it named a holder that is only unresponsive. Never a death
-	// verdict.
+	Live    Liveness = "live"
+	Gone    Liveness = "gone"
 	Unknown Liveness = "unknown"
 )
 
-// ProberOptions are what a Prober reads the listener with.
 type ProberOptions struct {
-	// EnvoyURL is the listener's base URL; EnvoyToken its bearer ("" sends none).
 	EnvoyURL, EnvoyToken string
-	// Transport, when set, carries every lookup and presents the daemon's credential itself: its
-	// own broker token, `Authorization: DPoP` beside a proof of the lookup's URL
-	// (cipherclient.NewTokenTransport), where the daemon holds no Envoy bearer
-	// (config.Config.ListenerPresentsBrokerToken). EnvoyToken is then "". The Prober follows no
-	// redirect (NewProber), so the token and its proof reach the listener's URL alone.
-	Transport http.RoundTripper
-	// Project is the project token (claim.ProjectToken): the lookup is its controller token.
-	Project string
-	// Log receives each non-alive verdict's reason; nil is slog.Default().
-	Log *slog.Logger
+	Transport            http.RoundTripper
+	Project              string
+	Log                  *slog.Logger
 }
 
-// Prober reads the registered controller session's liveness from the Envoy role registry, under
-// either `controller` mode: the one record of the operator's controller the daemon can read, since
-// its session is on the operator's own machine with no process of the daemon's to probe, and the
-// role the daemon's own controller must hold to take its wakes.
-//
-// The listener owns the windows: it answers the lookup only for a holder inside its live window
-// (`ENVOY_SESSION_LIVE_WINDOW`), and names the holder's state in the 404 it answers for any
-// other, so the daemon keeps no staleness window of its own to drift from it.
 type Prober struct {
-	// lookup is the role lookup's URL without envoy_url's userinfo, the URL the request goes to;
-	// user is that userinfo, sent as Basic auth when no bearer token is (as the HTTP client sends a
-	// URL's own). shown is the lookup as every log line names it, through redact.URL: an envoy_url
-	// with userinfo is its scheme, the mark of a URL with credentials and the lookup's path, since a
-	// password holding an unencoded "@" leaves its tail where the host is read (`http://u:p@ssword`
-	// sends the lookup to `ssword`). host and port are that address when userinfo was there, which
-	// an error's text names in the mark's place too ("" when there was none).
 	lookup, shown, host, port string
 	user                      *url.Userinfo
 	token                     string
@@ -77,11 +43,6 @@ type Prober struct {
 	client                    *http.Client
 }
 
-// NewProber is a Prober over opts. An envoy_url that does not parse, which the loader refuses
-// (config.validURL), leaves no lookup, and every probe of it is Unknown. Its client follows no
-// redirect: the lookup carries its credential in an explicit Authorization header, which Go's
-// client copies to a redirect's target on the same host or a subdomain, and the listener answers
-// the lookup itself, so a redirect is an answer the probe reads as Unknown.
 func NewProber(opts ProberOptions) *Prober {
 	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
 		Timeout:       probeTimeout,
@@ -104,11 +65,6 @@ func NewProber(opts ProberOptions) *Prober {
 	return p
 }
 
-// errorShown is err, a lookup that got no answer, as a log line prints it: *url.Error's own quote
-// of the lookup left out, and, when envoy_url carried userinfo, through redact.HostShown, since a
-// dial or a resolver's error names the host and the port (`lookup ssword: no such host`), a host
-// that is not ASCII is dialed by an ASCII form no replacement finds, and a port that is a
-// password's head is refused by the dialer in words that quote it.
 func (p *Prober) errorShown(err error) string {
 	var transport *url.Error
 	if errors.As(err, &transport) {
@@ -117,19 +73,6 @@ func (p *Prober) errorShown(err error) string {
 	return redact.HostShown(p.host, p.port, err)
 }
 
-// The listener's live-holder answer is listenerwire.RoleHolder (roleGetHandler,
-// packages/envoy/cmd/listener/api.go), whose `last_seen` is in unix milliseconds, and its 404 for
-// a role it will not name a holder of is listenerwire.RoleRefusal (writeRoleHolderError,
-// packages/envoy/cmd/listener/role_holder.go): `reason` is `unclaimed` when nobody holds the role
-// and `holder_lapsed` when its holder is past the live window, and `holder_state` is that
-// holder's state, `unresponsive` or `gone`. A listener of an earlier release names neither. A
-// holder the listener calls unresponsive is stalled, not dead — it keeps its role claim, nothing
-// is released for it, and it answers for itself once its heartbeats land — so a probe of one is
-// never a death verdict.
-
-// Probe says whether session — the one registered with the current controller capability — is
-// alive: Gone and Unknown each log why, naming the listener and, where the listener named them,
-// both sessions or the holder's state.
 func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	if p.lookup == "" {
 		p.log.Warn("controller liveness: envoy_url does not parse as a URL, so the controller role lookup cannot be sent")
@@ -199,6 +142,4 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	return Live
 }
 
-// excerptRunes bounds the part of a 404's body the probe's line quotes, cut and redacted as
-// redact.Runes does it.
 const excerptRunes = 200

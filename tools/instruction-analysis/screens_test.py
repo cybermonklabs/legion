@@ -30,8 +30,6 @@ class Fixture:
         self.reconstruction = []
         self.selected = selected
         self.held_out = held_out
-        # The episode census exists before any outcomes are supplied. Alternate
-        # paths in one host/session must not enter different halves.
         for host, session in selected + held_out:
             for raw_file in ('census-a.jsonl', 'census-b.jsonl'):
                 self.episodes.append(dict(id=f'{host}/{session}/{raw_file}', status='linked',
@@ -190,8 +188,6 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(result(original)['scope'], 'prompt')
         self.assertEqual(packets[0]['slot'], 'section')
 
-        # The shared catalog contains global provenance. Add the same passage
-        # with a different origin on a session which could not vote in ranking.
         f.catalog[0].update(scope='skill', slot='other-section', version='held-document')
         f.case(0, held_out=True, states=[('p', 'loaded')])
         f.catalog[0]['scope'] = 'both'
@@ -282,9 +278,9 @@ class ScreensTest(unittest.TestCase):
         f = fixture()
         f.catalog = [passage(), passage('skill', scope='skill', slot='skill')]
         f.case(0, states=[('p', 'loaded'), ('skill', 'loaded')], defaults=('unknown', 'unknown'))
-        f.case(1, outcome='no', states=[('skill', 'unknown')])  # known absence for p by prompt default
-        f.case(1, outcome='no', turn=3, states=[('p', 'unknown')])  # explicit unknown overrides default
-        f.case(0, outcome='no', turn=4, ledger=False)  # even if other turns in the session exist
+        f.case(1, outcome='no', states=[('skill', 'unknown')])
+        f.case(1, outcome='no', turn=3, states=[('p', 'unknown')])
+        f.case(0, outcome='no', turn=4, ledger=False)
         f.case(1, outcome='UNKNOWN', turn=5, states=[('p', 'not_loaded')])
         f.case(0, outcome='no', turn=6, defaults=('unknown', 'not_loaded'))
         f.case(1, outcome='no', turn=7, states=[('p', 'not_loaded'), ('@skill', 'unknown')],
@@ -304,7 +300,7 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(r['propensity']['used']['not_loaded']['no'], 1)
         self.assertAlmostEqual(r['propensity']['risk_difference'], 1)
         skill = result(report, 'skill')['exposure']['known_outcome_counts']
-        self.assertEqual(skill['not_loaded']['no'], 2)  # separate skill default
+        self.assertEqual(skill['not_loaded']['no'], 2)
         self.assertEqual(skill['unknown']['no'], 4)
 
     def test_passage_with_two_sources_is_absent_only_if_both_are_known_absent(self):
@@ -355,7 +351,7 @@ class ScreensTest(unittest.TestCase):
         f.catalog = [passage()]
         f.case(0, text=PHRASE, states=[('p', 'loaded')])
         _, case = f.case(1, outcome='no', states=[('p', 'loaded')])
-        case['decisive_raw_line'] += 1  # there is a tool result, not an assistant action, at that line
+        case['decisive_raw_line'] += 1
         _, case = f.case(1, outcome='no', turn=3)
         case['raw_file'] = 'different.jsonl'
         ep, case = f.case(1, outcome='no', turn=4)
@@ -363,7 +359,7 @@ class ScreensTest(unittest.TestCase):
         ep, case = f.case(1, outcome='no', turn=5)
         ep['before'][1]['session_id'] = 'other-session'
         _, case = f.case(1, outcome='no', turn=6)
-        case['decisive_raw_line'] += 2  # action exists only after the correction
+        case['decisive_raw_line'] += 2
         _, case = f.case(1, outcome='no', turn=7)
         f.turns[-1]['raw_file'] = 'different-ledger-path.jsonl'
         report, _, _ = f.run()
@@ -375,8 +371,6 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(result(report)['echo']['yes']['matches'], 1)
 
     def test_version_change_subtracts_an_unchanged_comparison_on_the_same_dates(self):
-        # One host changes hash. Another retains the old hash. Both change
-        # failure rates. The treated difference is -1; the comparison is -.5.
         from screens import split_sessions
 
         keys = [(f'box-{i}', f's-{i}') for i in range(16)]
@@ -393,7 +387,7 @@ class ScreensTest(unittest.TestCase):
         f.case(2, ts=EARLY, outcome='UNKNOWN', states=[('old', 'loaded')])
         f.case(2, ts=LATE, turn=3, states=[('new', 'loaded')])
         f.case(3, ts=EARLY, states=[('old', 'loaded')])
-        f.case(3, ts=LATE, turn=3, states=[('old', 'unknown')])  # not an unchanged control
+        f.case(3, ts=LATE, turn=3, states=[('old', 'unknown')])
         f.case(0, ts='2026-01-11T00:00:00Z', turn=6, states=[('new', 'loaded')])
         f.case(0, ts=EARLY, held_out=True, states=[('new', 'loaded')])
         report, _, _ = f.run(window=('--start', '2025-12-28', '--end', '2026-01-11'))
@@ -483,8 +477,6 @@ class ScreensTest(unittest.TestCase):
         passage = result(report, 'b')
         self.assertEqual(passage['version_changes']['comparisons'][0]['status'], 'estimated')
 
-        # A ledger ending Jan 15 contains the apparent switch but cannot show
-        # a Jan 16 return. An analysis cutoff can hide the same observed turn.
         short_bounds = ('2026-01-01', '2026-01-15')
         short_ledger, _, _ = f.run(receipt_bounds=short_bounds)
         no_receipt_bounds, _, _ = f.run(receipt_bounds=None)
@@ -594,7 +586,6 @@ class ScreensTest(unittest.TestCase):
         f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
         f.case(0, states=[('old', 'loaded')])
         f.case(1, ts=LATE, states=[('new', 'loaded')])
-        # The earlier origin is still loaded on this host, not a new read.
         f.case(0, turn=3, ts='2026-01-05T00:00:00Z', observed_at=EARLY, states=[('old', 'loaded')])
         report, _, _ = f.run()
         version_changes = result(report, 'new')['version_changes']
@@ -692,7 +683,7 @@ class ScreensTest(unittest.TestCase):
         f.catalog = [passage('old'), passage('new', first=LATE)]
         f.case(0, states=[('old', 'loaded')])
         f.case(0, turn=3, ts=LATE, outcome='no', states=[('new', 'loaded')])
-        f.case(1, states=[('old', 'loaded')])  # one labelled side
+        f.case(1, states=[('old', 'loaded')])
         f.case(1, turn=3, ts=LATE, outcome='UNKNOWN', states=[('old', 'loaded')])
         host, session = f.selected[0]
         f.turn(dict(host=host, session_id=session, raw_file=f'{session}.jsonl'),

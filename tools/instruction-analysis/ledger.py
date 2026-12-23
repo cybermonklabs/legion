@@ -214,7 +214,6 @@ class Catalog:
             return ()
         safe_file, safe_text = redact_credentials(file), redact_credentials(text)
         if safe_file != file or safe_text != text or incomplete_instruction_text(text):
-            # Do not assert an exact version when the source withheld any of its bytes.
             return ()
         version, records = self._document(file, text)
         commit, edited_at = self.history.match(file, version, ts) if self.history else (None, None)
@@ -222,7 +221,7 @@ class Catalog:
         for key, checksum, slot, body in records:
             item = self.entries.get(key)
             if item is not None and item['slot'] != slot:
-                item['slot'] = None  # Same text appears in several positions.
+                item['slot'] = None
             combined_scope = scope if item is None or item['scope'] == scope else 'both'
             if item is not None:
                 item['scope'] = combined_scope
@@ -270,13 +269,10 @@ def replay(session, catalog, overrides, donors, select_turn):
             if sparse_store and 'parent_id' not in event:
                 base, prompt_since_turn, skills, gaps = None, False, (), (line,)
             if parent != last_entry and 'parent_id' in event:
-                # A missing parent could be the prompt's sibling, not its
-                # successor. Line order does not establish ancestry.
                 base, prompt_since_turn, skills, gaps = branch_states.get(
                     parent, (None, False, (), (line,) if parent else ()))
             last_entry = eid
         elif sparse_store and kind in {'prompt', 'digest', 'skill'}:
-            # Normalized text alone does not say which turn received it.
             continue
         if kind == 'prompt':
             base = catalog.prompt(event['blocks'], ts)
@@ -290,8 +286,6 @@ def replay(session, catalog, overrides, donors, select_turn):
             base = None
             prompt_since_turn = False
         elif kind == 'history_gap':
-            # An unreadable record may have changed any earlier context,
-            # including the state of branches that later become active.
             branch_states.clear()
             base, prompt_since_turn, skills, gaps = None, False, (), (line,)
             last_entry = None
@@ -319,7 +313,6 @@ def replay(session, catalog, overrides, donors, select_turn):
                 skills = tuple((at, records) for at, records in skills if at >= kept)
                 if retained:
                     skills = (*skills, (line, retained))
-                # Without the original text, only an empty summary proves an older gap did not survive.
                 gap_in_summary = summary != '' and (
                     any(at < kept for at in gaps) or any(at < kept and at in patched_skill_lines
                                                         for at, _ in dropped_skills))
@@ -469,7 +462,6 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
         if key in overrides or not isinstance(blocks, list) or not blocks or not all(isinstance(t, str) for t in blocks):
             raise SourceError('Exposure records must name one turn and supply its delivered blocks')
         overrides[key] = row
-    # One write timestamp for a single logical ledger update.
     written_at = datetime.now(timezone.utc).isoformat(sep=' ', timespec='milliseconds')[:23]
     stats = Counter()
     sources = Counter()

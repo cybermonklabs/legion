@@ -29,8 +29,6 @@ WORDS = re.compile(r'[^\W_]+', re.UNICODE)
 INSTRUCTION_LINES = re.compile(r'^\s*(?:[-*+]\s+|\d+[.)]\s+)(.*\S)')
 LINK = re.compile(r'\[[^\]\n]+\]\([^\s)]+\)|`(?:skill://|[^`\s]*/)[^`\n]+`')
 
-# Fixed before reading any outcomes. These screens nominate suspects for a
-# separate experiment. They do not select an effect size or establish a cause.
 METHOD = {
     'split': 'Sort by SHA-256 of [seed, host, session_id]. Use the floor half of distinct episode sessions.',
     'unit': 'One exact decisive action per kind and host/session/raw file/line.',
@@ -110,7 +108,6 @@ class VersionChange:
     boundary: datetime
     date_basis: str
     first_observed: datetime
-    # None when ordered observations establish the change without a window check.
     window_witnesses: frozenset[str] | None
 
 
@@ -179,8 +176,6 @@ def _decisive(episode, key, line):
                  or (row.get('kind') == 'assistant' and row.get('role') == 'assistant'))]
     if not rows:
         return None
-    # A cut inside this line leaves evidence that the turn exists, but not a
-    # complete action. Do not put that action in either echo denominator.
     cut = (episode.get('before_window') or {}).get('cut') or {}
     segments = () if cut.get('raw_line') == line else tuple(
         sorted({segment for row in rows for segment in _action_segments(row)}))
@@ -203,7 +198,6 @@ def _census(path, hosts, window):
         elif row['id'] in records:
             raise SourceError('duplicate linked episode ID')
         else:
-            # Do not retain action text in the census.
             records[row['id']] = (host, session, file)
     return records, counts
 
@@ -244,8 +238,6 @@ def _actions(episode_path, label_path, episodes, discovery, window, counts):
             if not _in_window(action.ts, window):
                 reasons['actions_outside_window_or_undated'] += 1
                 if action.ts is None:
-                    # This action cannot supply a dated outcome, but an
-                    # incomplete record must still disqualify a clean window.
                     undated.add(action.key)
                 continue
             outcome = label.get('outcome')
@@ -256,8 +248,6 @@ def _actions(episode_path, label_path, episodes, discovery, window, counts):
             prior = joined[kind].get(action.key)
             if prior is not None:
                 reasons['duplicate_decisive_turn'] += 1
-                # Repeated labels on the same provider call cannot make new
-                # observations. A disagreement never turns into a control.
                 other_action, other_outcome = prior
                 if outcome != other_outcome:
                     outcome = 'UNKNOWN'
@@ -289,8 +279,6 @@ def _ledger(path, receipt, discovery, window, decisive, counts):
             raise SourceError('catalog has a duplicate passage')
         catalog[pid] = {field: row[field] for field in ('passage_id', 'file', 'content_hash', 'text')}
 
-    # A passage row lacks the raw file and line. Its host, session and turn
-    # number must identify exactly one raw call, even across different files.
     ledger, by_number = {}, {}
     for row in read_artifact_rows(path, 'turns.jsonl', receipt):
         source = _key(row)
@@ -318,9 +306,6 @@ def _ledger(path, receipt, discovery, window, decisive, counts):
                                {} if key in decisive else None, _baseline_role(row))
     counts['discovery_ledger_turns_in_scope'] = sum(_in_window(turn.ts, window) for turn in ledger.values())
 
-    # Keep explicit exposure maps only for the exact actions being screened.
-    # Other turns need absence defaults and sparse invalid-state exceptions
-    # for the version coverage check, not an in-memory copy of every prompt.
     exceptions = defaultdict(dict)
     for row in read_artifact_rows(path, 'passages.jsonl', receipt):
         number = _turn_number(row)
@@ -372,7 +357,6 @@ def _read_origins(path, receipt, catalog, ledger, by_number, exceptions, window)
             continue
         states = ledger[key].states
         if states is not None and states.get(pid) != 'loaded':
-            # The origin describes a recorded exposure, not a clean control.
             if pid not in states:
                 states[pid] = 'unknown'
             continue
@@ -558,8 +542,6 @@ def _session_spans(turns):
                 yield active
             active = None
             for revision, (observed, commit_at) in origins.items():
-                # Restoring a saved origin restores its old clock. The new
-                # run starts at the first turn that proves the return.
                 start = ts if last_turn is not None and observed <= last_turn else observed
                 span = start, revision, ts, commit_at
                 if len(origins) == 1:
@@ -572,8 +554,6 @@ def _session_spans(turns):
 
 
 def _observation_runs(spans):
-    # An origin can remain loaded on several turns. Overlapping exposure
-    # spans on one host cannot establish the order of distinct versions.
     end = None
     for observed, revision, last_turn, commit_at in sorted(spans, key=lambda span: span[:2]):
         if end is None or observed > end:
@@ -612,8 +592,6 @@ def _slot_changes(by_host, undated, session_switches):
                 witnesses.add(window_witness)
             changes[transition] = min(earliest, observed), witnesses
 
-    # Earlier ambiguity on a host cannot erase a later switch observed in
-    # one session. The comparison still checks the complete host window.
     for left, right in session_switches:
         record(left[1], left[0], right[1], right[0], right[3])
 
@@ -634,8 +612,6 @@ def _slot_changes(by_host, undated, session_switches):
             if previous is not None:
                 record(previous, previous_seen, current, observed, commit_at)
             elif overlap_tail is not None:
-                # Earlier overlap leaves the order of exposures unclear, but
-                # its last dated turn can anchor a later clean-window switch.
                 prior_turn, prior_revision = overlap_tail
                 if current != prior_revision:
                     record(prior_revision, prior_turn, current, observed, commit_at, window_witness=host)
@@ -931,8 +907,6 @@ def _packets(cases, catalog, first_seen, kinds):
         passage = catalog[pid]
         seen = first_seen.get(pid)
         keys = sorted(exposed[pid])
-        # Retain citations, not action text. Reviewers can read the exact
-        # discovery records and compare other observed passages in the file.
         yield {**{field: passage.get(field) for field in ('passage_id', 'file', 'content_hash', 'text', 'scope',
                                                          'slot', 'version', 'git_commit', 'document_versions')},
                'first_observed': utc(seen.isoformat()) if seen is not None else None,
@@ -999,7 +973,6 @@ def run(args):
     try:
         return _run(args)
     except (SourceError, OSError, TypeError, ValueError, KeyError) as error:
-        # Do not include a raw input value or private path in terminal output.
         message = str(error) if isinstance(error, SourceError) else type(error).__name__
         print(f'screens: {message}', file=sys.stderr)
         return 2
@@ -1061,8 +1034,6 @@ def _run(args):
     discovery, held = split_sessions((key[:2] for key in episodes.values()), args.seed)
     joined, exclusions, undated = _actions(args.episodes, args.labels, episodes, discovery, window, counts)
     receipt = verify_artifacts(args.ledger_dir, LEDGER_FILES)
-    # The exact join already excludes held-out sessions. Use one date per
-    # action for coverage, even if several failure kinds label that action.
     action_dates = dict.fromkeys(undated)
     for actions in joined.values():
         for key, (action, _) in actions.items():
