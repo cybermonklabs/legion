@@ -36,8 +36,8 @@ private theorem noReadyWork {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {d : 
     obtain ⟨_, _, report, _⟩ := ready
     cases bad <;> cases report
   case commit =>
-    obtain ⟨_, _, _, _, _, owed, _⟩ := ready
-    cases bad <;> cases owed
+    obtain ⟨_, _, _, _, _, _, authored, _⟩ := ready
+    cases bad <;> cases authored
 
 private theorem grantAnswered {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {r : Admission.Reservation}
     (found : (fleet (quiet m bad n)).grants id = some r)
