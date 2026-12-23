@@ -2,10 +2,22 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The test that builds this package's tests again with coverage counters, with the declared Go SDK
-# in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
+# The tests that build this package's tests again with coverage counters, with the declared Go SDK
+# in the checkout (counted_work_test.go's countedBinary): one part per semantic group.
 # keep
-COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
+_COUNTED_PARTS = {
+    "specform_counted_sentences_test": "TestTheWorkOfASentenceJudgmentGrowsInProportionToItsText",
+    "specform_counted_style_test": "TestTheWorkOfAStyleJudgmentGrowsInProportionToItsText",
+    "specform_counted_references_test": "TestTheWorkOfAReferenceJudgmentGrowsInProportionToItsText",
+    "specform_counted_documents_test": "TestTheWorkOfADocumentReadingGrowsInProportionToItsText",
+    "specform_counted_shared_footnotes_test": "TestTheWorkOfASharedFootnoteJudgmentGrowsInProportionToItsText",
+    "specform_counted_footnotes_test": "TestTheWorkOfAFootnoteJudgmentGrowsInProportionToItsText",
+    "specform_counted_procedures_test": "TestTheWorkOfAProcedureJudgmentGrowsInProportionToItsText",
+    "specform_counted_terms_test": "TestTheWorkOfATermJudgmentGrowsInProportionToItsText",
+}
+
+# keep
+COUNTED = _COUNTED_PARTS.values()
 
 go_library(
     name = "specform",
@@ -54,7 +66,7 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
-    # The counted row is specform_counted_test's.
+    # The counted rows belong to the specform_counted_*_test parts.
     args = [
         "-test.skip",
         anchored(COUNTED),
@@ -72,18 +84,21 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "specform_counted_test",
-    size = "small",
-    timeout = "short",
-    of = "specform_test",
-    args = [
-        "-test.run",
-        anchored(COUNTED),
-    ],
-    data = glob(["testdata/**"]) + [":specform_counted_binary"],
-    env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "specform_test",
+        args = [
+            "-test.run",
+            anchored([test_name]),
+        ],
+        data = glob(["testdata/**"]) + [":specform_counted_binary"],
+        env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+    )
+    for name, test_name in _COUNTED_PARTS.items()
+]
 
 # keep
 go_srcs(

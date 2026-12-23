@@ -37,13 +37,17 @@ func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
 
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
-	client := setupNATS(t)
+	return newKnownTouchRigOn(t, setupNATS(t).Conn, ids...)
+}
+
+func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
+	t.Helper()
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
+	known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
-	return knownTouchRig{known, clk, timers, rawKnown(t, client.Conn)}
+	return knownTouchRig{known, clk, timers, rawKnown(t, conn)}
 }
 
 func (r knownTouchRig) put(t *testing.T, record KnownSession) uint64 {
@@ -93,11 +97,6 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 	return record
 }
 
-func (r knownTouchRig) passWithin(t *testing.T) {
-	t.Helper()
-	r.known.pass(testwait.Context(t))
-}
-
 func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_live", "ses_unresponsive", "ses_young")
@@ -127,7 +126,6 @@ func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheSweepTouchesOnceAfterAStartAndThenEachHour(t *testing.T) {
 	t.Parallel()
 	t.Run("the known read completes first", knownTouchStartWithKnownReadFirst)
@@ -245,7 +243,6 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	r.requireTouched(t, id, before.Revision())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_leader_touch")
@@ -486,11 +483,10 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
-	r := newKnownTouchRig(t, "ses_touch_chunks")
-	topics := kvchunktest.Topics("daily", 4000)
+	r := newKnownTouchRigOn(t, kvchunktest.SmallPayloadNATS(t), "ses_touch_chunks")
+	topics := kvchunktest.Topics("daily", 240)
 	r.clock.set(r.clock.Now().Add(-25 * time.Hour))
 	if err := register(t, r.known, KnownSession{SessionID: "ses_touch_chunks", Topics: topics, Principal: "chunks@example.com"}); err != nil {
 		t.Fatal(err)
@@ -509,16 +505,22 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.known.records.Put(watcher, epoch, "ses_touch_chunks", newKnownRow(KnownSession{SessionID: "ses_touch_chunks", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().UnixMilli()}, kvchunk.Layout{}), entry.Revision()+10000)
 	r.known.mu.Unlock()
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
-	r.passWithin(t)
-	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
+	r.pass(t)
+	earlier := r.requireTouched(t, "ses_touch_chunks", entry.Revision())
+	if !slices.Equal(earlier.Topics, []string{"notifications.team.daily.>"}) || earlier.Principal != "chunks@example.com" || !earlier.PrincipalRecorded {
+		t.Fatalf("an earlier reader sees the touched manifest as %+v; want its covering topic and recorded principal", earlier)
+	}
 	kv := r.known.watch().KV()
 	head, err := kv.ReadFromLeader(testwait.Context(t), "ses_touch_chunks")
 	if err != nil || head.Kind != bus.LeaderPut {
 		t.Fatalf("leader head after the touch = %+v, %v; want the record's head", head, err)
 	}
-	value, _, _, err := kvchunk.Read(testwait.Context(t), kv, "ses_touch_chunks", head.Value, head.Revision)
+	value, touchedLayout, _, err := kvchunk.Read(testwait.Context(t), kv, "ses_touch_chunks", head.Value, head.Revision)
 	if err != nil {
 		t.Fatalf("join the leader's record after the touch: %v", err)
+	}
+	if touchedLayout.Chunks != 2 {
+		t.Fatalf("the touched record has %d chunks; want 2", touchedLayout.Chunks)
 	}
 	var got KnownSession
 	if err := json.Unmarshal(value, &got); err != nil {

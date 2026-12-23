@@ -23,8 +23,22 @@ type workRow struct {
 
 const workRaceShrink = 12
 
-func workRows(race bool) []workRow {
-	rows := workTable()
+type workGroup int
+
+const (
+	workSentences workGroup = iota
+	workStyle
+	workReferences
+	workDocuments
+	workSharedFootnotes
+	workFootnotes
+	workProcedures
+	workTerms
+	workGroupCount
+)
+
+func workRows(group workGroup, race bool) []workRow {
+	rows := workTable()[group]
 	if race {
 		for index := range rows {
 			rows[index].n = max(1, rows[index].n/workRaceShrink)
@@ -33,7 +47,7 @@ func workRows(race bool) []workRow {
 	return rows
 }
 
-func workTable() []workRow {
+func workTable() [workGroupCount][]workRow {
 	context := planted("ada.lovelace@example.com")
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
 	checked := func(kind Kind, before, unit, after string) workJudgment {
@@ -121,110 +135,159 @@ func workTable() []workRow {
 	}
 	const requirement, end = ":::requirement{#r}\nDispatch keeps", "\n:::\n"
 	const statementUnit = ":::requirement{#s-%d}\nDispatch keeps record %[1]d[^shared].\n:::\n\n"
-	return []workRow{
-		{"many sentences on one line", ruleSentences, 270, checked(KindStatement, "", "Dispatch keeps it. ", "")},
-		{"many short lines", ruleSentences, 280, checked(KindStatement, "", "Dispatch keeps it.\n", "")},
-		{"one long sentence", ruleSentenceWords, 1_100, checked(KindStatement, "Dispatch keeps ", "word ", "it.")},
-		{"many stops with no space after them", ruleStopNoSpace, 1_200, checked(KindClaim, "Dispatch reads ", "a.B ", "now.")},
-		{"many stops with no space in one sentence, each in a word of its own", ruleStopNoSpace, 50,
-			extracted(units(requirement, " a%d.B", end))},
-		{"many addresses of a person in one sentence", rulePerson, 12, extracted(units(requirement, " a%d@example.com", end))},
-		{"one word of many stops", "", 5_900, checked(KindClaim, "Dispatch reads ", ".", "A now.")},
-		{"many semicolons", "ste100-semicolon", 4_100, checked(KindClaim, "Dispatch keeps it", ";", " and waits.")},
-		{"many phrasal verbs", "ste100-phrasal-verb", 1_500, checked(KindClaim, "Legion will ", "spin up ", "the job.")},
-		{"many marketing adjectives", "ste100-marketing-adjective", 1_500, checked(KindClaim, "Dispatch keeps a ", "seamless ", "log.")},
-		{"many nominalizations", "ste100-nominalization", 1_700, checked(KindClaim, "Dispatch ", "performs a validation ", "of each upload.")},
-		{"many synonyms of one verb", "ste100-synonym-rotation", 110, checked(KindClaim, "", "Check the config file. Then verify the output. ", "")},
-		{"one list item that ends with and", "ste100-dangling-conjunction", 470, checked(KindClaim, "- Dispatch keeps ", "the record ", "and")},
-		{"many references", ruleDispatchLink, 2_800, checked(KindName, "", "dispatch://ACME-1 ", "")},
-		{"many keys", ruleDispatchLink, 2_000, checked(KindName, "", "ACME-1 ", "")},
-		{"many ids", ruleDispatchLink, 340, checked(KindName, "", id+" ", "")},
-		{"one reference before many closing brackets", ruleDispatchLink, 16_000, checked(KindName, "dispatch://ACME-1", ")", "")},
-		{"many incidents", ruleIncident, 1_200, checked(KindName, "", "INC-1 ", "")},
-		{"many numbers of a pull request", rulePullRequest, 2_900, checked(KindName, "", "#1 ", "")},
-		{"many pull requests of a repository", rulePullRequest, 2_800, checked(KindName, "", "acme/widgets#1 ", "")},
-		{"many addresses of a pull request", rulePullRequest, 420, checked(KindName, "", "github.com/acme/widgets/pull/1 ", "")},
-		{"many email addresses", rulePerson, 670, checked(KindName, "", "ada@example.com ", "")},
-		{"many handles", rulePerson, 2_000, checked(KindName, "", "@ada ", "")},
-		{"many names of a person", rulePerson, 1_000, checked(KindName, "", "Ada Lovelace ", "")},
-		{"many links", ruleDispatchLink, 2_000, extracted(units(requirement, " [it](dispatch://ACME-%d)", end))},
-		{"many titles", ruleDispatchLink, 2_800, extracted(units(requirement, ` [it](https://example.com "ACME-%d")`, end))},
-		{"many images", ruleDispatchLink, 2_000, extracted(units(requirement, " ![it](dispatch://ACME-%d)", end))},
-		{"many terms", "ste100-semicolon", 120, extracted(units("# Terms\n\n", "- **term %d**: Dispatch keeps it; it waits.\n", ""))},
-		{"many statements", "ste100-semicolon", 140, extracted(units("", ":::requirement{#s-%d}\nDispatch keeps it; it waits.\n:::\n\n", ""))},
-		{"many purpose lines of one id", "", 1_400, read("x", KindPurpose, units("", "Purpose of x: Dispatch keeps record %d; it waits.\n\n", ""))},
-		{"many footnotes", "ste100-semicolon", 1_400, extracted(units("", "[^%[1]d]: It; it.\n\n:::requirement{#s-%[1]d}\nIt[^%[1]d].\n:::\n\n", ""))},
-		{"many statements that refer to one long footnote", "ste100-semicolon", 70,
-			extracted(shared("Dispatch keeps record %d; it waits. ", "", statementUnit))},
-		{"many term lines that refer to one long footnote", ruleDefinitionSentences, 50,
-			extracted(shared("Dispatch keeps the record of answer %d for one year. ", "# Terms\n\n", "- **term %d**: One record of a claim[^shared].\n"))},
-		{"many component rows that refer to one long footnote", "", 52,
-			extracted(shared("Dispatch keeps the record of answer %d for one year. ", "| Id | Kind | Name | Purpose |\n| --- | --- | --- | --- |\n",
-				"| `c%d` | component | Part %[1]d | It keeps one record[^shared]. |\n"))},
-		{"many purpose lines that refer to one long footnote", "", 56,
-			extracted(shared("Dispatch keeps the record of answer %d for one year. ", "", "Purpose of c%d: It keeps one record[^shared].\n\n"))},
-		{"many statements that refer to one footnote of many links", ruleDispatchLink, 120,
-			extracted(shared("[it](dispatch://ACME-%d) ", "", statementUnit))},
-		{"many statements that refer to one chain of footnotes", ruleSentences, 750,
-			extracted(func(n int) string {
-				return chain(n) + units("", ":::requirement{#s-%d}\nDispatch keeps it[^1].\n:::\n\n", "")(n)
+	return [workGroupCount][]workRow{
+		workSentences: {
+			{"many sentences on one line", ruleSentences, 270, checked(KindStatement, "", "Dispatch keeps it. ", "")},
+			{"many short lines", ruleSentences, 280, checked(KindStatement, "", "Dispatch keeps it.\n", "")},
+			{"one long sentence", ruleSentenceWords, 1_100, checked(KindStatement, "Dispatch keeps ", "word ", "it.")},
+			{"many stops with no space after them", ruleStopNoSpace, 1_200, checked(KindClaim, "Dispatch reads ", "a.B ", "now.")},
+			{"many stops with no space in one sentence, each in a word of its own", ruleStopNoSpace, 50,
+				extracted(units(requirement, " a%d.B", end))},
+			{"many addresses of a person in one sentence", rulePerson, 12, extracted(units(requirement, " a%d@example.com", end))},
+			{"one word of many stops", "", 5_900, checked(KindClaim, "Dispatch reads ", ".", "A now.")},
+		},
+		workStyle: {
+			{"many semicolons", "ste100-semicolon", 4_100, checked(KindClaim, "Dispatch keeps it", ";", " and waits.")},
+			{"many phrasal verbs", "ste100-phrasal-verb", 1_500, checked(KindClaim, "Legion will ", "spin up ", "the job.")},
+			{"many marketing adjectives", "ste100-marketing-adjective", 1_500, checked(KindClaim, "Dispatch keeps a ", "seamless ", "log.")},
+			{"many nominalizations", "ste100-nominalization", 1_700, checked(KindClaim, "Dispatch ", "performs a validation ", "of each upload.")},
+			{"many synonyms of one verb", "ste100-synonym-rotation", 110, checked(KindClaim, "", "Check the config file. Then verify the output. ", "")},
+			{"one list item that ends with and", "ste100-dangling-conjunction", 470, checked(KindClaim, "- Dispatch keeps ", "the record ", "and")},
+		},
+		workReferences: {
+			{"many references", ruleDispatchLink, 2_800, checked(KindName, "", "dispatch://ACME-1 ", "")},
+			{"many keys", ruleDispatchLink, 2_000, checked(KindName, "", "ACME-1 ", "")},
+			{"many ids", ruleDispatchLink, 340, checked(KindName, "", id+" ", "")},
+			{"one reference before many closing brackets", ruleDispatchLink, 16_000, checked(KindName, "dispatch://ACME-1", ")", "")},
+			{"many incidents", ruleIncident, 1_200, checked(KindName, "", "INC-1 ", "")},
+			{"many numbers of a pull request", rulePullRequest, 2_900, checked(KindName, "", "#1 ", "")},
+			{"many pull requests of a repository", rulePullRequest, 2_800, checked(KindName, "", "acme/widgets#1 ", "")},
+			{"many addresses of a pull request", rulePullRequest, 420, checked(KindName, "", "github.com/acme/widgets/pull/1 ", "")},
+			{"many email addresses", rulePerson, 670, checked(KindName, "", "ada@example.com ", "")},
+			{"many handles", rulePerson, 2_000, checked(KindName, "", "@ada ", "")},
+			{"many names of a person", rulePerson, 1_000, checked(KindName, "", "Ada Lovelace ", "")},
+		},
+		workDocuments: {
+			{"many links", ruleDispatchLink, 2_000, extracted(units(requirement, " [it](dispatch://ACME-%d)", end))},
+			{"many titles", ruleDispatchLink, 2_800, extracted(units(requirement, ` [it](https://example.com "ACME-%d")`, end))},
+			{"many images", ruleDispatchLink, 2_000, extracted(units(requirement, " ![it](dispatch://ACME-%d)", end))},
+			{"many terms", "ste100-semicolon", 120, extracted(units("# Terms\n\n", "- **term %d**: Dispatch keeps it; it waits.\n", ""))},
+			{"many statements", "ste100-semicolon", 140, extracted(units("", ":::requirement{#s-%d}\nDispatch keeps it; it waits.\n:::\n\n", ""))},
+			{"many purpose lines of one id", "", 1_400, read("x", KindPurpose, units("", "Purpose of x: Dispatch keeps record %d; it waits.\n\n", ""))},
+			{"many footnotes", "ste100-semicolon", 1_400, extracted(units("", "[^%[1]d]: It; it.\n\n:::requirement{#s-%[1]d}\nIt[^%[1]d].\n:::\n\n", ""))},
+		},
+		workSharedFootnotes: {
+			{"many statements that refer to one long footnote", "ste100-semicolon", 70,
+				extracted(shared("Dispatch keeps record %d; it waits. ", "", statementUnit))},
+			{"many term lines that refer to one long footnote", ruleDefinitionSentences, 50,
+				extracted(shared("Dispatch keeps the record of answer %d for one year. ", "# Terms\n\n", "- **term %d**: One record of a claim[^shared].\n"))},
+			{"many component rows that refer to one long footnote", "", 52,
+				extracted(shared("Dispatch keeps the record of answer %d for one year. ", "| Id | Kind | Name | Purpose |\n| --- | --- | --- | --- |\n",
+					"| `c%d` | component | Part %[1]d | It keeps one record[^shared]. |\n"))},
+			{"many purpose lines that refer to one long footnote", "", 56,
+				extracted(shared("Dispatch keeps the record of answer %d for one year. ", "", "Purpose of c%d: It keeps one record[^shared].\n\n"))},
+			{"many statements that refer to one footnote of many links", ruleDispatchLink, 120,
+				extracted(shared("[it](dispatch://ACME-%d) ", "", statementUnit))},
+			{"many statements that refer to one chain of footnotes", ruleSentences, 750,
+				extracted(func(n int) string {
+					return chain(n) + units("", ":::requirement{#s-%d}\nDispatch keeps it[^1].\n:::\n\n", "")(n)
+				})},
+			{"many claims that refer to one long footnote of two verbs for one action", "ste100-synonym-rotation", 61,
+				extracted(shared("Dispatch checks record %d and confirms it. ", "", ":::check{#c-%d}\nDispatch keeps record %[1]d[^shared].\n:::\n\n"))},
+		},
+		workFootnotes: {
+			{"one statement that refers to a chain of footnotes", ruleSentences, 140,
+				extracted(func(n int) string { return ":::requirement{#s}\nDispatch keeps it[^1].\n:::\n\n" + chain(n) })},
+			{"one statement that refers to many footnotes", ruleSentences, 1_000,
+				extracted(func(n int) string {
+					return units(":::requirement{#s}\nDispatch keeps it", "[^%d]", ".\n:::\n\n")(n) + units("", "[^%d]: It.\n\n", "")(n)
+				})},
+			{"one statement that refers to many footnotes, with no store", ruleSentences, 1_800, noted},
+		},
+		workProcedures: {
+			{"one long procedure sentence", ruleSentenceWords, 4_000,
+				extracted(func(n int) string { return procedureCheck("Run the test with " + strings.Repeat("word ", n) + "now.") })},
+			{"one sentence of many spans of code", ruleInstructions, 1_000,
+				extracted(func(n int) string { return procedureCheck("Run " + strings.Repeat("`x` and ", n) + "read the log.") })},
+			{"one sentence of many instructions", ruleInstructions, 200,
+				extracted(func(n int) string {
+					return procedureCheck("Run the test, " + strings.Repeat("read the log, ", n) + "send the report.")
+				})},
+			{"one sentence of many instructions after a condition", ruleInstructions, 200,
+				extracted(func(n int) string {
+					return procedureCheck("Read the log before the run ends, " + strings.Repeat("read the log, ", n) + "send the report.")
+				})},
+			{"one sentence of many instructions after the condition that opens it", ruleInstructions, 200,
+				extracted(func(n int) string {
+					return procedureCheck("If the run fails, " + strings.Repeat("read the log, ", n) + "send the report.")
+				})},
+		},
+		workTerms: {
+			{"many definitions of two sentences", ruleDefinitionSentences, 120,
+				extracted(units("# Terms\n\n", "- **term %d**: Dispatch keeps it. It waits.\n", ""))},
+			{"many definitions of one term", ruleTermSecondDefinition, 120,
+				extracted(units("# Terms\n\n", "- **lease**: Dispatch keeps record %d.\n", ""))},
+			{"many definitions of terms that the list holds", ruleTermSecondDefinition, 210, defined(func(n int) (proposed, list []Term) {
+				for index := range n {
+					name := fmt.Sprintf("term %d", index+1)
+					proposed = append(proposed, Term{Name: name, Definition: "Dispatch keeps it.", Where: where})
+					list = append(list, Term{Name: name, Definition: "Dispatch keeps it.", Where: "terms.md version 1 of ACME-1"})
+				}
+				return proposed, list
 			})},
-		{"many claims that refer to one long footnote of two verbs for one action", "ste100-synonym-rotation", 61,
-			extracted(shared("Dispatch checks record %d and confirms it. ", "", ":::check{#c-%d}\nDispatch keeps record %[1]d[^shared].\n:::\n\n"))},
-		{"one statement that refers to a chain of footnotes", ruleSentences, 140,
-			extracted(func(n int) string { return ":::requirement{#s}\nDispatch keeps it[^1].\n:::\n\n" + chain(n) })},
-		{"one statement that refers to many footnotes", ruleSentences, 1_000,
-			extracted(func(n int) string {
-				return units(":::requirement{#s}\nDispatch keeps it", "[^%d]", ".\n:::\n\n")(n) + units("", "[^%d]: It.\n\n", "")(n)
+			{"many term lines outside Terms that name a defined term", ruleTermSecondDefinition, 570,
+				extracted(units("# Terms\n\n- **lease**: Dispatch keeps it.\n\n# Notes\n\n", "- **lease**: Dispatch keeps record %d.\n", ""))},
+			{"many names of terms outside the alphabet", ruleTermName, 120,
+				extracted(units("# Terms\n\n", "- **termé %d**: Dispatch keeps it.\n", ""))},
+			{"one name of a term of many characters outside the alphabet", ruleTermName, 6_400, defined(func(n int) (proposed, list []Term) {
+				var name strings.Builder
+				for index := range n {
+					name.WriteRune(rune(0x20000 + index))
+				}
+				return []Term{{Name: name.String(), Definition: "Dispatch keeps it.", Where: where}}, nil
 			})},
-		{"one statement that refers to many footnotes, with no store", ruleSentences, 1_800, noted},
-		{"one long procedure sentence", ruleSentenceWords, 4_000,
-			extracted(func(n int) string { return procedureCheck("Run the test with " + strings.Repeat("word ", n) + "now.") })},
-		{"one sentence of many spans of code", ruleInstructions, 1_000,
-			extracted(func(n int) string { return procedureCheck("Run " + strings.Repeat("`x` and ", n) + "read the log.") })},
-		{"one sentence of many instructions", ruleInstructions, 200,
-			extracted(func(n int) string {
-				return procedureCheck("Run the test, " + strings.Repeat("read the log, ", n) + "send the report.")
-			})},
-		{"one sentence of many instructions after a condition", ruleInstructions, 200,
-			extracted(func(n int) string {
-				return procedureCheck("Read the log before the run ends, " + strings.Repeat("read the log, ", n) + "send the report.")
-			})},
-		{"one sentence of many instructions after the condition that opens it", ruleInstructions, 200,
-			extracted(func(n int) string {
-				return procedureCheck("If the run fails, " + strings.Repeat("read the log, ", n) + "send the report.")
-			})},
-		{"many definitions of two sentences", ruleDefinitionSentences, 120,
-			extracted(units("# Terms\n\n", "- **term %d**: Dispatch keeps it. It waits.\n", ""))},
-		{"many definitions of one term", ruleTermSecondDefinition, 120,
-			extracted(units("# Terms\n\n", "- **lease**: Dispatch keeps record %d.\n", ""))},
-		{"many definitions of terms that the list holds", ruleTermSecondDefinition, 210, defined(func(n int) (proposed, list []Term) {
-			for index := range n {
-				name := fmt.Sprintf("term %d", index+1)
-				proposed = append(proposed, Term{Name: name, Definition: "Dispatch keeps it.", Where: where})
-				list = append(list, Term{Name: name, Definition: "Dispatch keeps it.", Where: "terms.md version 1 of ACME-1"})
-			}
-			return proposed, list
-		})},
-		{"many term lines outside Terms that name a defined term", ruleTermSecondDefinition, 570,
-			extracted(units("# Terms\n\n- **lease**: Dispatch keeps it.\n\n# Notes\n\n", "- **lease**: Dispatch keeps record %d.\n", ""))},
-		{"many names of terms outside the alphabet", ruleTermName, 120,
-			extracted(units("# Terms\n\n", "- **termé %d**: Dispatch keeps it.\n", ""))},
-		{"one name of a term of many characters outside the alphabet", ruleTermName, 6_400, defined(func(n int) (proposed, list []Term) {
-			var name strings.Builder
-			for index := range n {
-				name.WriteRune(rune(0x20000 + index))
-			}
-			return []Term{{Name: name.String(), Definition: "Dispatch keeps it.", Where: where}}, nil
-		})},
-		{"many headings that read as Terms in another form", ruleTermsHeading, 1_100,
-			extracted(units("", "## terms\n\nDispatch keeps record %d.\n\n", ""))},
+			{"many headings that read as Terms in another form", ruleTermsHeading, 1_100,
+				extracted(units("", "## terms\n\nDispatch keeps record %d.\n\n", ""))},
+		},
 	}
 }
 
-func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
+func TestTheWorkOfASentenceJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workSentences)
+}
+
+func TestTheWorkOfAStyleJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workStyle)
+}
+
+func TestTheWorkOfAReferenceJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workReferences)
+}
+
+func TestTheWorkOfADocumentReadingGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workDocuments)
+}
+
+func TestTheWorkOfASharedFootnoteJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workSharedFootnotes)
+}
+
+func TestTheWorkOfAFootnoteJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workFootnotes)
+}
+
+func TestTheWorkOfAProcedureJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workProcedures)
+}
+
+func TestTheWorkOfATermJudgmentGrowsInProportionToItsText(t *testing.T) {
+	workGrows(t, workTerms)
+}
+
+func workGrows(t *testing.T, group workGroup) {
+	t.Helper()
 	binary := countedBinary(t)
-	for _, row := range workRows(raceEnabled) {
+	for _, row := range workRows(group, raceEnabled) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			sizes := [2]int{row.n, workScale * row.n}

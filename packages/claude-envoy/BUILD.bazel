@@ -118,6 +118,9 @@ _ARTIFACT_TESTS = [
 
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared-hooks.test.ts",
+    "tests/codex-shared-reclamation.test.ts",
+    "tests/codex-shared-transcript.test.ts",
     "tests/codex-shared.test.ts",
 ]
 
@@ -156,10 +159,10 @@ bun_test(
     tmpdir_left_empty = True,
     tools = [
         "nats_servers",
+        "tmux",
         "zsh",
     ],
 )
-        "tmux",
 
 bun_test(
     name = "bun_test_answers",

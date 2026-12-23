@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,14 +68,21 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg := openRegistry(t, conn)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{
+		Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.MemoryStorage,
+	})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	const key = "ses_newest_concurrent"
-	kv, _ := reg.watcher.Handle()
 	writer := kv.Legacy()
 	if _, err := writer.Put(key, []byte(`{"session_id":"ses_newest_concurrent"}`)); err != nil {
 		t.Fatalf("seed the key: %v", err)

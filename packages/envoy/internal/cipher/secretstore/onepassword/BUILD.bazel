@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "onepassword",
@@ -51,6 +51,13 @@ go_library(
     }),
 )
 
+# keep
+_BUDGET_SIMULATIONS = [
+    "TestOneDayStaysInTheBudget",
+    "TestOneDayStaysInTheBudgetWithRereads",
+    "TestOneDayStaysInTheBudgetInSteadyState",
+]
+
 go_test(
     name = "onepassword_test",
     size = "small",  # keep
@@ -72,6 +79,10 @@ go_test(
         "store_test.go",
         "writer_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_BUDGET_SIMULATIONS),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":onepassword"],
@@ -113,4 +124,43 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "onepassword_day_budget_test",
+    of = "onepassword_test",
+    args = [
+        "-test.run",
+        anchored(["TestOneDayStaysInTheBudget"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "onepassword_reread_budget_test",
+    of = "onepassword_test",
+    args = [
+        "-test.run",
+        anchored(["TestOneDayStaysInTheBudgetWithRereads"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "onepassword_steady_budget_test",
+    of = "onepassword_test",
+    args = [
+        "-test.run",
+        anchored(["TestOneDayStaysInTheBudgetInSteadyState"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
 )

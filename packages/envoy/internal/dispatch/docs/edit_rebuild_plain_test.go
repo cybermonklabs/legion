@@ -25,8 +25,6 @@ const (
 	editAfter  = "Revised paragraph."
 )
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -101,17 +99,21 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
-	appendEditHistory(t, service, artifactID)
+	seedServiceText(t, service, artifactID, editKept+"\n\n"+editBefore)
 	history := historyCountOf(t, service, artifactID)
 	saved := savedVersionsOf(t, service, artifactID)
+	var replaced []crdt.ClientID
+	for client := range loadDocument(t, NewPgVersioned(service.store), artifactID).Doc.StateVector() {
+		replaced = append(replaced, client)
+	}
 	refused := func(name, cause, next string) {
 		t.Helper()
-		_, err := applyEditPastDecodeCap(service, artifactID, nil)
+		_, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {})
 		rebuildRefused(t, service, artifactID, name, err, cause, next, history)
 	}
 
@@ -142,22 +144,21 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		t.Fatalf("close the document's room: %v", err)
 	}
 
-	edit, err := applyEditPastDecodeCap(service, artifactID, nil)
-	if err != nil || !edit.Changed || edit.Applied != 1 {
-		t.Fatalf("edit with no room held: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
+	_, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {})
+	if err != nil {
+		t.Fatalf("rebuild with no room held: %v", err)
 	}
-	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
+	requireRebuiltEditHistory(t, service, artifactID, history, replaced, saved)
 }
 
-//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
-	pair := newSeededProcessPair(t, "Seed paragraph.\n")
-	appendEditHistory(t, pair.taskA, pair.artifactID)
+	t.Parallel()
+	pair := newSeededProcessPair(t, editKept+"\n\n"+editBefore)
 	pair.runRoomSync(t)
 	history := historyCountOf(t, pair.taskA, pair.artifactID)
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
-	_, err := applyEditPastDecodeCap(pair.taskA, pair.artifactID, nil)
+	_, err := attemptRebuild(pair.taskA, pair.artifactID, capRebuildEdit, func() {})
 	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, closeThenEdit, history)
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
@@ -165,13 +166,11 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	appendEditHistory(t, service, artifactID)
+	seedServiceText(t, service, artifactID, editKept+"\n\n"+editBefore)
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
@@ -192,7 +191,7 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 		}
 		return roomQueryWait
 	}
-	_, err := applyEditPastDecodeCap(service, artifactID, nil)
+	_, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {})
 	answered := time.Now()
 	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
 	mu.Lock()
