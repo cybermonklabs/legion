@@ -196,7 +196,7 @@ export function CompactRow({
           <span
             className={
               reference?.kind === "document"
-                ? "min-w-0 max-w-1/3 truncate text-text-muted"
+                ? "min-w-0 max-w-1/3 truncate text-text-muted max-xl:any-pointer-coarse:[&>a]:max-w-full"
                 : "shrink-0 whitespace-nowrap text-text-muted"
             }
             data-row-part="key"
@@ -242,7 +242,7 @@ export function CompactRow({
           )}
         </span>
         <span
-          className="flex w-14 shrink-0 items-center self-stretch text-xs"
+          className="flex min-w-14 shrink-0 items-center self-stretch text-xs"
           data-row-part="urgency"
         >
           {priority?.urgency !== undefined && (

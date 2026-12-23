@@ -766,6 +766,12 @@ html[data-issue-page-drawn] {
     min-height: 44px;
   }
 
+  /* Compact rows give the small checkbox face a separate touch target with ::before. */
+  [data-row-part="selection"] > [data-checkbox] > button[role="checkbox"] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   /* The new issue page's view row, `[data-filter-row]`, is one line of 35 px at every width
      (the architect's ruling 5), so its controls take WCAG
      2.2's 24 px target (2.5.8) rather than the floor above. A menu or a dialog the row opens
@@ -932,10 +938,10 @@ html[data-issue-page-drawn] {
     min-width: calc(var(--bar-control-target) + 2px);
   }
 
-  /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
+  /* Put the phone bar above the compact row's z-10 checkbox touch target. */
   [data-inbox-phone-bar] {
     position: relative;
-    z-index: 1;
+    z-index: 20;
   }
 }
 
