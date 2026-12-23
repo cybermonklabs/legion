@@ -488,8 +488,8 @@ For local runs, `bun run e2e` runs `build:contracts` before Playwright.
 
 The shared checkout setup builds `//packages/contracts:api_generated`, installs both OpenAPI documents, and runs `build:dispatch` with `DISPATCH_OPENAPI_PREBUILT=1`.
 That renders the TypeScript and builds the bundle without running the Go emitter in the checkout.
-The layout shards run Playwright from the checkout, but need only the bundle and v1 document.
-The layout job copies those two outputs from its existing `:e2e_harness_data` build.
+Layout and multiprocess run Playwright from the checkout and need only the contracts bundle and v1 OpenAPI document.
+Both jobs copy those outputs from their existing `:e2e_harness_data` build.
 The verified GitHub, two-process witness and visual targets run from a copy of their declared files and need no checkout contracts setup.
 
 ## Shard Postgres
