@@ -16,59 +16,111 @@ const accessLine = "dispatch: request"
 // be escaped.
 const accessRoot = `\\*/(?:(?:api|ws|auth|debug)\\*/|(?:healthz|readyz|livez|metrics)(?:[^-\w]|$)|(?:\\*['"` + "`" + `]|\s|\$(?:[^{(\w]|$)|$))`
 
+// accessMembers are the characters after which an access line's key is no key of the text line but
+// a flag, a JSON member, a metric's label or a query parameter (--method=, jsonPayload.route=,
+// {method=, ,route=); a word character is one too.
+const accessMembers = "-.{,[+"
+
 var (
-	// accessRoute matches the access line's route= and path= with a value that accessRoot starts,
-	// and route= with the router's own route values, unmatched and refused: either alone reads the
-	// request line by its text attributes. Neither counts after -, ., a word character, {, a comma,
-	// [ or +, where the key is a flag, a JSON member, a metric's label or a query parameter.
-	accessRoute = regexp.MustCompile(`(?:^|[^-.\w{,\[+])(?:(?:route|path)=` + accessRoot + `|route=(?:unmatched|refused)(?:[^-\w]|$))`)
-	// accessAttribute matches the access line's method= with an HTTP method and status= with a
-	// code: the daemon's own lines hold such keys too, so they read the request line only on a
-	// line that names it (accessLine).
-	accessAttribute = regexp.MustCompile(`(?:^|[^-.\w{,\[+])(?:method=(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|status=\d)`)
+	// keyCandidate matches each key of the server's text form a read can name: the message's and
+	// the access line's.
+	keyCandidate = regexp.MustCompile(`(?:msg|route|path|method|status)=`)
+	// escapeBefore matches a pattern's backslash escape that ends what comes before a key, after
+	// which the key starts whatever character the escape ends in: a letter (\b, \s), a hex or octal
+	// code (\x20, \x{20}, \u0020, \040), or any other character escaped.
+	escapeBefore = regexp.MustCompile(`\\(?:x\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|[A-Za-z]|[^0-9A-Za-z])$`)
+	// quantifierBefore matches a pattern's quantifier of a dot, a class or a group that ends what
+	// comes before a key (.+, [^ ]*, (a|b){2,}?).
+	quantifierBefore = regexp.MustCompile(`[.\])](?:[+*?]|\{\d+(?:,\d*)?\})\??$`)
+	// accessPath matches the start of a route= or path= value that accessRoot starts.
+	accessPath = regexp.MustCompile(`^` + accessRoot)
+	// routerRoute matches the start of a route= value the router itself writes, unmatched or
+	// refused, and not a longer word.
+	routerRoute = regexp.MustCompile(`^(?:unmatched|refused)(?:[^-\w]|$)`)
 	// shellDeclaration matches what comes before a key on a line that declares it in a shell
 	// (readonly route=/api/...): a variable's value, which names no line.
 	shellDeclaration = regexp.MustCompile(`^\s*(?:readonly|local|export|declare)\s+$`)
+	// shellAssignment matches what comes before a key that a shell statement assigns (status=$?,
+	// ...; status=("${PIPESTATUS[@]}")): at a line's start or after ; or &&, or after | or || and a
+	// space, which a pattern's alternation ((method=GET|status=500)) has none of, with a declaring
+	// keyword and its flags or none.
+	shellAssignment = regexp.MustCompile(`(?:^\s*|;\s*|&&\s*|\|\|?\s+)(?:(?:readonly|local|export|declare)(?:\s+-[A-Za-z]+)*\s+)?$`)
 )
 
-// rawReadOf matches slog's text form of the lines of messages: the msg= key, not a member of
-// another name (after a pattern's boundary escape, \b, \B or \A, it is no member), any run of
-// quotes, backslashes, question marks and dots (a pattern's stand-in for the quote), and one of
+// messageAfterKey matches the start of what follows msg= in a raw read of one of messages: any run
+// of quotes, backslashes, question marks and dots (a pattern's stand-in for the quote), and one of
 // the messages.
-func rawReadOf(messages []Message) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^.\w]|\\[bBA])msg=[\\"?.]*(?:` + alternation(messages) + `)`)
+func messageAfterKey(messages []Message) *regexp.Regexp {
+	return regexp.MustCompile(`^[\\"?.]*(?:` + alternation(messages) + `)`)
 }
 
-// readsRaw reports whether value, a string the code holds, reads the server's text form raw: on a
-// line of value, a match of rawRead, of accessRoute that no shell's declaration comes before, or of
-// accessAttribute on a line that names the access line, that no captured line holds where test,
-// whether value is a test file's, holds that a captured line is a line the test feeds a reader.
-// formatted is whether fmt writes value, whose stamp may then be a verb.
-func readsRaw(rawRead *regexp.Regexp, value string, formatted, test bool) bool {
+// rawReads are the offsets in value, a string the code holds, of the key of each raw read of the
+// server's text form it holds, in order: each key on a line of value that keyStarts admits after
+// what comes before it, and that reads, whose key no captured line holds where test, whether value
+// is a test file's, holds that a captured line is a line the test feeds a reader. A key is judged
+// by the text around it alone, so a read takes nothing from the read beside it. formatted is
+// whether fmt writes value, whose stamp may then be a verb.
+func rawReads(message *regexp.Regexp, value string, formatted, test bool) []int {
 	stamp := capturedStamp
 	if formatted {
 		stamp = formattedStamp
 	}
+	var keys []int
+	offset := 0
 	for _, line := range strings.Split(value, "\n") {
 		var spans [][2]int
 		if test {
 			spans = capturedSpans(line, stamp)
 		}
-		uncaptured := func(at int) bool {
-			return !slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] <= at && at < span[1] })
-		}
-		matched := func(pattern *regexp.Regexp) bool {
-			return slices.ContainsFunc(pattern.FindAllStringIndex(line, -1), func(match []int) bool { return uncaptured(match[0]) })
-		}
-		if matched(rawRead) || strings.Contains(line, accessLine) && matched(accessAttribute) {
-			return true
-		}
-		for _, match := range accessRoute.FindAllStringIndex(line, -1) {
-			key := match[0] + strings.IndexAny(line[match[0]:match[1]], "rp")
-			if uncaptured(key) && !shellDeclaration.MatchString(line[:key]) {
-				return true
+		access := strings.Contains(line, accessLine)
+		for _, candidate := range keyCandidate.FindAllStringIndex(line, -1) {
+			key, after := candidate[0], candidate[1]
+			if slices.ContainsFunc(spans, func(span [2]int) bool { return span[0] <= key && key < span[1] }) {
+				continue
+			}
+			if reads(line[:key], line[key:after], line[after:], access, message) {
+				keys = append(keys, offset+key)
 			}
 		}
+		offset += len(line) + 1
 	}
-	return false
+	return keys
+}
+
+// reads reports whether name, a key with before ahead of it and after behind it on a line that
+// names the access line's message where access holds, is a raw read: msg= with one of the
+// server's messages (message); route= or path= with a value only the access line holds, which no
+// shell declares; method= or status= on a line that names the access line's message, whatever
+// follows but a shell's expansion ($?, $code) or a format's verb (%d), which no shell statement
+// assigns. The daemon's own lines hold method= and status= too, so they read the request line only
+// beside its message.
+func reads(before, name, after string, access bool, message *regexp.Regexp) bool {
+	switch name {
+	case "msg=":
+		return keyStarts(before, ".") && message.MatchString(after)
+	case "route=":
+		return keyStarts(before, accessMembers) && (accessPath.MatchString(after) || routerRoute.MatchString(after)) &&
+			!shellDeclaration.MatchString(before)
+	case "path=":
+		return keyStarts(before, accessMembers) && accessPath.MatchString(after) && !shellDeclaration.MatchString(before)
+	default:
+		return access && keyStarts(before, accessMembers) && !strings.HasPrefix(after, "$") && !strings.HasPrefix(after, "%") &&
+			!shellAssignment.MatchString(before)
+	}
+}
+
+// keyStarts reports whether a key starts after before: at a line's start, after a pattern's
+// backslash escape or a quantifier, or after any character but a word character or one of members,
+// after which the key is a member of another name.
+func keyStarts(before, members string) bool {
+	if before == "" || escapeBefore.MatchString(before) || quantifierBefore.MatchString(before) {
+		return true
+	}
+	last := before[len(before)-1]
+	return !isWordByte(last) && strings.IndexByte(members, last) < 0
+}
+
+// isWordByte reports whether b is a word character of a regular expression's \w.
+func isWordByte(b byte) bool {
+	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
