@@ -8,8 +8,9 @@
 # .github/scripts/fetch-ci-tool.sh (which the scripts and tests outside .github/actions fetch a
 # row's tool with) and .github/ci-tools/ci-tools.Dockerfile (whose build installs gh from the gh
 # row on amd64 and the gh-aarch64 row on arm64), for the ci_tools_* calls and `row=` lines that
-# name a row; and MODULE.bazel, whose line `    row = "<row>",` names a row to a Bazel repository
-# rule (bazel/ci_tools.bzl's ci_tools_archive) that fetches that row's archive.
+# name a row; and MODULE.bazel and each file its `include("//<package>:<file>")` lines name, whose
+# line `    row = "<row>",` names a row to a Bazel repository rule (bazel/ci_tools.bzl's
+# ci_tools_archive) that fetches that row's archive.
 #
 # Who runs it: the step "Print every row beside the two call sites that read its digest" of
 # .github/workflows/tool-fallback.yaml's tool-fallback job. It takes no argument. That job checks
@@ -24,6 +25,10 @@ set -euo pipefail
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
 rows=$(ci_tools_rows)
+modules=(MODULE.bazel)
+while IFS= read -r included; do
+  modules+=("$included")
+done < <(sed -n 's|^include("//\([^:"]*\):\([^"]*\)")$|\1/\2|p' MODULE.bazel | sed 's|^/||')
 unread=""
 for row in $rows; do
   digest=$(ci_tools_digest "$row")
@@ -35,9 +40,10 @@ for row in $rows; do
   # (.github/actions/setup-bun does).
   readers=$(grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh .github/scripts/fetch-ci-tool.sh \
     .github/ci-tools/ci-tools.Dockerfile | grep -E 'ci_tools_|row=' || true)
-  # The line of MODULE.bazel that names the row to a Bazel repository rule, matched whole, so a
-  # row never matches the line of another whose name it begins (nats-server, nats-server-aarch64).
-  bazel_reader=$(grep -Hnx -F -- "    row = \"$row\"," MODULE.bazel || true)
+  # The line of MODULE.bazel or a file it includes that names the row to a Bazel repository rule,
+  # matched whole, so a row never matches the line of another whose name it begins (nats-server,
+  # nats-server-aarch64).
+  bazel_reader=$(grep -Hnx -F -- "    row = \"$row\"," "${modules[@]}" || true)
   if [ -n "$bazel_reader" ]; then
     readers=${readers:+$readers$'\n'}$bazel_reader
   fi

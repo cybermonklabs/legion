@@ -2,11 +2,6 @@ import { expect, test } from "bun:test";
 
 import { barTargets } from "./bar-scope";
 
-// The three places the two keys leave the chip on an issue page whose writing cursor is in a
-// block of it: the chip the page seeds, the chip `Backspace` widens to the project, and the
-// chip `Tab` narrows to the block. Each row says which offers have something to act on - the
-// handoff row an issue, the new issue a project - and what each of them acts on.
-
 const block = "the block “The sextant sights the horizon.”";
 const page = { block, issue: "CORE-1", project: "CORE" };
 

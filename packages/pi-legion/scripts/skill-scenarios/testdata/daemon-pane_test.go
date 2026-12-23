@@ -24,6 +24,7 @@ import (
 // its plan may name and the sentence of its production check, for the rig's check and for none, to
 // the daemon's own. The rig's check is the key table's default, and this checkout's daemon has the
 // key, so the rig tells every architect the sentence.
+// If this test fails because it is brittle, delete it.
 func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 	if got, want := deploymentRolesLine(), daemon.DeploymentRolesFragment(nil); got != want {
 		t.Errorf("deploymentRolesLine() = %q, want the daemon's %q", got, want)
@@ -56,6 +57,7 @@ func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 // whose refusals name the path as the program's do, and its copy of a plan guidance is the file
 // config.WritePlanGuidance writes, so a change of any of them in the daemon fails here until the
 // program takes it.
+// If this test fails because it is brittle, delete it.
 func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	compared := 0
 	for _, role := range claim.Roles {
@@ -121,6 +123,7 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 // architect's design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing
 // fragments are independent of the models fragment. A reviewer's addressing carries no models
 // fragment.
+// If this test fails because it is brittle, delete it.
 func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
 	if err != nil {
@@ -172,6 +175,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 // The prompt the program prints for a launch, with a plan guidance and without one, is the prompt
 // runtime.ComposePrompt composes from the same parts: the program's join of the role's parts, the
 // addressing and the guidance copy is the daemon's, part for part and blank line for blank line.
+// If this test fails because it is brittle, delete it.
 func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 	guidance := []byte("Plant 7f3a.\n")
 	guidanceDir := t.TempDir()

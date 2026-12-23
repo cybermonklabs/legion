@@ -172,9 +172,6 @@ const pages = [
   },
 ] as const;
 
-// From e2e/table-controls-interactions.e2e.ts, “every narrowing that is no column opens from its
-// page's one filter trigger”. The real routes and portalled panels are the same; Dispatch's reads
-// are fixed responses. No assertion depended on browser layout or on the server ordering rows.
 test("every narrowing that is no column opens from its page's one filter trigger", async () => {
   for (const { name, path, ready, controls } of pages) {
     const user = userEvent.setup();
@@ -234,7 +231,6 @@ test("every narrowing that is no column opens from its page's one filter trigger
           expect(main.querySelector(ready), `${name}: no seeded row was drawn`).not.toBeNull()
         );
       } else {
-        // Delivery draws the List/Timeline switch only after its first window answers.
         await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
         const socket = sockets.latest();
         act(() => socket.open());
