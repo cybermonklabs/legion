@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// leaveOutPastWaitingOn keeps historical content bounded by the reader's present name set.
-// A former default does not become nameable just because a past view computes it again.
 func (s *server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at func(int) string) error {
 	viewer, limited := restrictedPersonViewer(ctx)
 	if _, past := asof.CutFrom(ctx); !past || !limited || len(asks) == 0 {

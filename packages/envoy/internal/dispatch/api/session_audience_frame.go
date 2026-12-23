@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// sessionAudienceFrame filters a copy at the transport boundary, not the stored event.
-// A role that can move to a different recipient has no bound session for this purpose.
 func (s *server) sessionAudienceFrame(ctx context.Context, frame []byte, session string) ([]byte, error) {
 	if !bytes.Contains(frame, []byte(`"thread_logins"`)) {
 		return frame, nil

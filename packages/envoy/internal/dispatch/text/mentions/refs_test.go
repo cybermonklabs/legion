@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Mentions' half of the shared text table: every row, the grammar rows included, cites what its
-// row lists, read with a resolver built from the row's `issues`, `questions` and `items` - the
-// issue keys that exist, the question map of the row's document, and the items and blocks a short
-// id can name. A row that writes no bare key, no `#id` and no short id cites what text.Extract cites,
-// so the two readers agree on every row. A key and a `#id` carry the code fact as an address
-// does, so the `inCode` column holds for this reader too.
 func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/dispatch-text-references.json")
 	if err != nil {
@@ -86,8 +80,6 @@ func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
 	}
 }
 
-// tableRefs is each reference a row of the shared table writes, parsed as text.Extract reads that
-// address on its own.
 func tableRefs(t *testing.T, written []string, server string) []text.Ref {
 	t.Helper()
 	refs := []text.Ref{}
@@ -101,10 +93,6 @@ func tableRefs(t *testing.T, written []string, server string) []text.Ref {
 	return refs
 }
 
-// inCodeRefs is the distinct references of located that a code context holds, in the order they
-// are first read. A reference written both inside code and outside it is not one of them: the
-// party set keeps a party named anywhere outside code (api.commentPartiesOf), so the row's
-// column names only what nothing outside code names.
 func inCodeRefs(located []text.Located) []text.Ref {
 	refs := []text.Ref{}
 	outside := []text.Ref{}

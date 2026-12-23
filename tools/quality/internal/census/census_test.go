@@ -65,8 +65,6 @@ func TestClassifyReadsAPathWithSpacesAndGlobCharacters(t *testing.T) {
 	}
 }
 
-// TestClassifyUnderReadsTheGivenFileAlone: the replay classes each path under one census file, so
-// neither the work tree's .gitattributes nor a commit's counts.
 func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{".gitattributes": "*.sh quality-class=text\n", "a.sh": "echo\n"})
 	attrs := filepath.Join(t.TempDir(), "census")
@@ -82,10 +80,19 @@ func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestClassesOfReadsTheTable(t *testing.T) {
-	if got := ClassesOf("no-such-tool"); got != nil {
-		t.Errorf("ClassesOf of a name no row holds = %v, want nil", got)
+func TestClassesOfSelectsMatchingClassesInTableOrder(t *testing.T) {
+	saved := table
+	t.Cleanup(func() { table = saved })
+	table = []Class{
+		{Name: "templates", Tools: []string{"formatter", "renderer"}},
+		{Name: "metadata", Tools: []string{"validator"}},
+		{Name: "examples", Tools: []string{"formatter"}},
+	}
+	if got := ClassesOf("formatter"); !reflect.DeepEqual(got, []string{"templates", "examples"}) {
+		t.Errorf("ClassesOf(formatter) = %v, want [templates examples]", got)
+	}
+	if got := ClassesOf("missing"); got != nil {
+		t.Errorf("ClassesOf(missing) = %v, want nil", got)
 	}
 }
 

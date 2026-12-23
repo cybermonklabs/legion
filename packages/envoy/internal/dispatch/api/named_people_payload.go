@@ -12,8 +12,6 @@ import (
 
 const limitedEventAudience = " A limited member's thread_logins names only people visible on items in the event's project. The limited member's answer is not cached."
 
-// namedPeopleFilter is local to one response. The name set depends on the current
-// project, so a login established in another project is not a routing witness here.
 type namedPeopleFilter struct {
 	ctx     context.Context
 	q       queryer

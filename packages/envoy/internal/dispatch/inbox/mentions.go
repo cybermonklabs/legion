@@ -22,7 +22,6 @@ type MentionWrite struct {
 	At         time.Time
 	Author     model.Actor
 	Question   bool
-	// BodyPeople are the readable body links when the write also has explicit targets.
 	BodyPeople []string
 }
 

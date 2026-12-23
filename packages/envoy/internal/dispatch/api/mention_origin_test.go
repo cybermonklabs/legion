@@ -22,7 +22,6 @@ func TestAnAskWithALongOriginRecordsItsMention(t *testing.T) {
 	for i := range raw {
 		raw[i] = byte(rng.Uint64())
 	}
-	// Use deterministic but incompressible text; a repeated byte would fit in the old index.
 	cwd := "/tmp/" + base64.RawURLEncoding.EncodeToString(raw[:])
 	actor := model.Actor{Kind: "session", ID: "session-long-origin", Origin: &model.ActorOrigin{Cwd: cwd}}
 	for _, probe := range []struct {

@@ -18,12 +18,8 @@ var _ = declareRoute(routeDecl{
 		"belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT even when " +
 		"it names this project. Each project stores its own default repository. No server setting sets it. " +
 		"The dashboard's Settings → Projects screen changes the same value.",
-	Handler:   (*server).putProjectDefaultRepository,
-	Successor: successorIs(http.MethodPatch, "/projects/{key}"),
-	// Which repository a project's issues resolve to when they name none: addressed under the
-	// project it serves, and not belonging to it. Choosing the repository of every issue of a
-	// project that names none is the deployment's write, so a credential that names one project
-	// is refused it by name, the project its path names included.
+	Handler:     (*server).putProjectDefaultRepository,
+	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:  scopeDeployment,
 	OAuthScopes: settingsScope,
 	Shape: routeShape{

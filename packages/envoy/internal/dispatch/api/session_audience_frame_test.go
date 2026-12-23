@@ -117,7 +117,6 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			}
 			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
 			if kind == "message" {
-				// The message frame omits the audience that the stored message event adds.
 				if len(logins) != 0 {
 					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
 				}

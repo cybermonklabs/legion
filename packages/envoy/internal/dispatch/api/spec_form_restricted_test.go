@@ -49,7 +49,6 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 
 func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.T) {
 	t.Parallel()
-	// This fixture also marks its issue read as the silent invitee, without making them nameable.
 	f := newNamedPersonFixture(t)
 	hidden := f.project(t, "HUSH")
 	f.makePrivate(t, "HUSH")

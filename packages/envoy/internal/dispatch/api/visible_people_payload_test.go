@@ -23,7 +23,6 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		destinations, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
-		// This fixture has no Envoy process. The issue topic has no session subscribers.
 		for i := range destinations {
 			destinations[i].Subjects = nil
 		}
@@ -61,8 +60,6 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 		f.send(t, http.MethodGet, "/api/v2/issues/"+hiddenIssue+"/events", nil, accessRestricted), http.StatusNotFound)
 	root(hiddenIssue, hidden)
 	root(otherIssue, elsewhere)
-	// Use a separate visible root for the reply. The naming proof and the routing subscription
-	// are intentionally different records.
 	thread := root(visibleIssue, named)
 	seedExec(t, database, "subscribe without naming people on the visible thread", `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)

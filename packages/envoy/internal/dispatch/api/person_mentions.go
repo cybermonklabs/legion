@@ -43,8 +43,6 @@ func mentionedPeople(out *[]string) func([]string, *string) error {
 	}
 }
 
-// Explicit unknown targets are input errors, but unknown Markdown links are just text.
-// Treat a person who is not yet visible as unknown before creating any Inbox rows.
 func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {

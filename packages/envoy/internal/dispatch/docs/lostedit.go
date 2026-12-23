@@ -199,9 +199,6 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	return lost, nil
 }
 
-// ErrEditLost refuses a write whose text a concurrent change removed before the write's version
-// was rendered. The document outcome stands - the other change wins - so the refusal is the whole
-// batch: nothing of it is written, and the caller re-reads the document and decides again.
 type ErrEditLost struct {
 	ArtifactID   string
 	Ops          []int
