@@ -360,9 +360,6 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 	}
 }
 
-// The relay's cursor belongs to the global log, not to any socket reader. A
-// subscriber catches up from that cursor with its own read context after an
-// overflow or an access change.
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {

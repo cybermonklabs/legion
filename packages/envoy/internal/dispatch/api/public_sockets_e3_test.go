@@ -299,8 +299,6 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 		t.Fatalf("initial event log head = %d, want %d", got, head)
 	}
 	relay := rig.served.eventRelay
-	// Keep the old relay cursor while the subscriber's independent database
-	// reads run. The normal relay reset would otherwise race the assertion.
 	relay.aroundRead = func() func() {
 		<-t.Context().Done()
 		return nil
@@ -368,8 +366,6 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	if !gate.checkedCursor.Load() {
 		return ctx
 	}
-	// The old ordering stops inside viewer resolution. After that lookup moves
-	// earlier, stop at the replay query so removing the guard still fails.
 	var point string
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:

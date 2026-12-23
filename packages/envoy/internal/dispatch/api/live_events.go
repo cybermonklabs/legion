@@ -177,9 +177,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, events []relayedEven
 	return true
 }
 
-// refresh repairs only the frames the writer discarded, not the still-queued
-// relay events or the unread part of a replay. Combining those ranges could
-// exceed the replay limit even though the original replay fit.
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 	for {
 		select {
@@ -222,8 +219,6 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
 	last := frames[len(frames)-1]
-	// Check the last row's identity in the read itself. A reset between the
-	// notification and this query must not match new events against old IDs.
 	rows, err := d.server.readEventRows(d.ctx, model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
@@ -235,8 +230,6 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 	if len(rows) != len(frames) {
 		return errSocketEventLogChanged
 	}
-	// Keep the encoding the client would have received before the notice.
-	// An event's read-time decorations can change without changing its ID.
 	for i, event := range rows {
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
@@ -329,11 +322,6 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	// The socket reader is carried on ctx. Keep the existing author-independent
-	// rendering of the shared feed: an ask reserved for its author carries no detail here.
-	// The prior cursor check and this read are separate statements. Bind the
-	// replay to its old head in the same snapshot as the rows, even if a
-	// reset has already reused some of their IDs.
 	missed, err := s.readEventRows(ctx, model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
