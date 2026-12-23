@@ -55,7 +55,8 @@ body: |-
   whole even where its record carries it; only that read, once its writes landed, moves the expiry
   on. The runs of a whole read of a head also go into the head's record under each other case
   spelling of the repository's name that the bucket holds, so a record that a build before this one
-  wrote no longer keeps the head not whole.
+  wrote no longer keeps the head not whole. A running record without a webhook mark stays unread
+  even when that repair updates a marked record under another spelling.
   The merge bot's gate reads each check CI proves at the head it judges from the listener's record
   of each of the issue's pull requests there, through the settler's reader, in place of the merge
   window's lists of the pull request's checks, and still asks GitHub for no check run there. A run

@@ -533,8 +533,6 @@ var keyedStored = []string{
 	holdsKey(parityRepo, keyedOnMain, keyedMerge),
 }
 
-// listener's CI record every process of it reads, the process the fixture was built through, and
-// the issue.
 type keyedFixture struct {
 	identity *parityPair
 	github   *keyedGitHub
@@ -548,7 +546,6 @@ type keyedProcess struct {
 	documentClock *clocktest.Fake
 }
 
-// keyedHead, which the listener's record of pull request 41 holds with its suite.
 func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing), record: newCIRecordRig(t)}
@@ -625,8 +622,6 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 	return fixture
 }
 
-// the fixture's clock, stand-in and stub broker answers, reading the fixture's listener CI record
-// where it holds one.
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
 	var records CIRecords

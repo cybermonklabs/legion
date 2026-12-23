@@ -27,10 +27,6 @@ func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo
 	})
 }
 
-// server keeps in one place: refs.IssueRepository reads the same terms for a single key, for the
-// record route and the pull-request head attribution, and the results read scans them beside the
-// issue's Verification document (verificationDocumentOfRead), so an issue read and those cannot
-// name different repositories for the same issue.
 type repoScan struct {
 	own, resolved *string
 	tooDeep       bool

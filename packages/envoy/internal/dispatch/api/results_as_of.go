@@ -60,10 +60,8 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-// the cut (checkBlocksAtTheCut), whether the words of the check moved after each result, which
-// compares them, and each check's repo, the repository its issue resolves to, which the read at a
-// cut does not resolve (it makes no comparisonReader) and which no record gives at every cut: a
-// migration filled each project's default repository with no event.
+// Project repository defaults have no complete event history, so a cut cannot
+// resolve a check's repository.
 func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {

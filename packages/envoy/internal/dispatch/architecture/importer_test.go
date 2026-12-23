@@ -69,21 +69,6 @@ func writeNoCommit(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 }
 
-// token mint, branch commit, the .dispatch listing, the architecture
-// directory's subtree, and blob reads. Each repository answers its own head,
-// files and failures: archRepo, the fixture's source, answers commit, files,
-// ciChecks, branchMissing, treeFailure, treeStatus, blobStatus and
-// ciChecksBlobStatus, and every other repository answers its entry in repos (a
-// repository in neither has no installation, and its reads answer 404).
-// archRepo is matched without case, as GitHub matches a repository's name.
-// branchMissing answers the commits route as GitHub does for a branch that does
-// not exist: 422 (see writeNoCommit). files is keyed by the file name inside
-// SourceDir; the subtree sha is derived from the files, so identical files under
-// a new commit answer the same sha exactly like git would. ciChecks, where not
-// nil, is the text of .dispatch/ci-checks.yaml, whose blob sha is derived from
-// it (ciChecksBlobSHA). installationStatus, when not zero, answers every
-// installation lookup with that status and GitHub's error body instead of the
-// installation.
 type fakeSource struct {
 	t                  *testing.T
 	installationID     int64
@@ -156,7 +141,6 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 	}
 }
 
-// branch head, its architecture files, its CI checks map and its failures.
 type fakeRepo struct {
 	commit        string
 	files         map[string]string
@@ -1998,13 +1982,6 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 	}
 }
 
-// flight: the head is whatever the test last moved it to, each commit answers its own files and
-// its own .dispatch/ci-checks.yaml where ciChecks holds one (the subtree sha derived from the
-// files, the note blob shas naming their commit, and the map's blob sha derived from its text, as
-// git's, so two commits holding one text hold one blob), and one read can be held — the next head
-// lookup, answering the head as it stood when the lookup arrived or the status the test named, the
-// next read of the repository object, or every blob read of one commit, its map's text among them
-// — until the test releases it, so another process's sync lands while the held one is mid-fetch.
 type movingBranch struct {
 	t    *testing.T
 	hold releasableHold

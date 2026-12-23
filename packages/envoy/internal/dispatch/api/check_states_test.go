@@ -74,8 +74,6 @@ func (g *gitHubTrap) logged() []string {
 	return slices.Clone(g.requests)
 }
 
-// listener's CI record it reads, whether it runs no CI reconcile pass, and a tracer of every
-// statement its pool sends, nil for none.
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool

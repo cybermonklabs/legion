@@ -240,7 +240,7 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 		}
 		return count
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true); got != 1 {
+	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true, readAt); got != 1 {
 		t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
 	}
 	if got := marks(settledPullRequestOwed, forkRepo, 70); got != 1 {
@@ -252,7 +252,7 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
 		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false); got != 0 {
+	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false, readAt); got != 0 {
 		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
 	}
 }

@@ -51,8 +51,6 @@ const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose se
 	"The server builds at the head.\n" +
 	":::\n"
 
-// caller gives up (ciHeldRead). record is the listener's CI record the server reads
-// (resultsGitHubOfHeads), which deliver writes, nil where the server reads none.
 type ciEachHeadGitHub struct {
 	mu     sync.Mutex
 	runs   map[string][]map[string]any

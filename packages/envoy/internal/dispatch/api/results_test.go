@@ -89,8 +89,6 @@ type issueResults struct {
 	Checks                 []displaymodel.CheckBlock `json:"checks"`
 }
 
-// control, since a pass that states none is refused (refuseMissingNegativeControl); a test of a
-// body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
 		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
@@ -3180,9 +3178,6 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	}
 }
 
-// or a hold that keeps every read waiting until its caller gives up (ciHeldRead). record is the
-// listener's CI record the server reads (Deps.CIRecords), which deliver writes, nil where the
-// server reads none.
 type checkRunsFake struct {
 	mu        sync.Mutex
 	runs      map[string][]map[string]any

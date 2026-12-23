@@ -29,17 +29,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Both decide by the one selection (cichecks.Select), which reads a run of ci-ok's (ci-ok, or
-// ci-ok (<why>)) that started at or after contracts.CIOKEvidenceEnd as no run, the case absent,
-// since a check names the job or the test target that proves it, and ci-ok, which judges every job
-// of its run, names neither, and decides among the runs of ci-ok's that started before then,
-// whatever later run of the name the head holds. The route compares GitHub's started_at, and a
-// settle the run's start as the listener's record holds it (cistore.Check.StartedAt, from the
-// webhook's and the CI reconcile's started_at), or where the record holds none, the time it last
-// observed the run, its completion for a completed run, which is never before its start
-// (recordedStart). The record keeps every run of the name (cistore.State.Runs), so a later run
-// does not hide the one from before the instant.
-
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
 // 20261216210824) each time a mark due later is inserted: the wake of the settler's loop
@@ -487,10 +476,6 @@ type checkStateAt struct {
 	roles, results               []string
 }
 
-// later read may mend (ciReadSettles), the expiry of every record a read of it found (subjects),
-// and what each read asks of the CI reconcile (wholeReads). expiresAt is the earliest expiry after
-// which a settle must read a record again with no write to mark it (recordCIExpiry), zero for
-// none.
 type checkStatesComputed struct {
 	artifact   *string
 	heads      []headStates
@@ -518,8 +503,6 @@ type checkStateSubject struct {
 	current      bool
 }
 
-// to, the version of the CI checks map of each subject's repository, in one statement, where a
-// subject holds a check CI proves (cichecks.ReadHeads), and the CI record of each subject.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -749,9 +732,6 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-// head now and at the same head before (a force push back) is at it once, as its open head, which
-// carries the commit its row's request for a whole read names. The subjects are in order of
-// repository and commit.
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
@@ -891,16 +871,8 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-// row's repository: pull_request_heads.ci_record_expires_at, which the CI reconcile pass reads to
-// read a current head again once its record expires. The row is the one the pull request is keyed
-// under (checkStatePRRow.repo), which for a pull request of a fork's parent is the parent's while
-// the record is the fork's, the subject's; for every other pull request it is the subject's
-// repository. It sets a row's first expiry and moves one that has not passed later (greatest), and
-// leaves one that has passed as it is, the -infinity the reconcile pass leaves on a head it left
-// unread with its record gone among them (cireconcile's clearExpiry), for the reconcile pass to
-// read the head whole (cireconcile's checkExpired): the record may be one a webhook made again
-// after the bucket dropped the one before, holding only the runs written since, and a settle reads
-// when the newest key expires but not when it was put, so it cannot tell. It then sets
+// A recreated record may contain only recent webhook writes. Keep a passed deadline
+// so the reconciler reads the whole head even if that record has a later expiry.
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for row, pr := range subject.byPR {
@@ -985,8 +957,6 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 		sameStringSet(p.roles, state.roles)
 }
 
-// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled), and
-// runs that ended and give no one outcome, are a change a follower acts on.
 func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
 		!cicase.Ended(state.ciCase) &&

@@ -102,9 +102,6 @@ func ciRecordSHA(number int) string {
 // ciWorkflowPath is the workflow file of the GitHub Actions suites the record helpers fold.
 const ciWorkflowPath = ".github/workflows/ci.yaml"
 
-// route does: a GitHub Actions run alone in a suite of its own, whose id is the run's, and whose
-// workflow_run delivery it folds too, a pull_request run of ciWorkflowPath (workflowRun), so the
-// record holds what the selection needs to decide the run.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
 	completedAt := ""
@@ -1040,12 +1037,6 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	}
 }
 
-// empty listing where it set none, as GitHub answers a commit no run ran on), the head's workflow
-// runs (one for the suite of each check run the test set there, checkRunAnswer's), no check suite
-// and no status (the installation holds no Commit statuses), and logs
-// every request it took. A test can make a head's check-runs read answer a status of its choice
-// (answer) or wait until it lets the read go (hold). The settler's server has a stand-in of its
-// own, which answers nothing.
 type reconcileStandIn struct {
 	mu       sync.Mutex
 	runs     map[string][]map[string]any
@@ -1265,7 +1256,6 @@ func (r *ciSettlementRig) reconcilePass(t *testing.T, client *githubapp.Client) 
 	r.reconciler(t, client, nil).Pass(t.Context())
 }
 
-// writer does from a whole read of the head (unmarked): a record no webhook marked.
 func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id uint64, status, conclusion string) {
 	t.Helper()
 	r.ci.unmarked(ciSettlementOwner, ciSettlementName, number, sha, checkStatesJob, id, status, conclusion)
@@ -1287,9 +1277,6 @@ func (r *ciRecordRig) writer() *cistore.Writer {
 	return writer
 }
 
-// writer does from a whole read of the head (cistore.Writer.RecordHeadRuns and
-// RecordWorkflowRuns): a record no webhook marked, whose run is a GitHub Actions run alone in a
-// suite of its own, whose id is the run's, a pull_request run of ciWorkflowPath.
 func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := ""
@@ -1717,7 +1704,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
-		// its deadline, set a second past the last of the 500's first deadlines, is waited out.
 		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
@@ -1742,11 +1728,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			}
 			claims[n] = claimed
 		}
-		// fall before it: a pass that read them unmoved would take them up first, and reach no
-		// further head. The record watch moves a deadline only for a put before it
-		// (delivery.recordWatchWrite), so each of the 500 is set refreshMargin on right before its
-		// settlement is marked, and #70's a second past the last of them. The watch has applied
-		// #70's last write first, so no later write of the watch's moves its deadline.
+		// The record watch extends a deadline only for a put made before it, so each
+		// settlement must be marked before its deadline.
 		const refreshMargin = 5 * time.Second
 		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
 			written := rig.countRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
@@ -1897,10 +1880,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 					rig.expireRecord(t, ciJobRepository, 71, settledH7)
 					rig.ci.webhook(ciSettlementOwner, ciSettlementName, 72, settledH8, checkStatesJob, 981, "in_progress", "", "")
 				} else {
-					// Keep a carried, stamped and unexpired head: the bucket drops the record that
-					// holds the marking listener's mark before the row's deadline passes, and an old
-					// webhook makes it again with puts before that deadline, which the record watch
-					// moves on (a put at or after a passed deadline leaves it). The old mark makes the
 					rig.ci.expire(ciSettlementOwner, ciSettlementName, 71, settledH7)
 					rig.oldWebhook(t, 71, settledH7, 971, "in_progress", "")
 					rig.awaitRecordProcessed(t, 71, settledH7)
@@ -2111,9 +2090,6 @@ func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) 
 	wantCISuccess(t, "the settle after the pass", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 }
 
-// H6 again and writes the concluded run and its suite's facts with no webhook mark, which the
-// record watch marks for the suite the write adds, the listener settles it once that pass has
-// returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
 	t.Helper()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
@@ -2291,8 +2267,8 @@ func (r *ciSettlementRig) stampedAt(t *testing.T, number int) string {
 	return *stamped
 }
 
-// before it moves: a put still to be applied, made before the moved deadline, would move it back to
-// the future. It returns once the record is gone and the deadline has passed (awaitExpiredOf).
+// Wait for the record watch's last put before moving the deadline; otherwise
+// that put can move it back into the future.
 func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")

@@ -50,10 +50,6 @@ type ciRepositoryResult struct {
 	} `json:"commit_stands"`
 }
 
-// repository and commit (ciEachHeadGitHub). write stores an open pull request of the issue, whose
-// record each read first writes from the runs GitHub lists at its head (ciEachHeadGitHub.deliver),
-// as the listener writes it from GitHub's webhooks, and database is the rig's store, for the tests
-// that store merged ones (writeHead, writeKnownMergeOnBase).
 type ciRepositoryRig struct {
 	handler  http.Handler
 	github   *ciEachHeadGitHub

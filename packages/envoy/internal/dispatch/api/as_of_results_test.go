@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciCheckRun, which the listener's CI record the server reads (record) holds where the test
-// delivers it. It counts every request, and while it is shut it fails the test on each one.
 type pastResultsGitHub struct {
 	t      *testing.T
 	shut   atomic.Bool
@@ -113,8 +111,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		}
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	// Dispatch: no row heads the commit, and the present read asks GitHub. The listener's record of
-	// each open head holds c1's passing run.
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()

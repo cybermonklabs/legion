@@ -242,9 +242,6 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	}
 }
 
-// another sync that recorded since is overstamped. No event either way. The CI
-// checks map version the sync takes, if any, and the head row that names it are
-// written in the same transaction under that row version's guard.
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	var mapMoved, mapAdded bool
@@ -439,13 +436,6 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	return errors.Join(problems...)
 }
 
-// dependency edges, records when each was made and last changed, updates the
-// source row, and writes the CI checks map version the sync takes, if any, with
-// the head row that names it — one transaction, so a reader never sees a
-// half-projected model. Every other source's components stay. The snapshot
-// keeps each file as committed; the components' rows, their digests and their
-// display trees all take the prose with its lone carriage returns read as line
-// feeds (proseLineFeeds).
 func (i *Importer) project(
 	ctx context.Context,
 	source loadedSource,
@@ -675,10 +665,6 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-// kilobytes per event, and writes the CI checks map version the sync takes, if
-// any, with the head row that names it, in the same transaction. The event fires
-// only when the error text first appears or changes, so a source that has been
-// broken for a day emits one event, not one every five minutes.
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)

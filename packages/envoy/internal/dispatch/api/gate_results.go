@@ -85,10 +85,6 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
-// CIHeads; gate is that read's, whose pull request's open heads (ciGate.heads) place the checks and
-// whose absent answers (ciGate.ciOKAbsent) it reads. ResultsAt answers each error of it with CIHeads
-// alone, whatever the error return here answered beside it, so no return here has to carry the
-// heads or keep a fact out of a failed read.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, gate *ciGate) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, gate.heads)
 	if err != nil {

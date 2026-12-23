@@ -395,8 +395,6 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
 		}
 	}
-	// naming no role and stating a negative control, since Dispatch refuses a pass that states
-	// none. It answers the role Dispatch stored and the pull-request body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{

@@ -24,9 +24,6 @@ import (
 
 type object = map[string]any
 
-// token mint, the named-pull read, and the four reads this package makes of a commit -- its check
-// runs, check suites, commit statuses and GitHub Actions workflow runs -- each paged as GitHub pages
-// them, each answered with an
 type fakeGitHub struct {
 	t   *testing.T
 	mux *http.ServeMux

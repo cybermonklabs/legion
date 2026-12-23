@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// read of that head's check runs with, and the workflow run of each, which it answers a listing of
-// that head's workflow runs with (statesWorkflowRunObject). Every other head holds none.
-
 const (
 	statesMakerApp        = "dispatch-app"
 	statesMakerReconcile  = "ci-reconcile"
@@ -365,8 +362,6 @@ func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
-// (none), the listing of headSHA's workflow runs (the workflow run of each check run holds set), and
-// a head's check runs (what holds set), check suites (none) and statuses (none).
 func (g *statesGitHub) installationAnswer(method, path, headSHA string) (int, any) {
 	if method != http.MethodGet {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}

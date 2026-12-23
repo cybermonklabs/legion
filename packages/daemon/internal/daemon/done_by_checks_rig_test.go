@@ -560,8 +560,6 @@ func (r *doneByChecksRig) record(verdict, commit string) string {
 	return r.recordCheck(doneByChecksCheck, verdict, commit)
 }
 
-// result states its negative control, since Dispatch refuses a pass that states none
-// (NEGATIVE_CONTROL_REQUIRED) and takes one on a fail.
 func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	t := r.t
 	t.Helper()

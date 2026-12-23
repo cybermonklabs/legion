@@ -28,17 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// issue-wide heads in the check's repository scope. The routes' reads read check runs once per
-// repository and commit, and one selection (cichecks.Select) decides each check at each head from
-// them: every run of the name `ci_check` names and of each name the CI checks map of its
-// repository gives it in its place (.dispatch/ci-checks.yaml: the version the repository's row of
-// ci_check_map_heads names), of every App, with the facts of each GitHub Actions suite that the
-// listener's CI record of the issue's pull requests at the head holds (readCIRecordedHead). The
-// check-state settler and the merge bot gate's read give the same selection the record's runs
-// (checkStatesCIAt, readCIRecordsAt), so all three answer alike from the same runs; the gate reads
-// no check run. A derived result comes from the run or runs the selection chose
-// (ciAnswerOfSelection).
-
 const ciReadDeadline = 10 * time.Second
 
 func (s *server) ciReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -61,9 +50,6 @@ const ciResultActorKind = "github_app"
 // be read as a stored row's uuid.
 const ciResultIDPrefix = "ci-run:"
 
-// (cievidence.OutputRunes), so the record holds what the results read shows. A result derived
-// from several mapped runs carries as much of all their outputs together, each run an equal share
-// (ciMappedResult).
 const ciObservedOutputRunes = cievidence.OutputRunes
 
 const ciUnreadDetailRunes = ciObservedOutputRunes
@@ -740,9 +726,6 @@ type ciHeadRead struct {
 	err  error
 }
 
-// and every other head keeps its own answer. Each head is read for asked and for the names the CI
-// checks map of its repository, in ciMaps by refs.RepoKey, gives them (cichecks.Map.RunNames). Each
-// answer is at the index of its head.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
@@ -797,13 +780,6 @@ func ciRepoScopeOf(repo string) string {
 	return scope
 }
 
-// under one ciReadDeadline, and answers every run of each of names (readCIRunPages). A row whose
-// repository is no name GitHub allows (refs.SplitGitHubRepo) is the error before any GitHub call:
-// an earlier release could key a row by `acme/..`, the name a repository rename stored before the
-// routes held names to that rule gave it, and its halves would go into the paths as they are. A
-// deployment holding no App key, a token GitHub would not mint, an HTTP error, a rate limit and
-// the deadline are each the error, worded as GitHub answered it. The token never reaches it: it is
-// sent in a header, and no answer names it.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) ciHeadRead {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
@@ -958,9 +934,6 @@ func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delive
 	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false, words)
 }
 
-// ciAnswerOf decides one check CI proves from run, the one run of name the selection chose at
-// head: the `ci` member, which names head and, for a pass or a fail, the id of the result
-// derived from run, and that derived result, nil for every other case. recorded says that the
 func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := ciHeadPlace(head)
 	if run.status != ciRunCompleted {
@@ -1089,8 +1062,6 @@ func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, wor
 	return line + " " + tail
 }
 
-// then its output title and summary together cut to outputRunes (ciObservedOutputRunes, or a
-// mapped run's share of it), then the run's URL. A part GitHub left empty is left out.
 func ciObserved(run ciRun, outputRunes int) string {
 	parts := []string{"conclusion: " + run.conclusion}
 	output := run.title

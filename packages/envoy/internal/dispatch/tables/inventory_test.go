@@ -48,6 +48,7 @@ var outsidePaths = []string{
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
+	"internal/cistore/revisions.go",
 	"internal/cistore/verify_held.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
@@ -64,7 +65,7 @@ var sharedFiles = []string{
 	"internal/cistore/read_requests_test.go", "internal/cistore/record_apps_test.go",
 	"internal/cistore/record_bound_test.go", "internal/cistore/record_fields_test.go", "internal/cistore/record_runs_test.go",
 	"internal/cistore/record_wait_bound_test.go",
-	"internal/cistore/render_test.go", "internal/cistore/rewatch_bench_test.go", "internal/cistore/runs_test.go",
+	"internal/cistore/render_test.go", "internal/cistore/revisions_test.go", "internal/cistore/rewatch_bench_test.go", "internal/cistore/runs_test.go",
 	"internal/cistore/settlement_fixture_test.go", "internal/cistore/settlement_size_test.go",
 	"internal/cistore/stale_copy_test.go", "internal/cistore/status_event_test.go",
 	"internal/cistore/statuses_test.go", "internal/cistore/suite_facts_test.go", "internal/cistore/suite_request_test.go",

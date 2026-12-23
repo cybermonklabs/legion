@@ -238,9 +238,6 @@ type markRow struct {
 	marked, unmarked []string
 }
 
-// the value a row writes there: the CI reconcile's and the settler's stamps, the request for a
-// whole read that a settle or a results read sets, and the bounds of the pull request's open
-// lifetime.
 var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},

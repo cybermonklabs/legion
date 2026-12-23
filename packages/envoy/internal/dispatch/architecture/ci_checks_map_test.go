@@ -119,8 +119,9 @@ func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, ma
 // file keeps the head row's version and moves its commit, and an import of an unmoved head stores
 // nothing. A source whose repository is spelled in upper case keys both tables by its lower-cased
 // form (refs.RepoKey), the form the results read keys heads by.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	v1 := "app_id: 15368\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
 	v2 := "app_id: 4242\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - bazel / test\n  lint / all:\n    - bazel / lint\n" +
@@ -219,8 +220,9 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 // architecture notes of the same sync. Rule 1 refuses the file by the size the
 // .dispatch listing names, with no blob read, also a size past the bound of a set
 // of notes, and by the length of its blob where the listing names less.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	goodYAML := "app_id: 15368\nchecks:\n  old / job:\n    - new / job\n"
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(goodYAML)}
@@ -750,8 +752,9 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 // to one, and back to A, names A's version again: the move back stores no row, since the table
 // holds A's text already, reads no blob of A's file, and points the head row at A's row, at
 // commit A, which it logs as a version that is not new.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.Swap).
 func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.Swap).
 	ctx := context.Background()
 	atA := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
 	atC := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n"

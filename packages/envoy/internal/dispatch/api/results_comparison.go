@@ -155,10 +155,6 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-// whether a pass of it stands, and the repository its issue resolves to (repositoryOf), which a
-// client reads in place of a read of the check's issue, left out where none resolves or the
-// resolve did not answer. The check's results are already in place, newest first, each carrying
-// its retraction where one stands against it (loadCheckResultRetractions).
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
 	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
@@ -1038,12 +1034,6 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 	return stored, unattributed, err
 }
 
-// check's issue resolves to, and whether the resolve answered at all. The read's own issue costs
-// no resolve here: readIssueChecks gives the reader its answer from the read of its Verification
-// document (verificationDocumentOfRead). The memo keeps the three states apart as the resolve
-// states them, so an issue that resolves to none, a resolve that failed and a repository each
-// cost one resolve rather than one per result — and the failed one is never read again as an
-// issue that resolves to no repository.
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered

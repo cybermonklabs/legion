@@ -226,7 +226,7 @@ func recordsRevision(revisions RecordRevisions, records []string) (string, bool)
 	}
 	h := sha256.New()
 	for _, key := range slices.Sorted(slices.Values(records)) {
-		fmt.Fprintf(h, "%s=%d\n", key, now[key])
+		_, _ = fmt.Fprintf(h, "%s=%d\n", key, now[key])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8]), true
 }

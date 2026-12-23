@@ -88,8 +88,6 @@ func (h pullHead) repository() string {
 
 const errTooManyPages = githubapp.PageLimitError(maxPages)
 
-// its commit statuses where the read took them and GitHub answered them, and its workflow runs
-// where the read listed them and GitHub answered the listing whole (listed, readWorkflowRuns).
 type headAnswer struct {
 	runs         []github.CheckRun
 	suites       []github.CheckSuite
@@ -239,11 +237,8 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
-// The listing of the head's workflow runs, where the read made one, is written first, then the
-// runs, as the whole listing they are (RecordHeadRuns), also where GitHub listed none, so the
-// record's runs are whole after them. A head whose listing or runs did not land is written nothing
-// more: a completed suite or a status written after it would re-arm a record that lacks what GitHub
-// holds, and the listener would settle the head on what the record held before.
+// Do not write suites or statuses after an incomplete listing or run write:
+// they could re-arm settlement against an incomplete record.
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
 		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
@@ -392,8 +387,6 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 	return true
 }
 
-// a write of a head's check runs, of its workflow runs or of a check suite, that would take the
-// record or its settlement
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
 }

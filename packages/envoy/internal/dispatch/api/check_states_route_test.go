@@ -32,8 +32,6 @@ func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
 	g.runs[strings.ToLower(repo)+"@"+sha] = runs
 }
 
-// routeGitHub, and which reads the facts of each GitHub Actions suite from the rig's CI record, as
-// the settler does.
 func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
 	t.Helper()
 	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}

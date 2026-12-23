@@ -173,9 +173,6 @@ func (s *server) answerRole(issueKey, named string, stored issueActorRole, sessi
 	return notice + later, named
 }
 
-// it opens its transaction (readResultRequest) and refuses a pass whose negative_control is empty
-// or whitespace (refuseMissingNegativeControl, which the record judges again under its locks after
-// the closed-issue refusal), and answers the pull-request body line
 func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -368,10 +365,6 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
-	// A pass of a check of any when states the removed rule or property, or an input that rule must
-	// refuse. A fail may leave it empty, and a row stored with an empty one before this rule reads
-	// back as it was stored. It is judged after the closed-issue refusal, so a closed issue answers
-	// ISSUE_CLOSED for a check that runs before the merge whatever the result states.
 	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -454,18 +447,6 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-// The reader holds the issue's repository from the read of its Verification document
-// (verificationDocumentOfRead), so no comparison and no check's repo resolves it again.
-// An issue with no Verification document answers no check and a nil reader. gate is the merge bot
-// gate's one read at a head: each check CI proves is then answered from the listener's record
-// with no check run listed, and a check the record cannot decide reads record_undecided
-// (deriveCIResults); every other read lists the runs. The gate's read also takes the judged repository's open heads from the explicit claims
-// (ciGate.heads, gateOpenHeads). The count it answers is the number of heads the read selected for
-// its checks CI proves, 0 where it has none. trees is the request's own reader of the checks'
-// trees, nil for a caller that asked for none (checkBlocksIn); the caller resolves it. At a cut it
-// reads the checks of the Verification document's version then (checkBlocksAtTheCut), reads
-// nothing from GitHub, derives nothing and compares nothing, and answers a nil reader
-// (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
@@ -625,9 +606,6 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	return nil
 }
 
-// this package reads it here — the check resolver, the approval request's second document and the
-// results read at a cut — or by the same predicate in verificationDocumentOfRead, the results
-// read's.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`

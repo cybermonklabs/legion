@@ -340,9 +340,6 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 	return read.Checks, nil
 }
 
-// is recorded for the world. Dispatch refuses a pass that states no negative control (400
-// NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case under today's Dispatch
-// rules. Checks not named in passes are left untouched.
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(passes) == 0 {
 		return nil

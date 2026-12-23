@@ -93,9 +93,6 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	return displaymodel.CheckPassStands{Answer: model.PassStandsNo}
 }
 
-// A head whose `ci` the gate's read of the listener's record could not decide
-// (ciCaseRecordUndecided) leaves the commit unknown for record_undecided instead, unless another
-// head's read there failed.
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
@@ -125,8 +122,6 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 // a commit answers it, so no route serves this reason.
 const passStandsReasonRecordUndecided = "record_undecided"
 
-// record_undecided where the gate's read of the record could not decide (ciCaseRecordUndecided),
-// and read_failed for every other unread read.
 func unreadReason(ci *model.CheckCI) string {
 	if ci != nil && ci.Case == ciCaseRecordUndecided {
 		return passStandsReasonRecordUndecided

@@ -13,8 +13,6 @@ import (
 
 const ciOKTestHead = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 
-// with conclusion ten minutes later, with no output, as its own jobs carry, in a check suite of
-// its own (completedRun).
 func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[string]any {
 	run := completedRun(id, name, conclusion)
 	run["started_at"] = started.Format(time.RFC3339)

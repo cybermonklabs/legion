@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// this file alone. The results read reads the same record through it too (readCIRecordedHead).
-
-// is no check of this subject's CI (R3). ciMap is the version of the CI checks map that the head
-// row of repo names (cichecks.ReadHeads), and mapFailed the error of that read, nil where it
-// answered.
 type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
@@ -36,9 +31,6 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// wholeRead is the commit its row's request for a whole read names
-// (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), "" where none
-// stands or the commit is a former head.
 type checkStatePullRequest struct {
 	number    int
 	branch    string
@@ -47,10 +39,6 @@ type checkStatePullRequest struct {
 	wholeRead string
 }
 
-// results route writes one (ciAnswerOfSelection, ciUnconcluded), and result, the result its runs
-// derived, nil unless they passed or failed there. The derived result counts at the subject's
-// commit as the results route's does (deriveCIResults), and its role is ciResultRole, so a pass
-// is a yes of the role `ci`.
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult

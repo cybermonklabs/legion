@@ -41,9 +41,6 @@ const (
 	gateCIOKCheck  = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"ci-ok\"}\nThe server builds at the head.\n:::\n"
 )
 
-// request #70 is open at headCommit, on a server whose GitHub answers check runs from github, each
-// request it sends GitHub logged in requests, and which reads the listener's CI record
-// github.record, and the merge bot's GateReader on that server's Deps.
 type gateRig struct {
 	handler    http.Handler
 	served     *server
@@ -290,13 +287,11 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the asked head", verification: ciEachHeadVerification, head: headCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 moved to newHeadCommit after the bot's snapshot at headCommit, so headCommit
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		{name: "a check that names no branch, with no result at a head that is not the pull request's stored open head", verification: gateCheck, head: headCommit,
 			want: resultsNotPassed, failing: []string{"k1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 moved to newHeadCommit after the bot's snapshot at headCommit: a stale head is no
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		{name: "a check CI proves that names no branch, of an issue the gate reads no head of", verification: ciEachHeadVerification, head: headCommit,
@@ -364,9 +359,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			}
 		})
 	}
-	// The gate's read gives a check that names no branch read_failed at an open pull request's head
-	// only where its read of the CI bucket fails, as in TestTheGateReadsTheRecordByTheOneSelection,
-	// so this case gives gateResultsOf that answer at the head, as
 	t.Run("a check that names no branch, whose read at the head failed", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
@@ -483,8 +475,6 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 
 var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
 
-// on another. Each head's go-checks run passed, the listener's record of each head holds it, and
-// p1 passed at #70's head.
 func newPartCIGateRig(t *testing.T) gateRig {
 	t.Helper()
 	return newPartCIGateRigOf(t, false)

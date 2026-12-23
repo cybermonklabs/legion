@@ -166,6 +166,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // All of it is read through the bot's runtimeResultsSteps steps of results reads after the first
 // group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
+	t.Parallel()
 	t.Run("records", runtimeResultsReads)
 	t.Run("warm-record", runtimeResultsWarmRecord)
 }
@@ -681,7 +682,7 @@ func requireResultsRuntime(t *testing.T, sub string) {
 		if !ok {
 			t.Fatalf("unknown control %q", control)
 		}
-		if c.Subtest != sub && !(sub == "results-warm-record" && control == "results-watch-uncounted") {
+		if c.Subtest != sub && (sub != "results-warm-record" || control != "results-watch-uncounted") {
 			t.Skipf("control %s plants no fault in this test", control)
 		}
 	}
