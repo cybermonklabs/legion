@@ -136,7 +136,7 @@ go_test_part(
     deadline = 0,
     gotags = ["e2e"],
     services = [],
-    tags = ["manual"],
+    tags = [],
     visibility = ["//packages/daemon:__pkg__"],
 )
 
