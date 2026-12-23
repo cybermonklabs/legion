@@ -2592,51 +2592,36 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // If this test fails because it is brittle, delete it.
-  test("waits a Retry-After given as an HTTP date until that date, plus at most 250 ms", async () => {
-    const issue = { key: "DSP-1", title: "Issue" };
-    const before = Date.now();
-    const date = new Date(before + 5_000).toUTCString();
-    const at = Date.parse(date);
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "OVERLOADED", date),
-      jsonResponse(issue),
-    ]);
-    const { state, writeRetry } = fakeClock();
-
-    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-      issue
-    );
-    const after = Date.now();
-
-    expect(at - before).toBeGreaterThan(4_000);
-    expect(requests).toHaveLength(2);
-    expect(state.waits).toHaveLength(1);
-    expect(state.waits[0]).toBeGreaterThanOrEqual(at - after);
-    expect(state.waits[0]).toBeLessThanOrEqual(at - before + 250);
-  });
-
-  // If this test fails because it is brittle, delete it.
   test.each([
-    ["0", () => "0"],
-    ["an HTTP date already past", () => new Date(Date.now() - 60_000).toUTCString()],
-  ])("a Retry-After of %s waits 1 s", async (_, retryAfter) => {
-    const issue = { key: "DSP-1", title: "Issue" };
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(503, "DATABASE_BUSY", retryAfter()),
-      jsonResponse(issue),
-    ]);
-    const { state, writeRetry } = fakeClock();
+    ["a future HTTP date", 429, "OVERLOADED", "Thu, 01 Jan 1970 00:00:05 GMT", 4_500],
+    ["zero seconds", 503, "DATABASE_BUSY", "0", 1_000],
+    ["a past HTTP date", 503, "DATABASE_BUSY", "Thu, 01 Jan 1970 00:00:00 GMT", 1_000],
+  ] as const)(
+    "uses the expected Retry-After delay for %s",
+    async (_, status, code, header, wait) => {
+      // The wall clock interprets the date; the pacing clock records the wait without sleeping.
+      setSystemTime(new Date(500));
+      try {
+        const issue = { key: "DSP-1", title: "Issue" };
+        const { fetchImpl, requests } = fakeFetch([
+          refusal(status, code, header),
+          jsonResponse(issue),
+        ]);
+        const { state, writeRetry } = fakeClock();
 
-    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-      issue
-    );
+        await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
+          issue
+        );
 
-    expect(requests).toHaveLength(2);
-    expect(state.waits).toHaveLength(1);
-    expect(state.waits[0]).toBeGreaterThanOrEqual(1_000);
-    expect(state.waits[0]).toBeLessThanOrEqual(1_250);
-  });
+        expect(requests).toHaveLength(2);
+        expect(state.waits).toHaveLength(1);
+        expect(state.waits[0]).toBeGreaterThanOrEqual(wait);
+        expect(state.waits[0]).toBeLessThanOrEqual(wait + 250);
+      } finally {
+        setSystemTime();
+      }
+    }
+  );
 
   test.each([
     ["2", 2_000],

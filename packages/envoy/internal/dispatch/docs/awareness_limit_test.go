@@ -175,6 +175,7 @@ func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 
 // One tab's frame naming thousands of invented awareness clients reaches ygo as the clients the
 // socket may hold, in the order the frame named them, under the document the frame named.
+// If this test fails because it is brittle, delete it.
 func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T) {
 	t.Parallel()
 	const invented = 2_048
@@ -258,6 +259,7 @@ func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 
 // A socket that splits its awareness frame across websocket frames is held to the same bound: the
 // filter reads the message its frames make, not each frame on its own.
+// If this test fails because it is brittle, delete it.
 func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	t.Parallel()
 	message := awarenessMessageOf(limitRoom, awarenessStates(700_000, 64, 1, `{"user":{"name":"invented"}}`))
@@ -282,6 +284,7 @@ func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 
 // An awareness message past the size one carries reaches ygo naming no client, which it applies
 // and broadcasts as no change, rather than being read whole to be filtered.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	t.Parallel()
 	huge := awarenessMessageOf(limitRoom, awarenessStates(1, 1, 1, `{"user":{"name":"`+strings.Repeat("x", maxAwarenessMessageBytes)+`"}}`))
@@ -314,6 +317,7 @@ func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 // length the filter reads back from such a header is the length it names. The messages the tests
 // above send reach the first two forms; this pins all three, and the guard readFrame reads a
 // length past an int64 by.
+// If this test fails because it is brittle, delete it.
 func TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm(t *testing.T) {
 	t.Parallel()
 	key := []byte{0x11, 0x22, 0x33, 0x44}
