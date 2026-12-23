@@ -4,12 +4,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 func TestProjectLabelRouteRequiresSignIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
+	Register(mux, t.Context(), Deps{Identity: identity.HeaderIdentity{}, AgentTokens: sharedAgentTokens(t, "agent-token")})
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/projects/CORE/labels", nil))
 	wantStatus(t, "project labels without a credential", response, http.StatusUnauthorized)
@@ -40,6 +42,10 @@ func TestProjectLabelsDoNotReadIssueRowsOrCrossProjectSight(t *testing.T) {
 	}
 	if got := read(hiddenPath, sightControl); got != "{\"labels\":[\"hidden-label\"]}\n" {
 		t.Fatalf("a member's private project labels: %s", got)
+	}
+	empty := seedProject(t, fixture.rig, "EMPTY", "Empty labels")
+	if got := read("/api/v2/projects/"+empty.key+"/labels", sightOutsider); got != "{\"labels\":[]}\n" {
+		t.Fatalf("project with no labels: %s", got)
 	}
 	const seenPath = "/api/v2/projects/SEEN/labels"
 	before := read(seenPath, sightOutsider)

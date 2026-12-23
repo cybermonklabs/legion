@@ -9,7 +9,7 @@ import (
 )
 
 type projectLabelsAnswer struct {
-	Labels []string `json:"labels" required:"true"`
+	Labels []string `json:"labels" required:"true" nullable:"false"`
 }
 
 var _ = declareRow(func(s *server) routeRow {
