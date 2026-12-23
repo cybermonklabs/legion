@@ -22,7 +22,8 @@ structure Conclusion (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event)
   slots : (fleet t).occupied = (fleet s).occupied ∧ (world t).daemon.slots = (world s).daemon.slots
   durable : (fleet t).grants = (fleet s).grants ∧ (fleet t).grantReplies = (fleet s).grantReplies
   installed : (t.native.drain.ledger t.fleet i).phase = .active mode ∧
-    (t.native.drain.ledger t.fleet i).epoch = generation
+    (t.native.drain.ledger t.fleet i).epoch = generation ∧
+    (t.native.drain.ledger t.fleet i).process ≠ .crashed ∧ t.native.pendingInput = s.native.pendingInput
 
 private theorem certifiedHandover (r : Runner Original) (n issue generation id : Nat) (mode : OpaqueModeDrain.Mode)
     (exit : Conclusion (r.state n) (r.state (n+1)) (r.owner n) (r.event n) issue generation mode)
@@ -150,8 +151,9 @@ private theorem attachedFinishConclusion {s t : RuleRunner.State} {p i epoch tar
       NativeDrain.State.followAttached, NativeDrain.mirrorsControl, NativeDrain.State.setControl, ← current]
   · rw [current]
     exact attachedReflection observes rfl
-  · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
-      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current]
+  · simpa [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current,
+      OpaqueModeDrain.State.available] using live
 
 private theorem attachedAbortConclusion {s t : RuleRunner.State} {p i epoch limits}
     (edge : RuleRunner.Step Original s p (.mode (.abortSwitch epoch)) t)
@@ -173,8 +175,9 @@ private theorem attachedAbortConclusion {s t : RuleRunner.State} {p i epoch limi
       NativeDrain.State.followAttached, NativeDrain.mirrorsControl, NativeDrain.State.setControl, ← current]
   · rw [current]
     exact attachedReflection observes rfl
-  · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
-      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current]
+  · simpa [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current,
+      OpaqueModeDrain.State.available] using live
 
 private def ExactAddresses (s : NativeDrain.State) : Prop :=
   ∀ i address effect, (s.rows i).effects address = some effect → NativeDrain.address effect = address
