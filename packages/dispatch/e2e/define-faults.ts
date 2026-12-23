@@ -1,18 +1,6 @@
-/** Real-stack Define faults and their evidence, shared by the one-process and lost-answer rows.
- *  Sequence writes survive a refused insert or a killed transaction, unlike an audit table.
- *
- *  The page runs on its installed clock (`page.clock`, `PageClock`), which goes at real speed until
- *  the row moves it, so the page's own bounds - its try on one send (`KEYED_SEND_ATTEMPT_MS`), its
- *  deadline for a write's answer, its bound on a Define - fall due when the row moves the page's
- *  clock past them, not after that much real time. A fault the row ends - a stand-in that holds its
- *  answer, a trigger that holds the insert - holds the Define until the row lets it go, once the
- *  page's clock has moved the case's seconds (`HOLD_MS`). The fault Dispatch ends, the insert (e)
- *  and (h) hold, ends at the server's own bound on a Define, which the harness shortens to 10 s
- *  (DISPATCH_TEST_DEFINE_BOUND; e2e/run-server.sh says why 10 s). What the page records - its
- *  keydowns, what it draws and what it sends - is on the page's clock; what the stand-in, Postgres
- *  and this process record is on the real one; each check compares times of one clock. */
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { IDEMPOTENCY_LEASE_MS } from "@legion/contracts/dispatch-api-limits";
 
 import { FIRST_BACKOFF_MS, KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
 import { setLiveSessions } from "./agents";
@@ -43,37 +31,22 @@ const MEANING = "The check that compares each ledger row with its mirror before 
 const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
 const DEFINITIONS_PATH = "/api/v1/definitions";
-/** The 150 seconds a Define ends in, on the page's clock. */
 const BOUND_MS = 150_000;
-/** How long the row watches a Define the page never answers, on the page's clock. */
 const WATCH_MS = 210_000;
-/** How long after the first press, on the real clock, the trigger may still hold a statement
- *  before the row fails. */
 const RELEASE_BY_MS = WATCH_MS + 60_000;
-/** Each Define row's own limit: a minute past `RELEASE_BY_MS`. */
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
-/** How long the row watches the page's sends after its answer, on the page's clock: every retry
- *  wait the page arms falls due inside it. */
 const AFTER_ANSWER_MS = 30_000;
 const AGAIN_MS = 35_000;
-/** How far the row moves the page's clock past a time it aims past, or stops short of one it
- *  must stay before: a timer the page armed a moment after a send falls due inside it. */
 const PAST_MS = 1_000;
-/** How long the row waits on the real clock for what the stack does at once: a Define call
- *  reaching the stand-in, an insert reaching the trigger, the page's repeat being answered. */
 const EVENT_MS = 15_000;
 const POLL_MS = 250;
 const SCHEMA = "define_fault";
-// Even a broken page retrying once a second fits the entire 210-second observation.
 const RECORD_SLOTS = 256;
 const NOW_MS = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
 
 type Fields = Record<string, unknown>;
 export type DefineCase = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i";
 
-/** What holds a case's Define: the stand-in's answer or the trigger's insert, each held until the
- *  row lets it go, or the trigger's 200-second sleep, which Dispatch ends at its own bound. (g)'s
- *  hold is its own (`checkDefineEnds`), and the other cases hold nothing. */
 type Hold = "model" | "insert" | "sleep";
 const HOLDS: Partial<Record<DefineCase, Hold>> = {
   a: "model",
@@ -83,9 +56,6 @@ const HOLDS: Partial<Record<DefineCase, Hold>> = {
   i: "model",
 };
 
-/** How long, on the page's clock, a hold the row ends keeps the Define before the row lets it go:
- *  the stand-in's answer where the fault is a slow model ((i)'s outlasts the page's try on one
- *  send, `KEYED_SEND_ATTEMPT_MS`, by 5 seconds), and the trigger's hold of the insert in (d). */
 const HOLD_MS: Partial<Record<DefineCase, number>> = {
   a: 40_000,
   d: 45_000,
@@ -94,29 +64,20 @@ const HOLD_MS: Partial<Record<DefineCase, number>> = {
 
 interface Entry {
   readonly at: number;
-  /** Which clock `at` was read on. */
   readonly clock: "page" | "real";
   readonly kind: string;
   readonly detail: unknown;
 }
 
-/** The page's installed clock (`page.clock.install()`), which goes at real speed except where the
- *  row moves it. How far it stands from the real clock is read before the first move and after
- *  each, so a time read on the real clock - this process's, the stand-in's or Postgres's - can be
- *  placed on the page's for the timeline; no check compares times of two clocks. */
 class PageClock {
-  /** Each reading of the page's clock less the real one, at the real time it was read. */
   private readonly offsets: { readonly at: number; readonly offset: number }[] = [];
 
   constructor(private readonly page: Page) {}
 
-  /** The time on the page's clock now. */
   now(): Promise<number> {
     return this.page.evaluate(() => Date.now());
   }
 
-  /** Reads how far the page's clock stands from the real one: before the row moves it, and again
-   *  after each move. */
   async calibrate(): Promise<void> {
     const before = Date.now();
     const page = await this.now();
@@ -124,70 +85,52 @@ class PageClock {
     this.offsets.push({ at: after, offset: page - (before + after) / 2 });
   }
 
-  /** Moves the page's clock forward to `to`, firing once, at `to`, every page timer due by then,
-   *  as a laptop's lid closed for that long would. A clock already past `to` stays where it is. */
   async jumpTo(to: number): Promise<void> {
-    // One reading of the page's clock is the measure of the move itself, so no settled state
-    // applies: the clock goes on at real speed, which only lands the move a moment later.
     const from = await this.now();
     if (to <= from) return;
     await this.page.clock.fastForward(to - from);
     await this.calibrate();
   }
 
-  /** Runs the page's clock `ms` forward, firing each timer due in that span at its own time, the
-   *  timers those timers arm included. */
   async runFor(ms: number): Promise<void> {
     await this.page.clock.runFor(ms);
     await this.calibrate();
   }
 
-  /** Moves the page's clock forward to `to` as `jumpTo` does, and holds it there: from here only a
-   *  `runFor` or a `resume` spends page time. */
   async pauseAt(to: number): Promise<void> {
     await this.page.clock.pauseAt(to);
     await this.calibrate();
   }
 
-  /** Lets a held clock go on at real speed again. */
   async resume(): Promise<void> {
     await this.page.clock.resume();
     await this.calibrate();
   }
 
-  /** `at` on the real clock, placed on the page's by the last reading of the two before it. */
   toPage(at: number): number {
     const before = this.offsets.filter((reading) => reading.at <= at);
     return at + ((before.at(-1) ?? this.offsets[0])?.offset ?? 0);
   }
 }
 
-/** The reproduction's timeline on the page's clock, serialized relative to the actual first
- *  keydown; an entry read on the real clock is placed on the page's (`PageClock.toPage`). */
 class Timeline {
   readonly entries: Entry[] = [];
-  /** The first keydown, on the page's clock. */
   pressedAt: number | undefined;
 
   constructor(private readonly clock: PageClock) {}
 
-  /** An entry at `at` on the real clock, now by default. */
   add(kind: string, detail: unknown, at = Date.now()): void {
     this.entries.push({ at, clock: "real", detail, kind });
   }
 
-  /** An entry at `at` on the page's clock. */
   page(kind: string, detail: unknown, at: number): void {
     this.entries.push({ at, clock: "page", detail, kind });
   }
 
-  /** Milliseconds from the first keydown to `at` on the page's clock, or null where either is
-   *  unknown. */
   since(at: number | undefined): number | null {
     return at === undefined || this.pressedAt === undefined ? null : at - this.pressedAt;
   }
 
-  /** Milliseconds from the first keydown to `at` on the real clock, placed on the page's. */
   sinceReal(at: number | undefined): number | null {
     return at === undefined ? null : this.since(this.clock.toPage(at));
   }
@@ -238,18 +181,13 @@ interface UiSnapshot {
 interface BrowserEvidence {
   readonly presses: number[];
   readonly ui: UiSnapshot[];
-  /** Every send under a Define key, a read included, and the actual answer to each. */
   readonly sends: Send[];
 }
 
-/** Records in the browser, on the page's clock: mutations, not just the states a 250 ms Node poll
- *  happens to see, and every `fetch` to the definitions route or under a Define's key at the
- *  moment the page makes it, with its answer or its failure. */
 async function watchPage(page: Page): Promise<void> {
   await page.evaluate(
     ({ defining, definitionsPath, failed, meaning }) => {
       const evidence: BrowserEvidence = { presses: [], sends: [], ui: [] };
-      // The reads of answers' bodies still running, which a settled read waits for.
       const reads: Promise<void>[] = [];
       Object.assign(window, { __defineEvidence: evidence, __defineReads: reads });
       const visible = (element: Element): element is HTMLElement =>
@@ -316,8 +254,6 @@ async function watchPage(page: Page): Promise<void> {
         subtree: true,
       });
       record();
-      // The page's client calls the global `fetch` at each request, so a wrapper put in place now
-      // sees every send of the Define, each at the moment the page makes it.
       const keys = new Set<string>();
       window.fetch = new Proxy(window.fetch, {
         apply(target, thisArg, args: Parameters<typeof fetch>) {
@@ -340,7 +276,6 @@ async function watchPage(page: Page): Promise<void> {
           };
           evidence.sends.push(send);
           const answer: Promise<Response> = Reflect.apply(target, thisArg, args);
-          // This reaction is the answer's first, so the body is copied before the page reads it.
           answer.then(
             (response) => {
               send.answeredAt = Date.now();
@@ -372,8 +307,6 @@ async function watchPage(page: Page): Promise<void> {
   );
 }
 
-/** A copy of the page's record so far; `settled`, once each answer body it is reading is read.
- *  A row that failed before `watchPage` ran reads an empty record. */
 function pageEvidence(page: Page, settled = false): Promise<BrowserEvidence> {
   return page.evaluate(async (settled) => {
     const own = window as typeof window & {
@@ -408,12 +341,9 @@ interface Fault {
   readonly record: () => Promise<TriggerRecord>;
   readonly remove: () => Promise<void>;
   readonly releaseAnswer?: () => Promise<void>;
-  /** Lets go the insert the trigger holds until the row says so: (d)'s. */
   readonly releaseHold?: () => Promise<void>;
 }
 
-/** Preallocates sequence slots so every insert's times survive a rollback, not just the last one's.
- *  The slot bound is asserted, so overflowing it cannot turn missing evidence into a pass. */
 async function installTrigger(
   letter: DefineCase,
   askId: string,
@@ -421,8 +351,6 @@ async function installTrigger(
 ): Promise<Fault> {
   const table = letter === "g" ? "request_keys" : "definitions";
   const action = letter === "f" || letter === "i" ? "refuse" : "hold";
-  // A refused insert sleeps for no time, and (d)'s sleeps until the row lets it go (`releaseHold`),
-  // checking every 50 ms; the others sleep 200 seconds, or until Dispatch ends the statement.
   const seconds = action === "hold" && letter !== "d" ? 200 : null;
   const released = `${SCHEMA}.released`;
   const condition =
@@ -486,12 +414,6 @@ async function installTrigger(
     seconds,
     table,
   });
-  // A statement Dispatch ends can leave no sequence record: a second interrupt can land in the
-  // handler before its setval, or the connection can close. Such an end shows only in the reads:
-  // an insert seen sleeping, then not sleeping with no record of how it stopped. Its last read
-  // while sleeping is the lower bound of its end, and a later read that sees it sleeping again
-  // withdraws that end. Once the fixture starts ending backends itself, a newly stopped sleep is
-  // no longer evidence that Dispatch ended it.
   const lastHeldAt = new Map<number, number>();
   const polledEndAt = new Map<number, number>();
   let fixtureEndsSleepers = false;
@@ -542,7 +464,6 @@ async function installTrigger(
   };
   const endSleepers = async () => {
     const current = await record();
-    // The read above is the last one before the fixture may end a sleep itself.
     fixtureEndsSleepers = true;
     const pids = current.inserts.filter((insert) => insert.held).map((insert) => insert.pid);
     if (pids.length > 0) {
@@ -592,6 +513,43 @@ async function definitions(askId: string): Promise<Fields[]> {
     .map((line) => JSON.parse(line) as Fields);
 }
 
+async function lapseDefinitionLease(
+  login: string,
+  key: string,
+  definitionId: string,
+  timeline: Timeline
+): Promise<void> {
+  const identity = `login = ${sqlLiteral(login)} and idempotency_key = ${sqlLiteral(key)}`;
+  const row = JSON.parse(
+    await sql(`select coalesce((select json_build_object(
+      'method', method, 'path', path, 'status', status, 'committedAt', committed_at,
+      'leasedAt', leased_at, 'definitionId', recovery->>'definition_id')
+      from request_keys where ${identity}), 'null'::json)`)
+  ) as Fields | null;
+  timeline.add("definition-key-before-lease-lapse", { key, login, row });
+  expect(
+    row,
+    `(g) Define key ${key} held a committed definition but no answer after SIGKILL`
+  ).toEqual({
+    committedAt: expect.any(String),
+    definitionId,
+    leasedAt: expect.any(String),
+    method: "POST",
+    path: DEFINITIONS_PATH,
+    status: null,
+  });
+  const leasedAt = await sql(`with lapsed as (
+    update request_keys
+    set leased_at = now() - make_interval(secs => ${IDEMPOTENCY_LEASE_MS / 1_000 + 1})
+    where ${identity} and method = 'POST' and path = '${DEFINITIONS_PATH}'
+      and status is null and committed_at is not null and leased_at is not null
+      and recovery->>'definition_id' = ${sqlLiteral(definitionId)}
+    returning leased_at
+  ) select leased_at from lapsed`);
+  expect(leasedAt, `(g) the pending lease for Define key ${key} was aged`).not.toBe("");
+  timeline.add("definition-key-lease-lapsed", { definitionId, key, leasedAt, login });
+}
+
 function rulesFor(letter: DefineCase, link: string): FakeModelRule[] {
   if (letter === "b" || letter === "c") {
     return [
@@ -602,12 +560,10 @@ function rulesFor(letter: DefineCase, link: string): FakeModelRule[] {
   return [HOLDS[letter] === "model" ? { ...rule, reply: { ...rule.reply, held: true } } : rule];
 }
 
-/** The stand-in model's calls that carry the Define prompt. */
 async function defineCalls(): Promise<FakeModelRequest[]> {
   return (await modelRequests()).filter((call) => call.text.includes(DEFINE_PROMPT));
 }
 
-/** The Define posts the round-robin proxy forwarded, each with the process it went to. */
 async function routedDefines(): Promise<ProxiedRequest[]> {
   const response = await fetch(`${baseUrl}/_proxy/requests`);
   expect(response.ok).toBe(true);
@@ -616,25 +572,13 @@ async function routedDefines(): Promise<ProxiedRequest[]> {
   );
 }
 
-/** What the row did to a held Define, each on the clock a check reads it on. */
 interface Drive {
-  /** When the row first saw the fault hold the Define, on both clocks. */
   heldSeen?: { readonly page: number; readonly real: number };
-  /** When the row let go a hold it ends - the stand-in's answer, or the trigger's insert - on both
-   *  clocks, read just before it did. */
   released?: { readonly page: number; readonly real: number };
-  /** The real clock just before and just after (h)'s second keydown. */
   secondPress?: { readonly before: number; readonly after: number };
-  /** The trigger's record read just after (h)'s second keydown. */
   heldAtSecondPress?: TriggerRecord;
 }
 
-/** Takes a held Define through the page's own bounds on the page's clock (`PageClock`): past its
- *  try on the first send, so the page sends again under the key while Dispatch still holds the
- *  Define; for (h), to the second press 35 seconds after the first; then to the case's seconds
- *  (`HOLD_MS`), where the row lets the hold go, or, where Dispatch ends the hold, to just inside
- *  the 150 seconds the page must answer in. Each step waits for its event, never for a time. A
- *  case that holds nothing is left to the page's own pace, and `drive` keeps what each step did. */
 async function driveFault(
   letter: DefineCase,
   page: Page,
@@ -661,12 +605,8 @@ async function driveFault(
     .toBe(true);
   drive.heldSeen = { page: await clock.now(), real: Date.now() };
   timeline.add("hold-seen", { hold }, drive.heldSeen.real);
-  // The page's record is append-only, and a held Define is one whose first send went out, so
-  // this one read already holds that send.
   const firstSent = (await pageEvidence(page)).sends[0]?.at ?? pressedAt;
   await clock.jumpTo(firstSent + KEYED_SEND_ATTEMPT_MS + PAST_MS);
-  // The wait before the page's first retry runs now on the page's clock, where the page armed it as
-  // it gave its first send up, and otherwise at the page's own pace: either way it sends again.
   await clock.runFor(FIRST_BACKOFF_MS);
   await expect
     .poll(
@@ -681,9 +621,6 @@ async function driveFault(
     )
     .not.toBeNull();
   if (letter === "h") {
-    // The page's clock stands still from a second before the second press to the press itself,
-    // so the press lands 35 seconds after the first on the page's clock however long the
-    // selection takes; a timer the selection arms in that second runs as the clock moves.
     await clock.pauseAt(pressedAt + AGAIN_MS - PAST_MS);
     await selectWords(question, WORDS);
     await clock.runFor(PAST_MS);
@@ -696,7 +633,6 @@ async function driveFault(
   }
   const holdMs = HOLD_MS[letter];
   if (holdMs === undefined) {
-    // Dispatch ends this hold, so the page answers by its own bound: inside the 150 seconds.
     await clock.jumpTo(pressedAt + BOUND_MS - PAST_MS);
     return;
   }
@@ -713,8 +649,6 @@ async function driveFault(
   }
 }
 
-/** Runs the same measurement and assertions for both harness modes.
- *  Assertions about outcomes follow assertions that the case's fault really happened. */
 export async function checkDefineEnds(
   browser: Browser,
   testInfo: TestInfo,
@@ -736,7 +670,6 @@ export async function checkDefineEnds(
   const clock = new PageClock(page);
   const timeline = new Timeline(clock);
   let killedAt: number | undefined;
-  // The processes live at the kill and the database's now() just after it, for the cleanup.
   let liveAtKill: string[] = [];
   let killedAtDatabase: string | undefined;
   let heldBeforeKill: TriggerRecord | undefined;
@@ -744,7 +677,6 @@ export async function checkDefineEnds(
     if (letter === "g") {
       await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     }
-    // Before the page loads, so every timer it arms runs on the clock the row moves.
     await page.clock.install();
     const hand = await openSurface(page, "inbox row", seeded);
     await hand.grab();
@@ -756,20 +688,15 @@ export async function checkDefineEnds(
     await clock.calibrate();
     const pressedReal = Date.now();
     await page.keyboard.press("d");
-    // The page's record is append-only, filled by its MutationObserver, keydown listener and
-    // fetch wrapper, so each read is a copy of the complete log so far.
     ui = await pageEvidence(page);
     timeline.pressedAt = ui.presses[0];
     if (timeline.pressedAt === undefined) throw new Error("the page recorded no Define keydown");
     const pressedAt = timeline.pressedAt;
     await driveFault(letter, page, clock, hand.question, fault, pressedAt, timeline, drive);
     let answered: UiSnapshot | undefined;
-    // The real clock just after the read of the page's record that first held the answer.
     let answerSeen: number | undefined;
     let lastFaultJson = "";
     for (;;) {
-      // The page's record is append-only, filled by its MutationObserver, keydown listener and
-      // fetch wrapper, so each read is a copy of the complete log so far.
       ui = await pageEvidence(page);
       if (answered === undefined) {
         answered = ui.ui.find(
@@ -795,18 +722,17 @@ export async function checkDefineEnds(
       ) {
         heldBeforeKill = lastFault;
         const committedBeforeKill = await definitions(seeded.askId);
-        const sent = ui.sends.filter(
+        const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH
         );
         const routed = await routedDefines();
-        // A committed row is visible from another connection while A still holds this send's answer.
         expect(
           committedBeforeKill,
           "(g) A committed the definition before it was killed"
         ).toHaveLength(1);
-        expect(sent.length, "(g) a Define send reached A").toBeGreaterThan(0);
+        if (firstSend?.key === undefined) throw new Error("(g) A's Define send had no key");
         expect(
-          sent[0]?.status,
+          firstSend.status,
           "(g) A has not answered the send that committed the definition"
         ).toBeUndefined();
         expect(routed.length, "(g) the proxy forwarded the Define").toBeGreaterThan(0);
@@ -819,29 +745,27 @@ export async function checkDefineEnds(
           fault: heldBeforeKill,
           routed,
         });
-        // Live by the registry's own rule: a heartbeat within processes.LiveWindow (15 s).
+        const committed = committedBeforeKill[0];
+        if (typeof committed?.person !== "string" || typeof committed.id !== "string") {
+          throw new Error("(g) the committed definition did not name its person and id");
+        }
         liveAtKill = await liveProcesses();
         await killProcess("a");
         killedAt = Date.now();
         killedAtDatabase = await sql("select now()");
         timeline.add("process-killed", { process: "a", signal: "SIGKILL" }, killedAt);
         await fault?.releaseAnswer?.();
+        await lapseDefinitionLease(committed.person, firstSend.key, committed.id, timeline);
       }
-      // One reading of the page's clock is the observation's own measure: it says whether the
-      // watch after the answer is still to run, has run, or the page never answered.
       const now = await clock.now();
       const watchUntil = Math.min(
         pressedAt + WATCH_MS,
         answered === undefined ? Infinity : answered.at + AFTER_ANSWER_MS
       );
       if (answered !== undefined && now < watchUntil) {
-        // Every page timer that falls due in the watch runs now, each at its own time on the
-        // page's clock, so a send one makes is in the page's record when the next read takes it.
         await clock.runFor(watchUntil - now);
         continue;
       }
-      // Keep the page open until the trigger releases naturally: closing it would cancel the
-      // statement and manufacture (e)'s fault evidence. Only (g) deliberately ends its backend.
       const holding = lastFault?.inserts.some((insert) => insert.held) ?? false;
       if (now >= watchUntil && !holding) {
         attached.observedUntil = now - pressedAt;
@@ -850,23 +774,15 @@ export async function checkDefineEnds(
       }
       if (Date.now() >= pressedReal + RELEASE_BY_MS)
         throw new Error(`the trigger did not release within ${RELEASE_BY_MS / 1000} seconds`);
-      // The 250 ms pause paces the reads of the page's record and, where the case has one, the
-      // trigger's, while the page answers at its own pace or Dispatch still holds a statement:
-      // each read is the observation itself, so there is no state to wait for instead.
       await delay(POLL_MS);
     }
     if (answerSeen !== undefined) {
-      // The real time from the first keydown to the read that first held the answer, which the
-      // server's own bound on a Define (DISPATCH_TEST_DEFINE_BOUND, e2e/run-server.sh) stays five
-      // times above in every row: it ends (e)'s and (h)'s insert only after their page answered,
-      // and it ends no hold a row lets go itself. The report carries it as an annotation.
       attached.answerAfterRealMs = answerSeen - pressedReal;
       testInfo.annotations.push({
         description: String(answerSeen - pressedReal),
         type: "define-answer-after-real-ms",
       });
     }
-    // Settled, so every answer body the page was reading is read before a check reads one.
     ui = await pageEvidence(page, true);
     calls = await defineCalls();
     const beforeCount = fault === undefined ? undefined : await fault.record();
@@ -882,7 +798,6 @@ export async function checkDefineEnds(
       )
     );
 
-    // Fault assertions come before all assertions about the popover or the retry policy.
     const holdMs = HOLD_MS[letter];
     if (HOLDS[letter] === "model" && holdMs !== undefined) {
       expect(calls.length, `(${letter}) the stand-in received a Define`).toBeGreaterThan(0);
@@ -943,10 +858,7 @@ export async function checkDefineEnds(
         first?.endedAt,
         `(${letter}) Dispatch ended the held statement, or it finished sleeping`
       ).toEqual(expect.any(Number));
-      // (h)'s fault is its hold across the second press, checked below: a second press can start a
-      // second write whose popover answers after the first insert's 200 seconds are over.
       if (letter === "e") {
-        // Both on the real clock: the answer came before the read that first held it.
         expect(
           first?.endedAt ?? 0,
           "(e) the insert stayed held until the popover answered"
@@ -1016,7 +928,6 @@ export async function checkDefineEnds(
         Math.floor((secondAt - pressedAt) / 1_000),
         "(h) the second press came 35 seconds after the first"
       ).toBe(35);
-      // On the real clock, as the trigger's own times are.
       expect(
         first?.enteredAt ?? Infinity,
         "(h) the first insert entered the trigger before the second press"
@@ -1091,11 +1002,7 @@ export async function checkDefineEnds(
     if (!["b", "c"].includes(letter))
       expect(calls, "the stand-in received one Define call").toHaveLength(1);
   } finally {
-    // Capture before closing: closing a page aborts requests and is not evidence of the retry bound.
     try {
-      // The page's record is append-only, filled by its MutationObserver, keydown listener and
-      // fetch wrapper, so each read is a copy of the complete log so far; settled, every answer
-      // body it was reading is read.
       ui = await pageEvidence(page, true);
       calls = await defineCalls();
       if (fault !== undefined) lastFault = await fault.record();
@@ -1151,12 +1058,9 @@ export async function checkDefineEnds(
       const resultPath = testInfo.outputPath("define-result.png");
       try {
         try {
-          // The page as the person sees it once the observation ended, taken before it closes;
-          // `caret: "initial"` keeps the screenshot from hiding the caret on the page.
           await page.screenshot({ caret: "initial", path: resultPath });
           await testInfo.attach("define-result", { contentType: "image/png", path: resultPath });
         } finally {
-          // Written to the row's output and attached by path, so a passing run keeps it too.
           await writeFile(timelinePath, `${JSON.stringify(attached, null, 2)}\n`);
           await testInfo.attach("define-timeline", {
             contentType: "application/json",

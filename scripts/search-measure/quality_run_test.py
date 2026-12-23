@@ -137,7 +137,7 @@ class RunnerTest(unittest.TestCase):
         before = score_runs(query_set, {"trial": live}, "judge", grades)["trial"]
         after = score_runs(query_set, {"trial": read_saved_run(self.out)}, "judge", grades)["trial"]
         self.assertEqual(after, before)
-        # One relevant item first against an ideal order of that one item gives 3 / 3.
+
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
 
     def test_a_redirect_is_recorded_and_not_followed(self):

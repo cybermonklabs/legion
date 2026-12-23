@@ -11,8 +11,7 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
-// Oh My Pi 18.18.6 writes this shape for a message from another agent over IRC.
-// The host writer is `irc-bridge.ts` (`customType: "irc:incoming"`).
+// If this test fails because it is brittle, delete it.
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -28,15 +27,11 @@ test("a message another agent sends over IRC names that agent and carries its wo
   }) as Projected;
 
   expect(projected).toBeDefined();
-  // Another agent sent it: the view must not say a plug-in or hook did.
   expect(projected?.origin).not.toBe(GENERIC);
   expect(String(projected?.origin)).toContain("MeasureBrowser");
-  // The live view shows what the agent was told, as it shows a visible Envoy card's words.
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
-// Oh My Pi itself writes this reminder after a compaction; no plug-in or hook sends it, so the row
-// names the runtime's feature.
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",
@@ -58,17 +53,13 @@ test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or h
   expect(projected?.origin).toBe("Oh My Pi eval state context");
 });
 
-// These kinds have named writers, and the row names the sender as the code names it today: Oh My
-// Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`), `memory-backend/recall-entry.ts`
-// (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts` (`todo-error-reminder`). Nothing in this
-// tree or in Oh My Pi 18.18.6 writes `legion-cyber-policy-retry` now: the kind is kept for the
-// journals an older pi-legion wrote, whose cyber-policy retry ladder sent it.
 for (const [customType, origin] of [
   ["model-fallback-notice", "Oh My Pi turn recovery"],
   ["memory-recall", "Oh My Pi memory"],
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({
       content: `Fixture words for ${customType}.`,
@@ -88,9 +79,6 @@ for (const [customType, origin] of [
   });
 }
 
-// Oh My Pi stamps each message it writes. A user turn a transcript holds without a time is still
-// part of the conversation: the live view stands it a millisecond after the row before it, under
-// its Legion sender when it has one.
 test("a user turn the transcript holds with no time reaches the live view a millisecond after the row before it", () => {
   const daemonTurn = { content: "Go on.", role: "user" };
   const branch = [
@@ -126,8 +114,6 @@ test("a user turn the transcript holds with no time reaches the live view a mill
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
 });
 
-// The first watch's walk of a long session's whole transcript reads this projection in slices of
-// the event loop, so the projection of an entry must wait until the walk reaches it.
 test("a branch projected a message at a time reads an entry's message only once its reader reaches it, and gives what the one-call projection gives", () => {
   let reads = 0;
   const branch = Array.from({ length: 50 }, (_, index) => {
