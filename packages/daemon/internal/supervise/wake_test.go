@@ -2610,6 +2610,41 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
+// The same park, met inside the window after a refused claim write by the task of an operator's
+// spawn, which is asked (RequestDeliver.Asked), so its writes pass the window. The launch the task
+// would run where it arrives is left to its paced turn instead, since no process starts inside
+// the window: the task is queued for the process that launch starts, the launch's own writes wait
+// out the window as a daemon decision's do, and the launch is made once after the window, whose
+// process is then sent the task.
+func TestAnOperatorsTaskOverAParkedLaunchInTheWindowStartsNothingInsideIt(t *testing.T) {
+	t.Parallel()
+	const task = "look at the production check"
+	h := pacedHarness(t, wakeRate)
+	behind := h.machineFor(wakeClaim(waveToken(0), StateQueued))
+	h.reach(StateReady)
+	h.observe(runtime.StaleAddress)
+	h.wantWaitingWake(WakeLaunch)
+	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0), From: AutomaticLaunch()})
+	until := holdWritesOver(h.m, h.clock.Now().Add(testProbe))
+
+	h.must(RequestDeliver{Claim: h.token, Task: task, Asked: true})
+
+	h.wantStarts(h.token, 1)
+	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process the parked launch starts", p, task)
+	}
+	h.advance(until.Sub(h.clock.Now()) - time.Second)
+	h.wantStarts(h.token, 1)
+	for horizon := h.clock.Now().Add(3*testProbe + 2*wakeInterval); h.starts(h.token) < 2 && h.clock.Now().Before(horizon); {
+		h.advance(time.Second)
+	}
+	h.wantStarts(h.token, 2)
+	h.relaunched()
+	if sent := h.wantPrompts(1); sent[0].Message != task {
+		t.Fatalf("the prompts are %+v, want the operator's task at the process the launch started", sent)
+	}
+}
+
 // The same park over a process that is already dead, met by a task the claim refuses. The claim
 // is working with a task the death took back, so the operator's own task is answered "a delivery
 // is already pending" (queue): a claim that already holds a delivery is the whole of that
