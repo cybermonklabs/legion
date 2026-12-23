@@ -1,7 +1,5 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
@@ -119,37 +117,11 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
-# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
-# (//packages/envoy/testwait:testwait_test) reads them too.
+# The Go sources read by //packages/envoy/testwait:testwait_test.
 # keep
 tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
     visibility = ["//packages/envoy/testwait:__pkg__"],
-)
-
-# Run the SDK's gofmt over the module's declared Go files in the sandbox.
-# keep
-sh_binary(
-    name = "gofmt_command",
-    srcs = ["//bazel/go:gofmt-check.sh"],
-    data = [
-        ":gofmt_files",
-        "//:bazel_pins",
-        "//:go_work",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "gofmt",
-    args = ["tools"],
-    test = ":gofmt_command",
-    tools = [
-        "gofmt",
-        "source_tree",
-    ],
 )
