@@ -82,25 +82,28 @@ func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carr
 // v-silence-sweep's deterministic half, over one daemon: real machines over a real Postgres, the
 // runtime faked, the daemon's own HTTP handler and workflow engine, on a clock the test moves.
 //
-//   - The planner of LEGION-420 is sent its first task, Oh My Pi acknowledges the prompt and no
-//     turn takes it: the delivery is dropped, and the claim sits between turns holding the task.
+//   - The planner of LEGION-420 takes its first work, its start prompt, in a turn. Its next
+//     delivery is the one dropped: Oh My Pi acknowledges the prompt and no turn takes it, and the
+//     claim sits between turns holding that task.
 //     The implementer of LEGION-421 took its entry's work, took a turn and fell silent: it holds
 //     no task and owes its phase, the agent the deleted silence sweep sent its task again.
 //   - Past the former silence deadline (worker_silence_minutes, the shipped thirty minutes), two
 //     whole passes of the orphan sweep, which carries each of supervision's own sweeps, queue no
 //     start and send no prompt to either.
 //   - The planner's plugin asks POST /legion/v1/claims/task as the plugin calls it, with its
-//     claim, session and the secret its registration issued, and is answered the dropped task
-//     with its delivery id. The turn its plugin starts takes the task and completes the phase,
-//     and the daemon sends no second prompt of it.
+//     claim, session and the secret its registration issued, and is answered the stored request:
+//     the dropped task with its delivery id, with no plan read and no launch. The turn its plugin
+//     starts takes the task and completes the phase, and the daemon sends no second prompt of it.
 //   - The implementer declares a wait of two hours. Before that time its ask is answered no task
 //     and nothing is sent to it, sweep after sweep. Once the wait ends, the same ask is answered
 //     its step's resume task: the wait was what held it back, and the record owes this agent the
 //     task the deleted sweep would have sent it.
 //
-// Its controls: the task route answering every ask no task fails the planner's recovery; that,
-// with the deleted sweep restored for the quiet implementer (through the boot's older-plugin task
-// applier, supervision.olderPluginTasks), fails the deadline's check on the start row it queues.
+// Its controls (v125 of v-silence-sweep): the task route answering every ask no task, past the
+// former deadline, leaves the planner with no task and fails its recovery (vsil-ctl1); that, with
+// the deleted sweep restored for the quiet implementer (through the boot's older-plugin task
+// applier, supervision.olderPluginTasks), sends that agent its task, and fails the deadline's
+// check of no unasked start (vsil-ctl2).
 func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	t.Parallel()
 	planned, planner := fleetIssueB, claim.RolePlanner
@@ -112,19 +115,33 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	rig.registerSecret(planned, planner, plannerSecret)
 	rig.seedQuietWorker(implementerSecret)
 
-	const task = "outbox:1"
+	const first, later = "outbox:1", "outbox:2"
 	plannerToken := rig.token(planned, planner)
-	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + ".", ID: task, Phase: phase.Planning, Generation: 1})
+	// The session's first work is its start prompt, and a turn takes it.
+	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + ".", ID: first, Phase: phase.Planning, Generation: 1})
+	rig.sent(planned, planner)
+	rig.handle(planned, planner, supervise.StreamTurnStart{Claim: plannerToken})
+	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != first || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the planner's first turn left it holding %+v, want %s confirmed by it", c.Pending, first)
+	}
+	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
+	if c := rig.claimOf(planned, planner); c.Pending != nil || c.State == supervise.StateWorking {
+		t.Fatalf("the planner once its first turn ended = %s holding %+v, want its start prompt's task retired", c.State, c.Pending)
+	}
+	// Its next authorized request is the delivery that is dropped: Oh My Pi acknowledges the
+	// prompt and no turn takes it.
+	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + " again: the plan must name its tests.",
+		ID: later, Phase: phase.Planning, Generation: 1})
 	rig.sent(planned, planner)
 	sent := rig.prompts(planned, planner)
-	if len(sent) != 1 || sent[0].DeliveryID != task {
-		t.Fatalf("the daemon sent the planner %+v, want the one prompt of %s", sent, task)
+	if len(sent) != 2 || sent[0].DeliveryID != first || sent[1].DeliveryID != later {
+		t.Fatalf("the daemon sent the planner %+v, want the start prompt of %s and then one prompt of %s", sent, first, later)
 	}
 	if fired := rig.clock.fireKind(supervise.TimerTurn); fired != 1 {
-		t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
+		t.Fatalf("fired %d waits for the later prompt's turn, want the one its acknowledgement armed", fired)
 	}
-	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != task || !c.Pending.ConfirmedAt.IsZero() || c.State != supervise.StateReady {
-		t.Fatalf("the planner after the wait for its turn ran out = %s holding %+v, want ready, %s pending, unconfirmed", c.State, c.Pending, task)
+	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || !c.Pending.ConfirmedAt.IsZero() || c.State != supervise.StateReady {
+		t.Fatalf("the planner after the wait for its turn ran out = %s holding %+v, want ready, %s pending, unconfirmed", c.State, c.Pending, later)
 	}
 
 	implementerToken := rig.token(quiet, implementer)
@@ -144,33 +161,39 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
 		t.Fatalf("past the former silence deadline the daemon queued %+v, want no start: the daemon sends no task on its own because an agent is silent", queued)
 	}
-	if got := rig.prompts(planned, planner); len(got) != 1 {
-		t.Fatalf("past the former silence deadline the daemon sent the planner %+v, want the dropped first prompt alone", got)
+	if got := rig.prompts(planned, planner); len(got) != 2 {
+		t.Fatalf("past the former silence deadline the daemon sent the planner %+v, want the start prompt and the dropped later prompt alone", got)
 	}
 	if got := rig.prompts(quiet, implementer); len(got) != 0 {
 		t.Fatalf("past the former silence deadline the daemon sent the implementer %+v, want nothing", got)
 	}
 
+	// The answer is the stored request with the same attempt identity, its delivery id: no plan
+	// read and no other launch (D3 of the task route).
+	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
 	status, answer := rig.pluginAsksTask(planned, planner, plannerSecret)
-	if status != http.StatusOK || answer.Task != sent[0].Message || answer.DeliveryID != task {
+	if status != http.StatusOK || answer.Task != sent[1].Message || answer.DeliveryID != later {
 		t.Fatalf("the planner's plugin asking claims/task was answered %d %+v, want 200 with the text the dropped prompt carried, %q, and the delivery %s",
-			status, answer, sent[0].Message, task)
+			status, answer, sent[1].Message, later)
+	}
+	if got := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")); got != launches {
+		t.Fatalf("the answer to the planner's ask launched %d processes, want none", got-launches)
 	}
 	rig.handle(planned, planner, aliveObservation(rig.machineOf(planned, planner)))
 	rig.sent(planned, planner)
-	if got := rig.prompts(planned, planner); len(got) != 1 {
-		t.Fatalf("the daemon sent the planner %+v by the sweep's finding after the answer, want the first prompt alone", got)
+	if got := rig.prompts(planned, planner); len(got) != 2 {
+		t.Fatalf("the daemon sent the planner %+v by the sweep's finding after the answer, want the two prompts alone", got)
 	}
 	// The plugin tells the route that the turn it starts carries the asked delivery (carried), as
 	// the real plugin does, and the turn it starts names no delivery itself (shimwire's AgentStart
 	// carries a delivery id only on the shim's replay of a start it already saw): the carried word
 	// is what confirms the asked delivery.
-	if status, _ := rig.pluginCarried(planned, planner, plannerSecret, task); status != http.StatusOK {
-		t.Fatalf("the planner's plugin telling claims/task it carries %s = %d, want 200", task, status)
+	if status, _ := rig.pluginCarried(planned, planner, plannerSecret, later); status != http.StatusOK {
+		t.Fatalf("the planner's plugin telling claims/task it carries %s = %d, want 200", later, status)
 	}
 	rig.handle(planned, planner, supervise.StreamTurnStart{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, task)
+	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, later)
 	}
 	if status, body := rig.complete(planned, planner, "planned"); status != http.StatusOK {
 		t.Fatalf("the planner's completion in that turn = %d %s, want 200", status, body)
@@ -183,8 +206,8 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		t.Fatalf("the planner once its turn ended = %s holding %+v, want the task retired at the turn's end", c.State, c.Pending)
 	}
 	rig.sent(planned, planner)
-	if got := rig.prompts(planned, planner); len(got) != 1 {
-		t.Fatalf("the daemon sent the planner %+v by the end of its turn, want the first prompt alone", got)
+	if got := rig.prompts(planned, planner); len(got) != 2 {
+		t.Fatalf("the daemon sent the planner %+v by the end of its turn, want the two prompts alone", got)
 	}
 
 	const wait = "wait-check"
