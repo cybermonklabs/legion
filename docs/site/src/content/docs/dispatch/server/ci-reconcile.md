@@ -22,9 +22,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass that finds no bucket says so and reads GitHub nothing.
 
 - **A head an event left unread.**
-  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up the open pull request heads whose CI no pass has looked at since an event moved them: the rows of `pull_request_heads` ([migration `20261102122300`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261102122300_pull_request_heads.up.sql)), which each `pull_request` event writes, whose `ci_read_sha` is not their `head_sha` (`cireconcile.unreadHeadsQuery`).
-  A committed head change or reopen clears `ci_read_sha`, so even a commit that becomes the head again is unread for CI.
-  The pass stamps only the head event that it read, so a read from before a force-push cannot restore the old stamp.
+  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up open pull request heads that do not have a read stamp for their current commit and head version (`cireconcile.unreadHeadsQuery`).
+  PostgreSQL advances the head version and clears its read stamp when the head changes or the pull request reopens.
+  The pass stamps only the version it read, even when multiple head changes have the same GitHub timestamp.
+  A stamp from an older build has no matching version, so the pass takes up the head again within its normal limits.
   A head is taken up only once its event is `cireconcile.UnreadGrace` old, so its own check-run webhooks can reach the listener first.
   Of the heads no pass has read, the newest event is taken first beside either listener, at most `cireconcile.UnreadPerPass` per pass.
   Beside a listener of the release before, where the process knows which listener ran recently, stamped heads are also taken up in the order described below.
@@ -356,7 +357,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only HTTP 200, the same decoded number, a present `state` and `head.sha`, and either `state` `closed` or `state` `open` at another SHA prove the request obsolete.
   Every other answer keeps the hold: a current head, also one moved away and back, a wrong number, missing fields, malformed JSON, a timeout, 404, 403, 429 or 5xx, or a missing or unreadable row.
   A request with no claim ID keeps its existing hold without a named-pull read.
-  Before it stops the episode, Dispatch takes the pull request head lock and confirms that the stored head event did not change since before the GitHub read.
+  Before it stops the episode, Dispatch takes the pull request head lock and confirms that the stored head and its version still match what it read before asking GitHub.
   On obsolete evidence, `cistore.Writer.RetireVerify` checks the stream and compares and swaps the record, checking its guard again on every retry.
   The guard requires an unsettled, unanswered verify claim at the request's generation and with its claim ID, so a record deleted and created again cannot be stopped by its predecessor's request.
   Refresh and takeover keep the ID and do not prevent the stop.

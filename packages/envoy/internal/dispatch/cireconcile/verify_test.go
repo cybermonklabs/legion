@@ -985,7 +985,7 @@ func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
 		t.Fatalf("observe A as a former head: %+v, %v", standing, err)
 	}
 	h.push(gitHubRepository, 7, head(8).sha, headSHA)
-	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
 		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
 	if row := h.ciRow(gitHubRepository, 7); row.read != headSHA {
 		t.Fatalf("the returned head was not stamped: %+v", row)
@@ -1006,7 +1006,7 @@ func TestAHeadThatReturnedAfterRetirementIsUnreadAgain(t *testing.T) {
 	t.Parallel()
 	h, _, _ := runningSuiteHarness(t)
 	request := h.waitForRequest(0)
-	h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
 		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
 	h.push(gitHubRepository, 7, headSHA, head(8).sha)
 	h.verifyPass()
@@ -1037,8 +1037,10 @@ func TestANamedPullReadCannotRetireAHeadRestoredDuringTheRead(t *testing.T) {
 	request := h.waitForRequest(0)
 	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
 	h.duringProofRead(namedPullPath, h.verifyPass, func() {
-		h.push(gitHubRepository, 7, headSHA, head(8).sha)
-		h.push(gitHubRepository, 7, head(8).sha, headSHA)
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
+		h.writeHeadAtSameSecond("", headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
 	})
 	state, _, _ := h.record()
 	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
@@ -1060,17 +1062,79 @@ func TestAStaleCarriageCannotStampARestoredRetiredHead(t *testing.T) {
 		}
 		interleaved = true
 		writer.afterCarries = nil
-		h.push(gitHubRepository, 7, headSHA, head(8).sha)
+		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+		h.requireFormerHead(gitHubRepository, 7, headSHA)
 		h.verifyPass()
 		h.requireProofStop(request)
-		h.push(gitHubRepository, 7, head(8).sha, headSHA)
+		// The synchronize guard remembers only the immediately replaced head.
+		h.writeHeadAtSameSecond(head(8).sha, head(9).sha, false)
+		h.requireHeadAtSameSecond(head(9).sha)
+		h.writeHeadAtSameSecond(head(9).sha, headSHA, false)
+		h.requireHeadAtSameSecond(headSHA)
 	}
 	h.pass()
 	if !interleaved {
-		t.Fatal("the ordinary pass never read the live carriage before the two pushes")
+		t.Fatal("the ordinary pass never read the live carriage before the pushes")
 	}
 	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
 		t.Fatalf("the ordinary pass used pre-retirement carriage to stamp the returned head: %+v", row)
+	}
+}
+
+func TestAnEqualSecondSynchronizeDoesNotAcceptTheImmediatelyReplacedHead(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+	h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+	h.requireHeadAtSameSecond(head(8).sha)
+}
+
+func TestAnExplicitReopenClearsTheCIStampEvenIfTheCloseWasMissed(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	request := h.waitForRequest(0)
+	h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version,
+		ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.writeHeadAtSameSecond("", headSHA, true)
+	h.requireHeadAtSameSecond(headSHA)
+	if row := h.ciRow(gitHubRepository, 7); row.read != "" {
+		t.Fatalf("an explicit reopen after a GitHub-only retirement kept its CI read stamp: %+v", row)
+	}
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	if len(h.lines(verifyReactivated)) != 1 {
+		t.Fatal("the ordinary pass did not reactivate the reopened head")
+	}
+	h.waitForRequest(request.Revision)
+}
+
+func TestAnUnversionedCIStampDoesNotHideTheHeadFromThePass(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.waitForRequest(0)
+	h.reconciler.startRead = true
+	for _, version := range []any{nil, int64(7)} {
+		h.exec(`update pull_request_heads set ci_head_version = $2, ci_read_sha = null
+			where repo = $1 and number = 7`, gitHubRepository, version)
+		// An older pod writes only the SHA, even when the head already has a version.
+		h.exec(`update pull_request_heads set ci_read_sha = head_sha,
+			ci_record_expires_at = now() + interval '1 hour' where repo = $1 and number = 7`, gitHubRepository)
+		h.pass()
+		if line := h.passLine(); line["listener_marks"] != true || number(t, line, "heads_unread") != 1 {
+			t.Fatalf("the pass trusted a stamp from the previous build: %v", line)
+		}
+		var headVersion, readVersion int64
+		if err := h.pool.QueryRow(h.ctx, `select ci_head_version, ci_read_version from pull_request_heads
+			where repo = $1 and number = 7`, gitHubRepository).Scan(&headVersion, &readVersion); err != nil ||
+			headVersion <= 0 || headVersion != readVersion {
+			t.Fatalf("the fresh stamp did not record the head version: head %d, read %d, %v", headVersion, readVersion, err)
+		}
 	}
 }
 

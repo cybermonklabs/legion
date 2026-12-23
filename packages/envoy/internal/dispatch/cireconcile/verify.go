@@ -947,7 +947,7 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	}
 	return r.finishRetirement(ctx, writer, request, fields, func(tx pgx.Tx) (bool, error) {
 		after, found, err := authoritativeHead(ctx, tx, repo, number, head.SHA)
-		return found && after.sameHeadEvent(before), err
+		return found && after.sameHeadVersion(before), err
 	}, func(revision uint64) {
 		held.retired = true
 		remember(&r.verifyCurrentness, key, held)
