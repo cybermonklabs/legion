@@ -107,7 +107,7 @@ type listenerDeps struct {
 	// route's own request record (request_record.go). The route never reads that ledger for its
 	// own dedupe answer: the ledger records what this machine delivered, a forward this pod
 	// published, which is not this route's own forward to the holder.
-	delivery *listenerDeliveryHandlerConfig
+	delivery  *listenerDeliveryHandlerConfig
 	confirmed *dedupe.Cache[bus.MsgKey]
 	// sendsToUnresponsive counts the sends POST /v1/messages/send took for a recipient past the
 	// live window and stored for it (sendHandler). It is how a box's operator sees that a growing

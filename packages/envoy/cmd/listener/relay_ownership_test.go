@@ -740,14 +740,29 @@ func (a *answerCountingAcker) NakWithDelay(delay time.Duration) error {
 // No session claims the role, so a judgement under a current term would copy the frame and ack it.
 func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t *testing.T) {
 	t.Parallel()
+	checkRoleFrameDuringTermChange(t, false)
+}
+
+func TestARoleFrameContinuesWhenTheRelayAdoptsALeaseWithinItsFence(t *testing.T) {
+	t.Parallel()
+	checkRoleFrameDuringTermChange(t, true)
+}
+
+func checkRoleFrameDuringTermChange(t *testing.T, adopt bool) {
+	t.Helper()
 	const role = "relay-term-ended"
 	rig, run := newRestartableRun(t, "ses_take_over_after_term_")
 	termCtx, endTerm := context.WithCancel(context.Background())
 	defer endTerm()
-	rig.relays.term = &relayTerm{ctx: termCtx}
+	rig.relays.eventsMu.Lock()
+	rig.relays.followLocked(&relayTerm{ctx: termCtx})
+	rig.relays.eventsMu.Unlock()
 	var claimReads atomic.Int32
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
 		claimReads.Add(1)
+		if adopt {
+			rig.relays.setOwned(&relayTerm{ctx: termCtx, untilLoss: func() time.Duration { return time.Minute }})
+		}
 		return nil
 	}})
 	subject := contracts.LegacyAgentSubject(run.sessionID)
@@ -773,8 +788,17 @@ func TestARoleFrameWhoseTakeOverIsReachedAfterTheTermEndedCopiesAndAcksNothing(t
 	acker := &answerCountingAcker{SessionAcker: msg.SessionAcker}
 	msg.SessionAcker = acker
 
-	endTerm()
+	if !adopt {
+		endTerm()
+	}
 	taken := rig.relays.takeOverFrame(ctx, run.sessionID, msg, nil)
+	if adopt {
+		copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID)
+		if copies != 1 || acker.answers.Load() != 1 || claimReads.Load() != 1 || !taken.handled || !taken.ended {
+			t.Fatalf("adoption within the same fence: copies=%d answers=%d reads=%d result=%+v; want one copy and one settled frame", copies, acker.answers.Load(), claimReads.Load(), taken)
+		}
+		return
+	}
 	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 0 {
 		t.Fatalf("the role's kept lane holds %d copies of a role message the relay judged after its term ended, want none: the judgement acted once the next holder may hold the session's consumer", copies)
 	}

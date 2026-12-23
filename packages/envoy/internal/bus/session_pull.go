@@ -124,17 +124,17 @@ type SessionPull struct {
 	sessionID, name, next, inbox, ack string
 	request                           []byte
 	bound                             ConsumerBound
-	logger *slog.Logger
-	remaining int
-	heartbeat time.Duration
+	logger                            *slog.Logger
+	remaining                         int
+	heartbeat                         time.Duration
 	// clock is what heard and heardServer are read on, what take times the stall's wait by, the
 	// span HeardServer answers measured on and the minute of the line for a dropped message read
 	// on (drop): SessionConsumers.pullClock, or the real clock where that is nil. The bound itself
 	// (ConsumerBound) is read on its caller's clock, and take times its wait for it on the real clock,
 	// not on this one.
-	clock clock.Clock
-	wake chan struct{}
-	beforeWait func()
+	clock            clock.Clock
+	wake             chan struct{}
+	beforeWait       func()
 	detachMu         sync.Mutex
 	detachInitiated  chan struct{}
 	detachConfirmed  bool

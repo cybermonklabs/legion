@@ -200,22 +200,22 @@ type SessionConsumers struct {
 	// test of a program over this package a fake nothing moves, so how long the machine takes
 	// decides nothing.
 	pullClock clock.Clock
-	logger *slog.Logger
+	logger    *slog.Logger
 	// pendingMu guards pending, the request faults and the pull and reply observers.
-	pendingMu sync.Mutex
-	pending map[string]uint64
-	createFault func(consumer string) error
-	updateFault func(consumer string) error
+	pendingMu         sync.Mutex
+	pending           map[string]uint64
+	createFault       func(consumer string) error
+	updateFault       func(consumer string) error
 	deleteAnswerFault func(consumer string) error
 	deleteSendFault   func(consumer string) error
 	infoFault         func(consumer string) error
-	recordFault func(sessionID string) error
+	recordFault       func(sessionID string) error
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
 	readWaiting    func()
 	beforeNextPull func(sessionID string)
-	narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)
+	narrowed       func(sessionID string, passedOver map[string]uint64, confirmed bool)
 
 	streamMu      sync.Mutex
 	streamNext    *streamRead

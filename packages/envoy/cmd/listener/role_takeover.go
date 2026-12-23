@@ -1364,15 +1364,15 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.Uint64("stream_seq", msg.StreamSeq))
 		return roleFrameResult{handled: true}
 	}
-	term, _ := m.currentTerm()
+	_, fence, _ := m.fencedTerm()
 	termCtx, stopTerm, current := m.termContext(ctx)
 	if !current {
 		return leave()
 	}
 	defer stopTerm()
 	termOver := func() bool {
-		current, left := m.currentTerm()
-		return left <= 0 || current != term
+		_, current, left := m.fencedTerm()
+		return left <= 0 || current != fence
 	}
 	if termOver() {
 		return leave()

@@ -775,7 +775,7 @@ type Client struct {
 	// under mu (buckets), and KeepBucket replaces the slice rather than append in place, so a pass or
 	// a lookup takes the list as it stands when it reads it.
 	keptBuckets []string
-	keepPasses atomic.Uint64
+	keepPasses  atomic.Uint64
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,

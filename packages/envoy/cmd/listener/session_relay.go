@@ -1393,11 +1393,11 @@ type relayFrame struct {
 	// when it publishes the frame; a nak means the session did not take it (a slow consumer, or the
 	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
 	// this, and the mark is not lost to a frame that never reached the client.
-	gapMark        string
-	reply          string
-	storedAt       time.Time
-	gap            bool
-	gapReason      bus.RelayGapReason
+	gapMark   string
+	reply     string
+	storedAt  time.Time
+	gap       bool
+	gapReason bus.RelayGapReason
 	// probed marks a frame retained across a pause (rememberProbe), under framesMu:
 	// onReply never calls its acker directly; settleProbeBeforeRewind fences Ack and honors
 	// nakUntil before the full rewind.
