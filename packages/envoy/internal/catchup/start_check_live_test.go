@@ -144,9 +144,37 @@ func (c *checkedReplica) facts(fact string) int {
 }
 
 // catchupSubscriptions is each subscription of the store account on member that only a catch-up
-// replica makes, one on an endpoint's subject (catchuptest.EndpointSubjects) or under $SRV., as the
-// member's monitoring endpoint lists them (subsz).
+// replica makes, one on an endpoint's subject (catchuptest.EndpointSubjects), on a stored-read
+// subject (catchuptest.StoredReadSubjects) or under $SRV., as the member's monitoring endpoint
+// lists them (subsz).
 func catchupSubscriptions(t *testing.T, cluster *testnats.CatchupCluster, member int) []string {
+	t.Helper()
+	endpoints := map[string]bool{}
+	for _, subject := range slices.Concat(catchuptest.EndpointSubjects(), catchuptest.StoredReadSubjects()) {
+		endpoints[subject] = true
+	}
+	var catchups []string
+	for _, sub := range listedSubscriptions(t, cluster, member) {
+		if endpoints[sub.Subject] || strings.HasPrefix(sub.Subject, "$SRV.") {
+			catchups = append(catchups, sub.Subject)
+		}
+	}
+	return catchups
+}
+
+// listedSubscription is one subscription a member's subsz lists: its subject, its queue group, ""
+// for none, the messages the member delivered to it, and the id of the client connection that
+// holds it.
+type listedSubscription struct {
+	Subject string `json:"subject"`
+	Queue   string `json:"qgroup"`
+	Msgs    int64  `json:"msgs"`
+	Cid     uint64 `json:"cid"`
+}
+
+// listedSubscriptions is each subscription of the store account's clients on member, as the
+// member's monitoring endpoint lists them (subsz).
+func listedSubscriptions(t *testing.T, cluster *testnats.CatchupCluster, member int) []listedSubscription {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, cluster.Servers[member].MonitorURL()+"/subsz?subs=1&limit=100000&acc="+testnats.CatchupStoreAccount, nil)
 	if err != nil {
@@ -158,24 +186,12 @@ func catchupSubscriptions(t *testing.T, cluster *testnats.CatchupCluster, member
 	}
 	defer func() { _ = response.Body.Close() }()
 	var listed struct {
-		Subscriptions []struct {
-			Subject string `json:"subject"`
-		} `json:"subscriptions_list"`
+		Subscriptions []listedSubscription `json:"subscriptions_list"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&listed); err != nil {
 		t.Fatalf("decode member %s's subsz: %v", cluster.Name(member), err)
 	}
-	endpoints := map[string]bool{}
-	for _, subject := range catchuptest.EndpointSubjects() {
-		endpoints[subject] = true
-	}
-	var catchups []string
-	for _, sub := range listed.Subscriptions {
-		if endpoints[sub.Subject] || strings.HasPrefix(sub.Subject, "$SRV.") {
-			catchups = append(catchups, sub.Subject)
-		}
-	}
-	return catchups
+	return listed.Subscriptions
 }
 
 // startWrites are the publishes among subjects that a replica serving nothing makes none of: a key

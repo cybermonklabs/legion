@@ -114,8 +114,11 @@ type rateSlots struct {
 	round       *takeRound
 	subscribers []func(held int)
 	notified    int
-	// target is the share the replica's last ping gave it, 0 before its first.
+	// target is the share the replica's last ping gave it, 0 before its first, and self and ids
+	// its own instance and the instances that answered that ping.
 	target int
+	self   string
+	ids    []string
 
 	// The loop's own state (run): the pinned client its last turn wrote on and the identity of
 	// envoy_context_records read on it, whether the replica served at the last turn, and when the
@@ -352,7 +355,7 @@ func (r *rateSlots) share(ctx context.Context, conn *bus.Client) {
 	target := r.targetOf(len(ids), rank)
 	now := r.clock.Now()
 	r.mu.Lock()
-	r.target = target
+	r.target, r.self, r.ids = target, self, ids
 	wanted, covered := 0, 0
 	for i, held := range r.slots {
 		if held.phase != slotFree {
@@ -448,7 +451,10 @@ func (r *rateSlots) startRound(ctx context.Context, conn *bus.Client, self strin
 // order, each the number it lacks, as every taker that read the same frees hands them out, and the
 // replica sends the write of each that falls to itself at once: a take conditional on the revision
 // of the first read, or a never-written slot's guarded create. Where it then still covers or waits
-// for fewer slots than its target, it starts the next round at once.
+// for fewer slots than its target, it starts the next round at once, on the instances of its last
+// ping: a round that went on with the instances of its own ping, which a replica that stopped since
+// answered, would hand out by the shares of that ping round after round and never take the slots
+// the stopped replica left.
 func (r *rateSlots) finishRound(ctx context.Context, conn *bus.Client) {
 	r.mu.Lock()
 	round := r.round
@@ -500,7 +506,7 @@ func (r *rateSlots) finishRound(ctx context.Context, conn *bus.Client) {
 			writes = append(writes, slotWrite{slot: i, kind: writeTake, revision: round.first[i].revision})
 		}
 	}
-	epoch, target := r.epoch, r.target
+	epoch, target, self, ids := r.epoch, r.target, r.self, r.ids
 	r.mu.Unlock()
 	r.send(ctx, conn, epoch, writes)
 	now := r.clock.Now()
@@ -513,7 +519,7 @@ func (r *rateSlots) finishRound(ctx context.Context, conn *bus.Client) {
 	}
 	r.mu.Unlock()
 	if count < target {
-		r.startRound(ctx, conn, round.self, round.ids)
+		r.startRound(ctx, conn, self, ids)
 	}
 }
 

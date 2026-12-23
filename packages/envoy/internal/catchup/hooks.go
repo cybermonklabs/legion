@@ -203,6 +203,9 @@ type hooks struct {
 	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
 	// starts from.
 	slotTarget func(n, rank int) (int, bool)
+	// retryDraw draws the random number a stored-read refusal's retry interval is taken from
+	// (storedReadRefusal) in place of math/rand/v2's Uint64, so a test fixes the interval.
+	retryDraw func() uint64
 	// passChecked is called by a read of the pass records (learnPass) once the identity of
 	// ENVOY_NOTIFICATIONS it read after the read matches the one it read before, with that identity,
 	// before it applies what it read, so a test holds the read there while another read applies.

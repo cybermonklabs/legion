@@ -1,9 +1,11 @@
 // Package catchup is Envoy's catch-up service: the NATS Services service envoy-catchup, which
-// answers each catch-up verb of a session context (envoy.catchup.v1.<verb>.session.<sid>.<ctx>),
-// a Legion daemon's trusted read (envoy.catchup.v1.read.daemon.<token>) and the operator's replay
-// (envoy.catchup.v1.replay.operator.<identity>), in two or more replicas whose endpoints share one
-// queue group. A replica runs on three connections, each a bus client (bus.Connect) presenting the
-// projected token Settings.NATSTokenFile names under the CONNECT user of its kind (Identity),
+// answers each catch-up verb of a session context (envoy.catchup.v1.<verb>.session.<sid>.<ctx>) and
+// the operator's replay (envoy.catchup.v1.replay.operator.<identity>), in two or more replicas
+// whose endpoints share one queue group, and serves the stored reads, a Legion daemon's trusted
+// read (envoy.catchup.v1.read.daemon.<token>) among them, on queue subscriptions in that group that
+// follow each replica's rate slots. A replica runs on three connections, each a bus client
+// (bus.Connect) presenting the projected token Settings.NATSTokenFile names under the CONNECT user
+// of its kind (Identity),
 // through whose operations it makes every NATS use: the answering client takes the requests and
 // publishes only their answers, on the reply subjects of imported requests (_R_.>) and of direct
 // ones (_INBOX_envoy.>); the storage client reads and writes the stores and publishes the frames,
@@ -145,8 +147,9 @@ type Service struct {
 	hubGate bus.HubGateMaker
 	hub     hubCheck
 	// slots are the replica's leased rate slots (rateSlots), which its loop takes and renews
-	// while it serves.
+	// while it serves, and reads its stored-read subscriptions, which follow them.
 	slots *rateSlots
+	reads *readSubscriptions
 	// workMu orders the starts and stops of the queue's and the owner retirements' consumptions
 	// (takeWork, dropWork), which run only while the replica serves.
 	workMu sync.Mutex
@@ -223,8 +226,10 @@ type Service struct {
 	unreadable *metrics.Counter
 	// readFences counts each read fence by its cause and its outcome (readFence).
 	readFences *metrics.Counter
-	// contextCapRefusals counts the registrations refused too_many_contexts (tooManyContexts).
+	// contextCapRefusals counts the registrations refused too_many_contexts (tooManyContexts), and
+	// storedReadRefusals the stored reads refused for admission (storedReadRefusal).
 	contextCapRefusals *metrics.Counter
+	storedReadRefusals *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -335,6 +340,8 @@ func New(cfg Config) (*Service, error) {
 		slotClock = processClock{start: time.Now()}
 	}
 	s.slots = newRateSlots(s, slotClock)
+	s.reads = newReadSubscriptions(s)
+	s.slots.onChange(func(int) { s.reads.follow() })
 	s.onStopServing(s.slots.dropAll)
 	s.registry.NewGaugeFunc(SlotsHeldSeries, "Rate slots the replica holds inside their cutoffs now, 0 while it holds none.", func() int64 {
 		return int64(s.slots.held(slotClock.Now()))
@@ -377,6 +384,12 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	s.contextCapRefusals = s.registry.NewCounter(ContextCapRefusalsSeries, "Registrations refused too_many_contexts: the session's slot record held no slot for the context.")
+	s.storedReadRefusals = s.registry.NewCounter(StoredReadRefusalsSeries, "Stored reads refused unavailable for admission, by caller kind (session, daemon) and reason: rate, where the replica had no admission left to give, and in_flight, where a read of the same context ran on it.")
+	for _, kind := range []listenerwire.CatchupStoredReadKind{listenerwire.CatchupStoredReadSession, storedReadDaemon} {
+		for _, reason := range []storedReadRefusalReason{storedReadRefusalRate, storedReadRefusalInFlight} {
+			s.storedReadRefusals.Declare([2]string{"kind", string(kind)}, [2]string{"reason", string(reason)})
+		}
+	}
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})

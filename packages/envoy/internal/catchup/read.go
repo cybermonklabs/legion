@@ -65,10 +65,11 @@ const (
 	authorityIndexSubject = "notifications.envoy.authority.index"
 )
 
-// reads is the handler of every endpoint of the read verb: a request on daemonReadPrefix is the
-// daemon's trusted read (daemon), and every other one a stored read (stored), whose kind the read
-// refuses unless the closed list of kinds holds it. The read endpoints share one queue group and a
-// request can match two of their subjects, so NATS hands it to either, and each answers it alike.
+// reads is the handler of every stored-read subscription (readSubscriptions): a request on
+// daemonReadPrefix is the daemon's trusted read (daemon), and every other one a stored read
+// (stored), whose kind the read refuses unless the closed list of kinds holds it. A request can
+// match two of the stored-read subjects, and whichever subscription the servers hand it to answers
+// it alike.
 func reads(stored, daemon func(context.Context, *bus.ServiceRequest) error) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		if strings.HasPrefix(req.Subject(), daemonReadPrefix) {
@@ -100,7 +101,9 @@ func badRequest() *listenerwire.CatchupRefusal {
 // the request (readBounds), the reads that decide its scope and visibility and every read again
 // included. A store read that fails is answered unavailable. A stop ends the read's wait, and the
 // read, admitted before it, still writes its fence and answers its page within the drain
-// (finishingPinned).
+// (finishingPinned). A read that reached the replica while it covers no rate slot, which only its
+// draining subscription or a server that has not yet learnt of the drain hands it, is refused
+// unavailable for reason rate (uncovered) and reads nothing.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
 		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -122,6 +125,9 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 		}
 	default:
 		return refuse(badRequest())
+	}
+	if refusal := s.uncovered(listenerwire.CatchupStoredReadSession); refusal != nil {
+		return refuse(refusal)
 	}
 	if restrictedLane(request.Subject) {
 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
@@ -183,7 +189,9 @@ func (s *Service) finishingPinned() (*bus.Client, error) {
 // of the daemon's project, a copy of the daemon's agent-input family among them, and the answer
 // counts every other item it read, a copy of another project or of none, as held back. A subject
 // whose token is no project token is refused bad_request; a store read that fails is answered
-// unavailable. Its bounds hold from the moment it takes the request (readBounds).
+// unavailable. Its bounds hold from the moment it takes the request (readBounds). A read that
+// reached the replica while it covers no rate slot is refused unavailable for reason rate
+// (uncovered) and reads nothing.
 func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDaemonReadRequest) (listenerwire.CatchupDaemonReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
 		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -193,6 +201,9 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
 		return refuse(badRequest())
+	}
+	if refusal := s.uncovered(storedReadDaemon); refusal != nil {
+		return refuse(refusal)
 	}
 	read := pageRead{
 		stream:   native.MailboxStream,

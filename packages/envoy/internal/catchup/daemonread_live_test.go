@@ -24,8 +24,8 @@ const (
 )
 
 // daemonCase is a daemon-read case: a rig whose store account holds the daemon users of infraToken
-// and opsToken, one replica, a connection of each daemon, and a context X of the rig session whose
-// mailbox the daemons read.
+// and opsToken, one replica, which covers its rate slots so that daemon reads reach it, a
+// connection of each daemon, and a context X of the rig session whose mailbox the daemons read.
 type daemonCase struct {
 	t       *testing.T
 	r       *rig
@@ -38,6 +38,7 @@ func newDaemonCase(t *testing.T) *daemonCase {
 	t.Helper()
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken, opsToken}})
 	d := &daemonCase{t: t, r: r, a: r.start("a", 0, replicaConfig{}), daemons: map[string]*natsgo.Conn{}, x: newContext()}
+	r.cover(d.a)
 	for _, token := range []string{infraToken, opsToken} {
 		d.daemons[token] = r.cluster.Connect(t, 2, r.cluster.Daemon(t, token))
 	}

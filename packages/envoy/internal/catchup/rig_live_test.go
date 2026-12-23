@@ -169,6 +169,10 @@ type replica struct {
 	pinned  *testnats.Proxy
 	answer  *testnats.Proxy
 	service *catchup.Service
+	// slotRun is the run of the replica's slot clock where the rig gave it one, its config naming
+	// none: the clock stands still but where cover steps it, so the replica covers no rate slot,
+	// and gets no stored read, until a test covers it.
+	slotRun *catchuptest.RunClock
 
 	mu sync.Mutex
 	// published is every subject the replica published on through proxy so far, and
@@ -238,6 +242,11 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	answer := testnats.StartProxy(r.t, proxy.URL())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	config.hooks.AnswerURLs = []string{answer.URL()}
+	var slotRun *catchuptest.RunClock
+	if config.slots.Clock == nil {
+		slotRun = catchuptest.NewRunClock()
+		config.slots.Clock = slotRun.Clock(1)
+	}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
@@ -267,7 +276,7 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	if config.passEvery != 0 {
 		catchup.SetPassEveryForTest(service, config.passEvery)
 	}
-	p := &replica{name: name, proxy: proxy, pinned: pinned, answer: answer, service: service}
+	p := &replica{name: name, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
 	if config.announce != nil {
 		config.announce(p)
 	}
@@ -286,6 +295,17 @@ func (r *rig) proxies() []*testnats.Proxy {
 		proxies = append(proxies, p.proxy, p.pinned, p.answer)
 	}
 	return proxies
+}
+
+// cover steps p's slot clock, the one the rig gave it, until p covers its share of the rate slots,
+// and returns once every member holds the interest of each stored-read subject, so a stored read
+// through any member reaches a replica that covers a slot (catchuptest.Cover).
+func (r *rig) cover(p *replica) {
+	r.t.Helper()
+	if p.slotRun == nil {
+		r.t.Fatalf("replica %s runs its rate slots on a clock of its test's, which the test steps", p.name)
+	}
+	catchuptest.Cover(r.t, r.cluster, p.service, p.slotRun)
 }
 
 // on is r for the subtest t: its waits fail t, and its writer is a connection of t's own.

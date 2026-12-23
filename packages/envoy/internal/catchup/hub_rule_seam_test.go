@@ -72,10 +72,12 @@ func startPassing(t *testing.T, cluster *testnats.CatchupCluster, service *catch
 	}
 }
 
-// requireServesAStoredRead fails t unless service, started on cluster, reports ready on /readyz
-// and answers a stored read of a context of session sid.
-func requireServesAStoredRead(t *testing.T, cluster *testnats.CatchupCluster, service *catchup.Service, sid string) {
+// requireServesAStoredRead fails t unless service, started on cluster on the slot clock run, covers
+// its rate slots once run steps it (catchuptest.Cover), reports ready on /readyz and answers a
+// stored read of a context of session sid.
+func requireServesAStoredRead(t *testing.T, cluster *testnats.CatchupCluster, service *catchup.Service, run *catchuptest.RunClock, sid string) {
 	t.Helper()
+	catchuptest.Cover(t, cluster, service, run)
 	if code := readyz(service); code != http.StatusOK {
 		t.Errorf("the serving replica's /readyz answers %d, want 200", code)
 	}
@@ -117,19 +119,23 @@ func TestEveryInProcessCatchupPathSetsItsHubRule(t *testing.T) {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: time.Minute, SessionIDs: []string{sid}})
 	catchuptest.CreateStores(t, cluster)
 	t.Run("catchuptest", func(t *testing.T) {
-		service := catchuptest.NewWith(t, cluster, nil)
+		run := catchuptest.NewRunClock()
+		service := catchuptest.NewWith(t, cluster, func(c *catchup.Config) { catchup.SetSlotHooks(c, catchup.SlotHooks{Clock: run.Clock(1)}) })
 		startPassing(t, cluster, service)
-		requireServesAStoredRead(t, cluster, service, sid)
+		requireServesAStoredRead(t, cluster, service, run, sid)
 	})
 	t.Run("catchup_new", func(t *testing.T) {
 		values, err := catchup.ReadSettings(catchuptest.Environ(t, cluster))
 		if err != nil {
 			t.Fatalf("the catch-up settings for the cluster: %v", err)
 		}
-		service, err := catchup.New(catchup.Config{
+		config := catchup.Config{
 			Settings: values, ProfileHistory: catchuptest.NewHistories(), Step: catchuptest.StepOn{}, Ownership: catchuptest.Owned{},
 			HubGate: catchuptest.HubGate(t),
-		})
+		}
+		run := catchuptest.NewRunClock()
+		catchup.SetSlotHooks(&config, catchup.SlotHooks{Clock: run.Clock(1)})
+		service, err := catchup.New(config)
 		if err != nil {
 			t.Fatalf("make the catch-up service: %v", err)
 		}
@@ -139,7 +145,7 @@ func TestEveryInProcessCatchupPathSetsItsHubRule(t *testing.T) {
 			}
 		})
 		startPassing(t, cluster, service)
-		requireServesAStoredRead(t, cluster, service, sid)
+		requireServesAStoredRead(t, cluster, service, run, sid)
 	})
 	t.Run("control_hub_rule", func(t *testing.T) {
 		service := catchuptest.NewWith(t, cluster, func(c *catchup.Config) { c.HubGate = nil })

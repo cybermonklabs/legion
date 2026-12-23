@@ -433,6 +433,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 				config = unlandedReplicaConfig()
 			}
 			a := r.start("reader", 2, config)
+			r.cover(a)
 			revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			fences, fenced := publishesOn(t, r, fenceSubject(t, c.sid)), 0
 			what := "the tail check of " + row.name
@@ -480,7 +481,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 				if err := a.service.Stop(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
-				r.start("restarted", 1, recoveryReplicaConfig())
+				r.cover(r.start("restarted", 1, recoveryReplicaConfig()))
 				what := "the restarted tail check of " + row.name + " after every record expired"
 				tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
 				awaitSyncLanded(t, r)
@@ -527,7 +528,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 			state := row.build(t, r)
 			c := state.c
 			prior := r.writer.Head(c.sid, c.ctx).Value.Registration
-			r.start("reader", 2, recoveryReplicaConfig())
+			r.cover(r.start("reader", 2, recoveryReplicaConfig()))
 			read := storedReadOf(t, r, r.client(1, c.ctx))
 			what := "the stored read of " + row.name + ", the first reader"
 			readServed(t, what, read.start()())
@@ -577,7 +578,7 @@ func TestNoReaderConfirmsOrWritesAWitnessOnARetiredOrLostHead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, c, landed := row.build(t)
-			r.start("reader", 2, recoveryReplicaConfig())
+			r.cover(r.start("reader", 2, recoveryReplicaConfig()))
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			fences, fenced := publishesOn(t, r, fenceSubject(t, c.sid)), 0
 			what := "the tail check of the " + row.name + " head"
@@ -754,6 +755,7 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 func TestAMergedOrStoredReadOfAnUnlandedHeadAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=250ms"}})
+	r.cover(a)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	pauseHeadSource(t, r, 1)

@@ -72,8 +72,8 @@ func (c *testClock) now() time.Time {
 func (c *testClock) set(at time.Time) { c.at.Store(&at) }
 
 // readCase is a stored-read case: a rig whose ENVOY_NOTIFICATIONS admits sources of at most
-// readSourceLimit bytes, one replica on a clock the test may set, and ENVOY_NOTIFICATIONS'
-// identity.
+// readSourceLimit bytes, one replica on a clock the test may set, covering its rate slots so that
+// stored reads reach it, and ENVOY_NOTIFICATIONS' identity.
 type readCase struct {
 	t        *testing.T
 	r        *rig
@@ -107,6 +107,7 @@ func newReadCaseOn(t *testing.T, config replicaConfig, denyDeletes bool) *readCa
 	rc := &readCase{t: t, r: r, clock: &testClock{}}
 	config.now = rc.clock.now
 	rc.a = r.start("a", 0, config)
+	r.cover(rc.a)
 	rc.identity = r.streamInfo(bus.Stream).Config.Metadata[bus.StreamIDMetadataKey]
 	return rc
 }
@@ -1963,6 +1964,7 @@ func TestAStoredReadResolvesTheRegistrationAndWritesItsWitness(t *testing.T) {
 	state := testWrittenResolution(t, r, "24d")
 	c := state.c
 	a := r.start("a", 0, replicaConfig{})
+	r.cover(a)
 	reader := r.client(1, c.ctx)
 	first := r.writer.Notification(alphaTopic, []byte(`{"stored":1}`))
 	if got := seqsOf(pageOf(t, "the first stored read after the restore", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), first-1, 10)))); !slices.Equal(got, []uint64{first}) {
@@ -1977,7 +1979,7 @@ func TestAStoredReadResolvesTheRegistrationAndWritesItsWitness(t *testing.T) {
 	if err := a.service.Stop(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	r.start("b", 2, replicaConfig{})
+	r.cover(r.start("b", 2, replicaConfig{}))
 	later := r.writer.Notification(alphaTopic, []byte(`{"stored":2}`))
 	if got := seqsOf(pageOf(t, "the fresh replica's stored read", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), later-1, 10)))); !slices.Equal(got, []uint64{later}) {
 		t.Errorf("the fresh replica's stored read paged %v, want %d", got, later)

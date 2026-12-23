@@ -464,8 +464,9 @@ func announcedBuilds(t *testing.T, cluster *testnats.CatchupCluster) []natsversi
 //   - The first drains within the limit: the drain hands each request a reader holds back to the
 //     queue at once, so the replica beside it, which pulls nothing until then, answers each with its
 //     frames' result before the queue's own redelivery could (redeliveryFloor); it ends the stored
-//     read in flight, whose wait of 30 seconds has barely begun, with a page that says its bound
-//     ended and keeps its cursor; and the program exits 0 before the limit.
+//     read in flight, sent once the program covers its rate slots so that a stored read reaches it,
+//     and whose wait of 30 seconds has barely begun, with a page that says its bound ended and keeps
+//     its cursor; and the program exits 0 before the limit.
 //   - A drain held past the limit ends at the limit: the proxy also holds back the delete of each
 //     run's reader, which the run waits five seconds for before it hands its request back, and the
 //     program exits 1 within exitMargin of the limit, naming the setting.
@@ -491,6 +492,7 @@ func TestTheFirstSignalDrainsWithinTheLimitAndASecondEndsAtOnce(t *testing.T) {
 			t.Run("the first drains within the limit", func(t *testing.T) {
 				row := r.row(t)
 				p := row.start(drainedLimit)
+				row.awaitStoredReads()
 				held := row.hold(heldRuns)
 				read := row.storedReadInFlight()
 				catchuptest.Start(t, r.cluster)
@@ -966,6 +968,17 @@ type readersRead struct {
 func (row *drainRow) holdDeletes(held heldRequests) {
 	for _, reader := range held.readers {
 		row.proxy.Withhold("$JS.API.CONSUMER.DELETE."+native.MailboxStream+"."+reader, "")
+	}
+}
+
+// awaitStoredReads waits until every member holds the interest of each stored-read subject: the
+// program serves the stored reads only on the subscriptions its rate slots give it, which its
+// monotonic clock lets it take some 40 seconds after it serves.
+func (row *drainRow) awaitStoredReads() {
+	row.t.Helper()
+	interest := strings.NewReplacer("*", "interest", ">", "interest")
+	for _, subject := range catchuptest.StoredReadSubjects() {
+		row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, interest.Replace(subject))
 	}
 }
 

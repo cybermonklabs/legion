@@ -1,7 +1,9 @@
 // NATS Services endpoints a service answers requests on: AddService adds a service, built on
 // nats.go's micro package, on the client's connection, AddEndpoint adds an endpoint to it, and Stop
-// ends it. The catch-up service answers every one of its requests this way. A handler is handed a
-// ServiceRequest, which holds the request and answers it, and sees no type of nats.go's.
+// ends it. ServeQueue takes requests on a queue subscription of its own instead, which Drain ends,
+// for a subject whose subscriptions a service adds and drains one by one. The catch-up service
+// answers every one of its requests one of these two ways. A handler is handed a ServiceRequest,
+// which holds the request and answers it, and sees no type of nats.go's.
 
 package bus
 
@@ -42,10 +44,20 @@ type Service struct {
 	cancel context.CancelFunc
 }
 
-// ServiceRequest is one request an endpoint received, with its answer. Respond and Error may be
-// called after the handler returns, by a goroutine the service runs.
+// ServiceRequest is one request an endpoint or a queue server received, with its answer. Respond
+// and Error may be called after the handler returns, by a goroutine the service runs. An endpoint's
+// request holds micro's request, and a queue server's the message itself (msg), which it answers
+// in the same form.
 type ServiceRequest struct {
 	request micro.Request
+	msg     *nats.Msg
+}
+
+// QueueServer is a queue subscription ServeQueue made, until Drain.
+type QueueServer struct {
+	client *Client
+	conn   *nats.Conn
+	sub    *nats.Subscription
 }
 
 // AddService adds the NATS service config names on the client's connection (micro.AddService),
@@ -125,6 +137,61 @@ func (s *Service) Stop() error {
 // $SRV.PING, $SRV.INFO and $SRV.STATS carry: one for each AddService, so a service added again on
 // the same connection has another.
 func (s *Service) ID() string { return s.service.Info().ID }
+
+// ServeQueue subscribes on subject in queue on the client's connection: the servers hand each
+// request on subject to one subscription of queue across the cluster, weighted by how many each
+// holds, and each one this subscription receives is handed to handle under ctx, on the
+// subscription's goroutine, one request at a time; a handler that answers later hands its
+// ServiceRequest to a goroutine of its own. Before it returns, it flushes the subscription while
+// the connection is connected, bounded by ctx or, where ctx carries none, by the client's request
+// wait (flushBound); nats.go sends the subscription of a connection it reconnects at the
+// reconnect. A subscription nats.go refuses or a failed flush is its error, with nothing left
+// subscribed.
+func (c *Client) ServeQueue(ctx context.Context, subject, queue string, handle func(context.Context, *ServiceRequest)) (*QueueServer, error) {
+	named := func(err error) error { return fmt.Errorf("bus: serve %s in the queue %s: %w", subject, queue, err) }
+	conn, err := c.liveConnection()
+	if err != nil {
+		return nil, named(err)
+	}
+	sub, err := conn.QueueSubscribe(subject, queue, func(msg *nats.Msg) {
+		handle(ctx, &ServiceRequest{msg: msg})
+	})
+	if err != nil {
+		return nil, named(Reconnecting(err))
+	}
+	server := &QueueServer{client: c, conn: conn, sub: sub}
+	if err := server.flush(ctx); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, named(err)
+	}
+	return server, nil
+}
+
+// Drain ends the queue subscription: once it returns nil, the server hands it no request, and a
+// request the server had already handed it is still handed to the handler, under ServeQueue's
+// context, which Drain leaves alone. It sends the subscription's end and flushes it while the
+// connection is connected, bounded by the client's request wait; a connection nats.go reconnects
+// does not send the subscription again at the reconnect. A failed flush is its error.
+func (q *QueueServer) Drain() error {
+	if err := q.sub.Drain(); err != nil {
+		return fmt.Errorf("bus: drain the queue subscription on %s: %w", q.sub.Subject, Reconnecting(err))
+	}
+	if err := q.flush(context.Background()); err != nil {
+		return fmt.Errorf("bus: drain the queue subscription on %s: %w", q.sub.Subject, err)
+	}
+	return nil
+}
+
+// flush flushes the subscription's connection, bounded by ctx (flushBound), while it is the
+// client's connected connection: a connection nats.go reconnects sends nothing before its reconnect.
+func (q *QueueServer) flush(ctx context.Context) error {
+	if q.client.ConnectedConn() != q.conn {
+		return nil
+	}
+	ctx, cancel := q.client.flushBound(ctx)
+	defer cancel()
+	return Reconnecting(q.conn.FlushWithContext(ctx))
+}
 
 // PingService asks NATS Services' discovery which instances of the service name answer
 // ($SRV.PING.<name>), and answers the id of each one whose answer arrives within wait of the ping,
@@ -206,23 +273,44 @@ func (c *Client) flushRefusing(ctx context.Context, conn *nats.Conn, before erro
 }
 
 // Subject is the subject the request was sent on.
-func (r *ServiceRequest) Subject() string { return r.request.Subject() }
+func (r *ServiceRequest) Subject() string {
+	if r.msg != nil {
+		return r.msg.Subject
+	}
+	return r.request.Subject()
+}
 
 // Reply is the subject the request's answer goes to.
-func (r *ServiceRequest) Reply() string { return r.request.Reply() }
+func (r *ServiceRequest) Reply() string {
+	if r.msg != nil {
+		return r.msg.Reply
+	}
+	return r.request.Reply()
+}
 
 // Data is the request's body.
-func (r *ServiceRequest) Data() []byte { return r.request.Data() }
+func (r *ServiceRequest) Data() []byte {
+	if r.msg != nil {
+		return r.msg.Data
+	}
+	return r.request.Data()
+}
 
 // Respond answers the request with data and header (none where header is nil). A send nats.go
 // refuses while it reconnects the connection is ErrReconnecting.
 func (r *ServiceRequest) Respond(data []byte, header map[string][]string) error {
-	var options []micro.RespondOpt
-	if header != nil {
-		options = append(options, micro.WithHeaders(header))
+	var err error
+	if r.msg != nil {
+		err = r.msg.RespondMsg(&nats.Msg{Data: data, Header: header})
+	} else {
+		var options []micro.RespondOpt
+		if header != nil {
+			options = append(options, micro.WithHeaders(header))
+		}
+		err = r.request.Respond(data, options...)
 	}
-	if err := r.request.Respond(data, options...); err != nil {
-		return fmt.Errorf("bus: answer the request on %s: %w", r.request.Subject(), Reconnecting(err))
+	if err != nil {
+		return fmt.Errorf("bus: answer the request on %s: %w", r.Subject(), Reconnecting(err))
 	}
 	return nil
 }
@@ -231,8 +319,14 @@ func (r *ServiceRequest) Respond(data []byte, header map[string][]string) error 
 // Nats-Service-Error-Code and Nats-Service-Error headers, and data as its body. A send nats.go
 // refuses while it reconnects the connection is ErrReconnecting.
 func (r *ServiceRequest) Error(code, description string, data []byte) error {
-	if err := r.request.Error(code, description, data); err != nil {
-		return fmt.Errorf("bus: answer the request on %s with the error %s: %w", r.request.Subject(), code, Reconnecting(err))
+	var err error
+	if r.msg != nil {
+		err = r.msg.RespondMsg(&nats.Msg{Data: data, Header: nats.Header{micro.ErrorCodeHeader: {code}, micro.ErrorHeader: {description}}})
+	} else {
+		err = r.request.Error(code, description, data)
+	}
+	if err != nil {
+		return fmt.Errorf("bus: answer the request on %s with the error %s: %w", r.Subject(), code, Reconnecting(err))
 	}
 	return nil
 }

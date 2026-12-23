@@ -483,12 +483,14 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 }
 
 // The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
-// the dispatch kind, Dispatch's removal. A valid follow, registration and retirement under
+// the dispatch kind, Dispatch's removal, and none under the read verb, whose subjects the replica
+// serves on its stored-read subscriptions. A valid follow, registration and retirement under
 // dispatch.<identity>, each with a reply under Dispatch's reply prefix, get no responder, a stored
-// read on read.dispatch.<identity> is refused bad_request by read-other-kinds, the one endpoint
-// whose request count in $SRV.STATS the read raises, and none writes.
+// read on read.dispatch.<identity> is refused bad_request by the subscription to read.> of the
+// replica, which covers its rate slots, and none writes.
 func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	d.r.cover(d.a)
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	prefix, err := listenerwire.CatchupDispatchReplyPrefix(dispatchIdentity)
@@ -510,15 +512,20 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	if err := json.Unmarshal(msg.Data, &info); err != nil {
 		t.Fatalf("decode the $SRV.INFO answer %q: %v", msg.Data, err)
 	}
-	var dispatchKind []string
+	var dispatchKind, readVerb []string
 	for _, endpoint := range info.Endpoints {
-		// envoy.catchup.v1.<verb>.<kind>.<caller>: read-other-kinds' read.> names no kind of its own.
 		if tokens := strings.Split(endpoint.Subject, "."); len(tokens) > 4 && tokens[4] == listenerwire.CatchupDispatchKind {
 			dispatchKind = append(dispatchKind, endpoint.Subject)
+		}
+		if strings.HasPrefix(endpoint.Subject, native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+".") {
+			readVerb = append(readVerb, endpoint.Subject)
 		}
 	}
 	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern}) {
 		t.Errorf("the endpoints under the dispatch kind are %v, want %s alone", dispatchKind, listenerwire.CatchupDispatchUnfollowPattern)
+	}
+	if len(readVerb) > 0 {
+		t.Errorf("the replica lists the endpoints %v under the read verb, want none", readVerb)
 	}
 
 	last := d.bucketLast()
@@ -534,7 +541,6 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 	}
 	read := readAfter(alphaTopic, d.r.writer.NotificationsIdentity(), 0, 10)
 	subject := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + "." + dispatchIdentity
-	before := endpointRequests(t, operator)
 	msg, err = operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
 	if err != nil {
 		t.Fatalf("a stored read on %s: %v", subject, err)
@@ -544,30 +550,6 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 		t.Fatalf("the stored read on %s was answered %q (%v)", subject, msg.Data, err)
 	}
 	refusedWith(t, "a stored read on "+subject, answer, listenerwire.CatchupRefusalBadRequest)
-	// NATS Services counts a request once its handler returns, and the endpoint's handler returns
-	// once it has started the goroutine that answers, so the answer can come before the count.
-	total := func(requests map[string]int) (n int) {
-		for _, count := range requests {
-			n += count
-		}
-		return n
-	}
-	counted := testwait.Until(t, "an endpoint's count of the stored read in $SRV.STATS", func() (map[string]int, bool) {
-		counted := endpointRequests(t, operator)
-		return counted, total(counted) > total(before)
-	})
-	if _, ok := counted["read-other-kinds"]; !ok {
-		t.Errorf("$SRV.STATS lists the endpoints %v, and no read-other-kinds", counted)
-	}
-	for name, n := range counted {
-		took, want := n-before[name], 0
-		if name == "read-other-kinds" {
-			want = 1
-		}
-		if took != want {
-			t.Errorf("the endpoint %s took %d requests during the stored read on %s, want %d", name, took, subject, want)
-		}
-	}
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the requests under the dispatch kind moved the bucket's last sequence from %d to %d", last, after)
 	}

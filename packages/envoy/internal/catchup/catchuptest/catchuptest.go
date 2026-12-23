@@ -10,6 +10,8 @@ package catchuptest
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,20 +263,31 @@ func RoleLeases() topology.Store {
 
 // EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
-// each verb of listenerwire.AllCatchupVerbs under the session account's import,
-// envoy.catchup.v1.<verb>.session.*.*; the Legion daemon's trusted read,
-// envoy.catchup.v1.read.daemon.*; the operator's replay, envoy.catchup.v1.replay.operator.*; and
-// Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*.
+// each verb of listenerwire.AllCatchupVerbs but read under the session account's import,
+// envoy.catchup.v1.<verb>.session.*.*; the operator's replay, envoy.catchup.v1.replay.operator.*;
+// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*. The stored
+// reads are no endpoint's (StoredReadSubjects).
 func EndpointSubjects() []string {
 	var subjects []string
 	for _, verb := range listenerwire.AllCatchupVerbs {
-		subjects = append(subjects, native.CatchupPrefix+string(verb)+".session.*.*")
+		if verb != listenerwire.CatchupVerbRead {
+			subjects = append(subjects, native.CatchupPrefix+string(verb)+".session.*.*")
+		}
 	}
 	return append(subjects,
-		native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+"."+listenerwire.CatchupDaemonReadKind+".*",
 		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
 		listenerwire.CatchupDispatchUnfollowPattern,
 	)
+}
+
+// StoredReadSubjects are the subjects a replica serves the stored reads on, each as the wildcard
+// subject its queue subscriptions take, one of each for every rate slot it covers: the session's
+// stored read under the session account's import, envoy.catchup.v1.read.session.*.*; the Legion
+// daemon's trusted read, envoy.catchup.v1.read.daemon.*; and the read of any other caller kind,
+// envoy.catchup.v1.read.>, which no account imports.
+func StoredReadSubjects() []string {
+	read := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
+	return []string{read + string(listenerwire.CatchupStoredReadSession) + ".*.*", read + listenerwire.CatchupDaemonReadKind + ".*", read + ">"}
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
@@ -348,7 +361,8 @@ func HubGateWith(t testing.TB, rule natsversion.HubRule) bus.HubGateMaker {
 
 // Start is a service of New started on cluster, whose stores the test has made: it returns once
 // the service serves its endpoints and every member of cluster holds the interest of each, so a
-// request through any member reaches it.
+// request through any member reaches it. A stored read reaches it only once it covers a rate slot,
+// which the process's monotonic clock lets it take some 40 seconds after it serves.
 func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
 	t.Helper()
 	return StartWith(t, cluster, nil, extra...)
@@ -372,6 +386,46 @@ func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catch
 	for _, subject := range EndpointSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
+}
+
+// Cover steps run, the slot clock a test gave service (catchup.SetSlotHooks), a second at a time
+// until service covers a rate slot, as its envoy_catchup_slots_held reads, and returns once every
+// member of cluster holds the interest of each stored-read subject (StoredReadSubjects): a stored
+// read reaches only a replica that covers a slot. A replica writes its share of the slots at once,
+// so it covers all of it then, and run stands still after, so it keeps covering them and renews
+// none.
+func Cover(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service, run *RunClock) {
+	t.Helper()
+	const bound = 3 * time.Minute
+	until := run.Now() + bound
+	for slotsHeld(t, service) == 0 {
+		if run.Now() >= until {
+			t.Fatalf("after %s on its slot clock the replica covers no rate slot", bound)
+		}
+		run.Step(t, time.Second)
+	}
+	interest := strings.NewReplacer("*", "interest", ">", "interest")
+	for _, subject := range StoredReadSubjects() {
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, interest.Replace(subject))
+	}
+}
+
+// slotsHeld is the envoy_catchup_slots_held that service's /metrics serves.
+func slotsHeld(t testing.TB, service *catchup.Service) int64 {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for line := range strings.Lines(recorder.Body.String()) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), catchup.SlotsHeldSeries+" "); ok {
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("the replica's /metrics serves no %s", catchup.SlotsHeldSeries)
+	return 0
 }
 
 // Histories is a test reader of the sessions' verified transition histories
