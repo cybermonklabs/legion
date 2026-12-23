@@ -95,7 +95,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
-  a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
+  a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
@@ -137,7 +137,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 ### The pure cores and their runner
 
-- `internal/core` holds the pure cores, the workflow core (`core/workflow`), the composed step (`core/daemon`) and the harness session core (`core/agentsession`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`), the composed step (`core/daemon`) and the harness session core (`core/agentsession`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so tests can exercise each step as a function of its state and event.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
@@ -209,7 +209,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon serves a repository only where both role Apps are installed.
   Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
-  A plan's role acts by its type, and a deployment's role as the App the deployment names.
+  A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.

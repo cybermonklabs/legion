@@ -138,8 +138,8 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // starts, its read credential fills any launch commit the shared object store lacks
 // (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
 // the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. A
-// review role is the reviewer or each role of type review that the deployment or the issue's plan
-// defines (the plan's type decides for a name both define): the runtime tells such a role alone
+// review role is the reviewer or each role of type review that the issue's plan defines: the
+// runtime tells such a role alone
 // the recorded head (internal/runtime/sandbox's agentEnv), a variable no operator or
 // spec sets, and role-init reads that, not RoleInitConfig.Role, which is the pod slot: an agent
 // such as reviewer-2, or one running another role's step, need not have the step's role as its
