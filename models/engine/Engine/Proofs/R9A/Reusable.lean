@@ -17,6 +17,7 @@ import Engine.Proofs.R9A.NativeStampFrame
 import Engine.Proofs.R9A.Reports
 import Engine.Proofs.R9A.RuntimeStartFrame
 import Engine.Proofs.R9A.StartCancellationHistory
+import Engine.Proofs.R9A.ReleaseGapProof
 import Engine.Proofs.R9A.StartStampOrigin
 import Engine.Proofs.R9A.StopCausality
 import Engine.Proofs.R9A.WorkerClaimFrame
