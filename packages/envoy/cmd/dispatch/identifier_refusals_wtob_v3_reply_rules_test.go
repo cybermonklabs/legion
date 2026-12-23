@@ -379,6 +379,15 @@ func wtobV3TestWB52(t *testing.T) {
 	if _, err := wtobWB52Judge(compareWToB, w, missing); err == nil || !strings.Contains(err.Error(), "WB-52: 41c4cb205b's migration "+file+" is not in B's set less W's") {
 		t.Fatalf("B's set without 41c4cb205b's migration must fail naming WB-52, got %v", err)
 	}
+	if absences := wtobSchemaAbsences(w, b); !slices.Contains(absences, "ask_rewrites.draft") || !slices.Contains(absences, "ask_rewrites.heartbeat_at") {
+		t.Fatalf("with no rule, W's lack of the rewrite's draft and heartbeat must be named, got %v", absences)
+	}
+	const draftFile = "20261222175200_ask_rewrite_draft.up.sql"
+	noDraft := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(noDraft.Migrations, draftFile)
+	if _, err := wtobWB52Judge(compareWToB, w, noDraft); err == nil || !strings.Contains(err.Error(), "WB-52: caad4bbb6d's migration "+draftFile+" is not in B's set less W's") {
+		t.Fatalf("B's set without caad4bbb6d's migration must fail naming WB-52, got %v", err)
+	}
 	another := b.with("20261222000000_definitions_extra.up.sql", wtobMigrationStatements{Adds: []string{"definitions.extra"}})
 	if unexplained, err := wtobWB52Judge(compareWToB, w, another); err != nil || !slices.Equal(unexplained, []string{"definitions.extra"}) {
 		t.Fatalf("another new definitions column must be named, got %v %v", unexplained, err)
@@ -389,17 +398,19 @@ func wtobV3TestWB52(t *testing.T) {
 }
 
 // wtobV3TestWB52Rewrite holds WB-52's ask_rewrites rule to a rewrite run's row as the case's
-// stand-in scripts it (identifierWToBFixture.RewriteRun): a failed run leaves first_text_at and
-// refined_at null; a rewritten one stamps first_text_at with its finished_at inside the request's
-// window and refined_at no earlier, inside it. Each near miss fails by the entry's name, and the
-// same rules in B-to-H and no rule fail.
+// stand-in scripts it (identifierWToBFixture.RewriteRun): every run ends with its draft null and
+// its heartbeat_at in its span, its started_at where it ended before its first beat; a failed run
+// leaves first_text_at and refined_at null; a rewritten one stamps first_text_at in its span inside
+// the request's window and refined_at no earlier, inside it. Each near miss fails by the entry's
+// name, and the same rules in B-to-H and no rule fail.
 func wtobV3TestWB52Rewrite(t *testing.T) {
 	r := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/rewrites", "/api/v1/asks/a-1/rewrites")
 	in := func(d time.Duration) string {
 		return wtobTestWindows[1].Start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
 	}
+	started := in(100 * time.Millisecond)
 	row := func(state, finished string, extra map[string]any) map[string]any {
-		image := map[string]any{"ask_id": "a-1", "run": json.Number("1"), "state": state, "finished_at": finished}
+		image := map[string]any{"ask_id": "a-1", "run": json.Number("1"), "state": state, "started_at": started, "finished_at": finished}
 		maps.Copy(image, extra)
 		return image
 	}
@@ -415,7 +426,12 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 		return buildRows(outcome, wtobFxRow("ask_id=a-1", "added", nil, wImage), wtobFxRow("ask_id=a-1", "added", nil, bImage))
 	}
 	stamps := func(first, refined any) map[string]any {
-		return map[string]any{"first_text_at": first, "refined_at": refined}
+		return map[string]any{"first_text_at": first, "refined_at": refined, "draft": nil, "heartbeat_at": started}
+	}
+	with := func(image map[string]any, column string, value any) map[string]any {
+		image = maps.Clone(image)
+		image[column] = value
+		return image
 	}
 	finished, refined := in(time.Second), in(1500*time.Millisecond)
 
@@ -425,6 +441,12 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 	wtobFxExpect(t, "a rewritten run's times", true, wtobFxAnswers(compareWToB, written, wtobWB52Answer))
 	unrefined := build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, nil)))
 	wtobFxExpect(t, "a rewritten run with no refine", true, wtobFxAnswers(compareWToB, unrefined, wtobWB52Answer))
+	drafted := build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(in(500*time.Millisecond), nil)))
+	wtobFxExpect(t, "a rewritten run whose first draft came before its end", true, wtobFxAnswers(compareWToB, drafted, wtobWB52Answer))
+	long := row("failed", finished, stamps(nil, nil))
+	long["started_at"], long["heartbeat_at"] = in(-10*time.Second), in(-5*time.Second)
+	wtobFxExpect(t, "a run that beat once", true,
+		wtobFxAnswers(compareWToB, build("failed", with(row("failed", finished, nil), "started_at", in(-10*time.Second)), long), wtobWB52Answer))
 
 	expect := func(name, want string, c identifierWToBCase) {
 		t.Helper()
@@ -439,15 +461,31 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 		build("rewritten", row("rewritten", late, nil), row("rewritten", late, stamps(late, nil))))
 	expect("refined_at before first_text_at", "is before its first_text_at",
 		build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(finished, in(500*time.Millisecond)))))
-	expect("first_text_at that is not finished_at", "is not the run's finished_at",
+	expect("first_text_at after finished_at", "is outside the run's span, from its started_at",
 		build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(refined, nil))))
+	expect("first_text_at before started_at", "is outside the run's span, from its started_at",
+		build("rewritten", row("rewritten", finished, nil), row("rewritten", finished, stamps(in(50*time.Millisecond), nil))))
+	expect("a draft left in the row", "B's ask_rewrites draft is \"Which option should proceed?\", where the run's end clears it",
+		build("failed", row("failed", finished, nil), with(row("failed", finished, stamps(nil, nil)), "draft", "Which option should proceed?")))
+	expect("no heartbeat", "B's ask_rewrites row holds heartbeat_at null, not a time",
+		build("failed", row("failed", finished, nil), with(row("failed", finished, stamps(nil, nil)), "heartbeat_at", nil)))
+	expect("a heartbeat before the run's start", "is outside the run's span, from its started_at",
+		build("failed", row("failed", finished, nil), with(row("failed", finished, stamps(nil, nil)), "heartbeat_at", in(0))))
+	expect("a heartbeat after the request's window", "is outside the run's span, from its started_at",
+		build("failed", row("failed", finished, nil), with(row("failed", finished, stamps(nil, nil)), "heartbeat_at", in(time.Minute))))
+	expect("a beat of a run that ended within 5 s", "is not its started_at",
+		build("failed", row("failed", finished, nil), with(row("failed", finished, stamps(nil, nil)), "heartbeat_at", in(500*time.Millisecond))))
 	expect("either column on W", "W's ask_rewrites row holds first_text_at, a column W's schema lacks",
 		build("failed", row("failed", finished, stamps(nil, nil)), row("failed", finished, stamps(nil, nil))))
+	expect("the draft on W", "W's ask_rewrites row holds draft, a column W's schema lacks",
+		build("failed", row("failed", finished, map[string]any{"draft": nil}), row("failed", finished, stamps(nil, nil))))
+	expect("the heartbeat on W", "W's ask_rewrites row holds heartbeat_at, a column W's schema lacks",
+		build("failed", row("failed", finished, map[string]any{"heartbeat_at": started}), row("failed", finished, stamps(nil, nil))))
 	extra := stamps(nil, nil)
 	extra["extra_at"] = nil
 	expect("another new column", "extra_at unexpected member on right", build("failed", row("failed", finished, nil), row("failed", finished, extra)))
 	// A second rewrite of one ask changes the row its first run added, so B's before image holds
-	// both columns, null after that failed run.
+	// its columns, as that failed run left them.
 	earlier, rerun := in(-time.Minute), stamps(nil, nil)
 	rerun["run"] = json.Number("2")
 	expect("a B row that existed before the window", "B's ask_rewrites row existed before the window, which no rewrite the case starts adds",
