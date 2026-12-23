@@ -138,8 +138,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
       }
-    } catch {
-    }
+    } catch {}
     return "saved"
   }
 

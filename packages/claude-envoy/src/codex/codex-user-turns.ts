@@ -404,8 +404,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
       })
     },
     idle: writes.idle,
-    observe() {
-    },
+    observe() {},
     turnEnded() {
       for (const [key, had] of submitted) {
         if (had && !hostWrote(key)) submitted.delete(key)

@@ -157,19 +157,15 @@ func TestSettlingAnAttemptClearsItsHoldWithoutDerivingTheSessionCount(t *testing
 			case "Stop":
 				expectInterrupt(t, postInterrupt(t, world.handler, "held-stop"), "held-stop", agentstream.Stopped, []string{world.message.ID}, "")
 			case "sender failure", "accepted sender failure", "sender sent", "sender queued":
-				var pending pendingMessageDelivery
-				pending.attempt = 1
-				pending.resolved = ResolvedMention{Target: "session:s1", Delivery: "steer", attemptSessionID: "s1"}
-				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries set state = 'pending', claimed_at = now() where message_id = $1 returning claimed_at`, world.message.ID).Scan(&pending.claimedAt); err != nil {
+				claim := attemptClaim{attempt: 1}
+				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries set state = 'pending', claimed_at = now() where message_id = $1 returning claimed_at`, world.message.ID).Scan(&claim.claimedAt); err != nil {
 					t.Fatal(err)
 				}
 				sent := sendOutcome{queued: outcome == "sender queued"}
 				if outcome == "sender failure" || outcome == "accepted sender failure" {
 					sent.failure = "The listener refused the Send."
 				}
-				if _, err := world.server.completeMessageDelivery(t.Context(), world.message, model.Actor{Kind: "user", ID: "alice"}, pending, sent); err != nil {
-					t.Fatal(err)
-				}
+				world.relaySend(t, claim, "s1", sent)
 			case "mode superseded":
 				strandStoredAttempt(t, world.database, "message_deliveries", "message_id", world.message.ID, "'10 minutes'", "'10 minutes'")
 				response := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/deliveries", map[string]any{"delivery": "aside"}, "alice")

@@ -1413,6 +1413,31 @@ func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead
 	}
 }
 
+// relaySend settles attempt claim.attempt of the world's message as the message relay does once
+// the listener answered its send with outcome for session: it holds the attempt's delivery intent
+// pending under the claim, as the relay's claim leaves it, and settles it (settleRelayIntent).
+func (w *writeReceiptWorld) relaySend(t *testing.T, claim attemptClaim, session string, outcome sendOutcome) {
+	t.Helper()
+	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, PostID: w.message.ID, Target: w.message.Target, Attempt: claim.attempt}
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
+		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8)
+		on conflict (post_kind, post_id, target, attempt)
+		do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
+		returning id::text
+	`, intent.PostKind, intent.PostID, intent.Target, intent.Attempt, session, model.IntentReasonDirect,
+		fmt.Sprintf("relay-send-%s-%d", w.message.ID, claim.attempt), claim.claimedAt).Scan(&intent.ID); err != nil {
+		t.Fatalf("hold the attempt's delivery intent pending: %v", err)
+	}
+	in := relaySettle{claim: claim, intentState: intentStateForOutcome(outcome), updateAttempt: true, answered: &listenerAnswered{sessionID: &session}}
+	in.attemptState, in.failure = deliveryOutcome(outcome.failure, outcome.queued)
+	in.envelopeID, in.duplicate = outcome.envelopeID, outcome.duplicate
+	relay := &messageRelay{s: w.server, intent: intent, message: w.message, actor: model.Actor{Kind: "user", ID: "alice"}}
+	if _, err := w.server.settleRelayIntent(t.Context(), intent, relay, in, model.Fence{}); err != nil {
+		t.Fatalf("settle the send: %v", err)
+	}
+}
+
 func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutcome(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []string{"late receipt", "gone", "host error before settle", "host error after settle"} {
@@ -1439,13 +1464,7 @@ func TestWriteReceiptAcceptedTransportFailureRecoversWithoutOverridingAHostOutco
 			if outcome == "host error before settle" {
 				refuse()
 			}
-			if _, err := world.server.completeMessageDelivery(t.Context(), world.message, model.Actor{Kind: "user", ID: "alice"},
-				pendingMessageDelivery{
-					attemptClaim: attemptClaim{attempt: 1, claimedAt: claimedAt},
-					resolved:     ResolvedMention{Delivery: "steer", attemptSessionID: "s1"},
-				}, sendOutcome{failure: failure}); err != nil {
-				t.Fatal(err)
-			}
+			world.relaySend(t, attemptClaim{attempt: 1, claimedAt: claimedAt}, "s1", sendOutcome{failure: failure})
 			if outcome == "host error after settle" {
 				refuse()
 			}

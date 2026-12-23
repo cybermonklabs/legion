@@ -29,6 +29,7 @@ import {
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
+import * as transcript from "./claude-transcript"
 import {
   type ClaudeTranscriptRead,
   createClaudeTranscript,

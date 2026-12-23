@@ -69,8 +69,7 @@ export async function returnDropped(directory: string, name: string): Promise<vo
   await mkdir(join(directory, "waiting"), { recursive: true, mode: 0o700 })
   try {
     await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
-  } catch {
-  }
+  } catch {}
 }
 
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
@@ -203,8 +202,7 @@ export async function returnUndecided(
   await mkdir(join(directory, to), { recursive: true, mode: 0o700 })
   try {
     await rename(checking, join(directory, to, name))
-  } catch {
-  }
+  } catch {}
 }
 
 const INBOX_CONTEXT_HEADER =
