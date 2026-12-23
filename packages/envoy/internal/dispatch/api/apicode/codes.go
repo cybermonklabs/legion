@@ -764,9 +764,6 @@ var (
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
 	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
 	FenceNotChecked = both(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable)
-	// RoleHoldersChanged refuses a write of an issue's role-holder set whose expected_revision is
-	// not the stored set's revision, also where its pairs are the stored ones.
-	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict)
 
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
 	// the status that first answer had (request_keys.go): its status is the call's, so

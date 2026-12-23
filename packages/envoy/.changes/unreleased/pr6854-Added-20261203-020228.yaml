@@ -38,20 +38,6 @@ body: |-
   the registration table has no foreign key, and the trigger's own migration takes
   `SHARE ROW EXCLUSIVE`, which waits for no reader, under a 500 ms `lock_timeout`.
 
-  An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
-  `20261202231036_issue_role_holder_revisions`), raised once by this build's write where it changes
-  a pair of the answered set, and by triggers on `issue_role_holders` and
-  `issue_role_session_holders` (migration `20261222211500_issue_role_session_holder_revisions`) for
-  each other write that changes a pair of either table, which does not set this build's
-  `legion.role_holder_revision` (0 before any pair changes; this build's repair of a drifted
-  `issue_role_holders` that keeps the answered set leaves it).
-  `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`
-  return `revision`, and `PUT` accepts optional
-  `expected_revision` (a named exception to the two-builds unknown-member rule, since no client
-  sends it before this build serves everywhere), answering `409 ROLE_HOLDERS_CHANGED` with nothing
-  stored when another revision stands (including when pairs match) and `400 INVALID_ROLE_HOLDER` if
-  negative.
-
   Two code rules under `internal/lint`, which `//packages/envoy:code_rules_vet` runs, hold the
   fence: `fencewrite` reports each bare pool write and each shared-pool transaction begun on a
   context that is not the request's on the path of a write route a Legion daemon reaches the fence

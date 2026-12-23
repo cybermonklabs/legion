@@ -1,15 +1,14 @@
 package main
 
-// legion_fence_e2e_test.go holds the Legion fence and role-holder revisions to the served binary
-// (TestTheServedFenceRefusesADeposedDaemonsWrites and TestTheServedRoleHolderSetIsRevised). Each
-// test starts envoy-dispatch as
+// legion_fence_e2e_test.go holds the Legion fence to the served binary
+// (TestTheServedFenceRefusesADeposedDaemonsWrites). The test starts envoy-dispatch as
 // cmdtest.Build makes it (startDispatchProcessWith) on a Postgres database of its own, with the
 // secrets broker's introspection stood in by ciphertokentest's stub, which answers each project's
 // daemon token as the broker mints one (session legion-daemon:<project>, the scope legion-status,
 // the project scope named with that one project), and with each daemon request signed by the key
 // that token is bound to (ciphertokentest.NewCaller), as the daemon's client signs it.
-// internal/dispatch/api's tests hold the same rules to the handler in process; these hold them to
-// the binary, its settings, its own pool, its file store and its /metrics.
+// internal/dispatch/api's tests hold the same rules to the handler in process; this one holds them
+// to the binary, its settings, its own pool, its file store and its /metrics.
 
 import (
 	"context"
@@ -21,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // The fixture projects: servedFenceA, whose daemon writes; servedFenceB, a project whose issue
@@ -59,8 +56,8 @@ const servedFenceBucket = "example-fence-files"
 
 // servedFenceWriteTables is every table the daemon writes of TestTheServedFenceRefusesADeposedDaemonsWrites
 // store their own rows in, as a diff of every table of the database around each of them at
-// FENCEA/2 reads: the issue and its events, the role-holder set by role and by session with its
-// revision and its project's mark, the project's gated steps, a document and its versions with what its settlement
+// FENCEA/2 reads: the issue and its events, the role-holder set by role and by session and its
+// project's mark, the project's gated steps, a document and its versions with what its settlement
 // owes and records, a message and its blocks, an Idempotency-Key's row, and the fence itself. It
 // leaves out the indexes and cursors the process's background passes keep (search_*, the
 // document blocks and their search, text_trees, the node and tuple store, embeddings,
@@ -70,7 +67,7 @@ const servedFenceBucket = "example-fence-files"
 // bookkeeping and not the write's.
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
+	"events", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "project_role_holder_marks", "projects", "request_keys",
 }
 
@@ -637,259 +634,4 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		served.requireChecksMoved(t, "the person's write at FENCEA/1", checks, map[string]int64{"request/ignored": 1})
 		requireStatus(personIssue, "in_progress")(t, "the person's write at FENCEA/1")
 	})
-}
-
-// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, at
-// /api/v1 and at /api/v2,
-// each on an issue of its own, written by FENCEA's daemon on its own broker token: a set never
-// written reads revision 0; a PUT of new pairs that names no revision is stored with a higher one,
-// and the revision it answers is the one a read gives; a PUT of the stored pairs leaves it; a PUT
-// that names the stored revision as expected_revision is stored with a higher one; a PUT that names
-// an older one answers 409 ROLE_HOLDERS_CHANGED and stores nothing, with other pairs and with the
-// stored pairs both; two PUTs sent at once, each naming one revision, queued behind the issue's
-// owner lock the test holds, give one stored set and one 409 ROLE_HOLDERS_CHANGED; and a change of
-// a pair by a statement on issue_role_holders that names no revision, as the build before this one
-// writes, raises the revision. At /api/v2, a PUT of the set by session
-// (/api/v2/issues/{key}/role-holder-session-set) that leaves the per-role pairs leaves the revision,
-// and one that changes them raises it, as a read of the per-role set gives it.
-func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
-	t.Parallel()
-	served := startServedFence(t, nil)
-	served.process.createProject(t, servedFenceA, "The fence's project "+servedFenceA)
-	first := []map[string]string{{"role": "implementer", "session": "ses-implementer-1"}, {"role": "tester", "session": "ses-tester-1"}}
-	second := []map[string]string{{"role": "implementer", "session": "ses-implementer-2"}, {"role": "tester", "session": "ses-tester-1"}}
-	third := []map[string]string{{"role": "reviewer", "session": "ses-reviewer-3"}}
-
-	for _, route := range []struct{ version, path string }{
-		{"v1", "/api/v1/issues/%s/role-holders"},
-		{"v2", "/api/v2/issues/%s/role-holder-set"},
-	} {
-		t.Run(route.version, func(t *testing.T) {
-			issue, _ := served.process.createIssueIn(t, servedFenceA, "Held at "+route.version, "The work.\n")
-			path := fmt.Sprintf(route.path, issue)
-			type roleHolders struct {
-				Holders []struct {
-					Role    string `json:"role"`
-					Session string `json:"session"`
-				} `json:"holders"`
-				Revision *int64 `json:"revision"`
-			}
-			decode := func(t *testing.T, what string, answer httpAnswer) (int64, []map[string]string) {
-				t.Helper()
-				var set roleHolders
-				if err := json.Unmarshal(answer.body, &set); err != nil || answer.status != http.StatusOK || set.Revision == nil {
-					t.Fatalf("%s answered %s (%v), want 200 with the set and its revision", what, answer, err)
-				}
-				pairs := make([]map[string]string, 0, len(set.Holders))
-				for _, holder := range set.Holders {
-					pairs = append(pairs, map[string]string{"role": holder.Role, "session": holder.Session})
-				}
-				return *set.Revision, sortedRoleHolders(pairs)
-			}
-			read := func(t *testing.T) (int64, []map[string]string) {
-				t.Helper()
-				return decode(t, "the read of "+issue+"'s set", served.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)))
-			}
-			put := func(t *testing.T, holders []map[string]string, expected ...int64) httpAnswer {
-				t.Helper()
-				body := map[string]any{"holders": holders, "actor": servedDaemonActor(servedFenceA)}
-				if len(expected) > 0 {
-					body["expected_revision"] = expected[0]
-				}
-				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, encodedBody(t, body))
-			}
-			// stores sends the PUT, requires that it stored holders, and answers the revision it
-			// answered, which must be the one a read of the set gives.
-			stores := func(t *testing.T, what string, holders []map[string]string, expected ...int64) int64 {
-				t.Helper()
-				revision, pairs := decode(t, what, put(t, holders, expected...))
-				read, stored := read(t)
-				if read != revision {
-					t.Errorf("%s answered revision %d, and a read of the set answers %d", what, revision, read)
-				}
-				if want := sortedRoleHolders(holders); !slices.EqualFunc(pairs, want, maps.Equal) || !slices.EqualFunc(stored, want, maps.Equal) {
-					t.Errorf("%s answered %v, and the issue stores %v, want %v", what, pairs, stored, want)
-				}
-				return revision
-			}
-			sequence := func(t *testing.T) int64 {
-				t.Helper()
-				var last int64
-				if err := served.database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue).Scan(&last); err != nil {
-					t.Fatalf("read %s's sequence: %v", issue, err)
-				}
-				return last
-			}
-
-			if revision, pairs := read(t); revision != 0 || len(pairs) != 0 {
-				t.Fatalf("a set never written reads revision %d with %v, want 0 with no pair", revision, pairs)
-			}
-			stored := stores(t, "the PUT of new pairs naming no revision", first)
-			if stored <= 0 {
-				t.Fatalf("the PUT of new pairs naming no revision answered revision %d, want one above 0", stored)
-			}
-			if again := stores(t, "the PUT of the stored pairs", first); again != stored {
-				t.Errorf("the PUT of the stored pairs answered revision %d, want the stored %d", again, stored)
-			}
-			older := stored
-			stored = stores(t, fmt.Sprintf("the PUT of other pairs naming the stored revision %d", older), second, older)
-			if stored <= older {
-				t.Fatalf("the PUT naming the stored revision %d answered revision %d, want a higher one", older, stored)
-			}
-
-			for _, attempt := range []struct {
-				name    string
-				holders []map[string]string
-			}{
-				{"other pairs", third},
-				{"the stored pairs", second},
-			} {
-				what := fmt.Sprintf("a PUT of %s naming the older revision %d", attempt.name, older)
-				last := sequence(t)
-				if answer := put(t, attempt.holders, older); answer.status != http.StatusConflict || answer.code() != contracts.RoleHoldersChangedCode {
-					t.Errorf("%s answered %s, want 409 %s", what, answer, contracts.RoleHoldersChangedCode)
-				}
-				if revision, pairs := read(t); revision != stored || !slices.EqualFunc(pairs, sortedRoleHolders(second), maps.Equal) {
-					t.Errorf("after %s, the set reads revision %d with %v, want %d with %v", what, revision, pairs, stored, second)
-				}
-				if after := sequence(t); after != last {
-					t.Errorf("%s moved %s's sequence from %d to %d, want no event", what, issue, last, after)
-				}
-			}
-
-			// Both PUTs wait on the issue's owner lock, which the test holds, so each reads the set
-			// only once the lock is let go, one after the other.
-			holder := lockIssue(t, served.database, issue)
-			sets := [][]map[string]string{third, first}
-			answers := make([]httpAnswer, len(sets))
-			failures := make([]error, len(sets))
-			var sent sync.WaitGroup
-			for index, set := range sets {
-				body := encodedBody(t, map[string]any{"holders": set, "actor": servedDaemonActor(servedFenceA), "expected_revision": stored})
-				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+path, servedDaemonToken(servedFenceA))
-				header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
-				sent.Go(func() { answers[index], failures[index] = served.process.trySend(http.MethodPut, path, body, header) })
-			}
-			storetest.WaitForLockWaiters(t, holder, len(sets))
-			if err := holder.Rollback(context.Background()); err != nil {
-				t.Fatalf("let %s's owner lock go: %v", issue, err)
-			}
-			sent.Wait()
-			kept := -1
-			for index, answer := range answers {
-				switch {
-				case failures[index] != nil:
-					t.Fatalf("the PUT of %v naming revision %d: %v", sets[index], stored, failures[index])
-				case answer.status == http.StatusOK && kept >= 0:
-					t.Fatalf("both PUTs naming revision %d stored: %s and %s", stored, answers[kept], answer)
-				case answer.status == http.StatusOK:
-					kept = index
-				case answer.status != http.StatusConflict || answer.code() != contracts.RoleHoldersChangedCode:
-					t.Errorf("the PUT of %v naming revision %d answered %s, want 200 or 409 %s", sets[index], stored, answer, contracts.RoleHoldersChangedCode)
-				}
-			}
-			if kept < 0 {
-				t.Fatalf("neither PUT naming revision %d stored: %s and %s", stored, answers[0], answers[1])
-			}
-			revision, pairs := read(t)
-			if revision <= stored || !slices.EqualFunc(pairs, sortedRoleHolders(sets[kept]), maps.Equal) {
-				t.Fatalf("after the two PUTs naming revision %d, the set reads revision %d with %v, want a higher one with %v, the set of the one that stored",
-					stored, revision, pairs, sets[kept])
-			}
-
-			// The publication of the build before this one, which knows no revision: a statement that
-			// changes a pair.
-			if _, err := served.database.Pool.Exec(context.Background(),
-				`update issue_role_holders set session = 'ses-changed-by-an-earlier-build' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
-				t.Fatalf("change a pair of %s by a statement: %v", issue, err)
-			}
-			if after, _ := read(t); after <= revision {
-				t.Errorf("after a statement changed a pair of %s, the set reads revision %d, want one above %d", issue, after, revision)
-			}
-		})
-	}
-
-	t.Run("v2 by session", func(t *testing.T) {
-		issue, _ := served.process.createIssueIn(t, servedFenceA, "Held by session", "The work.\n")
-		setPath := fmt.Sprintf("/api/v2/issues/%s/role-holder-set", issue)
-		sessionPath := fmt.Sprintf("/api/v2/issues/%s/role-holder-session-set", issue)
-		type holder struct {
-			Role      string `json:"role"`
-			Session   string `json:"session"`
-			Claim     string `json:"claim,omitempty"`
-			WorksStep bool   `json:"works_step,omitempty"`
-		}
-		type answered struct {
-			Holders  []holder `json:"holders"`
-			Revision *int64   `json:"revision"`
-		}
-		get := func(t *testing.T, path string) answered {
-			t.Helper()
-			answer := served.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-			var set answered
-			if err := json.Unmarshal(answer.body, &set); err != nil || answer.status != http.StatusOK {
-				t.Fatalf("the read of %s answered %s (%v), want 200", path, answer, err)
-			}
-			return set
-		}
-		// perRole reads the per-role set: its revision and its pairs, each "role=session".
-		perRole := func(t *testing.T) (int64, []string) {
-			t.Helper()
-			set := get(t, setPath)
-			if set.Revision == nil {
-				t.Fatalf("the read of %s answered no revision", setPath)
-			}
-			pairs := make([]string, 0, len(set.Holders))
-			for _, h := range set.Holders {
-				pairs = append(pairs, h.Role+"="+h.Session)
-			}
-			slices.Sort(pairs)
-			return *set.Revision, pairs
-		}
-		put := func(t *testing.T, path string, holders []holder) {
-			t.Helper()
-			body := encodedBody(t, map[string]any{"holders": holders, "actor": servedDaemonActor(servedFenceA)})
-			if answer := served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, body); answer.status != http.StatusOK {
-				t.Fatalf("the PUT of %v to %s answered %s, want 200", holders, path, answer)
-			}
-		}
-		claim := func(role string) string { return legionclaim.RoleToken(strings.ToLower(servedFenceA), issue, role) }
-
-		put(t, setPath, []holder{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}})
-		start, pairs := perRole(t)
-		if want := []string{"implementer=ses-implementer-1", "tester=ses-tester-1"}; start <= 0 || !slices.Equal(pairs, want) {
-			t.Fatalf("after the per-role PUT the set reads revision %d with %v, want one above 0 with %v", start, pairs, want)
-		}
-
-		// A second session of the tester's role whose claim does not work the step, and claims on the
-		// two holders the per-role set names: the set by session changes, its fold does not.
-		kept := []holder{
-			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
-			{Role: "tester", Session: "ses-tester-1", Claim: claim("tester"), WorksStep: true},
-			{Role: "tester", Session: "ses-tester-2"},
-		}
-		put(t, sessionPath, kept)
-		if stored := get(t, sessionPath); len(stored.Holders) != len(kept) {
-			t.Fatalf("after the by-session PUT that keeps the fold, the set by session holds %v, want the %d holders it named", stored.Holders, len(kept))
-		}
-		if revision, pairs := perRole(t); revision != start || !slices.Equal(pairs, []string{"implementer=ses-implementer-1", "tester=ses-tester-1"}) {
-			t.Errorf("after the by-session PUT that keeps the per-role pairs, the set reads revision %d with %v, want %d with the same pairs", revision, pairs, start)
-		}
-
-		// The tester's step moves to the second session: the per-role pair of the tester changes.
-		moved := []holder{
-			{Role: "implementer", Session: "ses-implementer-1", Claim: claim("implementer"), WorksStep: true},
-			{Role: "tester", Session: "ses-tester-1"},
-			{Role: "tester", Session: "ses-tester-2", Claim: claim("tester"), WorksStep: true},
-		}
-		put(t, sessionPath, moved)
-		if revision, pairs := perRole(t); revision != start+1 || !slices.Equal(pairs, []string{"implementer=ses-implementer-1", "tester=ses-tester-2"}) {
-			t.Errorf("after the by-session PUT that moves the tester's pair, the set reads revision %d with %v, want %d with tester=ses-tester-2", revision, pairs, start+1)
-		}
-	})
-}
-
-// sortedRoleHolders is holders sorted by role, as the comparisons read a set.
-func sortedRoleHolders(holders []map[string]string) []map[string]string {
-	return slices.SortedFunc(slices.Values(holders), func(a, b map[string]string) int { return strings.Compare(a["role"], b["role"]) })
 }

@@ -127,7 +127,6 @@ import {
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
-  ROLE_HOLDERS_CHANGED_CODE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -1321,18 +1320,16 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // LegionEpochHeader is the request header a Legion daemon puts on each write, naming its project
 // and its epoch (<project>/<epoch>), which Dispatch compares with the project's fence. The codes
 // beside it are the refusals the daemon acts on: StaleEpochCode, a write below the fence or with no
-// header above 0; EpochNotRaisedCode, a write above the fence; FenceBusyCode and
-// FenceNotCheckedCode, a raise of the fence to send again after its Retry-After; and
-// RoleHoldersChangedCode, a write of an issue's role-holder set whose expected_revision is not the
-// stored set's. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
-// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+// header above 0; EpochNotRaisedCode, a write above the fence; and FenceBusyCode and
+// FenceNotCheckedCode, a raise of the fence to send again after its Retry-After. Generated from
+// LEGION_EPOCH_HEADER and the *_CODE constants beside it in packages/contracts, so the server's
+// answers and every client's reading of them cannot drift apart.
 const (
-	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}
-	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
-	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
-	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
-	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
-	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
+	LegionEpochHeader   = ${JSON.stringify(LEGION_EPOCH_HEADER)}
+	StaleEpochCode      = ${JSON.stringify(STALE_EPOCH_CODE)}
+	EpochNotRaisedCode  = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
+	FenceBusyCode       = ${JSON.stringify(FENCE_BUSY_CODE)}
+	FenceNotCheckedCode = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
 )
 
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads

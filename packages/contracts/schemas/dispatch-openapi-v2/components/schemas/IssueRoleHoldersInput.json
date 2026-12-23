@@ -10,13 +10,6 @@
         }
       ]
     },
-    "expected_revision": {
-      "minimum": 0,
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
     "holders": {
       "items": {
         "$ref": "#/components/schemas/IssueRoleHolder"

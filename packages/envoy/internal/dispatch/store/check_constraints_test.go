@@ -305,7 +305,6 @@ var checkKinds = map[string]checkClass{
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
 	"issue_links.issue_links_check":                                                   rowInvariant,
 	"issue_links.issue_links_kind_check":                                              onlySQL("replaceBlockers writes the SQL literal blocked_by, not a Go enum"),
-	"issue_role_holder_revisions.issue_role_holder_revisions_revision_check":          numericInvariant,
 	"issue_role_holders.issue_role_holders_session_check":                             canonicalText,
 	"issue_role_session_holders.issue_role_session_holders_session_check":             canonicalText,
 	"issue_resolved_fill.issue_resolved_fill_singleton_check":                         singleton,

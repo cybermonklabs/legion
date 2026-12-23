@@ -567,8 +567,7 @@ var (
 	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
-// The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
-// set that names the revision it replaces.
+// The conditions of a raise of a project's Legion fence.
 var (
 	// FenceRaisedByAnother is a raise of a project's fence by a caller that is not the project's
 	// daemon (FenceWriter).
@@ -582,9 +581,6 @@ var (
 	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
 	// the fence may still serve (FenceNotChecked).
 	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
-	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
-	// the stored set's revision (RoleHoldersChanged).
-	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}
 )
 
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its

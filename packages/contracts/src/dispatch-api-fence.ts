@@ -1,6 +1,6 @@
 /**
  * The Legion fence of the Dispatch API: the header a Legion daemon's write names its epoch in, and
- * the codes of the refusals the daemon and a writer of an issue's role-holder set act on.
+ * the codes of the refusals the daemon acts on.
  * `scripts/gen-go.ts` emits each into Go, so the server's answers and every client's reading of
  * them are one literal. This module builds no schema and imports nothing.
  */
@@ -40,8 +40,3 @@ export const FENCE_BUSY_CODE = "FENCE_BUSY";
  *  server process of a build that does not check the fence may still serve: the fence is as it was,
  *  and the daemon sends the raise again after `Retry-After`. */
 export const FENCE_NOT_CHECKED_CODE = "FENCE_NOT_CHECKED";
-
-/** The code of the `409` for a write of an issue's role-holder set that names an `expected_revision`
- *  other than the stored set's revision, also where its pairs are the stored ones: the set moved
- *  since that revision, and the write changed nothing. The writer reads the set again. */
-export const ROLE_HOLDERS_CHANGED_CODE = "ROLE_HOLDERS_CHANGED";

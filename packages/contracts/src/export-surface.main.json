@@ -572,7 +572,6 @@
     "PublishedDispatchEvent": "type",
     "PutArchitectureSourceInput": "type",
     "RECEIPT_TIMEOUT_CAUSE": "constant",
-    "ROLE_HOLDERS_CHANGED_CODE": "constant",
     "ROLE_TOPIC_PREFIX": "constant",
     "RebuildArtifactInput": "type",
     "RecordCheckResultInput": "type",
