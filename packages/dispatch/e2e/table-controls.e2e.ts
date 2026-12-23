@@ -6125,7 +6125,6 @@ test("the project List waits for the agent list before counting takeable claims"
     as: "agent",
     token,
   });
-  await setLiveSessions([]);
   await setSessionRecord(holder.session_id, "absent");
   let holding = true;
   const held: Route[] = [];
