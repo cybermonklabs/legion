@@ -6,10 +6,11 @@ package native
 import "regexp"
 
 // The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
-// catch-up, role service and reply prefixes, the sync token and subject of the context records,
-// and the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// ENVOY_CONTROL_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
-// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// broker's wake lane and the listener's notice to a session, the catch-up, role service and reply
+// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CONTROL_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
@@ -34,6 +35,8 @@ const (
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
 	CatchupVisibilitySubject = "notifications.envoy.control.catchup.visibility"
 	CatchupWitnessSubject    = "notifications.envoy.control.catchup.witness"
+	BrokerWakePrefix         = "notifications.envoy.brokerwake."
+	NoticePrefix             = "notifications.envoy.notice."
 	PresenceBucket           = "envoy_presence"
 	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"

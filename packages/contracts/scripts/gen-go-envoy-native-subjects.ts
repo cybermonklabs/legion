@@ -14,6 +14,7 @@ import {
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_PREFIX,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
@@ -30,6 +31,7 @@ import {
   ENVOY_MAILBOX_FENCE_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_NOTICE_PREFIX,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
@@ -69,10 +71,11 @@ package native
 import "regexp"
 
 // The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
-// catch-up, role service and reply prefixes, the sync token and subject of the context records,
-// and the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// ENVOY_CONTROL_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
-// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// broker's wake lane and the listener's notice to a session, the catch-up, role service and reply
+// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CONTROL_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
@@ -97,6 +100,8 @@ const (
 	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
 	CatchupVisibilitySubject = ${JSON.stringify(ENVOY_CATCHUP_VISIBILITY_SUBJECT)}
 	CatchupWitnessSubject = ${JSON.stringify(ENVOY_CATCHUP_WITNESS_SUBJECT)}
+	BrokerWakePrefix = ${JSON.stringify(ENVOY_BROKER_WAKE_PREFIX)}
+	NoticePrefix = ${JSON.stringify(ENVOY_NOTICE_PREFIX)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}

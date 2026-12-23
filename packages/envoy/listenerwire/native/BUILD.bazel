@@ -56,6 +56,7 @@ go_test(
         "scope_permits_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
+        "subjects_parse_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",

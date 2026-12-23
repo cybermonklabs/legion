@@ -91,6 +91,13 @@ export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
 /** Catch-up's witness of a new sending connection (CatchupWitness), one subject of ENVOY_CONTROL
  *  for every replica's witness. */
 export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
+/** The secrets broker's wake of one session, `<prefix><sid>`, which only the `broker-wake` kind
+ *  publishes: direct mail of that session. */
+export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session, the dead letter of a role copy the legacy listener keeps,
+ *  sent to the copy's stated sender: `<prefix><project>.<sid>`, the project a key of its own token
+ *  or `NO_PROJECT`. It answers that project, so it is no native family. */
+export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -158,10 +165,11 @@ const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MA
  * (84), the head subject (93, as long as the head key's subject), the dead-letter subject (96),
  * the session service subject of the longest verb (106), the role catch-up subject (96), the
  * transfer key subject (20) and the presence key subject of the longest instance token
- * (19 + 1 + 86 = 106). The agent-input subject and the project-less direct message hold fewer, and
- * the native position key, the predecessor-progress key and the context records' other keys are
- * digests, as long whatever the session id. envoy-native-subjects.test.ts measures each builder
- * and holds this to them.
+ * (19 + 1 + 86 = 106). The agent-input subject, the project-less direct message, the broker-wake
+ * lane (31) and the notice (38 under the longest project key) hold fewer, and the native position
+ * key, the predecessor-progress key and the context records' other keys are digests, as long
+ * whatever the session id. envoy-native-subjects.test.ts measures each builder and holds this to
+ * them.
  */
 const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
   ENVOY_SESSION_MAILBOX_PREFIX.length + CONTEXT_TOKEN_BYTES,
@@ -469,6 +477,20 @@ export function roleDeadLetterSubject(project: string, role: string): string {
 /** The subject of a session's transfer key, `<sid>` in the `envoy_transfers` bucket. */
 export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
+}
+
+/** The secrets broker's wake of session `sid`: `notifications.envoy.brokerwake.<sid>`. */
+export function brokerWakeSubject(sid: string): string {
+  return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
+}
+
+/** The listener's notice to session `sid` under `project`, a project key or `NO_PROJECT`:
+ *  `notifications.envoy.notice.<project>.<sid>`. */
+export function noticeSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
 }
 
 /** A Legion daemon's trusted read, under its project token. */

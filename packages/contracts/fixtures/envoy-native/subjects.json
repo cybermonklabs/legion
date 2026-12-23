@@ -230,6 +230,21 @@
         "ses_b"
       ],
       "want": "$KV.envoy_session_positions.p.ebf4e69fcaf331e2d8d2b41f6b21dce8c76d5aa954075c3a21b1bf6688009711"
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses_a"],
+      "want": "notifications.envoy.brokerwake.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses_a"],
+      "want": "notifications.envoy.notice.INFRA.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.envoy.notice._.ses_a"
     }
   ],
   "refused": [
@@ -395,6 +410,26 @@
     {
       "fn": "predecessorProgressKeySubject",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE", "ses_b"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses.a"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": [""]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["infra", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses.a"]
     }
   ],
   "sessionIds": [
@@ -678,6 +713,16 @@
         "args": ["_", "{sid}"],
         "want": "notifications.agent._.{sid}",
         "refuses": false
+      },
+      {
+        "fn": "brokerWakeSubject",
+        "args": ["{sid}"],
+        "want": "notifications.envoy.brokerwake.{sid}"
+      },
+      {
+        "fn": "noticeSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.envoy.notice.INFRA.{sid}"
       }
     ],
     "legacy": [
