@@ -4,7 +4,7 @@
 // socket is a syscall.Handle and this file does not compile, so it builds on unix alone. Every
 // caller of Reserve runs its tests on Linux (testnats's Gate and HubProcess, envoy-infra's reservePorts).
 
-package testport
+package testloopback
 
 import (
 	"fmt"
@@ -25,11 +25,8 @@ import (
 // the intended server. A reservation therefore cannot guarantee that the server's later bind succeeds.
 // Each caller chooses which addresses it reserves (testnats's Gate and HubProcess, envoy-infra's reservePorts).
 //
-// Unlike Refused, the reservation sets SO_REUSEADDR, so a process the caller starts can bind the
-// port; Refused sets neither reuse option, so nothing can.
-//
-// The daemon module's copy of this package (testport.go's comment) has no Reserve: it has no
-// caller there.
+// Unlike testport.Refused, the reservation sets SO_REUSEADDR, so a process the caller starts can
+// bind the port. testport.Refused sets neither reuse option, so nothing can.
 func Reserve(addr syscall.Sockaddr, setup ...func(fd int) error) (int, int, error) {
 	family := syscall.AF_INET
 	if _, ok := addr.(*syscall.SockaddrInet6); ok {

@@ -20,7 +20,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -385,8 +385,8 @@ type HubProcess struct {
 // the service's own user.
 func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
 	t.Helper()
-	ip := testport.LoopbackIP()
-	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
+	ip := testloopback.LoopbackIP()
+	reservation, port, err := testloopback.Reserve(&syscall.SockaddrInet4{Addr: [4]byte(ip)})
 	if err != nil {
 		t.Fatalf("reserve the hub process's address: %v", err)
 	}

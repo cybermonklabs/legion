@@ -49,7 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -239,7 +239,7 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 
 // startRetrying calls start, which starts what and has removed whatever it started when it fails
 // (removedOnFailure), again while Docker refuses the start because a host port it picked to publish
-// one of the container's ports is in use (testport.AddressInUse), up to testport.RetryAddressInUse's
+// one of the container's ports is in use (testloopback.AddressInUse), up to testloopback.RetryAddressInUse's
 // three calls, and writes each refusal to standard error, which the test binary's output holds
 // (telemetrytest, storeimage.go). The containers this command starts publish their ports at
 // Docker's default binding, where Docker picks each host port, and another process can hold the
@@ -253,11 +253,11 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 func startRetrying[S any](what string, start func() (S, error)) (S, error) {
 	var started S
 	attempt := 0
-	err := testport.RetryAddressInUse(func() error {
+	err := testloopback.RetryAddressInUse(func() error {
 		attempt++
 		var err error
 		started, err = start()
-		if testport.AddressInUse(err) {
+		if testloopback.AddressInUse(err) {
 			fmt.Fprintf(os.Stderr, "eventstoreimage: start %s, attempt %d: Docker refused a host port it picked as in use: %v\n", what, attempt, err)
 		}
 		return err

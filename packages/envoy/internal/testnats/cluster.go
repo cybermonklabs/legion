@@ -15,7 +15,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // Cluster is n nats-servers in this test process, routed to each other with JetStream clustered
@@ -140,7 +140,7 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 // startCluster starts the n members StartClusterConfig describes, each taking l as its file store
 // limit, or none for noFileStoreLimit, each member's directory made in parent as startIn makes it,
-// and each member's relay listening on a loopback address of its own (testport.ListenLoopback),
+// and each member's relay listening on a loopback address of its own (testloopback.ListenLoopback),
 // and returns without waiting for JetStream.
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
@@ -152,7 +152,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	listeners := make([]net.Listener, n)
 	relays := make([]*relay, n)
 	for i := range n {
-		listener, err := testport.ListenLoopback()
+		listener, err := testloopback.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold member %d's route port: %v", i, err)
 		}

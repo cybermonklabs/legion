@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // Request is one CONNECT a Server received: its address type (0x01 an IPv4 address, 0x03 a domain
@@ -89,7 +89,7 @@ func StartClosed(t testing.TB, target string) *Server {
 	}
 	server := &Server{target: target, held: os.NewFile(uintptr(fd), "testsocks5 held socket")}
 	t.Cleanup(server.Close)
-	ip := testport.LoopbackIP()
+	ip := testloopback.LoopbackIP()
 	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte(ip)}); err != nil {
 		t.Fatalf("bind a port at %s for the closed SOCKS5 test server: %v", ip, err)
 	}
@@ -103,7 +103,7 @@ func StartClosed(t testing.TB, target string) *Server {
 
 func start(t testing.TB, server *Server) *Server {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the SOCKS5 test server: %v", err)
 	}

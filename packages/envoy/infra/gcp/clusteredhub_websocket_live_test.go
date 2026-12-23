@@ -43,7 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -75,7 +75,7 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	require.NoError(t, os.WriteFile(path, []byte(auth+"\nwebsocket: "+string(encoded)+"\n"), 0o600))
 	opts, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err)
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	opts.Host, opts.Websocket.Host, opts.HTTPHost = host, host, host
 	opts.Port, opts.Websocket.Port, opts.HTTPPort = -1, -1, -1
 	opts.NoSigs = true
@@ -439,7 +439,7 @@ func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
 
 func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 	t.Helper()
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
+	listener, err := net.Listen("tcp", net.JoinHostPort(testloopback.LoopbackIP().String(), "0"))
 	require.NoError(t, err)
 	target := &atomic.Value{}
 	target.Store(initial)

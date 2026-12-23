@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -891,14 +891,14 @@ type sentRecorder struct {
 }
 
 // startSentRecorder relays to the server uri names, from a loopback address of its own
-// (testport.LoopbackIP). Its url is uri pointed at the recorder.
+// (testloopback.LoopbackIP). Its url is uri pointed at the recorder.
 func startSentRecorder(t *testing.T, uri string) *sentRecorder {
 	t.Helper()
 	server, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse %q: %v", uri, err)
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
+	listener, err := net.Listen("tcp", net.JoinHostPort(testloopback.LoopbackIP().String(), "0"))
 	if err != nil {
 		t.Fatalf("recorder listen: %v", err)
 	}

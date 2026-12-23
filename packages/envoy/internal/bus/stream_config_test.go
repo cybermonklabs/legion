@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +97,7 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 	var reached atomic.Int32
 	urls := make([]string, 0, silentServers)
 	for range silentServers {
-		listener, err := testport.ListenLoopback()
+		listener, err := testloopback.ListenLoopback()
 		if err != nil {
 			t.Fatalf("listen: %v", err)
 		}

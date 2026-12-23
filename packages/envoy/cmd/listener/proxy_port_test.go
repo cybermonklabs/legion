@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,7 +38,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		"ENVOY_LISTEN_FD=3",
 		"ENVOY_PROXY_PORT=0",
 	}
-	primary, err := testport.ListenLoopback()
+	primary, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +259,7 @@ func TestListenerProxyPortPreservesCloseWrite(t *testing.T) {
 
 func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 	t.Parallel()
-	primary, err := testport.ListenLoopback()
+	primary, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +298,7 @@ func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 func TestListenerRefusesInvalidOrOccupiedProxyPort(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
-	occupied, err := testport.ListenLoopback()
+	occupied, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

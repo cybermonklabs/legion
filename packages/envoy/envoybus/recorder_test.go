@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,7 +31,7 @@ func recordRoomWire(t *testing.T, upstream string) *roomWire {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	require.NoError(t, err)
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	require.NoError(t, err)
 	recorder := &roomWire{url: "nats://" + listener.Addr().String()}
 	var workers sync.WaitGroup

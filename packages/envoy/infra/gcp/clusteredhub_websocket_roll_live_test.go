@@ -36,7 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // rollRoute is a test-owned L4 route to the cluster's rendered WSS listeners. Each dial is
@@ -51,7 +51,7 @@ type rollRoute struct {
 
 func startRollRoute(t *testing.T, backends [3]string) *rollRoute {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	require.NoError(t, err)
 	r := &rollRoute{listener: listener, backends: backends}
 	r.workers.Add(1)

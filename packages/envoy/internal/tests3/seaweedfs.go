@@ -31,7 +31,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testservicetiming"
@@ -240,7 +240,7 @@ var portFlags = []string{
 // return is process-start in the timing file; then through GET / with 200 is process-ready.
 //
 // It listens on 127.0.0.1 alone, on ports the kernel chose and t holds for its whole life
-// (testport.Reserve): each reservation binds with SO_REUSEADDR and never listens, so weed binds
+// (testloopback.Reserve): each reservation binds with SO_REUSEADDR and never listens, so weed binds
 // beside it and no other socket asking the kernel for a port gets one of them. The filer's and
 // S3 gateway's unix sockets use a short directory of t's own (testtmp), so none is left behind.
 // The rest of its flags are //bazel/seaweedfs:server's (bazel/seaweedfs/weed_server.sh).
@@ -249,7 +249,7 @@ func startWeedServer(t testing.TB) server {
 	began := time.Now()
 	s := server{weed: weedPath(t), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
 	for i := range portFlags {
-		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+		fd, port, err := testloopback.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
 			t.Fatalf("reserve a port for the S3-compatible server: %v", err)
 		}

@@ -1,6 +1,6 @@
 // Command loopbackhost prints a loopback address for one NATS server a script starts itself, claimed
 // for the script, so the server's listeners, and its clients' URL, name an address no other stack
-// of this user listens on (testport.Claim). A script that runs a nats-server binary or container
+// of this user listens on (loopbackclaim.Claim). A script that runs a nats-server binary or container
 // on such an address asks here once per run, through packages/envoy/scripts/lib/nats-host.sh, and
 // passes the address to every start (`-a <address>`, `docker run -p <address>::4222`); so does
 // e2e-refill.sh, whose --natsd-bin natsd must honor -a and -p but need not take -claim-for. A
@@ -26,7 +26,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/loopbackclaim"
 )
 
 func main() {
@@ -50,9 +50,9 @@ func run(args []string) error {
 		return fmt.Errorf("-owner names no process id")
 	}
 	if *release != "" {
-		return testport.Release(testport.ClaimDir(), *release, *owner)
+		return loopbackclaim.Release(loopbackclaim.ClaimDir(), *release, *owner)
 	}
-	host, err := testport.Claim(testport.ClaimDir(), *owner)
+	host, err := loopbackclaim.Claim(loopbackclaim.ClaimDir(), *owner)
 	if err != nil {
 		return err
 	}

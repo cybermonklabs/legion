@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -255,7 +255,7 @@ func secondPod(t *testing.T, r *rig) string {
 		UpstreamRoots:  r.service.Authority().Pool(),
 		AzureAuthority: r.proxy.azureAuthority,
 	})
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("bind the second pod's proxy port: %v", err)
 	}

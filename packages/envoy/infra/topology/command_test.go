@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -569,12 +570,12 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 }
 
 // connectionProbe counts every TCP connection accepted, including one closed before the
-// command returns, at a loopback address of its own (testport.ListenLoopback), which no client
+// command returns, at a loopback address of its own (testloopback.ListenLoopback), which no client
 // another test left dialing reaches. Closing and joining it proves no connect without a guessed
 // quiet interval.
 func connectionProbe(t *testing.T) (string, func()) {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	require.NoError(t, err)
 	count := make(chan int, 1)
 	go func() {

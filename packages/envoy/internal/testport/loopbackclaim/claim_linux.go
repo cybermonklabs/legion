@@ -1,6 +1,6 @@
 //go:build linux && !android
 
-package testport
+package loopbackclaim
 
 import (
 	"errors"
@@ -18,7 +18,7 @@ import (
 // is broken (one that gives the same address every time), not that the machine is full.
 const claimDraws = 64
 
-// ClaimFrom is Claim with each address drawn from draw rather than LoopbackIP, so a test can
+// ClaimFrom is Claim with each address drawn from draw rather than testloopback.LoopbackIP, so a test can
 // choose the address a claim meets: one a live process holds, or one that is not up.
 func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 	if err := ownClaimDir(dir); err != nil {

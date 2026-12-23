@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +64,7 @@ func startListenerRelay(t *testing.T, uri string) *listenerRelay {
 	if err != nil {
 		t.Fatalf("parse NATS URL %q: %v", uri, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for relay: %v", err)
 	}

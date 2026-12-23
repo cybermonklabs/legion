@@ -1,4 +1,5 @@
-package testport
+// Package testloopback allocates loopback addresses and ports for test listeners.
+package testloopback
 
 import (
 	"math/rand/v2"
@@ -37,7 +38,7 @@ func ListenLoopback() (net.Listener, error) {
 // never hands out a port that is held.
 // The probes are closed before LoopbackPorts returns, so another program can take one of the
 // ports before the caller's process binds it: a caller retries a bind refused for that
-// (AddressInUse) on a fresh address and fresh ports. That freed-port race is the class Refused
+// (AddressInUse) on a fresh address and fresh ports. That freed-port race is the class testport.Refused
 // closes for a peer that is not there; a port another process must bind cannot be held here.
 func LoopbackPorts(n int) (string, []int, error) {
 	host := LoopbackIP().String()

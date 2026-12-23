@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -397,7 +397,7 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 // It returns when in ends, with the server shut down.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host:      testport.LoopbackIP().String(),
+		Host:      testloopback.LoopbackIP().String(),
 		Port:      -1,
 		JetStream: true,
 		StoreDir:  storeDir,

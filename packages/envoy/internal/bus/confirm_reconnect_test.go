@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +26,7 @@ import (
 // with it true it serves the client's next connection, so the reconnect completes.
 func denyThenDrop(t *testing.T, subject string, reconnectable bool) string {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 // lines.
 func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

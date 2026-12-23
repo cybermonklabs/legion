@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -909,7 +909,7 @@ func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
 	if err != nil || server.Host == "" {
 		t.Fatalf("parse NATS URL %q: %v", target, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for held flush relay: %v", err)
 	}

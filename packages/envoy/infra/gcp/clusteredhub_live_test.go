@@ -39,7 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -459,7 +459,7 @@ type hubServer struct {
 	name string
 	dir  string
 	// host is the address the server's client, monitoring and route ports listen on: a loopback
-	// address of the test's own (testport.LoopbackIP), where a pod's server listens on every
+	// address of the test's own (testloopback.LoopbackIP), where a pod's server listens on every
 	// address of its pod. A client another test left dialing 127.0.0.1, at a port the kernel has
 	// since given this server, cannot reach it there.
 	host                   string
@@ -722,11 +722,11 @@ func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
 }
 
 // reservePort reserves one port, as reservePorts describes, and returns it: a reservation
-// (testport.Reserve) on :: with IPV6_V6ONLY off, so it holds the port on every IPv4 address too,
+// (testloopback.Reserve) on :: with IPV6_V6ONLY off, so it holds the port on every IPv4 address too,
 // at a port the kernel chooses, held until the test ends.
 func reservePort(t *testing.T) int {
 	t.Helper()
-	fd, port, err := testport.Reserve(&syscall.SockaddrInet6{}, func(fd int) error {
+	fd, port, err := testloopback.Reserve(&syscall.SockaddrInet6{}, func(fd int) error {
 		return syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, 0)
 	})
 	require.NoError(t, err, "reserve a port the kernel chooses on every address")
@@ -748,7 +748,7 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 	copy(addr.Addr[:], ip)
 	ports := make([]int, n)
 	for i := range ports {
-		fd, port, err := testport.Reserve(addr)
+		fd, port, err := testloopback.Reserve(addr)
 		require.NoError(t, err, "reserve a port the kernel chooses on %s", host)
 		t.Cleanup(func() { _ = syscall.Close(fd) })
 		ports[i] = port
@@ -773,7 +773,7 @@ func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Pr
 // Deliberate restarts must not call this helper because they must keep their endpoints.
 func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Process, error)) {
 	t.Helper()
-	err := testport.RetryAddressInUse(func() error {
+	err := testloopback.RetryAddressInUse(func() error {
 		started, err := attempt()
 		if err != nil {
 			for _, p := range started {
@@ -1127,7 +1127,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
 	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
 
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
 		return r.newHubCluster(t, natsServer, host, ports)
 	})

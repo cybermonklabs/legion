@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -267,7 +267,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 // headers without sharing a listener with any other command test.
 func serviceDescServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // UnansweredRelay is a TCP relay between a client and a real NATS server that counts the requests
@@ -92,7 +92,7 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the relay relays to: %v", target, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the relay: %v", err)
 	}

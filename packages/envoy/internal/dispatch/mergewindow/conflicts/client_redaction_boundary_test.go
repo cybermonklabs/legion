@@ -15,14 +15,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAConflictWorkerTransportErrorDoesNotExposeACredential(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_transport_boundary_fixture_credential_must_not_leak"
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,14 +57,14 @@ type relayLink struct {
 }
 
 // startRelayProxy relays to the server uri names, from a loopback address of its own
-// (testport.LoopbackIP). Its url is uri pointed at the proxy, userinfo and all.
+// (testloopback.LoopbackIP). Its url is uri pointed at the proxy, userinfo and all.
 func startRelayProxy(t *testing.T, uri string) *relayProxy {
 	t.Helper()
 	server, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse %q: %v", uri, err)
 	}
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatalf("proxy listen on %s: %v", host, err)
@@ -265,11 +265,11 @@ func TestARelayOpenedWithMoreHeldConnectionsThanItsReportBufferLetsEachThrough(t
 	}
 }
 
-// greetingServer listens on a loopback address (testport.LoopbackIP), writes relayGreeting to each
+// greetingServer listens on a loopback address (testloopback.LoopbackIP), writes relayGreeting to each
 // connection it accepts and closes it, and returns its address. It stops when the test ends.
 func greetingServer(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
+	listener, err := net.Listen("tcp", net.JoinHostPort(testloopback.LoopbackIP().String(), "0"))
 	if err != nil {
 		t.Fatalf("greeting server listen: %v", err)
 	}

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
@@ -34,8 +34,8 @@ func receiverProcessWithPort(t *testing.T, url string, platformPort bool, enviro
 	binary := cmdtest.Build(t, name)
 	var process *cmdtest.Process
 	var public, observations string
-	err := testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(2)
+	err := testloopback.RetryAddressInUse(func() error {
+		host, ports, err := testloopback.LoopbackPorts(2)
 		if err != nil {
 			return err
 		}

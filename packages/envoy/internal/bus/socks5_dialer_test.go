@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,7 +30,7 @@ func proxiedLookup(address string) func(string) (string, bool) {
 // one-second deadline, not at the bus's five-second connect timeout.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	t.Parallel()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the silent proxy: %v", err)
 	}

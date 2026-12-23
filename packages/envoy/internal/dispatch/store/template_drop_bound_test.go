@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,12 +43,12 @@ func TestTheTemplateDropsEndByTheirDeadlineWhenTheServerNeverAnswers(t *testing.
 	}
 }
 
-// silentServer is the address of a loopback listener (testport.ListenLoopback) that accepts every
+// silentServer is the address of a loopback listener (testloopback.ListenLoopback) that accepts every
 // connection and never writes to it, holding each open until the test ends: a Postgres server that
 // takes a connection and never answers its login.
 func silentServer(t *testing.T) string {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen on a loopback address: %v", err)
 	}

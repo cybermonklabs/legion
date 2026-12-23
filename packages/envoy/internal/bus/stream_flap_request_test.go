@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +68,7 @@ type flapProxy struct {
 
 func newFlapProxy(t *testing.T, upstream string) *flapProxy {
 	t.Helper()
-	ln, err := testport.ListenLoopback()
+	ln, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("proxy listen: %v", err)
 	}

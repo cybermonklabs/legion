@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // routeLiteral finds a route credential written into nats.conf as a literal: a quoted password
@@ -124,7 +124,7 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		// at one loopback address of the test's own: a client another test left dialing 127.0.0.1,
 		// at a port the kernel has since given a server here, would otherwise reach it, and a
 		// refused login it makes is the "authentication error" the rogue rows count.
-		host := testport.LoopbackIP().String()
+		host := testloopback.LoopbackIP().String()
 		r := renders["authorization"]
 		var servers []*routeServer
 		startFirstTime(t, "the three servers", func() ([]*cmdtest.Process, error) {

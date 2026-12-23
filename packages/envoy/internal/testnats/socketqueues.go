@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,7 +59,7 @@ const socketQueuesSpare = 30 * time.Second
 // reads the state of the writer and the kernel, and no time; its one bound is the test binary's
 // deadline less socketQueuesSpare, a guard against a socket that always takes the writes.
 func probeSocketQueues(t *testing.T) (bool, error) {
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		return false, fmt.Errorf("listen: %w", err)
 	}

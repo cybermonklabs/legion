@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "loopbackclaim",
+    srcs = [
+        "claim.go",
+        "claim_linux.go",
+        "claim_other.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testport/loopbackclaim",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/testport/testloopback"],
+)

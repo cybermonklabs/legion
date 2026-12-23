@@ -26,7 +26,7 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // imageClientPort is the container port a NATS image serves its clients on.
@@ -37,7 +37,7 @@ const imageClientPort nat.Port = "4222/tcp"
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
 // imageStartTries bounds the starts startImage makes while Docker refuses to publish the client
-// port as in use: something took the probed port first (testport.LoopbackPorts), or, on a Docker
+// port as in use: something took the probed port first (testloopback.LoopbackPorts), or, on a Docker
 // daemon on another machine, every port Docker tried was held.
 const imageStartTries = 5
 
@@ -107,7 +107,7 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 // startImage runs the container StartImageConfig runs and returns it with its client URL, before
 // any wait for the server to answer a client: each caller waits the way its configuration admits.
 // Where the Docker daemon is this machine (localDaemon), the client port is published on a
-// loopback address of its own and a port the kernel chose there (testport.LoopbackPorts), as every
+// loopback address of its own and a port the kernel chose there (testloopback.LoopbackPorts), as every
 // other server of this package listens, and the URL names that address rather than localhost
 // (ImageURL). A daemon on another machine publishes on that machine, whose loopback this one does
 // not reach, so there the port takes Docker's default binding and Docker's choice of port, and the
@@ -121,7 +121,7 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
 	}
-	publishOn := testport.LoopbackPorts
+	publishOn := testloopback.LoopbackPorts
 	if !local {
 		// No address, so startImageAt leaves Docker's default binding, and Docker picks the port.
 		publishOn = func(n int) (string, []int, error) { return "", make([]int, n), nil }
@@ -144,7 +144,7 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 			address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 		}
 		ctr, err := startImageAt(image, config, serverArgs, host, ports[0], left(t), options)
-		if testport.AddressInUse(err) {
+		if testloopback.AddressInUse(err) {
 			refused = append(refused, fmt.Sprintf("%s: %v", address, errors.Join(err, testcontainers.TerminateContainer(ctr))))
 			continue
 		}

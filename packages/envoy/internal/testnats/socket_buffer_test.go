@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // severableShape is the shape of the bus's severable connection: an embedded net.Conn, which can
@@ -48,7 +48,7 @@ func (otherShape) SetWriteDeadline(time.Time) error { return nil }
 // tcpConn is the dialing end of a loopback TCP connection, closed when the test ends.
 func tcpConn(t *testing.T) *net.TCPConn {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

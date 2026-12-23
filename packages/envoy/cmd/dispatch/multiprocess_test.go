@@ -90,7 +90,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -2213,7 +2213,7 @@ func startNATSTap(t *testing.T, target string) *natsTap {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the tap relays to: %v", target, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the NATS tap: %v", err)
 	}
@@ -2374,7 +2374,7 @@ func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
 	t.Parallel()
 	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
 		t.Helper()
-		listener, err := testport.ListenLoopback()
+		listener, err := testloopback.ListenLoopback()
 		if err != nil {
 			t.Fatalf("listen for the tap backend: %v", err)
 		}

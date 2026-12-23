@@ -14,7 +14,7 @@
 // builds it prints are the builds it measures; for the servers in this process, the nats-server
 // module and version it is built with (their /varz would give this program's own git commit, which
 // nats-server takes from the binary's build information). The servers in this process listen at a
-// loopback address of their own (testport.LoopbackIP). It keeps three copies of the stream as
+// loopback address of their own (testloopback.LoopbackIP). It keeps three copies of the stream as
 // production does, fills it with -stored messages of -payload bytes, and makes
 // -consumers session-like consumers, each over one subject of its own. Each session consumer's ack
 // floor lies -lag messages behind the stream's last message, drawn log-uniformly between 100 and
@@ -50,7 +50,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 const stream = "LOAD"
@@ -341,10 +341,10 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 }
 
 // startCluster starts n servers of one cluster in this process, each with its JetStream store
-// under root, at a loopback address of their own (testport.LoopbackIP), and returns them with their
+// under root, at a loopback address of their own (testloopback.LoopbackIP), and returns them with their
 // client URLs once the cluster answers.
 func startCluster(n int, root string) ([]*natsserver.Server, []string) {
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	ports := make([]int, n)
 	var holds []net.Listener
 	for i := range n {

@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -194,7 +194,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			require.Contains(t, scrapeMetrics(t, obs), `envoy_intake_store_differences_total{store="envoy-intake-slack",setting="max_ack_pending"} 1`)
 		})
 		require.NoError(t, js.DeleteConsumer(intakeStream, slackDurable))
-		host, ports, err := testport.LoopbackPorts(2)
+		host, ports, err := testloopback.LoopbackPorts(2)
 		require.NoError(t, err)
 		public, obs := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
 		got := runCommand(t, receiver, nil, receiverEnvironment(t, h.urls[0], receiverToken, public, obs), nil)
@@ -231,8 +231,8 @@ func receiverEnvironment(t *testing.T, server, token, public, observations strin
 
 func startIntakeReceiver(t *testing.T, binary, server, token string) (public, obs string) {
 	t.Helper()
-	require.NoError(t, testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, testloopback.RetryAddressInUse(func() error {
+		host, ports, err := testloopback.LoopbackPorts(2)
 		if err != nil {
 			return err
 		}

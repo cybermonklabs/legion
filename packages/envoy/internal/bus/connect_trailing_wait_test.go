@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -53,7 +53,7 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener, err := testport.ListenLoopback()
+			listener, err := testloopback.ListenLoopback()
 			if err != nil {
 				t.Fatalf("listen: %v", err)
 			}
@@ -192,7 +192,7 @@ func closingDial(t *testing.T) (string, chan struct{}, func()) {
 	if err != nil {
 		t.Fatalf("read the test server's URL: %v", err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

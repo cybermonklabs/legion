@@ -26,7 +26,7 @@
 // script's sake.
 //
 // Every listener it has binds one loopback address of its own (testnats.ListenOn): the address -a
-// names, which must be a loopback address, or else one testport.Claim picks and claims. A caller
+// names, which must be a loopback address, or else one loopbackclaim.Claim picks and claims. A caller
 // reads the address from the log, on the line that already named the port (`Listening for client
 // connections on <address>:<port>`), and dials that, never 127.0.0.1. The claim is natsd's own,
 // released when it exits, unless -claim-for names another process: a script that restarts natsd on
@@ -55,7 +55,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/loopbackclaim"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -185,10 +185,10 @@ func run(args []string) error {
 
 // listenHost is the address natsd listens on, and what releases it: requested, the address -a
 // gave, when it is a loopback address, released by nobody since the caller owns it; or, when -a
-// gave none, an address testport.Claim claims for claimFor, else for this process. natsd releases
+// gave none, an address loopbackclaim.Claim claims for claimFor, else for this process. natsd releases
 // only a claim of its own, on its way out. A claim for another process (-claim-for) is that
 // process's, and nothing removes its file: once that process has exited the address is free, and
-// the next claim on this machine sweeps the file (testport.Claim). Any other -a is refused: natsd
+// the next claim on this machine sweeps the file (loopbackclaim.Claim). Any other -a is refused: natsd
 // listens on loopback only.
 func listenHost(requested string, claimFor int) (string, func(), error) {
 	if requested != "" {
@@ -197,14 +197,14 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 		}
 		return requested, func() {}, nil
 	}
-	dir, owner := testport.ClaimDir(), os.Getpid()
+	dir, owner := loopbackclaim.ClaimDir(), os.Getpid()
 	if claimFor < 0 {
 		return "", nil, fmt.Errorf("-claim-for %d names no process", claimFor)
 	}
 	if claimFor != 0 {
 		owner = claimFor
 	}
-	host, err := testport.Claim(dir, owner)
+	host, err := loopbackclaim.Claim(dir, owner)
 	if err != nil {
 		return "", nil, err
 	}
@@ -212,7 +212,7 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 		return host, func() {}, nil
 	}
 	return host, func() {
-		if err := testport.Release(dir, host, owner); err != nil {
+		if err := loopbackclaim.Release(dir, host, owner); err != nil {
 			fmt.Fprintf(os.Stderr, "natsd: release the claim on %s: %v\n", host, err)
 		}
 	}, nil

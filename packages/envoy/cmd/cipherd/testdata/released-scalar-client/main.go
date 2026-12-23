@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 var releaseCommit, releaseVersion string
@@ -90,7 +90,7 @@ func run() error {
 	if !ok || len(in.Tokens) == 0 || in.AccountToken == "" || releaseCommit == "" || releaseVersion == "" {
 		return errors.New("probe input or release stamp is incomplete")
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		return err
 	}

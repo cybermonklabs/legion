@@ -13,16 +13,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/loopbackclaim"
 )
 
 // claimHost is a loopback address of the test's own, released when it ends, so servers of
 // several tests listen on one port each on an address of their own.
 func claimHost(t *testing.T) string {
 	t.Helper()
-	host, err := testport.Claim(testport.ClaimDir(), os.Getpid())
+	host, err := loopbackclaim.Claim(loopbackclaim.ClaimDir(), os.Getpid())
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = testport.Release(testport.ClaimDir(), host, os.Getpid()) })
+	t.Cleanup(func() { _ = loopbackclaim.Release(loopbackclaim.ClaimDir(), host, os.Getpid()) })
 	return host
 }
 

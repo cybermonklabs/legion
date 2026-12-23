@@ -1,6 +1,6 @@
 //go:build !linux || android
 
-package testport
+package loopbackclaim
 
 import "net"
 

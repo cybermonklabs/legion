@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -549,7 +549,7 @@ func TestAConflictWorkerClientScrubsConcurrentRequestsWithTheirOwnCredentials(t 
 func TestAConflictWorkerAnswerReadErrorDoesNotExposeACredential(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_answer_read_boundary_fixture_credential_must_not_leak"
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

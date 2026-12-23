@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -51,7 +51,7 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 				w.WriteHeader(http.StatusNotFound)
 			}
 		})
-		socket, err := testport.ListenLoopback()
+		socket, err := testloopback.ListenLoopback()
 		if err != nil {
 			t.Fatalf("listen for fake Envoy: %v", err)
 		}

@@ -10,7 +10,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // A server that cannot open a listener its configuration asks for logs a fatal error and will
@@ -20,7 +20,7 @@ import (
 // deadline, naming that instead.
 func TestAServerThatCannotOpenAListenerFailsItsStartAtOnce(t *testing.T) {
 	t.Parallel()
-	held, err := testport.ListenLoopback()
+	held, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("hold a port for the server's leafnode listener: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart(t *testing.T
 // on one address and port when neither sets SO_REUSEPORT, which net.Listen does not.
 func TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady(t *testing.T) {
 	t.Parallel()
-	held, err := testport.ListenLoopback()
+	held, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("hold a port for the server's profiler: %v", err)
 	}

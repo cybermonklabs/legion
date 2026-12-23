@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // ReplyHold relays a client's TCP connections to a NATS server and can hold the replies to the
@@ -96,7 +96,7 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the hold relays to: %v", target, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the reply hold: %v", err)
 	}

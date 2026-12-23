@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1112,8 +1112,8 @@ func requireRevisions(t *testing.T, got, want map[string]uint64, whose string) {
 // NATS server. It relays each connection it accepts to the server it points at. switchTo points
 // it at another server and drops every connection it relays. closePort stops it listening and drops
 // them, so a reconnect fails at TCP, and openPort listens again. Its address is a port the kernel
-// chose at an address of its own (testport.LoopbackIP), held for the test's life by a reservation
-// that never listens (testport.Reserve): a dial while the port is closed is refused, and a program
+// chose at an address of its own (testloopback.LoopbackIP), held for the test's life by a reservation
+// that never listens (testloopback.Reserve): a dial while the port is closed is refused, and a program
 // that binds the port without SO_REUSEADDR meanwhile is refused too. Its dials to the server end
 // with the test command's guard (testwait.Context).
 type scanForwarder struct {
@@ -1133,10 +1133,10 @@ type scanForwarder struct {
 // startScanForwarder starts a forwarder to target, a server's host and port, until the test ends.
 func startScanForwarder(t *testing.T, target string) *scanForwarder {
 	t.Helper()
-	ip := testport.LoopbackIP().To4()
+	ip := testloopback.LoopbackIP().To4()
 	address := &syscall.SockaddrInet4{}
 	copy(address.Addr[:], ip)
-	reservation, port, err := testport.Reserve(address)
+	reservation, port, err := testloopback.Reserve(address)
 	if err != nil {
 		t.Fatalf("reserve the forwarder's port: %v", err)
 	}

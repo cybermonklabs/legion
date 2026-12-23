@@ -16,7 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
 )
@@ -77,7 +77,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := captureLogs()
-			listener, err := testport.ListenLoopback()
+			listener, err := testloopback.ListenLoopback()
 			if err != nil {
 				t.Fatalf("listen: %v", err)
 			}
@@ -168,7 +168,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 // itself, as a credentials callback's, is none of them.
 func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 	t.Parallel()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 // whose deadline had passed.
 func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

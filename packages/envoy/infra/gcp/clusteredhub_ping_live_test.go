@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 const (
@@ -86,7 +86,7 @@ func (d drained) closedBy(from time.Time, bound time.Duration) bool {
 // cluster requires configured routes").
 func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
 	t.Helper()
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
 		b := r.newHubServer(t, r.release+"-1", binary, natsConf, host, ports)
 		b.peers = []*hubServer{b}

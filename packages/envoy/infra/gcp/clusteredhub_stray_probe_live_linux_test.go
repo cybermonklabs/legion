@@ -16,13 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAStrayAddressProbeCannotConnectToItself(t *testing.T) {
 	t.Parallel()
-	fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	fd, port, err := testloopback.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
 
@@ -63,7 +63,7 @@ func TestAStrayAddressProbeIdentifiesAPulumiMonitor(t *testing.T) {
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	const name = "stray-probe-control"
 	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	_, err = startReady(t, name, exec.Command(natsServer, "-a", host, "-p", portText, "-n", name), func(p *cmdtest.Process) error {

@@ -20,7 +20,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,7 +78,7 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the handshake hold relays to: %v", target, err)
 	}
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the handshake hold: %v", err)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,7 +97,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
 	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
@@ -1107,10 +1108,10 @@ type rotatingForwarder struct {
 }
 
 // startRotatingForwarder forwards to the servers memberURLs name, on a loopback address of its own
-// (testport.ListenLoopback), until the test ends.
+// (testloopback.ListenLoopback), until the test ends.
 func startRotatingForwarder(t *testing.T, memberURLs []string) *rotatingForwarder {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the forwarder: %v", err)
 	}

@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 )
 
 // Gate is one TCP address a test holds for its whole life, which relays to srv while it is open
@@ -49,7 +49,7 @@ type Gate struct {
 // from StartGate to the test's end the gate holds it twice over (holdGatePort).
 //
 //   - A reservation: a socket bound to the gate's address with SO_REUSEADDR that never listens
-//     (testport.Reserve). A dial of it is refused, and the gate's listener binds beside it at each
+//     (testloopback.Reserve). A dial of it is refused, and the gate's listener binds beside it at each
 //     Open, since Go's listeners set SO_REUSEADDR too. A program that binds the port without
 //     SO_REUSEADDR is refused, closed gate or open.
 //   - A claim: the abstract unix socket gateClaim(port), which one socket of the machine's network
@@ -57,7 +57,7 @@ type Gate struct {
 //     alone would let a second gate bind beside a closed one; the claim keeps every other gate off
 //     the port.
 //
-// Both hold only on Linux. The reservation rests on Linux's bind rules (testport.Reserve), and a
+// Both hold only on Linux. The reservation rests on Linux's bind rules (testloopback.Reserve), and a
 // unix socket name that starts with @ is abstract only on Linux: elsewhere it is a file in the
 // current directory that nothing unlinks. So StartGate refuses to run on any other system. Every
 // place a Gate runs today is Linux: CI's ubuntu-24.04 runners, the development boxes, and Legion's
@@ -125,7 +125,7 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 	var last error
 	for range 100 {
 		port := first + rand.IntN(count)
-		ip := testport.LoopbackIP()
+		ip := testloopback.LoopbackIP()
 		claim, reservation, err := holdGatePort(ip, port)
 		if err != nil {
 			last = err
@@ -152,7 +152,7 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 // of the machine's network namespace takes the port.
 func gateClaim(port int) string { return "@legion-testnats-gate-" + strconv.Itoa(port) }
 
-// holdGatePort takes port for a gate at ip, a loopback address of its own (testport.LoopbackIP):
+// holdGatePort takes port for a gate at ip, a loopback address of its own (testloopback.LoopbackIP):
 // its claim, then its reservation at ip, as the comment above ephemeralRangePath describes. It
 // fails when another gate holds the claim, or when a socket already on the address refuses the
 // reservation: one that listens, or one without SO_REUSEADDR.
@@ -161,7 +161,7 @@ func holdGatePort(ip net.IP, port int) (net.Listener, int, error) {
 	if err != nil {
 		return nil, -1, fmt.Errorf("claim port %d: %w", port, err)
 	}
-	reservation, _, err := testport.Reserve(&syscall.SockaddrInet4{Port: port, Addr: [4]byte(ip.To4())})
+	reservation, _, err := testloopback.Reserve(&syscall.SockaddrInet4{Port: port, Addr: [4]byte(ip.To4())})
 	if err != nil {
 		_ = claim.Close()
 		return nil, -1, fmt.Errorf("reserve %s:%d: %w", ip, port, err)

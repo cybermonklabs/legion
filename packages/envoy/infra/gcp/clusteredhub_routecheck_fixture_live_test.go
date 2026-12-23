@@ -31,7 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -163,7 +163,7 @@ func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, nats
 	t.Helper()
 	r := renders["env"]
 	require.Equal(t, r.authConf, renders["authorization"].authConf, "the stages change no user")
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	routePorts := reservePorts(t, 3)
 	h := &stagedHub{renders: renders, natsServer: natsServer, release: r.release}
 	var urls []string
@@ -464,11 +464,11 @@ func (r rotatedLog) Log(ctx context.Context, pod string) ([]byte, error) {
 // implicit route (nats-server 2.15.1 server/route.go:859-871). A reload onto
 // authorization closes the routes a server accepted, so the peer's own routes close there; the
 // ones the hub's servers dialed stay. Its client and monitoring ports listen at a loopback address
-// of its own (testport.LoopbackIP), apart from the route address the rows name it by, so a client
+// of its own (testloopback.LoopbackIP), apart from the route address the rows name it by, so a client
 // another test left dialing 127.0.0.1 cannot reach them; it returns the monitoring endpoint.
 func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) (*cmdtest.Process, string) {
 	t.Helper()
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	// Neither endpoint needs a fixed port. Read the monitoring port after NATS binds it.
 	var urls []string
 	for _, port := range routeTo {
@@ -515,7 +515,7 @@ type poolPeer struct {
 // moment the test chooses. Servers of different pool sizes route to each other (route.go:2193-2196).
 func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
 	t.Helper()
-	host := testport.LoopbackIP().String()
+	host := testloopback.LoopbackIP().String()
 	var urls []string
 	for _, port := range routeTo {
 		urls = append(urls, strconv.Quote(fmt.Sprintf("nats://127.0.0.1:%d", port)))
@@ -757,7 +757,7 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 // A port free on 127.0.0.1 can be picked as both ends of a TCP dial to itself. A different
 // source address makes that self-connection impossible without retrying the probe.
 func strayAddressDialer() net.Dialer {
-	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
+	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testloopback.LoopbackIP()}}
 }
 
 // A stale client can change the counted login refusals if 127.0.0.1 reaches this server.

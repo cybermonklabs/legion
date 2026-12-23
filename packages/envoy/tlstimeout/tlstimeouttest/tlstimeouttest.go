@@ -15,17 +15,17 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Silent is the host and port of a listener at a loopback address of its own
-// (testport.ListenLoopback) that accepts every connection, reads and drops whatever the client
+// (testloopback.ListenLoopback) that accepts every connection, reads and drops whatever the client
 // sends, a ClientHello among it, and writes nothing back. It closes the listener and every
 // connection it took when the test ends.
 func Silent(t testing.TB) string {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("tlstimeouttest: listen for a peer that never answers: %v", err)
 	}
@@ -79,7 +79,7 @@ func SilentDial(host string) func(ctx context.Context, network, address string) 
 // its own whose Proxy is http.ProxyFromEnvironment (tlstimeout's probeGo), so for a call to a host
 // on the network it would GET that host's real https://<host>/. So before any test runs,
 // HTTPS_PROXY and https_proxy name a proxy of the binary's own, at a loopback address of its own
-// (testport.ListenLoopback), that closes each connection it takes at once, and NO_PROXY and
+// (testloopback.ListenLoopback), that closes each connection it takes at once, and NO_PROXY and
 // no_proxy, which a pod sets, are unset, so no entry of theirs sends the probe around that proxy.
 // It is a TestMain's and not a test's because http.ProxyFromEnvironment reads the environment once
 // in a process, at its first call, so a test's t.Setenv comes too late; and as a TestMain has no
@@ -87,7 +87,7 @@ func SilentDial(host string) func(ctx context.Context, network, address string) 
 // http.ProxyFromEnvironment never proxies a request to localhost or a loopback address, so the
 // package's local fakes, each at a loopback address, are reached directly as before.
 func RunBehindAClosingProxy(m *testing.M) int {
-	proxy, err := testport.ListenLoopback()
+	proxy, err := testloopback.ListenLoopback()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "listen for the proxy that keeps the tests off the network:", err)
 		return 1

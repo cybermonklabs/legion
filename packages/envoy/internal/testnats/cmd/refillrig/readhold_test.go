@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +89,7 @@ func startReadhold(t *testing.T, limit time.Duration, keys, size int) *readholdR
 		t.Fatalf("create the relay's log: %v", err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	listener, err := testport.ListenLoopback()
+	listener, err := testloopback.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the relay: %v", err)
 	}

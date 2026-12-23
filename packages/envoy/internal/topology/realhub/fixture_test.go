@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -165,8 +165,8 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 			t.Logf("member n%d whole output:\n%s", i+1, p.Output.String())
 		}
 	})
-	err = testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(9)
+	err = testloopback.RetryAddressInUse(func() error {
+		host, ports, err := testloopback.LoopbackPorts(9)
 		if err != nil {
 			return err
 		}

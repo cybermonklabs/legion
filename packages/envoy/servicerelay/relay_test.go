@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -510,7 +511,7 @@ func TestTheRelayRefusesMissingOrPlainHTTPOrigins(t *testing.T) {
 
 func TestServeReleasesItsListenerWhenCanceled(t *testing.T) {
 	t.Parallel()
-	host, ports, err := testport.LoopbackPorts(1)
+	host, ports, err := testloopback.LoopbackPorts(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +522,7 @@ func TestServeReleasesItsListenerWhenCanceled(t *testing.T) {
 	if err := Serve(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := Serve(ctx, cfg); !testport.AddressInUse(err) {
+	if err := Serve(ctx, cfg); !testloopback.AddressInUse(err) {
 		t.Fatalf("a second relay should fail synchronously while the first owns the address, got %v", err)
 	}
 	cancel()
@@ -540,7 +541,7 @@ func startTestRelay(t *testing.T, upstream *httptest.Server, client *cipherclien
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
 	addr, err := start(ctx, Config{
-		Listen: net.JoinHostPort(testport.LoopbackIP().String(), "0"), Upstream: parseURL(t, upstream.URL), Client: client, Roots: roots,
+		Listen: net.JoinHostPort(testloopback.LoopbackIP().String(), "0"), Upstream: parseURL(t, upstream.URL), Client: client, Roots: roots,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +577,7 @@ func newServer(t *testing.T, useTLS bool, handler http.HandlerFunc, certificates
 		}
 		s.StartTLS()
 	} else {
-		l, err := testport.ListenLoopback()
+		l, err := testloopback.ListenLoopback()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testport/testloopback"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,8 +40,8 @@ func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver
 	t.Helper()
 	var server *receiver.Server
 	var address string
-	require.NoError(t, testport.RetryAddressInUse(func() error {
-		host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, testloopback.RetryAddressInUse(func() error {
+		host, ports, err := testloopback.LoopbackPorts(2)
 		if err != nil {
 			return err
 		}
