@@ -61,8 +61,9 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 // (Proxy.Withhold), and the read, whose error the refusal leaves out of its words, must give the
 // write's ErrTooLarge back within the same 100 ms, without the bucket's limit. At the base it
 // waits out RequestTimeout.
+//
+//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	stream := "KV_" + kvPlaceBucket
 	keySubject := "$KV." + kvPlaceBucket + "." + kvPlaceKey
 	value := []byte("value")
@@ -160,8 +161,9 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 // its replies. The cut loses the answer, and the open must answer ErrRequestLostWithConnection
 // within 100 ms of nats.go's report of the drop, while the client is still disconnected. At the
 // base it waits out its bound, RequestTimeout.
+//
+//nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	client, proxy, kv := kvPlaceClient(t, nil)
 	arrived := jetStreamPlaceArrivals(t, jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket))
 	proxy.FreezeServerReplies()
@@ -180,8 +182,8 @@ func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 // call the server answered, and the outer wait hands the inner loss back as it is, wrapped once,
 // naming the call's own client, sent, and with no answer of nats.go's for a drop. Each row is a
 // call of main's in that shape:
-//   - store.Registry.roleClaimToWrite's GetLatest inside BoundedOn: the KV read (Get), and the read
-//     of the key's newest marker when it finds none;
+//   - session's readLatest: GetLatest inside BoundedOn, the KV read (Get), and the read of the
+//     key's newest marker when it finds none;
 //   - roles.Buckets' read inside BoundedOnConnection: the bucket's open (OpenKeyValue, whose legacy
 //     lookup is a request of the client's JetStream context and whose jetstream handle's open is a
 //     place of its own) and the KV read;

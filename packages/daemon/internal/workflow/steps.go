@@ -693,20 +693,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
-			return err
-		}
-		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
-		if err != nil {
-			return err
-		}
-		row := pull.row
-		if !pull.decided || pull.first {
-			if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
-				return err
-			}
-		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+		return e.startMadeMerge(ctx, tx, s, step, pull)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -717,6 +704,23 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }
 
+func (e *Engine) startMadeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
+	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
+		return err
+	}
+	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+	if err != nil {
+		return err
+	}
+	row := pull.row
+	if !pull.decided || pull.first {
+		if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
+			return err
+		}
+	}
+	return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+}
+
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
 // started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
 // the end with the start's id and moment, as an end of a run carries them (endRun), the start at
@@ -725,10 +729,8 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // and nothing ends it later.
 // Dispatch's record is what a person reads as the step. Its count is the one the place's next
 // start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
-// else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
-// request, which the merge merged, at its start and its end, as a start and the end of the run it
-// opened name a merge's commits; and so does the boot for such a merge the release before left in
-// merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+// else 1. The move into merging records the head of the pull request that satisfied the merge
+// as its start and end. A merge the boot recovers (recordUpgradedMerge) names no start commit.
 // Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
 	startCommit string, merged *record.PullRequest,
@@ -834,7 +836,7 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
 // stops), and the handoff record handoff names when its role is the role whose step the move of
 // w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
-// a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
+// a role the issue's plan defines, and elsewhere the role of from's phase. Its callers
 // name it for the step they found the issue in, on the walk as it stood before the move wrote it:
 // nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
 // a step, and a completion of no role names no report.
@@ -929,8 +931,8 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // the place of a task whose start the fact holds for the workflow core (a promotion's start of its
 // phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
-// ended as over by the settle before that start and leave the start two runs (the copy's
-// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
+// ended as over by the settle before that start, giving the start two runs. The core's start
+// opens the step at the task's place alone, so a later
 // step of a join the task stands at still starts here, as the run of a step no core start opens.
 // Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
 // that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that

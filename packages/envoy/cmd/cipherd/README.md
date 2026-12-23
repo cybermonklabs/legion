@@ -52,8 +52,9 @@ Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' i
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+It takes eight subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
+with the policy head below.
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -245,6 +246,72 @@ The head binds each profile generation to the exact profile-file and configurati
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
+A greater generation activates only once every address the database records has a process ready
+to serve the very snapshot that activates it.
+`policy_addresses` records each address a process has served the database at: the scheme and host
+of its `BROKER_PUBLIC_URL`, lowercased, the scheme's own port left out, and nothing else.
+An address stays until `envoy-broker policy-addresses --retire <address>` takes it off; a process
+that stops, or whose row ages out, takes no address off.
+Each process records its row in `policy_replicas` (its address, generation, profile-file digest,
+configuration digest and the snapshot digest of the load it holds or serves) as the last step
+before it serves, once everything of its start that can fail has succeeded: its listeners bound,
+the NATS auth service started, its proxy holding an intermediate.
+It beats the row every five seconds; the row is live for fifteen seconds after its last beat, and a
+process that stops deletes it.
+A commit of a greater generation waits while a recorded address has no live row of the candidate's
+generation, both digests and snapshot.
+A process whose first load would commit such a generation is staged instead: it keeps that load,
+its values and groups read, as its prepared candidate, publishes nothing of it (its catch-up after
+the LISTEN prepares it again), records its row, and logs `broker: waiting to activate this
+process's profile generation until every serving address has a process of it` with `generation`,
+`snapshot`, `addresses` and, for each address, the identities of its live processes (`running`),
+again whenever those change.
+It serves nobody and answers no health check on its API port; its metrics port answers, so its
+liveness and startup probes pass.
+It asks again every five seconds.
+Once no address waits, one staged process commits its prepared snapshot and every other adopts
+it, each publishing the load it holds with no read of the secret store, and serves.
+The exception: when a serving process of the new generation commits another revision (a reread,
+or its five-minute reload) before a staged process has adopted, that process holds a snapshot that
+is no longer the head and reloads from the secret store before it serves, as any serving process
+does when a peer moves the head; its address's old processes answer the retried `POLICY_STALE`
+until that reload succeeds.
+A staged process prepares a new candidate when its own is two minutes old (it offers and commits
+none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
+no full load (the store answered from its last result), when the addresses offer different
+snapshots of one generation (the store moved between their loads; at most once a beat, until they
+meet), and when the head moves at the old generation.
+The two minutes are each process's own bound on what it offers and commits: the commit's gate
+checks that a peer's row is live and offers the snapshot, not how old the peer's load is, so a
+counted offer is bounded by the peer's own deadline and the moment its withdrawal takes.
+The head a commit validates carries the committer's own observation time.
+Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
+replacing, and it adopts the head with no load where that snapshot has already won; while a load
+fails its offer stays withdrawn.
+A withdrawal that fails leaves the offer and the candidate as they are: the process adopts the
+head where its snapshot won, and tries the withdrawal again after five seconds.
+Its first signal ends the wait, and it exits having served nobody, its row deleted.
+Until then the old processes go on deciding under the head they reach.
+Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.
+Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads, at its own address, a process
+of the new head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that
+has not begun to drain.
+Readiness then moves its address's traffic to that process; a database row does not say when
+Kubernetes has added the new pod's endpoint, but the old pod leaves only after its own readiness
+probe has failed, which takes longer than the new pod's first probe.
+A Deployment rolled alone, with the other still at the lower generation, completes only once the
+other rolls too.
+This holds once every serving process runs a release that records its row: a process of an earlier
+release records no address, so roll such a release with the profiles file and the configuration
+unchanged before a change that takes a greater generation.
+`envoy-broker policy-addresses` prints each recorded address, `live=<n>` beside it, and an indented
+line for each of its live processes (`generation`, `profile_file`, `configuration`, `snapshot`,
+`serving`).
+With `--retire <address>` it takes that address and its rows off and exits 0; it exits 1 when the
+database holds no such address, or when the address has a live process, unless `--force` is also
+given, since that process records the address again at its next beat.
+It reads `BROKER_DATABASE_URL` alone, binds nothing and migrates nothing; a usage error exits 2
+and a database error 3.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
@@ -421,6 +488,54 @@ local stack mints at stand-ins:
 identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token exchange; a production
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
+
+## Slack login grants
+
+A `slack-login` secret releases a Slack access token, never its refresh token.
+Its seed is one JSON object with `client_id`, `token_url` (either `https://slack.com/api/oauth.v2.user.access` or `https://slack.com/api/oauth.v2.access`) and an `xoxe-` `refresh_token`.
+It can also hold an HTTPS `resource` and a `client_secret`.
+Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
+Without the setting, releases of this type fail with `class=binding`.
+
+The broker records a unique refresh claim before calling Slack. Only that claim can store the
+encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
+the database write in the background without contacting the Slack token endpoint again.
+When a replacement seed's first pair is stored, the broker retires chains for older seeds. A request
+still holding a retired seed cannot start its chain again.
+
+The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
+If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
+the broker stops the chain rather than resend the same token. The operator must sign in again and
+store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
+unspent. The broker retries once if the `Retry-After` wait and a full attempt fit within the mint's
+deadline. Before resending, it takes the source lock and checks that the claim is still current,
+the seed is not retired, and a full attempt still fits. If there is not enough time or Slack rate
+limits the retry, the live chain remains available for a later mint.
+
+## User data grants
+
+A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one
+Cloud Storage bucket, where `<email>` is the address of the person the session acts for, in lower
+case. Its stored value is a JSON object: `service_account`, the Google service account the broker
+mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the people it serves.
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
+`google-service-account` secret. A release mints the bound account's access token at IAM's
+`generateAccessToken`, at the `cloud-platform` scope, and trades it at
+`POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
+for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
+bucket under one condition: the object's name starts with the person's prefix, or a list names
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
+
+A release for a session that acts for no person (a service's pod, a machine's own session) is
+refused `class=refused` before any call, and so is one for a person whose address is not of the
+value's domain, or whose part before the `@` holds anything but lowercase letters, digits, `.`,
+`_` and `-`: such an address could leave the condition's string or name another prefix. The secret
+names its `requesters`, people and groups alone (the broker refuses it otherwise as
+`requesters-not-owner`), at either tier, with no `max-grant` required and no `scopes`. It is
+behind no kind of its own; a deployment that wants it behind the airlock names a kind whose ways
+hold `mint`.
 
 ## Test
 

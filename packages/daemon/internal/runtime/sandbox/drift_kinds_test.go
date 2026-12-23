@@ -2,10 +2,10 @@ package sandbox
 
 // The drift read gives each reason with the kind of the facet it read (runtime.DriftKind), so the
 // daemon's round decision reads kinds and never phrases: a pod whose drift only drains keeps
-// working however long, and its next pod after a release takes the configured shape
-// (dispatch://INFRA-4754 R1, R3, R4, R5).
+// working however long, and its next pod after a release takes the configured shape.
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +21,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
+	loc := g.spawn(claudeWorkerSpec(t))
+	captureRuntime := restartedOver(t, g, loc, func(o *Options) {
+		exchangeKeyed()(g, o)
+		o.CaptureSessionEvidence = true
+	})
+	got := driftReasonsOf(t, g, captureRuntime, loc)
+	if !slices.Contains(got.Kinds(), runtime.DriftExchangeIdentityServed) || got.Breaks() {
+		t.Fatalf("capture changed a kept Claude Code pod's exchange drift into breaking drift: %v", got)
+	}
+}
 
 // shippedContracts are the contracts this change ships, which a test of the shipped floor runs
 // under.
@@ -92,7 +106,7 @@ func facetCases() map[string]facetCase {
 		"the broker's enrollment": {now: enrolled, kind: runtime.DriftEnrollment},
 		// A pod built before the exchange identity, under a deployment that names its audience
 		// but no Dispatch token broker: its roles keep the credential they have, so the drift
-		// drains (R7 of #5285, spec v26).
+		// drains.
 		"the exchange identity": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
@@ -124,11 +138,10 @@ func facetCases() map[string]facetCase {
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
-		// A pod built before a role the deployment defines since, read for a claim of that role
-		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
-		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
-		// (TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind).
-		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
+		// A pod built before the issue's plan named the agent coder, read for a claim of coder
+		// beside the tester's: coder cannot start in it, so the drift is of the kind a start waits
+		// on (rolesDrift).
+		"an agent the plan named since": {roles: []claim.Role{claim.RoleTester, "coder"}, kind: runtime.DriftRoles},
 	}
 }
 
@@ -189,37 +202,15 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 	}
 }
 
-// A pod built before a role the deployment defines since, read for the claims of Legion's own
-// roles alone, by claim or by the issue, drifts on no kind at all: every role it is read for keeps
-// working in it, and the role it lacks needs it only once a start or a claim of that role waits
-// (internal/daemon's groupDrift). So a role added to the deployment opens no round over a pod whose
-// issue runs no start of that role.
-func TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind(t *testing.T) {
-	t.Parallel()
-	tc := facetCases()["a role the deployment defined since"]
-	tc.roles = nil
-	g, r2, loc := tc.staged(t)
-	if drifted := tc.drift(t, g, r2, loc); len(drifted) > 0 {
-		t.Errorf("PodDrift of the tester's claim = %+v, want no reason", drifted)
-	}
-	byIssue, err := r2.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, claim.Roles)
-	if err != nil {
-		t.Fatalf("IssuePodDrift(%v): %v", claim.Roles, err)
-	}
-	if len(byIssue) > 0 {
-		t.Errorf("IssuePodDrift read for %v = %+v, want no reason", claim.Roles, byIssue)
-	}
-}
-
-// A pod built before a role the deployment defines since, read by the issue for that role alone,
-// drifts on its roles (rolesDrift) and on each facet of the whole pod that moved: the absence of
-// the role's own volumes is no move (driftedFacets). Each row moves one facet of the pod. The
-// session store's kind breaks, and so does the enrollment's where the broker token's projection,
-// the pod's and not the role's, moved. The exchange identity, under a deployment that refuses a
-// launch into a pod without it, drains for that role: its launch waits on the pod before the
-// identity is read (relaunch's lacksRole). The control is drift's skip as it stood, which read no
-// facet of a role the pod lacks and named the roles reason alone; the enrollment's row fails too
-// where the whole enrollment of such a role is skipped.
+// A pod built before the issue's plan named the agent coder, read by the issue for that agent
+// alone, drifts on its roles (rolesDrift) and on each facet of the whole pod that moved: the
+// absence of the agent's own volumes is no move (driftedFacets). Each row moves one facet of the
+// pod. The session store's kind breaks, and so does the enrollment's where the broker token's
+// projection, the pod's and not the agent's, moved. The exchange identity, under a deployment that
+// refuses a launch into a pod without it, drains for that agent: its launch waits on the pod
+// before the identity is read (relaunch's lacksRole). The control is drift's skip as it stood,
+// which read no facet of a slot the pod lacks and named the roles reason alone; the enrollment's
+// row fails too where the whole enrollment of such a slot is skipped.
 func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
 	t.Parallel()
 	cases := facetCases()
@@ -238,15 +229,10 @@ func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tc := row.tc
-			moved := tc.now
-			tc.now = func(o *Options) {
-				moved(o)
-				withChecker(o)
-			}
-			tc.roles = []claim.Role{"checker"}
+			tc.roles = []claim.Role{"coder"}
 			g, r2, loc := tc.staged(t)
 			if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), row.want) {
-				t.Errorf("IssuePodDrift of a pod built without the checker, read for %v = %+v, want reasons of the kinds %q", tc.roles, drifted, row.want)
+				t.Errorf("IssuePodDrift of a pod built without coder, read for %v = %+v, want reasons of the kinds %q", tc.roles, drifted, row.want)
 			}
 		})
 	}
@@ -294,6 +280,42 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 				t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 			}
 		})
+	}
+}
+
+// Evidence leaves exchange-identity drift draining, so it does not open a replacement
+// round over running work. A new Oh My Pi start in that pod still waits until the pod
+// is released or replaced: it cannot capture evidence without a named session.
+// Test it separately from facetCases, whose draining cases all permit a new start.
+func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
+	t.Parallel()
+	tc := facetCases()["the exchange identity"]
+	served := tc.now
+	tc.now = func(o *Options) {
+		served(o)
+		o.CaptureSessionEvidence = true
+	}
+	g, r2, loc := tc.staged(t)
+	ageBy(t, g, r2, loc.Sandbox.Name, 30*24*time.Hour)
+	if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), []runtime.DriftKind{tc.kind}) || drifted.Breaks() {
+		t.Fatalf("PodDrift = %+v, want reasons of the one draining kind %q", drifted, tc.kind)
+	}
+	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	g.launcher(spec.Claim)
+	_, err := r2.Spawn(g.ctx, spec)
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
+		!strings.Contains(err.Error(), "capture_session_evidence") {
+		t.Fatalf("the %s's start = %v, want an evidence wait naming the tester's kept pod %s", spec.Role, err, loc.Sandbox.PodUID)
+	}
+	if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+		state.Child.Generation != loc.Sandbox.Generation {
+		t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
+	}
+	observed := readopt(t, g.ctx, r2, loc)
+	i := slices.IndexFunc(observed, func(o runtime.Observation) bool { return o.Locator.Claim == workerToken })
+	if i < 0 || observed[i].Kind != runtime.Alive || observed[i].Locator != loc {
+		t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 	}
 }
 

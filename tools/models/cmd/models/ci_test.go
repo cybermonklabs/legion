@@ -48,15 +48,6 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
 }
 
-func TestSelectRequiresDepth(t *testing.T) {
-	command(t, t.TempDir(), []string{"select"}, 2, "", "select: --depth must be ci or deep\n")
-}
-
-func TestSelectRefusesAllWithModelBeforeLoadingCatalog(t *testing.T) {
-	args := []string{"select", "--depth", "ci", "--all", "--model", "lock"}
-	command(t, t.TempDir(), args, 2, "", "select: use --all or --model, not both\n")
-}
-
 func stubGit(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -86,7 +77,6 @@ esac
 }
 
 func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
-	// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
 	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
 	catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
 	catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)

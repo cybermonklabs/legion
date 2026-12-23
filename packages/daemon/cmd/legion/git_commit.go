@@ -37,11 +37,6 @@ func (l gitTrailer) sameAs(held string) bool {
 	return ok && strings.EqualFold(key, l.key) && value == l.value
 }
 
-// sessionIDRule is the rule a session id must meet to reach a trailer. It is the jj overlay
-// writer's rule, SESSION_ID_PATH_SEGMENT (packages/envoy-client/src/dispatch-session-directory.ts),
-// so an id that holds a line break gives no line.
-var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
-
 // gitTrailers is the lines a commit gets, in order, each only where its value is valid.
 //
 // Omp-Session holds the session id that the dispatch command acts as (runDispatchCli,
@@ -52,7 +47,7 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 //
 // Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on (claim.IsRole: any
 // name of the role grammar but the controller's, the sub-owner's and the names an issue pod uses
-// for itself, claim.PodNames, so a role a deployment defines too) or the controller's role. The jj
+// for itself, claim.PodNames, so a role an issue's plan defines too) or the controller's role. The jj
 // overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole, through isStepRole in
 // packages/contracts/src/legion-roles.ts) refuses the same pod names (POD_NAMES) and takes
 // sub-owner, which claim.IsRole refuses, so of the two writers of the trailer only the overlay
@@ -83,7 +78,7 @@ func agentSession(env map[string]string) string {
 			id = env["CLAUDE_CODE_SESSION_ID"]
 		}
 	}
-	if !sessionIDRule.MatchString(id) {
+	if !legionclaim.SessionIDRule.MatchString(id) {
 		return ""
 	}
 	return id

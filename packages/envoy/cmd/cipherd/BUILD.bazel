@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "activation.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -12,6 +13,7 @@ go_library(
         "logs.go",
         "main.go",
         "natscallout_boot.go",
+        "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
         "profilescheck.go",
@@ -162,6 +164,7 @@ go_test(
     name = "cipherd_test",
     srcs = [
         "account_powers_test.go",
+        "activation_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
@@ -205,7 +208,6 @@ go_test(
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
         "outage_test.go",
-        "parallel_rule_test.go",
         "peer_reread_test.go",
         "person_containers_test.go",
         "person_pod_test.go",
@@ -339,7 +341,6 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",

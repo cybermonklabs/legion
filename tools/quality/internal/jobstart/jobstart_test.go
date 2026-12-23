@@ -21,15 +21,15 @@ type fakeJob struct {
 	StartedAt  string `json:"started_at"`
 }
 
-// fakeAPI answers the jobs route of run 77, attempt 2, with pages of jobs, and records each path
-// it was asked.
-func fakeAPI(t *testing.T, pages [][]fakeJob, asked *[]string) *httptest.Server {
+func fakeAPI(t *testing.T, pages [][]fakeJob) *httptest.Server {
 	t.Helper()
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*asked = append(*asked, r.URL.RequestURI())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/repo/actions/runs/77/attempts/2/jobs" {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("per_page") != "100" {
+			http.Error(w, "expected per_page=100", http.StatusBadRequest)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer secret" {
@@ -45,7 +45,7 @@ func fakeAPI(t *testing.T, pages [][]fakeJob, asked *[]string) *httptest.Server 
 			}
 		}
 		if page < len(pages) {
-			w.Header().Set("Link", fmt.Sprintf(`<%s%s?per_page=100&page=%d>; rel="next"`, srv.URL, r.URL.Path, page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=%d>; rel="next"`, r.Host, r.URL.Path, page+1))
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"jobs": pages[page-1]}); err != nil {
 			t.Errorf("write jobs response: %v", err)
@@ -60,11 +60,10 @@ func query(srv *httptest.Server, runner string) Query {
 }
 
 func TestReadFindsThisRunnersJobStart(t *testing.T) {
-	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{
 		{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}},
 		{{Name: "lint / lint", RunnerName: "GitHub Actions 9", CreatedAt: "2026-11-29T10:01:00Z", StartedAt: "2026-11-29T10:08:12Z"}},
-	}, &asked)
+	})
 	started, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
 	if err != nil {
 		t.Fatal(err)
@@ -72,14 +71,10 @@ func TestReadFindsThisRunnersJobStart(t *testing.T) {
 	if want := time.Date(2026, 11, 29, 10, 8, 12, 0, time.UTC); !started.Equal(want) {
 		t.Fatalf("started = %v, want %v", started, want)
 	}
-	if len(asked) != 2 || !strings.Contains(asked[0], "per_page=100") {
-		t.Fatalf("asked %v, want two pages of per_page=100", asked)
-	}
 }
 
 func TestReadOfARefusedCallIsAnError(t *testing.T) {
-	var asked []string
-	srv := fakeAPI(t, [][]fakeJob{{}}, &asked)
+	srv := fakeAPI(t, [][]fakeJob{{}})
 	q := query(srv, "GitHub Actions 9")
 	q.Token = "wrong"
 	_, err := Read(context.Background(), srv.Client(), q)
@@ -89,8 +84,7 @@ func TestReadOfARefusedCallIsAnError(t *testing.T) {
 }
 
 func TestReadWithNoJobOfThisRunnerIsAnError(t *testing.T) {
-	var asked []string
-	srv := fakeAPI(t, [][]fakeJob{{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}}}, &asked)
+	srv := fakeAPI(t, [][]fakeJob{{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}}})
 	_, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
 	if err == nil || !strings.Contains(err.Error(), "GitHub Actions 9") {
 		t.Fatalf("err = %v, want one naming the runner", err)
@@ -117,16 +111,12 @@ func TestFromEnvNeedsEveryValue(t *testing.T) {
 	}
 }
 
-// fakeProcess is one process of a fake /proc: its comm, its parent and its start in clock ticks
-// since boot.
 type fakeProcess struct {
 	comm  string
 	ppid  int
 	start int64
 }
 
-// fakeProc writes a /proc tree: the boot time in stat, and each process's stat line, whose start
-// is the 20th field after the comm, as Linux writes it.
 func fakeProc(t *testing.T, btime int64, procs map[int]fakeProcess) string {
 	t.Helper()
 	root := t.TempDir()

@@ -26,13 +26,9 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// embedded holds the bridge script, and the Bun project that pins the TypeScript it loads.
-//
 //go:embed bridge.ts package.json bun.lock
 var embedded embed.FS
 
-// tailBytes and tailLines bound what an error keeps of a command's standard error: its end, where
-// Bun prints the failure.
 const (
 	tailBytes = 16 << 10
 	tailLines = 20
@@ -75,9 +71,9 @@ type Mode int
 
 // The three values of a resolution mode.
 const (
-	ModeNone     Mode = 0  // TypeScript's undefined: no mode
-	ModeCommonJS Mode = 1  // ModuleKind.CommonJS: require's resolution
-	ModeESNext   Mode = 99 // ModuleKind.ESNext: an ECMAScript import's resolution
+	ModeNone     Mode = 0
+	ModeCommonJS Mode = 1
+	ModeESNext   Mode = 99
 )
 
 // Form is the form of a relative specifier, as the carry names it.
@@ -85,14 +81,14 @@ type Form string
 
 // The eight forms of relative specifier the bridge reads.
 const (
-	FormImport       Form = "import"        // import x from "./a"
-	FormExport       Form = "export"        // export * from "./a"
-	FormImportCall   Form = "import-call"   // import("./a")
-	FormImportType   Form = "import-type"   // typeof import("./a")
-	FormImportEquals Form = "import-equals" // import a = require("./a")
-	FormRequire      Form = "require"       // require("./a")
-	FormNewURL       Form = "new-url"       // new URL("./a", import.meta.url)
-	FormMockModule   Form = "mock-module"   // mock.module("./a", ...)
+	FormImport       Form = "import"
+	FormExport       Form = "export"
+	FormImportCall   Form = "import-call"
+	FormImportType   Form = "import-type"
+	FormImportEquals Form = "import-equals"
+	FormRequire      Form = "require"
+	FormNewURL       Form = "new-url"
+	FormMockModule   Form = "mock-module"
 )
 
 // Specifier is a relative specifier (its value is ".", "..", or starts "./" or "../") of one of
@@ -184,20 +180,21 @@ type Bridge struct {
 	stderr *tail
 	trees  atomic.Uint64
 
-	mu sync.Mutex
-	// err is why the bridge answers no more: it failed, or it was stopped. Every later call
-	// returns it.
+	mu  sync.Mutex
 	err error
 }
 
-// errStopped is the error of a call to a bridge that was stopped.
 var errStopped = errors.New("tsbridge: the bridge was stopped")
 
-// contextKey keys the bridge With puts in a context.
 type contextKey struct{}
 
-// shared is the bridge of a context made by With: started by the first Acquire under it. It has
-// started once bridge or err is set, since start gives one of them and never neither.
+type typescriptKey struct{}
+
+// WithTypeScript uses a declared typescript.js instead of installing it at run time.
+func WithTypeScript(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, typescriptKey{}, path)
+}
+
 type shared struct {
 	mu      sync.Mutex
 	stopped bool
@@ -241,11 +238,8 @@ func Acquire(ctx context.Context) (*Bridge, func() error, error) {
 	return s.bridge, releaseShared, nil
 }
 
-// releaseShared is the release of a context's bridge, which its context's stop ends instead.
 func releaseShared() error { return nil }
 
-// stop is the function With returns: it stops the context's bridge if one started, and makes
-// every later Acquire under the context fail.
 func (s *shared) stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,8 +250,6 @@ func (s *shared) stop() error {
 	return s.bridge.stop()
 }
 
-// start installs the bridge's TypeScript where the cache lacks it, and starts a bridge in a new
-// temporary directory.
 func start(ctx context.Context) (*Bridge, error) {
 	bun, err := exec.LookPath("bun")
 	if err != nil {
@@ -268,25 +260,26 @@ func start(ctx context.Context) (*Bridge, error) {
 			Next:    "install Bun (https://bun.sh) and " + refuse.Retry(ctx),
 		}
 	}
-	modules, err := install(ctx, bun)
-	if err != nil {
-		return nil, err
+	tsPath, _ := ctx.Value(typescriptKey{}).(string)
+	if tsPath == "" {
+		modules, err := install(ctx, bun)
+		if err != nil {
+			return nil, err
+		}
+		tsPath = typescriptJS(modules)
 	}
 	dir, err := os.MkdirTemp("", "legion-carry-ts-")
 	if err != nil {
 		return nil, err
 	}
-	b, err := launch(bun, dir, modules)
+	b, err := launch(bun, dir, tsPath)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	return b, nil
 }
 
-// launch writes bridge.ts into dir and runs it there, loading the TypeScript installed in
-// modules. The directory's path is resolved through any symbolic link first: Bun resolves a
-// specifier to its real path, which must lie under the skeletons' roots.
-func launch(bun, dir, modules string) (*Bridge, error) {
+func launch(bun, dir, tsPath string) (*Bridge, error) {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, err
@@ -299,7 +292,7 @@ func launch(bun, dir, modules string) (*Bridge, error) {
 	if err := os.WriteFile(scriptPath, script, 0o644); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bun, "--no-install", scriptPath, typescriptJS(modules))
+	cmd := exec.Command(bun, "--no-install", scriptPath, tsPath)
 	cmd.Dir = dir
 	b := &Bridge{dir: dir, cmd: cmd, stderr: &tail{}}
 	cmd.Stderr = b.stderr
@@ -322,12 +315,6 @@ func launch(bun, dir, modules string) (*Bridge, error) {
 	return b, nil
 }
 
-// install returns the directory that holds the bridge's TypeScript under node_modules: the
-// user's cache directory's legion-carry/typescript-<hash of bun.lock>, installed there with
-// `bun install --frozen-lockfile` where it lacks the typescript.js the bridge loads. The install
-// runs in a staging directory beside it, renamed into place once it finished, so the directory
-// is there only once an install finished; a directory something emptied since is removed and
-// installed again. Where a concurrent install renamed its own first, that one is used.
 func install(ctx context.Context, bun string) (string, error) {
 	manifest, err := embedded.ReadFile("package.json")
 	if err != nil {
@@ -346,12 +333,8 @@ func install(ctx context.Context, bun string) (string, error) {
 	if installed(dir) {
 		return dir, nil
 	}
-	// A directory without the file holds a broken install, and the rename below cannot replace a
-	// directory that holds anything. A concurrent install may rename its own into place at any
-	// time, so only a directory that is there and still lacks the file is removed.
 	switch _, err := os.Lstat(dir); {
 	case errors.Is(err, os.ErrNotExist):
-		// No install is there, so nothing is removed.
 	case err != nil:
 		return "", err
 	case installed(dir):
@@ -368,7 +351,6 @@ func install(ctx context.Context, bun string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// After the rename, staging is gone and this removes nothing.
 	defer func() { _ = os.RemoveAll(staging) }()
 	if err := os.WriteFile(filepath.Join(staging, "package.json"), manifest, 0o644); err != nil {
 		return "", err
@@ -395,19 +377,15 @@ func install(ctx context.Context, bun string) (string, error) {
 	return dir, nil
 }
 
-// typescriptJS is the path of the TypeScript module the bridge loads from the install in dir.
 func typescriptJS(dir string) string {
 	return filepath.Join(dir, "node_modules", "typescript", "lib", "typescript.js")
 }
 
-// installed reports whether dir holds a finished install: the file the bridge loads is there.
 func installed(dir string) bool {
 	_, err := os.Stat(typescriptJS(dir))
 	return err == nil
 }
 
-// exitText says how a command that failed with err ended: "exited N", or err itself where it
-// did not exit on its own.
 func exitText(err error) string {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Exited() {
@@ -424,8 +402,6 @@ func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 	parsed := make([]Parsed, len(files))
 	err := b.exchange(ctx, len(files), func(i int) error {
 		f := files[i]
-		// JSON writes a nil slice as null, which is no base64 text and no list; an empty one is ""
-		// or [].
 		if f.Source == nil {
 			f.Source = []byte{}
 		}
@@ -505,14 +481,6 @@ type resolveAnswer struct {
 	*Resolution
 }
 
-// exchange sends n requests and reads their n answers, in order: a goroutine writes every request
-// while the caller reads, so neither pipe fills while the other side waits. request writes request
-// i; answer reads answer i and returns the bridge's error text for it, "" where it has none; and
-// asked says what request i asked. The call fails with the first answer's error text, and the
-// bridge goes on. An answer that does not come, or does not read, fails the bridge: it is
-// stopped, and this call and every later one return the error, with the end of the bridge's
-// standard error. A context that ends while the call waits ends the bridge too, and this call and
-// every later one return the context's error; a context that ended before the call sends nothing.
 func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error, answer func(i int) (string, error), asked func(i int) string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -522,7 +490,6 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("tsbridge: %w", err)
 	}
-	// Ending the process ends a read or a write that waits on it.
 	unwatch := context.AfterFunc(ctx, func() { _ = b.cmd.Process.Kill() })
 	written := make(chan error, 1)
 	go func() {
@@ -534,8 +501,6 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 			err = b.in.Flush()
 		}
 		if err != nil {
-			// The answers of the requests not sent never come: ending the process ends the
-			// caller's read.
 			_ = b.cmd.Process.Kill()
 		}
 		written <- err
@@ -566,24 +531,18 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 	return answered
 }
 
-// fail ends the bridge after it broke the protocol, as cause says, and records the error, which
-// adds how the process ended and the end of its standard error: every later call returns it.
 func (b *Bridge) fail(cause error) error {
 	ended := b.kill()
 	b.err = fmt.Errorf("%w (the bridge %s; its standard error: %s)", cause, ended, b.stderr)
 	return b.err
 }
 
-// contextEnded records that the end of the call's context ctx ended the bridge, which every later
-// call returns the context's error for.
 func (b *Bridge) contextEnded(ctx context.Context) error {
 	b.kill()
 	b.err = fmt.Errorf("tsbridge: the call's context ended, and the bridge with it: %w", ctx.Err())
 	return b.err
 }
 
-// kill ends the bridge's process and waits for it, and says how it ended. Waiting for the process
-// closes its pipes, which ends a write of exchange's that is still blocked.
 func (b *Bridge) kill() string {
 	_ = b.cmd.Process.Kill()
 	if err := b.cmd.Wait(); err != nil {
@@ -592,8 +551,6 @@ func (b *Bridge) kill() string {
 	return "ended"
 }
 
-// stop ends the bridge: closing its input ends its loop, and it exits. Then the bridge's
-// temporary directory goes, with every skeleton in it.
 func (b *Bridge) stop() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -608,7 +565,6 @@ func (b *Bridge) stop() error {
 	return errors.Join(err, os.RemoveAll(b.dir))
 }
 
-// tail keeps the end of a command's standard error: its last tailBytes bytes.
 type tail struct {
 	mu  sync.Mutex
 	buf []byte

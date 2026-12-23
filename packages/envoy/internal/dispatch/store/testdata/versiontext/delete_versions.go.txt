@@ -1,0 +1,6 @@
+package deleteversions
+
+// removal deletes a document's versions, naming no column of their text.
+var removal = []struct{ what, statement string }{
+	{what: "versions", statement: `delete from artifact_versions where artifact_id = $1`},
+}

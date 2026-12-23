@@ -1,16 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts
-//
-// A review sent through Cipher's proxy: when a box sign-in's token lacks approve and the broker
-// serves the approve capability, the credential has an approve route
-// (`RequestCredential.approveRoute`). `reviewArtifact` sends the review there - to the Dispatch
-// URL's own host, through the proxy the route names, with the placeholder as the proxy's password
-// and as `Authorization: DPoP <placeholder>`, trusting the route's authority, and with no proof
-// of any key of this process. A credential with no approve
-// route sends the review as before, and a Dispatch URL the route does not reach sends nothing.
-// Either way the review is a keyed write: each stand-in of Dispatch answers through its keyed
-// layer (`keyedLayer`), which names the write's key back on each 2xx, and the 2xx is the route's
-// declared answer (`routeAnswer`), which the client reads into the review's row.
-
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -27,9 +14,11 @@ import {
 } from "../dispatch-http";
 
 const PLACEHOLDER = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
+const PROXY_PASSWORD = fixtureSecret("airlock");
 const AUTHORITY = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n";
 const ROUTE: ApproveRoute = {
   placeholder: PLACEHOLDER,
+  proxyPassword: PROXY_PASSWORD,
   proxyUrl: "http://proxy.example:3128",
   caCertificate: AUTHORITY,
   hosts: ["dispatch.example"],
@@ -40,7 +29,6 @@ const REVIEW = routeAnswer("POST /api/v1/artifacts/{id}/versions/{number}/review
   state: "approved",
 });
 
-/** A credential whose own headers are a bearer's, with `route` as its approve route. */
 function credential(
   route: ApproveRoute | undefined
 ): RequestCredential & { readonly asked: number[] } {
@@ -63,8 +51,6 @@ interface Sent {
   readonly init: RequestInit & { readonly proxy?: string; readonly tls?: { readonly ca?: string } };
 }
 
-/** A fetch that answers `status` with `body` through Dispatch's keyed layer and keeps what it was
- *  sent. */
 function recordingFetch(status: number, body: unknown): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -78,7 +64,7 @@ function recordingFetch(status: number, body: unknown): typeof fetch & { readonl
   };
 }
 
-test("a person's review goes through Cipher's proxy with the placeholder and no proof", async () => {
+test("a person's review uses the proxy password in the proxy URL and the placeholder in Authorization", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
   const actor = { kind: "session" as const, id: "the-existing-session" };
@@ -90,12 +76,26 @@ test("a person's review goes through Cipher's proxy with the placeholder and no 
   expect(sent?.init.method).toBe("POST");
   const proxy = new URL(sent?.init.proxy ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
-  expect(decodeURIComponent(proxy.password)).toBe(PLACEHOLDER);
+  expect(proxy.username).toBe("agent");
+  expect(proxy.password).toBe(PROXY_PASSWORD);
   expect(sent?.init.tls?.ca).toBe(AUTHORITY);
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
   expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
+});
+
+test("a legacy approve route uses the placeholder for both the proxy password and Authorization", async () => {
+  const fetchImpl = recordingFetch(201, REVIEW);
+  const client = new DispatchClient(
+    "https://dispatch.example",
+    credential({ ...ROUTE, proxyPassword: PLACEHOLDER }),
+    fetchImpl
+  );
+  await client.reviewArtifact("artifact-1", 3, { state: "approved" });
+  const [sent] = fetchImpl.sent;
+  expect(new URL(sent?.init.proxy ?? "").password).toBe(PLACEHOLDER);
+  expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
 });
 
 test("a credential with no approve route sends the review as before, with its own headers", async () => {
@@ -141,17 +141,12 @@ test("Dispatch's own refusal of a review through the proxy (no proxy headers) is
   expect(refusal.message).not.toContain(PLACEHOLDER);
 });
 
-/** The production pacing with no time passing: every pause returns at once and the clock stands
- *  still, so a write asks every attempt its schedule allows within the test. */
 const NO_WAIT: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,
   pause: async () => {},
   now: () => 0,
 };
 
-/** A fetch that rejects the first `failures` requests as a fetch that reached no server does (a
- *  TypeError), then answers 201 with the review through Dispatch's keyed layer, and keeps what
- *  each request was sent. */
 function unreachableThen(failures: number): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -202,8 +197,6 @@ test("a review the proxy never answers names Cipher's proxy, never this process'
   expect(message).not.toContain(PLACEHOLDER);
 });
 
-/** The proxy's own answer, as record.go writes it: `text/plain` "airlock: …", its code in
- *  `Cipher-Proxy-Code` and whether the request may have left it in `Cipher-Proxy-Forwarded`. */
 function proxyAnswer(status: number, code: string, forwarded: "false" | "unknown"): Response {
   return new Response(`airlock: ${code.toLowerCase().replaceAll("_", " ")}\n`, {
     status,
@@ -215,9 +208,6 @@ function proxyAnswer(status: number, code: string, forwarded: "false" | "unknown
   });
 }
 
-/** A fetch that answers each request with the next of `answers` (the last one from then on)
- *  through Dispatch's keyed layer, which names the key back on a 2xx alone, and keeps what it was
- *  sent. */
 function scriptedFetch(answers: readonly (() => Response)[]): typeof fetch & {
   readonly sent: Sent[];
 } {
@@ -259,20 +249,21 @@ test("the proxy's own refusal, before anything left it, names the proxy and its 
   expect(refusal.message).not.toContain(PLACEHOLDER);
 });
 
-// The placeholder is noted where each attempt presents it (`#write`), as every presentation is, so
-// a proxy that echoes it back has it redacted from the refusal's text. The echo carries no scheme
-// before it, so only that note redacts it, not the excerpt's reading of an `Authorization` value.
-test("the proxy's refusal that echoes the placeholder is told without it", async () => {
+test("a proxy refusal redacts the placeholder, the proxy URL's password, and its Basic credential", async () => {
+  const basic = btoa(`agent:${PROXY_PASSWORD}`);
   const fetchImpl = scriptedFetch([
     () =>
-      new Response(`airlock: grant not live for ${PLACEHOLDER}\n`, {
-        status: 407,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cipher-Proxy-Code": "GRANT_NOT_LIVE",
-          "Cipher-Proxy-Forwarded": "false",
-        },
-      }),
+      new Response(
+        `airlock: grant not live for ${PLACEHOLDER}; http://agent:${PROXY_PASSWORD}@proxy.example:3128 and Basic ${basic}`,
+        {
+          status: 407,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cipher-Proxy-Code": "GRANT_NOT_LIVE",
+            "Cipher-Proxy-Forwarded": "false",
+          },
+        }
+      ),
   ]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -284,14 +275,14 @@ test("the proxy's refusal that echoes the placeholder is told without it", async
   expect(refused).toBeInstanceOf(DispatchServiceError);
   const refusal = refused as DispatchServiceError;
   expect(refusal.code).toBe("GRANT_NOT_LIVE");
-  expect(refusal.message).toContain("grant not live for [redacted]");
+  expect(refusal.message).toContain(
+    "grant not live for [redacted]; http://agent:[redacted]@proxy.example:3128 and Basic [redacted]"
+  );
   expect(refusal.message).not.toContain(PLACEHOLDER);
+  expect(refusal.message).not.toContain(PROXY_PASSWORD);
+  expect(refusal.message).not.toContain(basic);
 });
 
-// The proxy's own answer before anything left it is read by the one outage rule
-// (`@legion/contracts/http-status`'s `outage`): a 408, a 429 or a 5xx is asked again under the key,
-// and any other status is the proxy's refusal, sent once. The proxy writes a 408 or a 429 itself
-// only where it passes on a token endpoint's status (`TOKEN_EXCHANGE_REFUSED`).
 for (const [status, code] of [
   [408, "TOKEN_EXCHANGE_REFUSED"],
   [429, "TOKEN_EXCHANGE_REFUSED"],
@@ -350,7 +341,6 @@ test("the proxy's answer after the review may have reached Dispatch leaves the r
   const keys = new Set(
     fetchImpl.sent.map((sent) => new Headers(sent.init.headers).get("Idempotency-Key"))
   );
-  // A keyed write carries its key (DispatchWriteUnsettledError).
   expect(unsettled.key).toBeString();
   expect([...keys]).toEqual([unsettled.key ?? null]);
   expect(fetchImpl.sent.length).toBeGreaterThan(1);
@@ -381,9 +371,6 @@ test("after an answer that may have reached Dispatch, the proxy's refusal on the
   expect(message).toContain("read the write back");
 });
 
-/** A fetch that takes each step in turn (the last one from then on): a step that answers is the
- *  answer (a 2xx behind Dispatch's keyed layer, `keyedLayer`), one that names no answer rejects as
- *  a fetch that reached no server does. */
 function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof fetch & {
   readonly sent: Sent[];
 } {
@@ -478,7 +465,6 @@ test("a proxy that refuses the connection on every attempt says the review can b
     init?: RequestInit
   ): Promise<Response> => {
     sent.push({ url: String(input), init: (init ?? {}) as Sent["init"] });
-    // Bun rejects a refused connection with a TypeError carrying the errno code (errors.ts).
     throw Object.assign(
       new TypeError("Unable to connect. Is the computer able to access the url?"),
       {
@@ -502,12 +488,6 @@ test("a proxy that refuses the connection on every attempt says the review can b
   expect(message).not.toContain("restart this agent process");
 });
 
-/**
- * A proxy that refuses every CONNECT itself, as Cipher's proxy does when a placeholder's grant is
- * not live (`proxy.go`, `refuseCredential`, 407) or its store cannot be read (`fail`, 503): its own
- * answer with `Cipher-Proxy-Code` and `Cipher-Proxy-Forwarded: false`, before any tunnel opens.
- * Bun's fetch rejects such an answer as `ERR_PROXY_TUNNEL`, keeping its status and headers.
- */
 async function refusingProxy(
   status: number,
   reason: string,

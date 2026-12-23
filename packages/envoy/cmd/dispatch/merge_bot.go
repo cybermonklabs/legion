@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -55,7 +54,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // App's push runs as the bot's.
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
-	records := mergebotstore.New(pool)
+	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
@@ -65,7 +64,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
 		Stacks:        boot.MergeBotStacks,
-		Store:         mergeBotRecords{Store: records, pool: pool},
+		Store:         records,
 		GitHub:        &reads,
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
@@ -73,7 +72,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        api.NewMergeBotTeller(deps),
-		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
 	if boot.MergeBotFast {
@@ -85,26 +83,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		bot.Builder = worker
 	}
 	return bot
-}
-
-// mergeBotRecords is the merge bot's store with the answered order asks it reads beside the
-// journal: the asks package reads them and judges who answered (asks.OrderAnswers), since the bot
-// may not import Dispatch's model.
-type mergeBotRecords struct {
-	*mergebotstore.Store
-	pool *store.Pool
-}
-
-func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.PersonOrderCandidate, error) {
-	answers, err := asks.OrderAnswers(ctx, r.pool, mergebot.PersonOrderQuestionPrefix)
-	if err != nil {
-		return nil, err
-	}
-	candidates := make([]mergebot.PersonOrderCandidate, len(answers))
-	for i, a := range answers {
-		candidates[i] = mergebot.PersonOrderCandidate(a)
-	}
-	return candidates, nil
 }
 
 // startMergeBotLoop launches the existing loop only for an enabled repository.

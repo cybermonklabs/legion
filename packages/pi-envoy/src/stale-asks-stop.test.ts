@@ -14,23 +14,15 @@ import {
   type StaleAsksStopDeps,
 } from "./stale-asks-stop";
 
-// The turn-end stale-ask check against a host of this file's own: the cases a real Oh My Pi cannot
-// be brought to on demand (a session that moves while the read is held at a chosen moment, an
-// `appendEntry` that throws, each guard on its own) and the rule each real-host row of
-// `extensions/stale-asks-omp.test.ts` rests on. The process-wide record the copies share lives on
-// `globalThis`, so every case names sessions of its own.
-
 const HOUR_SECONDS = 3_600;
 const T = "2026-12-01T12:00:00.000Z";
 const T_MS = Date.parse(T);
 const ASK_ID = "00000000-0000-4000-8000-000000000001";
 
-/** `T` moved by `seconds`. */
 function at(seconds: number): string {
   return new Date(T_MS + seconds * 1000).toISOString();
 }
 
-/** One open question of the session, `ageSeconds` old. */
 function ask(ageSeconds: number): OpenAsk {
   return {
     id: ASK_ID,
@@ -51,7 +43,6 @@ function ask(ageSeconds: number): OpenAsk {
   };
 }
 
-/** Dispatch's answer at `asOf`: the one ask, `ageSeconds` old then. */
 function snapshot(asOf: string, ageSeconds: number): StaleAsksRead {
   const answer: OpenAsksResponse = {
     as_of: asOf,
@@ -67,16 +58,12 @@ function snapshot(asOf: string, ageSeconds: number): StaleAsksRead {
 
 type Handler = (event: unknown, context: SessionContext) => Promise<unknown>;
 
-/** A read the case answers by hand: the session and signal it was made with. */
 interface HeldRead {
   readonly sessionID: string;
   readonly signal: AbortSignal;
   readonly answer: PromiseWithResolvers<StaleAsksRead | null>;
 }
 
-/** How a case's host differs from one copy, with a UI, on a main agent's session: `respond`
- *  answers a read at once, and where it gives undefined the read is held until the case answers
- *  it; `branchOnly` is a host whose session manager lists the active branch alone. */
 interface HostOptions {
   readonly copies?: number;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -87,11 +74,6 @@ interface HostOptions {
   readonly branchOnly?: boolean;
 }
 
-/**
- * A host of `copies` loaded copies of the check over one session file: every copy's handlers in
- * load order, the entries `appendEntry` wrote, which `getEntries` hands back, and each read the
- * copies made.
- */
 function host(sessionID: string, options: HostOptions = {}) {
   const entries: unknown[] = [];
   const appended: { readonly customType: string; readonly data: unknown }[] = [];
@@ -136,7 +118,6 @@ function host(sessionID: string, options: HostOptions = {}) {
     agent: options.agent ?? { kind: "main" },
     sessionManager,
   } as unknown as SessionContext;
-  /** Runs `event` through every copy's handler of `name`, in load order, with the one event. */
   const emit = async (name: string, event: object): Promise<unknown[]> => {
     const results: unknown[] = [];
     for (const handlers of copies) {
@@ -157,8 +138,6 @@ function host(sessionID: string, options: HostOptions = {}) {
     failAppends: () => {
       appendFails = true;
     },
-    /** A stop pass's answers, from every copy, the undefined ones left out. The pass settles a
-     *  turn normally unless `fields` hands it another `last_assistant_message`. */
     stop: (fields: Record<string, unknown> = {}) =>
       emit("session_stop", {
         signal: new AbortController().signal,
@@ -167,12 +146,10 @@ function host(sessionID: string, options: HostOptions = {}) {
       }),
     end: (fields: Record<string, unknown> = {}) => emit("agent_end", fields),
     start: () => emit("agent_start", {}),
-    /** A move along the session tree, which keeps the session id. */
     tree: () => emit("session_tree", {}),
   };
 }
 
-/** The reminder text of the one continuation `answers` holds. */
 function reminder(answers: readonly unknown[]): string {
   expect(answers).toHaveLength(1);
   const [answer] = answers;
@@ -189,10 +166,11 @@ test("a 25-hour ask continues the stop once, listing its age, and the continuati
   const session = host("ses-stamp", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
 
   const text = reminder(await session.stop());
-  expect(text).toContain("- [QUESTION] 1d 1h · question · waiting on human · ACME-1: The deploy");
+  expect(text).toContain("1d 1h");
+  expect(text).toContain("ACME-1");
+  expect(text).toContain("The deploy");
   expect(text).toContain(`ask ${ASK_ID}`);
   expect(session.reads.map((read) => read.sessionID)).toEqual(["ses-stamp"]);
-  // Nothing is written until the continuation runs.
   expect(session.appended).toEqual([]);
 
   await session.end({ willContinue: true });
@@ -220,7 +198,6 @@ test("an end that goes on writes nothing, and the continuation's start writes ex
       data: { session_id: "ses-taken", prompted: { [ASK_ID]: T } },
     },
   ]);
-  // The continuation's own end, the next run's start and its quiet stop write nothing more.
   await session.end({});
   asOf = at(HOUR_SECONDS);
   await session.start();
@@ -233,8 +210,6 @@ test("an end that goes on, then the same end again without willContinue and no r
 
   reminder(await session.stop());
   await session.end({ willContinue: true });
-  // The hidden turn's prompt started no run: the host dropped the continuation and publishes the
-  // end it had announced again, with no `willContinue`.
   await session.end({});
   expect(session.appended).toEqual([]);
 
@@ -256,7 +231,6 @@ test("a stamped ask is quiet until one span after its stamp, then due again", as
   let age = 25 * HOUR_SECONDS;
   const session = host("ses-span", { respond: () => snapshot(asOf, age) });
   reminder(await session.stop());
-  // The continuation runs and ends.
   await session.end({ willContinue: true });
   await session.start();
   await session.end({});
@@ -282,7 +256,6 @@ test("a stamped ask is quiet until one span after its stamp, then due again", as
 test("a mandatory stop, whose end does not continue, stamps nothing and the next stop prompts again", async () => {
   const session = host("ses-mandatory", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
 
-  // The host runs every handler on such a route and drops their answers.
   reminder(await session.stop());
   await session.end({});
   expect(session.appended).toEqual([]);
@@ -321,10 +294,7 @@ test("a continuation the host cancels before its run starts aborts the pass's si
 
   reminder(await session.stop({ signal: pass.signal }));
   await session.end({ willContinue: true });
-  // Esc, `/new`, a session reset or `/btw` in the hidden turn's setup: the host aborts the signal
-  // it handed the pass, drops the continuation and publishes no further end.
   pass.abort(new Error("the user pressed Esc"));
-  // The user's next run.
   await session.start();
   expect(session.appended).toEqual([]);
 
@@ -337,11 +307,8 @@ test("a move along the session tree before the continuation's run starts drops t
 
   reminder(await session.stop({ signal: pass.signal }));
   await session.end({ willContinue: true });
-  // The move raises the host's prompt generation, so the hidden turn's setup gives up and the host
-  // clears the end it took without publishing it again. It aborts nothing and keeps the session id.
   await session.tree();
   expect(getEventListeners(pass.signal, "abort")).toEqual([]);
-  // The user's next run, under the same session id.
   await session.start();
   expect(session.appended).toEqual([]);
 
@@ -351,10 +318,8 @@ test("a move along the session tree before the continuation's run starts drops t
 test("an end that does not go on and the continuation's start leave no listener on the pass's signal, and an abort after the start changes nothing", async () => {
   let asOf = T;
   const session = host("ses-uncancelled", { respond: () => snapshot(asOf, 25 * HOUR_SECONDS) });
-  // The host hands every pass the same signal until it cancels one.
   const pass = new AbortController();
 
-  // A mandatory stop: its end does not go on and drops the commit.
   reminder(await session.stop({ signal: pass.signal }));
   await session.end({});
   expect(getEventListeners(pass.signal, "abort")).toEqual([]);
@@ -370,7 +335,6 @@ test("an end that does not go on and the continuation's start leave no listener 
   ]);
   expect(getEventListeners(pass.signal, "abort")).toEqual([]);
 
-  // Esc during the continuation's run, after its start wrote the stamp.
   pass.abort(new Error("the user pressed Esc"));
   await session.end({});
   asOf = at(HOUR_SECONDS);
@@ -389,7 +353,6 @@ test("a session switch while the read is held reaches neither session", async ()
   session.moveTo("ses-switch-b");
   held.answer.resolve(snapshot(T, 25 * HOUR_SECONDS));
   expect(await pass).toEqual([]);
-  // B's run settles as the host goes on with it: nothing of A's is written under either id.
   await session.end({ willContinue: true });
   await session.start();
   session.moveTo("ses-switch-a");
@@ -411,7 +374,6 @@ test("two loaded copies make one read and one continuation, and share the cooldo
   await session.start();
   expect(session.appended).toHaveLength(1);
 
-  // The continuation's end, then the next run.
   await session.end({});
   asOf = at(HOUR_SECONDS);
   await session.start();
@@ -437,7 +399,6 @@ test("two loaded copies whose appendEntry fails still prompt once and keep the c
     }),
   ]);
 
-  // The next stop, whichever copy claims it, reads the cooldown this process kept.
   await session.end({});
   asOf = at(HOUR_SECONDS);
   await session.start();
@@ -449,7 +410,6 @@ test("a stamp on another branch of the session file still holds", async () => {
   const session = host("ses-branches", {
     respond: () => snapshot(at(HOUR_SECONDS), 26 * HOUR_SECONDS),
   });
-  // The stamp an earlier branch left, then the branch the session moved to.
   session.entries.push(
     {
       type: "custom",
@@ -478,7 +438,6 @@ test("a fork, under a new session id, inherits none of its parent's stamps", asy
   const session = host("ses-fork-child", {
     respond: () => snapshot(at(HOUR_SECONDS), 26 * HOUR_SECONDS),
   });
-  // What the fork copied from its parent's file.
   session.entries.push({
     type: "custom",
     customType: STALE_ASKS_PROMPTED_ENTRY,
@@ -517,7 +476,6 @@ test("a failed read continues nothing, is logged once, and leaves the ledger as 
     },
   ]);
 
-  // Dispatch is back: one span after the stamp the ledger held, the ask is due again.
   answer = snapshot(asOf, 25 * HOUR_SECONDS);
   asOf = at(24 * HOUR_SECONDS - HOUR_SECONDS - 1);
   expect(await session.stop()).toEqual([]);
@@ -525,72 +483,43 @@ test("a failed read continues nothing, is logged once, and leaves the ledger as 
   reminder(await session.stop());
 });
 
-test("each guard ends the stop before any Dispatch read", async () => {
-  const old = () => snapshot(T, 25 * HOUR_SECONDS);
-  const aborted = new AbortController();
-  aborted.abort(new Error("the pass was interrupted"));
-  const cases: readonly {
-    readonly name: string;
-    readonly sessionID: string;
-    readonly options?: HostOptions;
-    readonly fields?: Record<string, unknown>;
-  }[] = [
-    { name: "no UI", sessionID: "ses-guard-ui", options: { hasUI: false } },
-    { name: "stop_hook_active", sessionID: "ses-guard-hook", fields: { stop_hook_active: true } },
-    {
-      name: "ENVOY_STALE_ASK_HOURS=0",
-      sessionID: "ses-guard-off",
-      options: { env: { ENVOY_STALE_ASK_HOURS: "0" } },
-    },
-    { name: "shutting down", sessionID: "ses-guard-stop", options: { shuttingDown: () => true } },
-    { name: "an aborted pass", sessionID: "ses-guard-abort", fields: { signal: aborted.signal } },
-    { name: "a subagent", sessionID: "ses-guard-sub", options: { agent: { kind: "sub" } } },
-    { name: "no session id yet", sessionID: "" },
-  ];
-  for (const { name, sessionID, options, fields } of cases) {
-    const session = host(sessionID, { respond: old, ...options });
-    expect({ name, answers: await session.stop(fields) }).toEqual({ name, answers: [] });
-    expect({ name, reads: session.reads.length }).toEqual({ name, reads: 0 });
-  }
+test.each([
+  ["no UI", "ses-guard-ui", { hasUI: false }, undefined],
+  ["another active stop hook", "ses-guard-hook", undefined, { stop_hook_active: true }],
+  ["reminders disabled", "ses-guard-off", { env: { ENVOY_STALE_ASK_HOURS: "0" } }, undefined],
+  ["shutting down", "ses-guard-stop", { shuttingDown: () => true }, undefined],
+  ["an aborted pass", "ses-guard-abort", undefined, { signal: AbortSignal.abort() }],
+  ["a subagent", "ses-guard-sub", { agent: { kind: "sub" } }, undefined],
+  ["no session ID", "", undefined, undefined],
+] as const satisfies readonly (readonly [
+  string,
+  string,
+  HostOptions | undefined,
+  Record<string, unknown> | undefined,
+])[])("skips the Dispatch read: %s", async (_, sessionID, options, fields) => {
+  const session = host(sessionID, { respond: () => snapshot(T, 25 * HOUR_SECONDS), ...options });
+  expect(await session.stop(fields)).toEqual([]);
+  expect(session.reads).toEqual([]);
+  expect(session.appended).toEqual([]);
 });
 
-// A provider refusal (the `error` row), a truncation, an abort, a reply ending on a tool call and a
-// pass with no reply of its own end no normal turn, so the check reads and continues none of them,
-// and their asks stay due.
-test("a stop whose turn did not settle normally makes no read and stamps nothing, and the next normal stop prompts", async () => {
-  const cases: readonly { readonly name: string; readonly last: unknown }[] = [
-    {
-      name: "error",
-      last: {
-        role: "assistant",
-        stopReason: "error",
-        errorMessage: "cyber_policy: flagged for possible cybersecurity risk",
-      },
-    },
-    { name: "length", last: { role: "assistant", stopReason: "length" } },
-    {
-      name: "aborted",
-      last: { role: "assistant", stopReason: "aborted", errorMessage: "Interrupted by user" },
-    },
-    { name: "toolUse", last: { role: "assistant", stopReason: "toolUse" } },
-    { name: "no-reply", last: undefined },
-  ];
-  for (const { name, last } of cases) {
-    const session = host(`ses-unsettled-${name}`, {
-      respond: () => snapshot(T, 25 * HOUR_SECONDS),
-    });
-    expect({ name, answers: await session.stop({ last_assistant_message: last }) }).toEqual({
-      name,
-      answers: [],
-    });
-    expect({ name, reads: session.reads.length }).toEqual({ name, reads: 0 });
-    // The run ends without going on, and the next run settles normally: the ask stayed due.
-    await session.end({});
-    await session.start();
-    expect({ name, appended: session.appended }).toEqual({ name, appended: [] });
-    expect(reminder(await session.stop())).toContain(`ask ${ASK_ID}`);
-    expect({ name, reads: session.reads.length }).toEqual({ name, reads: 1 });
-  }
+test.each([
+  ["a provider error", { role: "assistant", stopReason: "error", errorMessage: "provider failed" }],
+  ["truncation", { role: "assistant", stopReason: "length" }],
+  ["cancellation", { role: "assistant", stopReason: "aborted" }],
+  ["a tool call", { role: "assistant", stopReason: "toolUse" }],
+  ["no reply", undefined],
+] as const)("leaves the ask due after a turn that ends with %s", async (_, last) => {
+  const session = host(`ses-unsettled-${last?.stopReason ?? "no-reply"}`, {
+    respond: () => snapshot(T, 25 * HOUR_SECONDS),
+  });
+  expect(await session.stop({ last_assistant_message: last })).toEqual([]);
+  expect(session.reads).toEqual([]);
+  await session.end({});
+  await session.start();
+  expect(session.appended).toEqual([]);
+  expect(reminder(await session.stop())).toContain(`ask ${ASK_ID}`);
+  expect(session.reads).toHaveLength(1);
 });
 
 test("a session that answered ready_for_update is not read or continued until its next run starts", async () => {

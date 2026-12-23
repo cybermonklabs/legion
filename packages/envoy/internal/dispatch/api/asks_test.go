@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,18 +10,67 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestCreateAskRejectsRemovedActionKind(t *testing.T) {
+func TestAskCreationWordingLimit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Removed action kind", "A spec")
-
-	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Confirm the release is deployed.",
-		"kind":     "action",
-		"actor":    sessionActor(),
-	})
-	if created.Code != http.StatusBadRequest || !strings.Contains(created.Body.String(), `"code":"ASK_KIND_INPUT"`) || !strings.Contains(created.Body.String(), "action") {
-		t.Fatalf("create action ask: status=%d body=%s, want 400 ASK_KIND_INPUT naming the removed kind", created.Code, created.Body.String())
+	atLimit := strings.Repeat("x", 998) + "😀"
+	for _, version := range []string{"v1", "v2"} {
+		for _, route := range []struct {
+			scope string
+			field string
+		}{
+			{"issues", "question"},
+			{"artifacts", "question"},
+			{"artifacts", "summary"},
+		} {
+			t.Run(version+"/"+route.scope+"/"+route.field, func(t *testing.T) {
+				for _, test := range []struct {
+					name    string
+					wording string
+					status  int
+				}{
+					{"at_limit", atLimit, http.StatusCreated},
+					{"over_limit", atLimit + "x", http.StatusBadRequest},
+				} {
+					t.Run(test.name, func(t *testing.T) {
+						handler := newTestHandler(t)
+						var id string
+						action := "asks"
+						switch {
+						case route.field == "summary":
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").PrimaryArtifactID
+							action = "approval-requests"
+						case route.scope == "artifacts":
+							project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+								map[string]string{"key": "TEST", "name": "Test"}, "alice")
+							if project.Code != http.StatusCreated {
+								t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
+							}
+							id = createProjectDocument(t, handler, "TEST", "Notes", "Notes").ID
+						default:
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").Key
+						}
+						path := "/api/" + version + "/" + route.scope + "/" + id + "/" + action
+						response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+							route.field: test.wording,
+							"actor":     sessionActor(),
+						})
+						if response.Code != test.status {
+							t.Fatalf("%s: status=%d, want %d; body %.200s", path, response.Code, test.status, response.Body.String())
+						}
+						if test.status == http.StatusBadRequest {
+							body := response.Body.String()
+							if !strings.Contains(body, `"code":"CAP_EXCEEDED"`) {
+								t.Fatalf("missing CAP_EXCEEDED in refusal: %s", body)
+							}
+							if !strings.Contains(body, "Shorten the "+route.field+" to 1,000 characters or fewer") ||
+								!strings.Contains(body, "Put supporting facts in the issue or in a document it links to.") {
+								t.Fatalf("missing instructions in refusal: %s", body)
+							}
+						}
+					})
+				}
+			})
+		}
 	}
 }
 
@@ -94,18 +144,35 @@ func TestSingleSelectAnswerKeepsOptionalText(t *testing.T) {
 	}
 }
 
-func TestCreateAskRejectsApprovalKind(t *testing.T) {
+func TestCreateAskRefusesUnsupportedKinds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Server-created approval", "A spec")
+	issue := createInteractionIssue(t, handler, "TEST", "Ask kinds", "A spec")
+	path := "/api/v1/issues/" + issue.Key + "/asks"
+	post := func(kind string) *httptest.ResponseRecorder {
+		return sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+			"question": "Which option?",
+			"kind":     kind,
+			"options":  []map[string]string{{"label": "A"}, {"label": "B"}},
+			"actor":    sessionActor(),
+		})
+	}
 
-	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Approve this?",
-		"kind":     "approval",
-		"actor":    sessionActor(),
-	})
-	if created.Code != http.StatusBadRequest || !strings.Contains(created.Body.String(), `"code":"ASK_KIND_INPUT"`) {
-		t.Fatalf("create client approval ask: status=%d body=%s", created.Code, created.Body.String())
+	for _, kind := range []string{"unknown-kind", "approval", "action"} {
+		t.Run(kind, func(t *testing.T) {
+			expectRefusal(t, kind, post(kind), http.StatusBadRequest, "ASK_KIND_INPUT")
+			if rows := listIssueAskRows(t, handler, issue.Key, ""); len(rows) != 0 {
+				t.Fatalf("refused kind left %d asks, want none", len(rows))
+			}
+		})
+	}
+	response := post("question")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create question: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := decodeBody[model.Ask](t, response)
+	if rows := listIssueAskRows(t, handler, issue.Key, ""); len(rows) != 1 || created.ID == "" || rows[0].ID != created.ID {
+		t.Fatalf("admitted kind left %+v, want the created question %q", rows, created.ID)
 	}
 }
 

@@ -36,8 +36,9 @@ import (
 // The resumes leave the session's earlier bytes alone and add no second file. That is worth
 // checking but explains nothing about role resolution: the flag rides every launch because the
 // operator's current role is resolved per launch (TestInnerCommand).
+//
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
-	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
@@ -161,8 +162,9 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 // `modelRoles.default` is one model, and the pane's command of a spec naming another answering
 // with that other model. The same launch of a spec that names no model is the control, and
 // answers with the role's.
+//
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestAPaneNamingItsRolesModelRunsThatModel(t *testing.T) {
-	// Not parallel: testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
