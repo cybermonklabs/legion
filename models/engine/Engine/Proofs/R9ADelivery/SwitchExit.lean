@@ -5,7 +5,7 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6
 
-private theorem dutyRecordEdge {rules : Rules} {s t : RuleRunner.State} {p issue old native record}
+theorem dutyRecordEdge {rules : Rules} {s t : RuleRunner.State} {p issue old native record}
     (step : RuleRunner.Step rules s p (.dutyDrain issue old native record) t) :
     s.dutyDrainMayRecord issue old native record ∧
     t.native.dutyDrain = s.native.dutyDrain.record issue old native record := by
@@ -43,6 +43,7 @@ theorem carryProposalIsNotInstallation {rules : Rules} {s t : RuleRunner.State} 
   rw [(dutyRecordEdge step).2]
   simp [NativeDutyDrain.State.record, carry, put]
 
+#print axioms dutyRecordEdge
 #print axioms directDutySwitchExit
 #print axioms carryProposalIsNotInstallation
 

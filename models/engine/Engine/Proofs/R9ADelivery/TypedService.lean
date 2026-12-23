@@ -12,10 +12,7 @@ private theorem selectedTypedRecordAppears (r : Runner Original) {m issue old : 
     ∃ record, (r.state (m + 1)).native.dutyDrain.dispositions (issue, old, duty) = some record ∨
       (r.state (m + 1)).native.dutyDrain.proposals (issue, old, duty) = some record := by
   obtain ⟨record, ran, _⟩ := selected
-  have step := r.nativeStepAt m _ ran (by intro _ h; cases h)
-  have frame : (r.state (m + 1)).native.dutyDrain = (r.state m).native.dutyDrain.record issue old duty record := by
-    cases step
-    rfl
+  have frame := (dutyRecordEdge (r.nativeStepAt m _ ran (by intro _ h; cases h))).2
   refine ⟨record, ?_⟩
   rw [frame]
   cases kind : record.conclusion <;> simp [NativeDutyDrain.State.record, kind, put]
