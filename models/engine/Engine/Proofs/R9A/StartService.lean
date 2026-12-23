@@ -30,11 +30,11 @@ private theorem timeoutEnabled (s : RuleRunner.State) (id : SessionId) (ticket :
     unfold RuleRunner.Rules.permitsDrainFleet
     split
     · trivial
-    · exact ⟨fun i x found => ⟨x, found, rfl, rfl⟩, by
-        rintro i ⟨kind, addr⟩ effect impossible
-        cases kind <;> cases impossible, by
-        rintro i ⟨kind, addr⟩ impossible
-        cases kind <;> cases impossible⟩
+    · refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro i ⟨kind, addr⟩ effect impossible
+        cases kind <;> cases impossible
+      · rintro i ⟨kind, addr⟩ impossible
+        cases kind <;> cases impossible
   have urgency (e : RuleRunner.Event) : RuleRunner.NativeUrgency.permits Original s e :=
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
   cases route : s.gap with

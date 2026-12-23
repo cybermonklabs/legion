@@ -15,9 +15,9 @@ theorem savedReadyRecoveryEnabled (s : RuleRunner.State) (id : SessionId) (frame
     ∃ next, RuleRunner.Step Original s .daemon (.recoverReady id) next ∧
       RuleRunner.NativeUrgency.permits Original s (.recoverReady id) ∧
       next.fleet.results id = some (.running s.fleet.now) ∧ next.native.savedReady id = none := by
-  have protected := valid
+  have admissible := valid
   obtain ⟨pending, _, outbox, _, stamp, exactId, exactKind, phase, modeEpoch, noReceipt, noDisposition,
-    row, found, key, active, stepless, rowEpoch, mode⟩ := protected
+    row, found, key, active, stepless, rowEpoch, mode⟩ := admissible
   let w := world s
   let old : Attempt := ⟨frame.ticket.key, frame.ticket.role, .pending⟩
   let next : World := { w with daemon := { w.daemon with

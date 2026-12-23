@@ -1,6 +1,8 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
 import Engine.Proofs.FairContinuation.Scheduler
+import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.FairContinuation.Script
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -542,6 +544,377 @@ theorem alternatingScheduleFair :
     exact ⟨n, hn, by rw [stateIndex]; exact enabled⟩)
   have label : labels n = n % 5 := (valid n).1.trans (congrArg (· % 5) (stateIndex n))
   exact ⟨n, later, label.symm.trans picked⟩
+
+private def grantRef : RuleRunner.RequestRef := .grant 3
+private def grantAnswer : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def offered : RuleRunner.SenderState := { offered := put (fun _ => none) grantRef (some ()) }
+private def arrived : RuleRunner.SenderState := { offered with arrived := put offered.arrived grantRef (some ()) }
+private def grantRead : RuleRunner.SenderState := { arrived with
+  reply := put arrived.reply grantRef (some grantAnswer)
+  offered := put arrived.offered grantRef none
+  arrived := put arrived.arrived grantRef none
+  expired := put arrived.expired grantRef none }
+
+private theorem noWorkGrant (id : Nat) : grantRef ≠ .work id := by intro impossible; cases impossible
+
+private theorem grantOffered (merge : OpaqueMerge.State) :
+    RuleRunner.SenderStep (atGrant merge) {} .dispatch (.offer grantRef) offered :=
+  .offer _ _ noWorkGrant (by intro impossible; cases impossible) (by intro impossible; cases impossible) rfl rfl
+
+private theorem grantArrived (merge : OpaqueMerge.State) :
+    RuleRunner.SenderStep (atGrant merge) offered .daemon (.arrive grantRef) arrived :=
+  .arrive _ _ noWorkGrant rfl rfl rfl
+
+private theorem grantReadEdge (merge : OpaqueMerge.State) :
+    RuleRunner.SenderStep (atGrant merge) arrived .daemon (.receive grantRef) grantRead :=
+  .receive _ _ _ noWorkGrant (by intro impossible; cases impossible) rfl rfl rfl rfl
+
+private def prefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let c0 := baseCursor merge
+  let c1 := published c0 .dispatch
+  let c2 := published c1 .dispatch
+  match n with
+  | 0 => tracked (grantLaunchState merge 0) c0
+  | 1 => tracked (grantLaunchState merge 1) c1
+  | 2 => tracked (grantLaunchState merge 2) c2
+  | 3 => tracked (grantLaunchState merge 3) c2
+  | 4 | 5 | 6 | 7 => atGrant merge
+  | 8 => paused merge
+  | 9 => gotEnd merge
+  | 10 => released merge
+  | _ => (offlineFromRelease merge).state
+
+private def prefixEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 2 | 3 => match grantLaunchEvent n with
+    | .fleet e => .gap (.fleet e)
+    | other => other
+  | 1 => grantLaunchEvent n
+  | 4 => .sender (.offer grantRef)
+  | 5 => .sender (.arrive grantRef)
+  | 6 => .sender (.receive grantRef)
+  | 7 => .gap (.fleet (.beginRelease 1))
+  | 8 => .releaseEndInput 1
+  | 9 => .gap (.fleet (.finishRelease 1))
+  | _ => .gap .disconnect
+
+private def prefixSender (n : Nat) : RuleRunner.SenderState :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 => {}
+  | 5 => offered
+  | 6 => arrived
+  | _ => grantRead
+
+private def prefixSenderEvent : Nat → Option RuleRunner.SenderAction
+  | 4 => some (.offer grantRef)
+  | 5 => some (.arrive grantRef)
+  | 6 => some (.receive grantRef)
+  | _ => none
+
+private theorem quietAllows {s : RuleRunner.State} {e : RuleRunner.Event} (quiet : s.native.pendingInput = none) :
+    RuleRunner.NativeUrgency.permits Original s e :=
+  Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+
+/-- Drain/transport alternation starts after the real grant reply was
+received. Otherwise the cycle would leave a separate Envoy service debt. -/
+def alternatingPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 11 where
+  state := prefixState merge
+  sender := prefixSender
+  owner n := match n with | 0 | 1 | 3 | 4 => .dispatch | _ => .daemon
+  event := prefixEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    let c0 := baseCursor merge
+    let c1 := published c0 .dispatch
+    let c2 := published c1 .dispatch
+    let c3 := published c2 .dispatch
+    have create := addTracking (grantLaunchStep merge 0 (by decide)) c0 rfl trivial rfl (by intro _ obs; cases obs)
+    have verified := addTrackingEligibility (grantLaunchStep merge 1 (by decide)) c1
+    have reserve := addTracking (grantLaunchStep merge 2 (by decide)) c2 rfl trivial rfl (by intro _ obs; cases obs)
+    have grant := addTracking (grantLaunchStep merge 3 (by decide)) c2 rfl trivial rfl (by intro _ obs; cases obs)
+    let s := atGrant merge
+    let f := (paused merge).fleet
+    have begin : TimedFleet.Step s.fleet .daemon (.beginRelease 1) f :=
+      .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+    have on : RuleRunner.Step Original s .daemon (.gap (.fleet (.beginRelease 1))) (paused merge) :=
+      trackedDaemon rfl rfl rfl rfl begin trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+        (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+    have raw : RuleRunner.Step Original (paused merge) .daemon (.releaseEndInput 1) (gotEnd merge) :=
+      .releaseEndInput _ _
+    have finish : TimedFleet.Step (gotEnd merge).fleet .daemon (.finishRelease 1) (released merge).fleet :=
+      .finishRelease _ _ (.operator 0) _ rfl (.releaseFinished _ _ rfl)
+    have off : RuleRunner.Step Original (gotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (released merge) :=
+      trackedDaemon rfl rfl rfl rfl finish trivial ⟨trivial, rfl⟩
+        (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+    have disconnect := disconnectEdge (s := released merge) (c := c3) rfl rfl rfl
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact ⟨create, rfl, quietAllows rfl⟩
+    · exact ⟨verified, rfl, quietAllows rfl⟩
+    · exact ⟨reserve, rfl, quietAllows rfl⟩
+    · exact ⟨grant, rfl, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, grantOffered merge⟩, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, grantArrived merge⟩, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, grantReadEdge merge⟩, quietAllows rfl⟩
+    · exact ⟨on, rfl, quietAllows rfl⟩
+    · exact ⟨raw, rfl, quietAllows rfl⟩
+    · exact ⟨off, rfl, quietAllows rfl⟩
+    · exact ⟨disconnect, rfl, quietAllows rfl⟩
+    · omega
+
+theorem alternatingPrefixCarriesRelease (merge : OpaqueMerge.State) :
+    (alternatingPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+  · cases active
+  · cases active
+  · cases active
+  · cases active
+  · cases active
+  · cases active
+  · cases active
+  · cases active
+  · have same : (1 : Nat) = episode := Fleet.Release.active.inj active
+    subst episode
+    exact Or.inl ⟨8, Nat.le_refl _, by decide, rfl, rfl⟩
+  · have same : (1 : Nat) = episode := Fleet.Release.active.inj active
+    subst episode
+    cases waiting
+  · cases active
+  · omega
+
+/-- The timer and part-local service behavior of the cyclic tail is
+unchanged when it retains the prefix's settled grant transport. -/
+def alternatingSettledTail (merge : OpaqueMerge.State) : Runner Original :=
+  let tail := alternatingRecoveryTail merge
+  { tail with sender := fun _ => grantRead, valid := fun n => by
+      have step := tail.valid n
+      exact ⟨step.1, rfl, step.2.2⟩ }
+
+private def joinedAlternation (merge : OpaqueMerge.State) : Runner Original :=
+  (alternatingPrefix merge).join (alternatingSettledTail merge) rfl rfl rfl
+
+private inductive FixtureLabel : Part → RuleRunner.Event → Option RuleRunner.SenderAction → Prop where
+  | create : FixtureLabel .dispatch (.gap (.fleet (.base (.engine (.engine (.create 0)))))) none
+  | eligible verdict : FixtureLabel .dispatch (.eligibility verdict) none
+  | reserve : FixtureLabel .daemon (.gap (.fleet (.base (.admission (.reserve 3))))) none
+  | grant : FixtureLabel .dispatch (.gap (.fleet (.base (.admission (.reply 3))))) none
+  | offer : FixtureLabel .dispatch (.sender (.offer grantRef)) (some (.offer grantRef))
+  | arrive : FixtureLabel .daemon (.sender (.arrive grantRef)) (some (.arrive grantRef))
+  | receive : FixtureLabel .daemon (.sender (.receive grantRef)) (some (.receive grantRef))
+  | begin : FixtureLabel .daemon (.gap (.fleet (.beginRelease 1))) none
+  | rawEnd : FixtureLabel .daemon (.releaseEndInput 1) none
+  | finish : FixtureLabel .daemon (.gap (.fleet (.finishRelease 1))) none
+  | disconnect : FixtureLabel .daemon (.gap .disconnect) none
+  | crash : FixtureLabel .dispatch (.drain (.crash 0)) none
+  | reconnect mark : FixtureLabel .daemon (.gap (.reconnect mark)) none
+  | tick : FixtureLabel .daemon (.gap (.fleet .tick)) none
+  | boot : FixtureLabel .dispatch (.drain (.boot 0)) none
+
+private theorem joinedFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
+    let r := joinedAlternation merge
+    FixtureLabel (r.owner n) (r.event n) (r.senderEvent n) := by
+  by_cases early : n < 11
+  · have prefixData := ((alternatingPrefix merge).joinBefore (alternatingSettledTail merge) rfl rfl rfl).2 n early
+    change FixtureLabel ((joinedAlternation merge).owner n) ((joinedAlternation merge).event n)
+      ((joinedAlternation merge).senderEvent n)
+    rw [prefixData.1, prefixData.2.1, prefixData.2.2]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact .create
+    · exact .eligible _
+    · exact .reserve
+    · exact .grant
+    · exact .offer
+    · exact .arrive
+    · exact .receive
+    · exact .begin
+    · exact .rawEnd
+    · exact .finish
+    · exact .disconnect
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    simp only [joinedAlternation, FairContinuation.Prefix.joinOwnerAtTail, FairContinuation.Prefix.joinEventAtTail,
+      FairContinuation.Prefix.joinSenderEventAtTail]
+    change FixtureLabel (phaseOwner (k % 5)) (phaseEvent (windows merge (k / 5)) (k % 5)) none
+    generalize k % 5 = phase
+    rcases phase with _ | _ | _ | _ | other
+    · exact .crash
+    · exact .reconnect _
+    · exact .tick
+    · exact .disconnect
+    · exact .boot
+
+private def entryFor : RuleRunner.Event → Option Input
+  | .gap (.fleet (.base (.engine (.engine (.create i))))) =>
+    some (.dispatch (.base (.engine (.engine (.create i)))))
+  | .gap (.fleet (.beginRelease n)) => some (.releaseBegin n)
+  | .releaseEndInput n => some (.releaseEnd n)
+  | .gap .disconnect => some .disconnect
+  | .sender (.arrive request) => some (.senderAccepted request)
+  | other => nativeInputAt other
+
+private structure BoundaryFacts (p : Part) (event : RuleRunner.Event)
+    (tag : Option RuleRunner.SenderAction) : Prop where
+  nativeRead : ∀ i, nativeInputAt event = some i → entryFor event = some i
+  nativeWrite : ∀ i, i.isNativeIntake → entryFor event = some i → nativeInputAt event = some i
+  noReady : ∀ id, entryFor event ≠ some (.ready id) ∧ event ≠ .ingress (.ready id)
+  noStopFeed : ∀ stop, entryFor event ≠ some (.stopFeed stop) ∧ event ≠ .ingress (.stopFeed stop)
+  noConnected : ∀ id, timedEvent event ≠ some (.connected id)
+  noPersonAnswer : ∀ id, timedEvent event ≠ some (.base (.engine (.engine (.answerAsk id))))
+  beginRecorded : ∀ id, timedEvent event = some (.beginRelease id) → entryFor event = some (.releaseBegin id)
+  endRecorded : ∀ id, entryFor event = some (.releaseEnd id) ↔ event = .releaseEndInput id
+  noWireLoss : ∀ id, event ≠ .request (.lose id)
+  disconnectRecorded : event = .gap .disconnect → entryFor event = some .disconnect
+  notAgent : p ≠ .agent
+  arrivedRecorded : ∀ ref, tag = some (.arrive ref) → entryFor event = some (.senderAccepted ref)
+  arrivedOnly : ∀ ref, entryFor event = some (.senderAccepted ref) → tag = some (.arrive ref)
+  noReplyLoss : ∀ ref, tag ≠ some (.lose ref)
+  noSilence : ∀ ref, tag ≠ some (.silence ref)
+  notController : p ≠ .controller
+  dispatchRecorded : ∀ e, p = .dispatch → timedEvent event = some e → DispatchCommand e →
+    entryFor event = some (.dispatch e)
+
+private theorem fixtureBoundary {p event tag} (label : FixtureLabel p event tag) :
+    BoundaryFacts p event tag := by
+  cases label <;> constructor <;>
+    simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+      RuleRunner.EligibilityVerdict.event, DispatchCommand]
+
+private theorem arrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : RuleRunner.RequestRef}
+    (taken : (joinedAlternation merge).senderEvent n = some (.arrive req)) : n = 5 ∧ req = grantRef := by
+  by_cases early : n < 11
+  · have same := ((alternatingPrefix merge).joinBefore (alternatingSettledTail merge) rfl rfl rfl).2 n early
+    change ((alternatingPrefix merge).join (alternatingSettledTail merge) rfl rfl rfl).senderEvent n = _ at taken
+    rw [same.2.2] at taken
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest <;> try cases taken
+    · exact ⟨rfl, rfl⟩
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    change ((alternatingPrefix merge).join (alternatingSettledTail merge) rfl rfl rfl).senderEvent (11 + k) = _ at taken
+    rw [FairContinuation.Prefix.joinSenderEventAtTail] at taken
+    cases taken
+
+private def alternatingInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => entryFor ((joinedAlternation merge).event n)) (fun _ => true) {}
+
+/-- The constructed tape consumes exactly its raw events, including each
+disconnect in the tail and the grant arrival in the prefix. -/
+theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
+    CausalInputs (joinedAlternation merge) (alternatingInputs merge) := by
+  let r := joinedAlternation merge
+  let input := alternatingInputs merge
+  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by
+    simp [input, alternatingInputs, r]
+  have fact (n : Nat) := fixtureBoundary (joinedFixtureLabel merge n)
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
+    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+  · intro n i seen
+    rw [atEntry]
+    exact (fact n).nativeRead i seen
+  · intro n i native seen
+    rw [atEntry] at seen
+    exact (fact n).nativeWrite i native seen
+  · intro n id
+    rw [atEntry]
+    exact ⟨fun seen => ((fact n).noReady id).1 seen |>.elim,
+      fun seen => ((fact n).noReady id).2 seen |>.elim⟩
+  · intro n stop
+    rw [atEntry]
+    exact ⟨fun seen => ((fact n).noStopFeed stop).1 seen |>.elim,
+      fun seen => ((fact n).noStopFeed stop).2 seen |>.elim⟩
+  · intro n id seen
+    exact ((fact n).noConnected id seen).elim
+  · intro n ask seen
+    exact ((fact n).noPersonAnswer ask seen).elim
+  · intro n id raw
+    rw [atEntry]
+    exact Or.inl ((fact n).beginRecorded id raw)
+  · intro n id
+    rw [atEntry]
+    exact (fact n).endRecorded id
+  · intro n id lost
+    exact ((fact n).noWireLoss id lost).elim
+  · intro n seen
+    rw [atEntry]
+    exact (fact n).disconnectRecorded seen
+  · intro n _ _ byAgent _
+    exact ((fact n).notAgent byAgent).elim
+  · intro n req seen
+    rw [atEntry]
+    exact (fact n).arrivedRecorded req seen
+  · intro n req seen
+    exact ((fact n).noReplyLoss req seen).elim
+  · intro n req seen
+    exact ((fact n).noSilence req seen).elim
+  · intro n _ byController _
+    exact ((fact n).notController byController).elim
+  · intro n e owner seen what
+    rw [atEntry]
+    exact (fact n).dispatchRecorded e owner seen what
+  · rfl
+  · intro n id ready
+    exact ((fact n).noReady id).2 ready |>.elim
+  · intro n stop raw
+    exact ((fact n).noStopFeed stop).2 raw |>.elim
+  · intro n req accepted
+    rw [atEntry] at accepted
+    obtain ⟨rfl, rfl⟩ := arrivedGrantAtFive merge ((fact n).arrivedOnly req accepted)
+    exact ⟨5, Nat.le_refl _, by intro impossible; cases impossible⟩
+
+private theorem joinedCycleFleet (merge : OpaqueMerge.State) (k : Nat) :
+    fleet ((joinedAlternation merge).state (11 + k)) = fleet (released merge) := by
+  simp only [joinedAlternation, FairContinuation.Prefix.joinStateAtTail]
+  exact (phaseKeepsFleet (windows merge (k / 5)) (k % 5)).trans (windowFacts merge (k / 5)).1
+
+private theorem offeredThroughoutCycle (merge : OpaqueMerge.State) (k : Nat) :
+    let r := joinedAlternation merge
+    LaunchRunnable r (project r (alternatingInputs merge)) (11 + k) (.architect root) := by
+  let r := joinedAlternation merge
+  let n := 11 + k
+  have same := joinedCycleFleet merge k
+  obtain ⟨_, release, owed, noLive⟩ := trackedReleasePrefix merge
+  have duringOwed : ArchitectOwed (r.state n) root :=
+    ⟨(congrArg (fun f : Fleet.State => f.admission.wanted root) same).mpr owed,
+      fun running => noLive ((congrArg (fun f : Fleet.State => LiveOrReplacing f.engine.world root) same).mp running)⟩
+  have duringRelease : (fleet (r.state n)).release = .ready 1 := (congrArg Fleet.State.release same).trans release
+  have due : ((fleet (r.state n)).engine.retries root |>.getD {}).nextAt ≤ (timed (r.state n)).now := by
+    change ((r.state n).fleet.fleet.engine.retries root |>.getD {}).nextAt ≤ (timed (r.state n)).now
+    rw [same]
+    exact Nat.zero_le _
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  have found : (world (r.state n)).dispatch.issues root.issue = some row :=
+    (congrArg (fun f : Fleet.State => f.engine.world.dispatch.issues root.issue) same).trans rfl
+  refine ⟨⟨duringOwed, ⟨1, duringRelease⟩, due, row, found, rfl, ?_⟩, ?_⟩
+  · intro id attempt present exactKey live _ architect
+    apply duringOwed.2
+    refine ⟨id, attempt, present, exactKey, architect, ?_⟩
+    cases status : attempt.phase with
+    | running => exact Or.inl rfl
+    | pending => exact Or.inr rfl
+    | ended => exact (live status).elim
+  · obtain ⟨_, _, _, _, _, _, _, noWait, _⟩ := duringOwed.1
+    exact noWait
+
+/-- Individual current-view recovery and issue-drain boot do not imply
+their overlap. The same due launch remains otherwise runnable from sample 11. -/
+theorem alternatingRecoveryRefutesJointAvailability (merge : OpaqueMerge.State) :
+    let r := joinedAlternation merge
+    ¬ JointLaunchAvailability r (project r (alternatingInputs merge)) (.architect root) := by
+  intro joint
+  obtain ⟨m, later, _, online, up⟩ := joint 11
+    (fun k _ => ⟨11 + k, by omega, offeredThroughoutCycle merge k⟩) 11 (Nat.le_refl _)
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  have stateEq : (joinedAlternation merge).state (11 + k) = (alternatingRecoveryTail merge).state k :=
+    FairContinuation.Prefix.joinStateAtTail (alternatingPrefix merge) (alternatingSettledTail merge) rfl rfl rfl k
+  rw [stateEq] at online up
+  exact ((alternatingTailFacts merge).1 k).1 ⟨online, up⟩
+
+#print axioms alternatingRecoveryRefutesJointAvailability
+#print axioms alternatingCausalInputs
+
+#print axioms alternatingPrefix
+#print axioms alternatingPrefixCarriesRelease
+#print axioms alternatingSettledTail
 
 #print axioms alternatingScheduleFair
 #print axioms alternatingTailServiceCadence
