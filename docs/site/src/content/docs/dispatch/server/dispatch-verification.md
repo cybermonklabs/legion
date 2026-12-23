@@ -53,7 +53,6 @@ The daemon stores `inNoGroup` and `conclusionGeneration` with the run in its pul
 To roll back verification, disable the writer entries and unset `ENVOY_VERIFICATION_APP_ID` on both the listener and Dispatch.
 Let the listener republish affected heads with their finished verification runs in the ordinary CI groups.
 After the first `Dispatch verification` run is marked, keep the Legion daemon at this release or a later release that includes this change, even after you unset the App list.
-The daemon release gate rejects a deployment that would roll the daemon back below that release.
 
 A released merger eligible for the idle backstop defaults to 60 minutes.
 A merger in a declared wait instead recovers when its own timer expires, which can be up to 24 hours away.
