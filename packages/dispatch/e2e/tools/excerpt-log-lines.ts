@@ -29,10 +29,10 @@ export interface ServerLine {
   readonly exactTime: boolean;
 }
 
-/** The fields of a server log line in either form it takes (`logFields`): one JSON object of
- *  `logging.NewCloudHandler`, or a `log/slog` text handler line, which a pinned earlier build
- *  writes (a two-process run's B), each field as text, a JSON value that is no string as its JSON
- *  text. Undefined for a line that is no such record, or one with no time or message. */
+/** The fields of a server log line in either form it takes (`logFields`): a `log/slog` text
+ *  handler line, as this tree's server writes it, or one JSON object of `logging.NewCloudHandler`,
+ *  each field as text, a JSON value that is no string as its JSON text. Undefined for a line that
+ *  is no such record, or one with no time or message. */
 export function parseServerLine(line: string): ServerLine | undefined {
   const parsed = logFields(line);
   if (typeof parsed?.time !== "string" || typeof parsed.message !== "string") return undefined;

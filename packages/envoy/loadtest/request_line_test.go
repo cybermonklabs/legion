@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// readServerLine reads each captured line of request-lines-forms.txt, an earlier build's text lines
-// and the head's JSON lines: the request lines with the request line's message, a string as its
-// text and a number as its digits, and the previous-token warning, whose message begins with the
-// request line's words, with a message of its own.
+// readServerLine reads each captured line of request-lines-forms.txt, slog's text lines and
+// logging.NewCloudHandler's JSON lines: the request lines with the request line's message, a
+// string as its text and a number as its digits, and the previous-token warning, whose message
+// begins with the request line's words, with a message of its own.
 func TestReadServerLineReadsTheCapturedLinesOfEitherForm(t *testing.T) {
 	t.Parallel()
 	const previousToken = "dispatch: request authenticated with a previous shared agent token"

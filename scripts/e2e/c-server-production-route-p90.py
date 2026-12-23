@@ -8,8 +8,9 @@ For each of the six routes it reads the production request log in Cloud Logging,
 container), and prints the count, the 50th, 90th and 99th percentile of the handler's server time
 (elapsed_ms), and the database time, connection wait and calls at the 90th percentile. It reads
 each access line by its fields, in either form a build of the server writes it, through the shared
-reader lib/dispatch_log_line.py: one JSON object, which Logging stores as the entry's jsonPayload,
-or an earlier build's slog text line, its textPayload; each term of the query names both forms.
+reader lib/dispatch_log_line.py: slog's text line, as the server writes it, which Logging stores as
+the entry's textPayload, or one JSON object, its jsonPayload; each term of the query names both
+forms.
 
   web app       a request whose log line carries web_build (the page's own build), the check's cohort
   all callers   every caller, for the sixth route, the ask read for all callers

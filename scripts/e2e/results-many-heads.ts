@@ -639,9 +639,10 @@ interface AccessLine {
 }
 
 /** The access line of each read of the results route or the v2 checks route in `log` from byte
- *  `from` on, in either form a Dispatch writes it (`dispatchLogLine`): the head writes the JSON
- *  form, and the baseline build that serves the oracle cells can write slog's text line, so each
- *  cell's access list, its cell.json, its notes and the summary hold the lines of both servers. */
+ *  `from` on, in either form a Dispatch writes it (`dispatchLogLine`), slog's text line or one
+ *  JSON object: the head and the baseline build that serves the oracle cells each write their own,
+ *  so each cell's access list, its cell.json, its notes and the summary hold the lines of both
+ *  servers. */
 export function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");

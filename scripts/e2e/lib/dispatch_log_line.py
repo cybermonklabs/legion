@@ -2,13 +2,15 @@
 share: packages/envoy/scripts/card_questions.py, which reads a server's stderr, and
 scripts/e2e/c-server-production-route-p90.py, which reads the entries Cloud Logging stores of it.
 
-This tree's server writes each line as one JSON object of packages/envoy/internal/logging's
-NewCloudHandler (time, severity, message, then each attribute); an earlier build wrote slog's text
-line (time=... level=... msg="..." key=value, a value with a space quoted as Go quotes it). Each
-reader can read either build, so it reads both forms. It takes and refuses the lines that
+A line takes one of three forms: slog's text line (time=... level=... msg="..." key=value, a value
+with a space quoted as Go quotes it), slog's JSON object (time, level, msg, then each attribute)
+and the JSON object of packages/envoy/internal/logging's NewCloudHandler (time, severity, message,
+then each attribute). The server's default logger writes slog's text and its writers with handlers
+of their own write slog's JSON; a build that logs through NewCloudHandler writes the Cloud form.
+Each reader takes every form. It takes and refuses the lines that
 packages/dispatch/scripts/dispatch-log-line.ts's logFields takes and refuses, and gives a line's
-fields in that shape: a text line's values are strings, with its msg as message and its level as
-severity, named as Cloud Logging names it (slog's WARN is WARNING).
+fields in that shape: a line of slog's forms has its msg as message and its level as severity,
+named as Cloud Logging names it (slog's WARN is WARNING), and a text line's values are strings.
 """
 
 import json
@@ -18,30 +20,36 @@ TEXT_FIELD = re.compile(r'(?:^| )([A-Za-z_][A-Za-z0-9_.]*)=("(?:[^"\\]|\\.)*"|\S
 
 
 def json_line_fields(line):
-    """The members of line, one JSON object with a string severity and message; None for any other
-    line: a text line, a JSON value that is no object or lacks either string, and a line still
-    being written."""
-    if not line.startswith("{"):
-        return None
-    try:
-        fields = json.loads(line)
-    except ValueError:
-        return None
-    if not isinstance(fields, dict):
-        return None
-    if isinstance(fields.get("severity"), str) and isinstance(fields.get("message"), str):
-        return fields
-    return None
+    """The fields of one line of this tree's own server, as line_fields reads them: the server
+    writes slog's text and its writers with handlers of their own slog's JSON, so this reader
+    takes every form."""
+    return line_fields(line)
 
 
 def line_fields(line):
-    """The fields of one line of a server's stderr, without its newline, in either form; None for a
-    line of neither, a text line without a level or a message among them."""
+    """The fields of one line of a server's stderr, without its newline, in any form: a JSON object
+    with a string severity and message as it is, or a line of slog's forms, a JSON object or a text
+    line with a string level and msg. None for a line of no form, a JSON value that is no object
+    and a line still being written among them."""
     if line.startswith("{"):
-        return json_line_fields(line)
+        try:
+            fields = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(fields, dict):
+            return None
+        if isinstance(fields.get("severity"), str) and isinstance(fields.get("message"), str):
+            return fields
+        return slog_fields(fields)
     fields = {key: go_quoted(value) if value.startswith('"') else value for key, value in TEXT_FIELD.findall(line)}
+    return slog_fields(fields)
+
+
+def slog_fields(fields):
+    """The fields of a line of slog's forms, its msg as message and its level as severity; None
+    for one without a string level or msg."""
     level, message = fields.pop("level", None), fields.pop("msg", None)
-    if level is None or message is None:
+    if not isinstance(level, str) or not isinstance(message, str):
         return None
     fields["message"] = message
     fields["severity"] = "WARNING" if level == "WARN" else level

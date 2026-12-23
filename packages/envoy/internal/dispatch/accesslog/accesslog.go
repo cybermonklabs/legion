@@ -107,9 +107,8 @@ const (
 	KindAnonymous = "anonymous"
 )
 
-// Message is the line every served request writes. Match it whole ("message":"dispatch: request",
-// jsonPayload.message="dispatch: request" in Cloud Logging): the previous-shared-token warning's
-// message starts with the same words.
+// Message is the line every served request writes. Match it whole (msg="dispatch: request"):
+// the previous-shared-token warning's message starts with the same words.
 const Message = "dispatch: request"
 
 // RefusedRoute is the route the line of a request refused before any route read it names
@@ -1297,8 +1296,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
 	// Keep the fixed fields in the declaration order above, before every optional field;
-	// read_shape is the first optional field. accesslogtest.Timings reads status through
-	// roster_wait_ms as one run of the text line a test's own handler writes.
+	// read_shape is the first optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,

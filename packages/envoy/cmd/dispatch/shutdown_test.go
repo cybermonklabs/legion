@@ -35,6 +35,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1242,7 +1243,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 		t.Errorf("Dispatch did not say it exited because the database stopped answering")
 	}
 	for _, line := range process.serverLines() {
-		if line.Level == "WARNING" {
+		if line.Level == "WARN" || line.Level == "WARNING" {
 			t.Logf("Dispatch logged: %s", line.Raw)
 		}
 	}
@@ -1668,9 +1669,9 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 }
 
 // serverLinesFixture is one captured stderr of the server, the captures internal/logtest's own
-// tests read (internal/logtest/testdata): text.stderr from an earlier build, whose default handler
-// is slog's text handler and which holds a JSON line in slog's own keys (level and msg) that a
-// writer with a handler of its own writes; json.stderr from the head, every line of which
+// tests read (internal/logtest/testdata): text.stderr from a build that writes as this tree does,
+// slog's text from the default logger and a JSON line in slog's own keys (level and msg) from a
+// writer with a handler of its own; json.stderr from a build every line of which
 // logging.NewCloudHandler wrote.
 func serverLinesFixture(t *testing.T, name string) string {
 	t.Helper()
@@ -1681,10 +1682,10 @@ func serverLinesFixture(t *testing.T, name string) string {
 	return string(raw)
 }
 
-// The readiness read takes the listening line of an earlier build, slog's text, and of this tree,
-// logging.NewCloudHandler's JSON: it reads each captured line's address, the wait of waitHealthy
-// passes once a server answers /healthz at the port the line names, and no near miss of either
-// reads as a listening line.
+// The readiness read takes the listening line in slog's text and in logging.NewCloudHandler's
+// JSON: it reads each captured line's address, the wait of waitHealthy passes once a server
+// answers /healthz at the port the line names, and no near miss of either reads as a listening
+// line.
 func TestTheReadinessReadTakesBothListeningLines(t *testing.T) {
 	t.Parallel()
 	holder := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -1982,9 +1983,8 @@ type dispatchOptions struct {
 	// cmdtest.BuildStamped and runs it here, and the two-build test names an earlier build's
 	// binary here (twobuild_test.go).
 	Binary string
-	// EarlierBuild says Binary is a build before this tree's, which can write slog's text lines
-	// where this tree writes logging.NewCloudHandler's: the process's log readers take either form
-	// (serverLines).
+	// EarlierBuild says Binary is a build before this tree's: the process's log readers take its
+	// lines in every form (serverLines).
 	EarlierBuild bool
 	// Env overrides and adds to the rows below, by name: a row the caller names wins over the
 	// one here, and a name not here is added. It is how a test gives the process a GitHub App,
@@ -2131,13 +2131,21 @@ func (p *dispatchProcess) url(path string) string {
 const listeningMessage = "dispatch: listening"
 
 // listeningAddress is the address the first listening line of output names (listeningMessage), and
-// false where output holds none. It is the harness's readiness read, and it reads either form
-// (logtest.ServerLinesEitherForm): TestServedAddressesLive runs the harness on an earlier build's
-// binary too, which writes slog's text lines.
+// false where output holds none. It is the harness's readiness read.
 func listeningAddress(output string) (string, bool) {
-	for _, line := range logtest.ServerLinesEitherForm(output) {
-		if line.Message == listeningMessage {
-			return line.Field("addr")
+	end := strings.LastIndexByte(output, '\n')
+	if end < 0 {
+		return "", false
+	}
+	for raw := range strings.SplitSeq(output[:end], "\n") {
+		if !strings.Contains(raw, listeningMessage) {
+			continue
+		}
+		// The default logger writes this line as slog's text or in the Cloud form, never as slog JSON.
+		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
+			if line, err := read(raw); err == nil && line.Message == listeningMessage {
+				return line.Field("addr")
+			}
 		}
 	}
 	return "", false

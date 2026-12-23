@@ -71,9 +71,9 @@ export function listeningPort(
 }
 
 /** The port of a Dispatch server's listening line in either form, read by its fields
- *  (`logFields`): one JSON object of packages/envoy/internal/logging's NewCloudHandler, or the slog
- *  text line of an earlier build, which a two-process run's B writes when DISPATCH_E2E_BINARY_B
- *  names a previous release. */
+ *  (`logFields`): the slog text line this tree's server writes, or one JSON object of
+ *  packages/envoy/internal/logging's NewCloudHandler, as a build that installs it writes it, which
+ *  a two-process run's B runs where DISPATCH_E2E_BINARY_B names one. */
 export function dispatchListening(line: string): number | undefined {
   return listeningPort(logFields(line));
 }

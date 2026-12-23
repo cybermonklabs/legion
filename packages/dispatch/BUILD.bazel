@@ -1614,8 +1614,8 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The listening lines a local start of one tree wrote, built twice (the slog text handler an
-# earlier build writes and this tree's JSON handler): the one capture every reader of Dispatch's
+# The listening lines a local start of one tree wrote, built twice (slog's text handler, which this
+# tree's server installs, and logging.NewCloudHandler): the one capture every reader of Dispatch's
 # listening line is tested against. Besides this package's harness lane, //scripts/e2e/lib's
 # bun_test (report-port.test.ts, through reads_scripts_e2e_lib) and
 # //packages/envoy/scripts:dev_stack_test read it; //packages/pi-legion's lanes read it through
@@ -1628,9 +1628,9 @@ filegroup(
 
 # What //scripts/e2e/lib's bun_test reads of this package: the frame guard
 # (live-conversation-sender-check.test.ts imports scripts/e2e/lib/live-conversation-check.ts, which
-# checks each frame with it), the Cloud Logging entries of the head server's lines that
+# checks each frame with it), the Cloud Logging entries of logging.NewCloudHandler's lines that
 # c-server-production-route-p90.test.ts reads beside this package's production-look tests, with the
-# entry of an earlier build's text access line it reads beside them, the listening lines
+# entry of a slog text access line it reads beside them, the listening lines
 # report-port.test.ts reads, and the scripts' reader of Dispatch's lines, which
 # dispatch-log-line.test.ts holds to scripts/e2e/lib's own.
 filegroup(

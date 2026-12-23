@@ -1,6 +1,6 @@
 /** The report e2e/harness-start.ts and e2e/served-addresses.e2e.ts read a Dispatch server's port
- *  from, over the lines a server wrote at a local start of one tree built twice: once with the
- *  slog text handler an earlier build writes, once with the JSON handler this tree writes. */
+ *  from, over the lines a server wrote at a local start of one tree built twice: once with slog's
+ *  text handler, which this tree's server installs, once with logging.NewCloudHandler. */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 

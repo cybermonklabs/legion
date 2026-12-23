@@ -18,9 +18,9 @@ import (
 
 // loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
 // step's dispatch.log: the one line each served request writes, "dispatch: request"
-// (internal/dispatch/accesslog, recorder.write), in either form the server writes: one JSON object,
-// as cmd/dispatch installs logging.NewCloudHandler, or slog's text form, which a build before it
-// writes (run-step.sh's --dispatch-commit, a cluster's image).
+// (internal/dispatch/accesslog, recorder.write), in either form a build of the server writes:
+// slog's text form, as cmd/dispatch writes it, or one JSON object of logging.NewCloudHandler, which
+// another build (run-step.sh's --dispatch-commit, a cluster's image) can write.
 //
 //	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
 //	  [--scheduled <summary.json>]

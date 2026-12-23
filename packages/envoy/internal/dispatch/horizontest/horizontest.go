@@ -212,9 +212,9 @@ func clientOf(application, pid string) string {
 // caller: reading the first as the second would have a line with no database field read as naming
 // the database "".
 //
-// line is one line, with or without its newline, of logging.NewCloudHandler, the form a Dispatch
-// process writes, or of slog's text handler, the form an earlier build writes and the in-process
-// tests of internal/dispatch/api log through, read as logtest.ServerLinesEitherForm reads it: the
+// line is one line, with or without its newline, of slog's text handler, the form a Dispatch
+// process writes and the in-process tests of internal/dispatch/api log through, or of
+// logging.NewCloudHandler's JSON, read as logtest.ServerLinesEitherForm reads it: the
 // text form field by field, so a client's application_name that holds "database=…" is no
 // database field. A key is an attribute (Line.Field): the line's message and level are not.
 func Field(line, key string) (string, bool) {

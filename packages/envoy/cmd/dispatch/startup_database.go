@@ -69,6 +69,9 @@ func (startup *startupState) openDatabase() {
 	// start, with the recovery, rather than serve a table every display tree store fails on.
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
+		// slog's text handler quotes the error and escapes the double quotes of the command it
+		// ends with, so the command copied from that line would not run: print it as written too.
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before

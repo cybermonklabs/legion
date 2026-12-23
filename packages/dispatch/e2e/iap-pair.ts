@@ -133,8 +133,8 @@ export async function startIapPair(
     deployed: false,
     health: "/healthz",
     heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_SERVER_PORT" },
-    // The IAP entry is this tree's cmd/dispatch test binary, which logs each line as one JSON
-    // object of logging.NewCloudHandler, so its listening line is read in that form alone.
+    // The IAP entry is this tree's cmd/dispatch test binary, so its listening line is read through
+    // jsonLogFields, the reader of this tree's own lines, which takes each form they are written in.
     report: (line: string) => listeningPort(jsonLogFields(line)),
   } as const;
   const listeners: HarnessListener[] = [

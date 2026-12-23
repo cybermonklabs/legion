@@ -1,39 +1,5 @@
 kind: Changed
 body: |-
-  Dispatch's server and each of its subcommands write every log line to stderr as one JSON object,
-  the form the secrets broker writes: `time` (RFC 3339, UTC), `severity` (`INFO`, `WARNING` or
-  `ERROR`) and `message`, then each attribute as a member of its own, a number as a JSON number and
-  a duration as its Go string such as `1m30s`. Cloud Logging reads such a line as `jsonPayload`, and
-  the entry's severity is the line's. The lines were slog text (`time=… level=INFO msg="…"
-  key=value`), which Cloud Logging kept as `textPayload` at the stream's severity, `ERROR`. The
-  `github_rate_reading`, `github_rate_conflict` and `github_native_cost_receipt` lines and the CI
-  reconcile's lines, JSON already, now carry `message` and `severity` where they carried `msg` and
-  `level`. An attribute that was named `message` is renamed, since `message` is now the line's
-  own: it is `message_id` on `dispatch: broadcast delivery`, `dispatch: resume an owed delivery`
-  and `dispatch: read the answer to a side question`, and `sdk_message` on `dispatch: aws sdk`.
-  `redeliver-webhooks` writes its sweep's log lines to stderr as JSON, where they were text on
-  stdout; its usage, refusals, failures, table and summary stay text on stdout, as does all other
-  text a subcommand writes for the person who runs it. A reader of the text form (a log query on
-  `textPayload`, a log-based metric or alert, a `grep` for `msg="…"`) must read the JSON form, and
-  read both while the log store holds lines of earlier builds or a rollback may write text again,
-  with each filter term in both forms, such as `(textPayload:"msg=\"dispatch: request\"" OR
-  jsonPayload.message="dispatch: request")`.
-
-  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
-  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
-  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
-  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
-  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
-
-  Go tools and tests share the public `dispatchlog` reader, including Cloud Logging payloads,
-  complete stderr lines and earlier slog formats. TypeScript harnesses and shell drivers use
-  their shared readers instead of matching encoded attributes separately. The excerpt-write
-  check now finds block-index deferral lines in structured stderr as well as earlier text logs.
-  `card-questions.sh ask` reads the card's frozen seed, steps line and run record in either form.
-  The receipt reader `ReadNativeCost`, with its manifest and membership types, moves from
-  `githubrate` to a public package of its own, `githubreceipts`, so the Go `legion`, which writes
-  receipts through `githubrate`, links no log reader.
-
   One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
   form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
   refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
@@ -67,6 +33,28 @@ body: |-
   byte, and a non-ASCII byte outside a string (a UTF-8 byte order mark, or `é` as a value) at
   its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
   `column 3`.
+
+  The repository's readers of Dispatch's log lines read a line in each form it takes: slog's text,
+  which the server writes; slog's JSON, which the `github_rate_reading`, `github_rate_conflict`
+  and `github_native_cost_receipt` lines and the CI reconcile's lines take; and the JSON that
+  Cloud Logging reads as `jsonPayload`, with `time`, `severity` and `message`, as a line of stderr
+  or as a Cloud Logging entry. Go tools and tests share the public `dispatchlog` reader, and
+  TypeScript harnesses, shell drivers and Python scripts each share one reader instead of matching
+  encoded attributes separately. The excerpt-write check finds block-index deferral lines, and
+  `card-questions.sh ask` the card's frozen seed, steps line and run record, in each form. The
+  receipt reader `ReadNativeCost`, with its manifest and membership types, moves from `githubrate`
+  to a public package of its own, `githubreceipts`, so the Go `legion`, which writes receipts
+  through `githubrate`, links no log reader.
+
+  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
+  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
+  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
+  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
+  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
+
+  The message's id on `dispatch: broadcast delivery` and `dispatch: resume an owed delivery` is
+  logged as `message_id`, and the SDK's text on `dispatch: aws sdk` as `sdk_message`, where each
+  was `message`.
 
   To go back, revert the merge of this change.
 time: 2026-12-18T18:01:38Z

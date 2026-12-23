@@ -292,8 +292,7 @@ drop_waits() {
   [ "$(scalar -c "select count(*) from pg_stat_activity where datname = current_database()
     and query like 'drop index concurrently%embeddings_cosine%' and pid in (select pid from pg_locks where not granted)")" != 0 ]
 }
-# The head is this tree's server, which writes each line as one JSON object: dispatch_log_lines
-# reads that form by its message.
+# dispatch_log_lines reads the head's line by its message, in whichever form the line takes.
 head_logged() { [ -n "$(dispatch_log_lines "$work/logs/head.log" "$1")" ]; }
 
 begin prerequisites

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -54,10 +53,8 @@ const (
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process.
-// The process's two streams are read apart. Once the pass and its record are in, and a request
-// the test made has been served, the process stops: its stdout holds nothing, and each line of its
-// stderr is one JSON object in the Cloud form (cloudForm), the pass's lines, a github_rate_reading
-// line and the request's access line among them, whose counts are JSON numbers.
+// The process also logs a github_rate_reading line and the access line of a request the test
+// made, which the test waits for as it waits for the pass's lines.
 // Under -timeout 0, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
@@ -73,15 +70,18 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the CI bucket holds a record of %s before the process starts (%v, %v), so a record read later need not be the pass's", key, entry, err)
 	}
-	process, stdout := startDispatchStreamsApart(t, database, natsURL, map[string]string{
-		"DISPATCH_APP_CLIENT_ID":   "Iv1.cireconcile",
-		"DISPATCH_APP_PEM_B64":     pemText,
-		"DISPATCH_GITHUB_API_BASE": github.URL,
-		"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
-		// Five minutes is longer than any test may wait for a pass.
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
-		"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
-		"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL,
+		Env: map[string]string{
+			"DISPATCH_APP_CLIENT_ID":   "Iv1.cireconcile",
+			"DISPATCH_APP_PEM_B64":     pemText,
+			"DISPATCH_GITHUB_API_BASE": github.URL,
+			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
+			// Five minutes is longer than any test may wait for a pass.
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
+			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+		},
 	})
 	process.waitHealthy(t)
 	const userAgent = "ci-reconcile-test"
@@ -103,29 +103,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	})
 	awaitCIReconcileHeadRecord(t, bucket, key)
 	process.awaitLog(t, logLine(githubrate.Msg))
-	accessLine := logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200")
-	process.awaitLog(t, accessLine)
-
-	stopDispatchStreamsApart(t, process)
-	if written := stdout.String(); written != "" {
-		t.Errorf("the process wrote on its stdout, which carries no log line:\n%s", written)
-	}
-	logtest.CloudLines(t, process.Output.String())
-	access := process.logLines(accessLine)[0]
-	members, err := logtest.CloudLine(access.Raw)
-	if err != nil {
-		t.Fatalf("the access line is not in the Cloud form: %v\n%s", err, access.Raw)
-	}
-	for _, name := range []string{"method", "path", "user_agent"} {
-		if members[name].Kind() != '"' {
-			t.Errorf("the access line's %s is not a JSON string: %s", name, access.Raw)
-		}
-	}
-	for _, name := range []string{"status", "elapsed_ms", "bytes"} {
-		if members[name].Kind() != '0' {
-			t.Errorf("the access line's %s is not a JSON number: %s", name, access.Raw)
-		}
-	}
+	process.awaitLog(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
 }
 
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
@@ -296,23 +274,10 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 // is one testerApp created.
 func startCIReconcileGitHubWithTester(t *testing.T, testerApp string) *httptest.Server {
 	t.Helper()
-	return startCIReconcileGitHubWithStatuses(t, testerApp, nil)
-}
-
-// startCIReconcileGitHubWithStatuses is startCIReconcileGitHubWithTester whose installation holds
-// Commit statuses, and mints tokens that hold them, so a pass reads the head's statuses
-// (githubapp.Client.RepositoryTokenWithStatuses), which it answers with statuses. With no statuses
-// it holds no such permission, and a pass reads none.
-func startCIReconcileGitHubWithStatuses(t *testing.T, testerApp string, statuses []map[string]any) *httptest.Server {
-	t.Helper()
-	permissions := map[string]string{"checks": "read", "pull_requests": "read", "contents": "read"}
-	if statuses != nil {
-		permissions["statuses"] = "read"
-	}
 	installation := map[string]any{
 		"id":          1,
 		"app_slug":    "cireconcile",
-		"permissions": permissions,
+		"permissions": map[string]string{"checks": "read", "pull_requests": "read", "contents": "read"},
 	}
 	write := func(w http.ResponseWriter, status int, payload any) {
 		body, err := json.Marshal(payload)
@@ -329,20 +294,11 @@ func startCIReconcileGitHubWithStatuses(t *testing.T, testerApp string, statuses
 		write(w, http.StatusOK, installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		token := map[string]any{
+		write(w, http.StatusCreated, map[string]any{
 			"token":      "ghs_cireconcile",
 			"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
-		}
-		if statuses != nil {
-			token["permissions"] = permissions
-		}
-		write(w, http.StatusCreated, token)
-	})
-	if statuses != nil {
-		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/status", func(w http.ResponseWriter, _ *http.Request) {
-			write(w, http.StatusOK, map[string]any{"state": "failure", "total_count": len(statuses), "statuses": statuses})
 		})
-	}
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("the CI reconcile pass listed a repository's open pull requests")
 		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
@@ -382,20 +338,4 @@ func startCIReconcileGitHubWithStatuses(t *testing.T, testerApp string, statuses
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	})
 	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
-}
-
-// ciStatusesPastTheBound is commit statuses of the stand-in's head that together pass the CI
-// record's bound (cistore's maxRecordBytes, 384 KiB): nine failed statuses, each with a context, a
-// link and a description at the envelope text cap in `<`, which the record writes in 6 bytes a
-// character and keys by the context, so each costs the record about 48 KiB.
-func ciStatusesPastTheBound() []map[string]any {
-	statuses := make([]map[string]any, 9)
-	for i := range statuses {
-		text := strings.Repeat("<", 2044) + fmt.Sprintf("%04d", i)
-		statuses[i] = map[string]any{
-			"id": 31 + i, "context": text, "state": "failure", "target_url": text, "description": text,
-			"created_at": "2026-01-02T03:04:08Z",
-		}
-	}
-	return statuses
 }

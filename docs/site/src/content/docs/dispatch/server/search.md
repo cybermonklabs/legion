@@ -255,7 +255,7 @@ A repair that invented a window could embed text no reader can reach.
 A server with no embedder runs no pass.
 Before repair drops another identity's vectors or re-admits its dead rows, the configured embedder must answer successfully:
 an embedding this process's queue made has succeeded, or, when none has yet and such rows exist, the pass embeds a short fixed canary text and it succeeds.
-Until then the pass leaves those vectors and dead rows as they are and logs one WARNING naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
+Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
 a pass with no such rows calls the embedder not at all.
 Repair continues to check for identity changes while the process runs.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines the retry schedule and how repairs coordinate with live writes and other processes.
@@ -275,7 +275,7 @@ past it the statement does not finish, so its counts are unknown, not zero, and 
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
 Embedding repair logs coverage when the report is available.
-Unfilled counts are logged at INFO, and other report failures at WARNING.
+Unfilled counts are logged at INFO, and other report failures at WARN.
 A report failure alone does not repeat completed repair work.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
@@ -390,7 +390,7 @@ No two steps overlap but a search of the present's `embed`, which runs beside it
 A route search's record is stored once its handler has written its answer, with the status it wrote, and an answerer search's when `runSearch` returns, each in one insert on the server's background work, which a shutdown waits for (`storeSearchRecord`).
 So no answer waits on the insert, a search whose client went away still stores its record, and a [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) stores its own current time.
 A request refused before `runSearch` takes it, a `400` of its parameters or `409 AS_OF_SEARCH_NOT_FILLED`, stores none.
-A record that cannot be stored is counted in `envoy_dispatch_search_record_failures_total` on [`/metrics`](/legion/dispatch/running-dispatch/#metrics) and logged at WARNING with its id, its source and the store's error (`dispatch: a search's record could not be stored; the search answered as it would have`), and the search answers as it would have.
+A record that cannot be stored is counted in `envoy_dispatch_search_record_failures_total` on [`/metrics`](/legion/dispatch/running-dispatch/#metrics) and logged at WARN with its id, its source and the store's error (`dispatch: a search's record could not be stored; the search answered as it would have`), and the search answers as it would have.
 The three search routes stay reads (`readWritesNothing`), so a read-only token still searches and its searches are recorded too: the record's insert is one of the writes a read may make (`read_classes.go`).
 
 A signed-in caller reads the records it may see through `GET /api/v1/search-records`, one row of the table served at `/api/v2/search-records` too, so `dispatch api` reads it at `/api/v1`.
@@ -509,7 +509,7 @@ A pass counts a project from its items again where no pass of this build has cou
 a project created since the last pass, a project whose row another writer touched (`20261101182515`), and every project on the first pass after this release is deployed.
 A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
 a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
-Each project a pass changes is logged on a line of its own, with `"mode":"step"` or `"mode":"full"` and how many items it applied.
+Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
 A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.

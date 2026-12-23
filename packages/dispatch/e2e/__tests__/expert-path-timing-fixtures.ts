@@ -658,7 +658,7 @@ export function deliveryLogs(
   return [send, accept, listener] as const;
 }
 
-/** The entry's line in the slog text form of a build before this tree's, at level INFO, whose
+/** The entry's line in slog's text form, which this tree's server writes, at level INFO, whose
  *  message is `msg` where the JSON form names it `message`. */
 export function slogLine({
   timestamp,

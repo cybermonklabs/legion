@@ -1385,9 +1385,9 @@ baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
 readonly step_log="$baseline_log"
-# HEAD_BINARY is this checkout's build, which writes each log line as one JSON object
-# (logging.NewCloudHandler), so the step's report lines are read in that form alone (lib.sh's
-# json_line_fields), by their message and fields.
+# HEAD_BINARY is this checkout's build, so the step's report lines are read through lib.sh's
+# json_line_fields, the reader of this tree's own lines, which takes each form they are written in,
+# by their message and fields.
 readonly counted_message="dispatch: decisions step counted what it owes"
 waited=0
 while true; do

@@ -2200,8 +2200,8 @@ where no model can be called, and production's embedder does not answer a develo
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
   question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
   `--binary` and `--server` can name any build, `ask` reads the log in either form, through
-  `scripts/e2e/lib/dispatch_log_line.py`: this tree's server writes each line as one JSON object,
-  an earlier build slog's text line.
+  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, as this tree's server writes it, or
+  one JSON object of `logging.NewCloudHandler`.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
@@ -2221,9 +2221,9 @@ fact asked and link the item that holds it, which must grade `answers`.
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
 again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the
-controls over stand-ins, its run record and steps line as real servers logged them: an earlier
-build's text lines (`fixtures/card-questions/server-log.txt`), and this tree's JSON lines with the
-frozen seed's (`fixtures/card-questions/server-log-json.txt`); CI runs it as
+controls over stand-ins, its run record and steps line as real servers logged them: slog's text
+lines (`fixtures/card-questions/server-log.txt`), and `logging.NewCloudHandler`'s JSON lines with
+the frozen seed's (`fixtures/card-questions/server-log-json.txt`); CI runs it as
 `//packages/envoy/scripts:card_questions_test`.
 
 ### The grading rule
@@ -3021,7 +3021,7 @@ It prints the copy's name on a line that starts `coverage-scale-database:` and l
 
 The script then runs `TestTheServerFillsTheCoverageCountsAtScale` (`cmd/dispatch/coverage_fill_scale_test.go`) with `DISPATCH_COVERAGE_FILL_URL` naming the copy, whatever the scale test's verdict,
 and drops the copy after it.
-The test starts the head's binary on the copy, reads from the server's own JSON log lines the `since_start_ms` of `dispatch: listening`,
+The test starts the head's binary on the copy, reads from the server's own lines `since_start_ms` of `dispatch: listening`,
 the timeout the fill's start line names (`coverageFillTimeout` in force), the fill's `elapsed_ms`, and the fill's end against the listening line's time,
 and stops the server once the fill line is logged.
 It starts it again, now with `done_at` set, and reads whether it logged a fill, `since_start_ms`, the timeout the recount's start line names (`coverageRecountTimeout` in force), the recount's `elapsed_ms`, and the recount's end against the listening line's time.

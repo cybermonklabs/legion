@@ -1127,13 +1127,14 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 }
 
 // waitForOutboxLine waits up to within for the process to log message at or after since, and
-// returns the first such line.
+// returns the first such line. A text line's time is in milliseconds, so since is too.
 func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since time.Time, within time.Duration) outboxLine {
 	t.Helper()
+	from := since.Truncate(time.Millisecond)
 	deadline := time.Now().Add(within)
 	for {
 		for _, line := range p.outboxLines(t) {
-			if line.message == message && !line.at.Before(since) {
+			if line.message == message && !line.at.Before(from) {
 				return line
 			}
 		}

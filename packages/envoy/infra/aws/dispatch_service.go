@@ -441,11 +441,12 @@ type logFilter struct{ part, pattern string }
 // newAlarms registers the filters and alarms on Dispatch's log lines and, behind a listener, on its
 // targets' health.
 //
-// Dispatch's server writes each line as a JSON object (logging.NewCloudHandler); earlier builds
-// wrote slog text (`time=… level=WARN msg="…"`), which the log group keeps from their tasks and a
-// rollback writes again. So each server line that pages has a JSON filter and a space-delimited
-// filter on the text form, both counting into its metric: a line is in one form only, so it counts
-// once. The broker-caller container's shell loop writes its line as plain text.
+// Dispatch's server writes each line as slog's text (`time=… level=WARN msg="…"`); a build whose
+// server installs logging.NewCloudHandler writes it as a JSON object with `severity` and `message`,
+// and the log group holds both builds' lines through a rollout or a rollback. So each server line
+// that pages has a space-delimited filter on the text form and a JSON filter on the JSON form, both
+// counting into its metric: a line is in one form only, so it counts once. The broker-caller
+// container's shell loop writes its line as plain text.
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")

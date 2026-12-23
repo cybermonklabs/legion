@@ -208,7 +208,7 @@ const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/mig
 // revert may still serve while that build rolls out; never while a revert build is the target: a
 // revert keeps the three up files, so after the delete a revert build's next boot runs them again
 // and partitions text_trees under a build that cannot make a partition for a new version. Run it
-// from textTreesMigrationsDirectory. CheckTextTreesPartitioned's error ends with it, and
+// from textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
 // 20261221081302_text_trees_partitioned.down.sql's header gives the same command.
 const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 

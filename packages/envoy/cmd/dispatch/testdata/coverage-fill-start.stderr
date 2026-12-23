@@ -1,0 +1,81 @@
+time=2026-12-23T04:14:45.113Z level=INFO msg="dispatch: no app credentials yet — dashboard will respond 503 until configured"
+time=2026-12-23T04:14:45.115Z level=INFO msg="dispatch: NATS publisher disabled"
+time=2026-12-23T04:14:45.115Z level=INFO msg="dispatch: agent conversation relay served from the test hook"
+time=2026-12-23T04:14:45.115Z level=INFO msg="dispatch: targeted messages for a session no store holds go to the test hook's recorder"
+time=2026-12-23T04:14:45.124Z level=INFO msg="dispatch: pools scaled to the test connection budget" budget=128 shared=63 rooms=4 room_appends=8 leases=36 outbox=2 compaction=2 text_trees=2 horizon=2
+time=2026-12-23T04:14:45.359Z level=INFO msg="dispatch: pg_textsearch" offered=1.5.1 installed=1.5.1
+time=2026-12-23T04:14:45.380Z level=INFO msg="dispatch: document_search fill committed a batch" rows=0 written=0 batches=1
+time=2026-12-23T04:14:45.380Z level=INFO msg="dispatch: document_search fill finished" rows=0 batches=1
+time=2026-12-23T04:14:45.467Z level=INFO msg="dispatch: decisions step stated rows written before this release on the store" kind=issue rows=3 tuples=9 remaining=0
+time=2026-12-23T04:14:45.470Z level=INFO msg="dispatch: no dashboard build to publish: the web dist holds no index.html" dir=/tmp/TestCaptureACountsFillStart/001
+time=2026-12-23T04:14:45.474Z level=INFO msg="dispatch: pruned dashboard builds" builds=0 assets=0
+time=2026-12-23T04:14:45.476Z level=INFO msg="dispatch: retired the refresh tokens stored in plain text" retired=0 failed=0
+time=2026-12-23T04:14:45.476Z level=WARN msg="dispatch: using test/local header identity" header=X-Dispatch-User
+time=2026-12-23T04:14:45.476Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 max_live_rooms=1000 max_doc_connections=1000
+time=2026-12-23T04:14:45.486Z level=INFO msg="dispatch: restored decided asks' wordings" restored=0 copies=0
+time=2026-12-23T04:14:45.489Z level=INFO msg="dispatch: filled reviews' content hashes" filled=0 unhashable=0
+time=2026-12-23T04:14:45.489Z level=WARN msg="dispatch: meaning search unavailable" error="embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"
+time=2026-12-23T04:14:45.489Z level=WARN msg="dispatch: no text model configured, so this server cannot answer questions" setting=DISPATCH_COMMAND_BAR_MODEL_KIND
+time=2026-12-23T04:14:45.489Z level=INFO msg="dispatch: Rewrite and Define are off: their model group is unset" setting=DISPATCH_REWRITE_DEFINE_MODEL_KIND
+{"time":"2026-12-23T04:14:45.489423395Z","level":"INFO","msg":"github_native_cost_receipt","schema":"github-native-cost-receipt/v1","program":"dispatch","process":"example-host","instance":"WC5R3MBR53KKULSB2U6LWQWE6Q","revision":"","sequence":1,"kind":"open","at":"2026-12-23T04:14:45.489423395Z","open":0}
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: repaired the asks of closed and reopened issues" withdrawn=0 restored=0 swept=0 left_resolved=0
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: webhook redelivery off: it needs NATS and the GitHub App private key"
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: CI reconcile off: it needs NATS and the GitHub App private key"
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: merge-state reads off: they need NATS and the GitHub App private key"
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: GitHub rate reading off: it needs the GitHub App private key"
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: automatic pull request close" enabled=false
+time=2026-12-23T04:14:45.495Z level=INFO msg="dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs"
+time=2026-12-23T04:14:45.540Z level=INFO msg="dispatch delivery: no GitHub App key — the reconcile is idle"
+time=2026-12-23T04:14:45.540Z level=INFO msg="dispatch architecture: no GitHub App key — the architecture importer is idle"
+time=2026-12-23T04:14:45.562Z level=INFO msg="dispatch: the priority_members fill began" from_key="" batch=500
+time=2026-12-23T04:14:45.595Z level=INFO msg="dispatch: the issue_resolved fill began" from_key="" batch=500
+time=2026-12-23T04:14:45.606Z level=INFO msg="dispatch: the priority_members order fill began" from_key="" batch=500
+time=2026-12-23T04:14:45.703Z level=INFO msg="dispatch: the priority_members fields fill began" from_key="" batch=500
+time=2026-12-23T04:14:45.783Z level=INFO msg="dispatch: the search items fill has nothing to do: every searchable item has its row"
+time=2026-12-23T04:14:45.783Z level=INFO msg="dispatch duty: leased pass ran" lease=search-items-fill
+time=2026-12-23T04:14:45.812Z level=INFO msg="dispatch: the embeddings project_key fill began" from_kind="" from_id="" batch=200
+time=2026-12-23T04:14:45.813Z level=INFO msg="dispatch: document compaction sweep" candidates=0 compacted=0 rows_deleted=0 left_to_queue=0 forgotten=0
+time=2026-12-23T04:14:45.813Z level=INFO msg="dispatch: search term statistics refreshed for a project" project=COV mode=full changes=3
+time=2026-12-23T04:14:45.819Z level=INFO msg="dispatch: search term statistics refreshed" projects=1 failed=0 items=3 changes=3 swept=0 duration=192ms
+time=2026-12-23T04:14:45.819Z level=INFO msg="dispatch: meaning vector fill finished" written=0 batches=1 duration=240.909825ms
+time=2026-12-23T04:14:45.819Z level=INFO msg="dispatch duty: leased pass ran" lease=meaning-vectors-fill
+time=2026-12-23T04:14:45.822Z level=INFO msg="dispatch duty: leased pass ran" lease=edit-notices
+time=2026-12-23T04:14:45.824Z level=INFO msg="dispatch duty: leased pass ran" lease=document-compaction due=2026-12-23T04:14:45.504154784Z period=2026-12-23T04:00:00Z
+time=2026-12-23T04:14:45.825Z level=INFO msg="dispatch duty: leased pass ran" lease=settlement-resumption due=2026-12-23T04:14:45.495177175Z period=2026-12-23T04:14:00Z
+time=2026-12-23T04:14:45.832Z level=INFO msg="dispatch duty: leased pass ran" lease=search-term-stats due=2026-12-23T04:14:45.503742144Z period=2026-12-23T04:10:00Z
+time=2026-12-23T04:14:45.833Z level=INFO msg="dispatch: HNSW freeze inventory" threshold=150000000 tables="[{\"table\":\"public.embeddings\",\"age\":1917}]"
+time=2026-12-23T04:14:45.836Z level=INFO msg="dispatch duty: leased pass ran" lease=reference-excerpts
+time=2026-12-23T04:14:45.879Z level=INFO msg="dispatch duty: leased pass ran" lease=hnsw-freeze due=2026-12-23T04:14:45.505996244Z period=2026-12-23T04:00:00Z
+time=2026-12-23T04:14:45.879Z level=INFO msg="dispatch: reconciled issue task progress" issues=3
+time=2026-12-23T04:14:45.896Z level=INFO msg="dispatch: meaning vector partitions awaiting indexes" partitions=[meaning_vectors_p_cov]
+time=2026-12-23T04:14:45.900Z level=INFO msg="dispatch: the priority_members fill finished" issues=3 batches=2 duration=338.070514ms
+time=2026-12-23T04:14:45.903Z level=INFO msg="dispatch: building a meaning vector index" index=meaning_vectors_p_cov_hnsw leftover=false
+time=2026-12-23T04:14:45.908Z level=INFO msg="dispatch: the embeddings project_key fill finished" rows=0 batches=2 duration=95.235449ms
+time=2026-12-23T04:14:45.908Z level=INFO msg="dispatch duty: leased pass ran" lease=embeddings-project-key-fill
+time=2026-12-23T04:14:45.909Z level=INFO msg="dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more" queue=refs_decisions_forms_seed_owed
+time=2026-12-23T04:14:45.912Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-23T04:14:45.538474501Z period=2026-12-23T04:14:30Z
+time=2026-12-23T04:14:45.922Z level=INFO msg="dispatch: decisions step counted what it owes" owed=0 decisions_documents=0 answers_left_spec=0 gated_steps_lists=0 commit=""
+time=2026-12-23T04:14:45.924Z level=INFO msg="dispatch: the issue_resolved fill finished" issues=3 batches=2 duration=328.953834ms
+time=2026-12-23T04:14:45.926Z level=INFO msg="dispatch: the priority_members order fill finished" issues=3 batches=2 duration=319.780645ms
+time=2026-12-23T04:14:45.928Z level=INFO msg="dispatch: the priority_members fields fill finished" issues=3 batches=2 duration=224.213256ms
+time=2026-12-23T04:14:45.929Z level=INFO msg="dispatch: built a meaning vector index" index=meaning_vectors_p_cov_hnsw took=25.683087ms
+time=2026-12-23T04:14:46.007Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-23T04:14:45.523409392Z period=2026-12-23T04:14:30Z
+time=2026-12-23T04:14:46.010Z level=INFO msg="dispatch: display tree fill began" version=10 through=2026-12-23T04:14:45.829Z kind="" rows_left=44
+time=2026-12-23T04:14:46.034Z level=INFO msg="dispatch: rendered the /api/v2 OpenAPI document" bytes=1902162 gzip_bytes=201945 took_ms=520 etag="\"1cf2b0fab01b31eea4f4105c121e189ba9da1b8eea15c63c95f6216c96a6ef39\"" gzip_etag="\"ee05e55b9cbd0768ae7609f3453d01072069b88f100d9c54d459cb992bf4cb59\""
+time=2026-12-23T04:14:46.038Z level=INFO msg="dispatch: Legion facts pass started" started=2026-12-23T04:14:46.038Z
+time=2026-12-23T04:14:46.085Z level=INFO msg="dispatch: Legion facts pass" started=2026-12-23T04:14:46.038Z took=47.405605ms failed=false events=0 max_event_age=0s events_cursor=0
+time=2026-12-23T04:14:46.085Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-23T04:14:46.086Z level=INFO msg="dispatch: Legion facts pass started" started=2026-12-23T04:14:46.086Z
+time=2026-12-23T04:14:46.095Z level=INFO msg="dispatch: registered this server process" instance=0aebf009-9e2d-4b81-9f37-9bb6db223232
+time=2026-12-23T04:14:46.095Z level=INFO msg="dispatch: listening" addr=127.0.0.1:50657 since_start_ms=983
+time=2026-12-23T04:14:46.098Z level=INFO msg="dispatch embedqueue: coverage counts fill started" timeout=2m40s
+time=2026-12-23T04:14:46.100Z level=INFO msg="dispatch: Legion facts pass" started=2026-12-23T04:14:46.086Z took=14.186649ms failed=false events=0 max_event_age=0s events_cursor=0
+time=2026-12-23T04:14:46.100Z level=INFO msg="dispatch duty: leased pass ran" lease=legion-facts
+time=2026-12-23T04:14:46.100Z level=INFO msg="dispatch: the keyword fill took its hold; this process fills the keyword table" holder=32d5a0e4-4e60-4d5a-b050-aed3c24eb2d0
+time=2026-12-23T04:14:46.135Z level=INFO msg="dispatch embedqueue: coverage counts filled" elapsed_ms=36
+time=2026-12-23T04:14:46.136Z level=INFO msg="dispatch: shutting down"
+time=2026-12-23T04:14:46.137Z level=INFO msg="dispatch: display tree fill" version=10 rows=44 texts=66 batches=1 finished=true seconds=0.321020276 rested_seconds=0
+time=2026-12-23T04:14:46.137Z level=INFO msg="dispatch duty: leased pass cut short by shutdown; its period is left unserved" lease=text-tree-fill
+time=2026-12-23T04:14:46.138Z level=INFO msg="dispatch: the keyword fill released its hold" holder=32d5a0e4-4e60-4d5a-b050-aed3c24eb2d0
+time=2026-12-23T04:14:46.183Z level=INFO msg="dispatch: deregistered this server process" instance=0aebf009-9e2d-4b81-9f37-9bb6db223232
+{"time":"2026-12-23T04:14:46.218895617Z","level":"INFO","msg":"github_native_cost_receipt","schema":"github-native-cost-receipt/v1","program":"dispatch","process":"example-host","instance":"WC5R3MBR53KKULSB2U6LWQWE6Q","revision":"","sequence":2,"kind":"close","at":"2026-12-23T04:14:46.218895617Z","open":0}

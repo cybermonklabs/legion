@@ -11,8 +11,8 @@
 #
 #   1. a first text at 6 s fails --bar 5000 with exit 1 and the bar's FAIL line; a first text at 1 s
 #      passes it, and its line keeps the seed's hits, the frozen read the server logged it served
-#      and the item that holds the answer, read from an earlier build's text lines and from the
-#      JSON lines this tree's server writes alike;
+#      and the item that holds the answer, read from slog's text lines and from
+#      logging.NewCloudHandler's JSON lines alike;
 #   2. a first text at 1 s read with --delay-first-text 6000 fails --bar 5000 the same way (the
 #      delayed-delivery control); a first text over the bar says whether the held seed or the
 #      answer's part puts it over;
@@ -253,8 +253,9 @@ judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttru
   "the run's line keeps its client time, tokens, calls, searches, answer, seed hits, seed read and the answer's holder" \
   "line: $line"
 
-# 1b. The same run, its frozen seed, steps line and record as this tree's server writes them: one
-# JSON object each, captured from a real server's log (fixtures/card-questions/server-log-json.txt).
+# 1b. The same run, its frozen seed, steps line and record as a server that installs
+# logging.NewCloudHandler writes them: one JSON object each, captured from a real server's log
+# (fixtures/card-questions/server-log-json.txt).
 start_stand_in --first-text-ms 1000 --captured "$FIXTURES/server-log-json.txt"
 status="$(ask "$WORK/one.tsv" "$WORK/fast-json" --bar 5000)"
 line="$(head -n 1 "$WORK/fast-json/runs.jsonl" 2>/dev/null || true)"

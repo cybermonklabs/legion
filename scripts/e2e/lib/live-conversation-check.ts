@@ -1164,8 +1164,8 @@ function refusedStatus(parsed: DispatchLogLine): boolean {
 /**
  * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
  * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx,
- * in either form `dispatchLogLine` (./dispatch-log-line.ts) reads: a run's older Dispatch
- * (`--older-dispatch`) writes slog's text line.
+ * in either form `dispatchLogLine` (./dispatch-log-line.ts) reads: slog's text line, as this
+ * tree's Dispatch and a run's older Dispatch (`--older-dispatch`) write it, or one JSON object.
  */
 export function dispatchLogRefusals(log: string): string[] {
   return log.split("\n").filter((line) => {

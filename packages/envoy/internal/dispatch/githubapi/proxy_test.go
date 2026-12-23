@@ -407,7 +407,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
-// test ends, through slog's text handler, whose lines accesslogtest reads.
+// test ends, through a text handler, the one cmd/dispatch installs.
 func captureProxyLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}

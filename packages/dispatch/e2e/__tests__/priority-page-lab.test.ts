@@ -351,10 +351,9 @@ test(
   rowLimit("short")
 );
 
-// The lab server's request lines, captured from two local starts of one Dispatch tree, built as it
-// is (the slog text an earlier build writes, which the check's control at the merge base serves)
-// and with logging.NewCloudHandler (the JSON this tree writes), each made a read of the lab's own:
-// a GET of /api/v1/issues under a user agent of the run's.
+// The lab server's request lines, captured from two local starts of one Dispatch tree, one with
+// slog's text handler, which this tree's server installs, and one with logging.NewCloudHandler,
+// each made a read of the lab's own: a GET of /api/v1/issues under a user agent of the run's.
 const labRead = {
   json: (agent: string, status: number, elapsed: number) =>
     `{"time":"2026-12-18T17:51:17.115755588Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"shared-token","caller":"","host":"127.0.0.1:17432","address":"127.0.0.1","peer":"127.0.0.1","user_agent":"${agent}","status":${status},"elapsed_ms":${elapsed},"bytes":123,"db_ms":0,"db_calls":0,"db_wait_ms":0,"roster_wait_ms":0}`,

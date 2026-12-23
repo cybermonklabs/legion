@@ -13,9 +13,9 @@ import (
 )
 
 // TestFromLineReadsAStallWarningOfEitherForm renders one stall warning, with the attributes
-// warnStall logs, through each handler a horizon's warning goes through: logging.NewCloudHandler,
-// a Dispatch process's, which writes pending_for as a Go duration string and pid as a number, and
-// slog's text handler, an earlier build's and the in-process tests'. Each line reads as the same
+// warnStall logs, through each handler a horizon's warning can go through: slog's text handler,
+// a Dispatch process's and the in-process tests', and logging.NewCloudHandler, which writes
+// pending_for as a Go duration string and pid as a number. Each line reads as the same
 // warning, which the own-hold rule judges.
 func TestFromLineReadsAStallWarningOfEitherForm(t *testing.T) {
 	t.Parallel()

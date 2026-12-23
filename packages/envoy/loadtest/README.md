@@ -904,7 +904,7 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`dispatch: request`, `internal/dispatch/accesslog`) in either form, the JSON line `"message":"dispatch: request"` or the text line `msg="dispatch: request"` of an earlier build, whose time is in `[--from, --to]`
+(`dispatch: request`, `internal/dispatch/accesslog`) in either form, the text line `msg="dispatch: request"`, as the server writes it, or the JSON line `"message":"dispatch: request"`, whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at

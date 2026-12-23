@@ -60,7 +60,7 @@ await_line() {
 # await_entry SECTION WHAT PID LOG CONDITION: waits as await_line does for a line of a Dispatch
 # server's LOG that CONDITION, a jq condition over the line's fields, holds for, in either form a
 # build writes (lib.sh's line_fields), and sets $line to the first such line. A server binary a
-# driver is handed can be an earlier build, which writes slog's text line.
+# driver is handed can be another build than this tree's, so LOG can hold either form.
 await_entry() {
   local waited=0
   until line="$(jq -Rrn "$entry_fields"'first(inputs | . as $raw | line_fields | select('"$5"') | $raw)' "$4" 2>/dev/null)" &&

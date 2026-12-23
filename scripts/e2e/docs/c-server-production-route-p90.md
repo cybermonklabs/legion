@@ -20,7 +20,7 @@ This public repository names no such project, so the script refuses an unset or 
 it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
 For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the request lines of that method and route in either form, each term of the filter naming both and the terms joined with `AND`: `(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`, `(textPayload:"method=<method> " OR jsonPayload.method="<method>")` and `(textPayload:"route=<route> " OR jsonPayload.route="<route>")`.
-It reads with `--limit=200000` and `--format=json`, so `gcloud` prints one JSON list of entries, and it reads each entry's line by field through `lib/dispatch_log_line.py`: from `jsonPayload`, the JSON line of this build, or from `textPayload`, the slog text line of an earlier build, with `elapsed_ms`, `db_ms`, `db_wait_ms` and `db_calls` read as numbers.
+It reads with `--limit=200000` and `--format=json`, so `gcloud` prints one JSON list of entries, and it reads each entry's line by field through `lib/dispatch_log_line.py`: from `textPayload`, the slog text line the server writes, or from `jsonPayload`, a JSON line, with `elapsed_ms`, `db_ms`, `db_wait_ms` and `db_calls` read as numbers.
 The first five routes read the web app's requests alone, the lines that carry `web_build` (the page's own build, the term `(textPayload:"web_build=" OR jsonPayload.web_build:*)`), which are the check's cohort;
 the sixth reads the ask read for every caller.
 

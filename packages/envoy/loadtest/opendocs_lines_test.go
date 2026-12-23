@@ -129,11 +129,10 @@ func TestOpenDocsCountsADocumentOnceAcrossProcesses(t *testing.T) {
 	}
 }
 
-// TestOpenDocsReadsTheLoggingEntriesOfEitherForm: Cloud Logging holds a text line of an earlier
-// build as its entry's textPayload and a JSON line of this one as its jsonPayload
-// (logging-forms-ws-doc.json: the first entry of logging-prod-ws-doc.json as captured, and its
-// second with that line's fields as the jsonPayload logging.NewCloudHandler's line gives), and the
-// read takes a socket of each.
+// TestOpenDocsReadsTheLoggingEntriesOfEitherForm: Cloud Logging holds a text line as its entry's
+// textPayload and a JSON line as its jsonPayload (logging-forms-ws-doc.json: the first entry of
+// logging-prod-ws-doc.json as captured, and its second with that line's fields as the jsonPayload
+// logging.NewCloudHandler's line gives), and the read takes a socket of each.
 func TestOpenDocsReadsTheLoggingEntriesOfEitherForm(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-forms-ws-doc.json"))
 	if err != nil {
@@ -307,8 +306,9 @@ func TestOpenDocsDropsACopiedEntry(t *testing.T) {
 	}
 }
 
-// TestOpenDocsReadsDispatchsStderrOfEitherForm: Dispatch's own stderr holds a text line where an
-// earlier build wrote it and a JSON line where this one did; each copy of a line counts once.
+// TestOpenDocsReadsDispatchsStderrOfEitherForm: Dispatch's own stderr holds a text line where a
+// build of the text form wrote it and a JSON line where one of the JSON form did; each copy of a
+// line counts once.
 func TestOpenDocsReadsDispatchsStderrOfEitherForm(t *testing.T) {
 	text := `time=2026-11-30T23:13:00.125Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/252a131a-7989-4c88-bb7a-c40f95917c81 caller_kind=user caller=person-1 status=101 elapsed_ms=57602`
 	jsonLine := `{"time":"2026-11-30T23:13:00.126Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","path":"/ws/doc/490fe638-da20-4710-bcf8-977d6062ada9","caller_kind":"user","caller":"person-1","status":101,"elapsed_ms":58517}`

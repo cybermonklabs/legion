@@ -8,7 +8,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - It is on when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
   When it is off it logs one line at start: `dispatch: merge-state reads off: they need NATS and the GitHub App private key`.
-  A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARNING with the open's error.
+  A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARN with the open's error.
 
 - The records live in the dedicated JetStream KV bucket `envoy_merge_state`, which the listener creates (`mergestate.Open`) and which has no bucket-wide expiry, unlike the CI bucket's seven days.
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.

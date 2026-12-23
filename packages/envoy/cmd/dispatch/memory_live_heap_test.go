@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,10 +66,17 @@ var liveHeapServerEnv = []string{
 // mebibytes (the runtime writes "MB" for 1<<20 bytes).
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
+// slogLine is one line slog writes whole on the server's stderr: the default logger's text, from
+// its time= on (main's slog.NewTextHandler), or the JSON of a writer with a handler of its own,
+// from its time and level on. Either can land between the runtime's writes of a collection's
+// line, as can a line in logging.NewCloudHandler's form (dispatchlog.WithoutCloudLines), so
+// collections drops each before it reads that line.
+var slogLine = regexp.MustCompile(`(?:time=\d{4}-\d\d-\d\dT|\{"time":"\d{4}-\d\d-\d\dT[^"\n]*","level":)[^\n]*\n`)
+
 // collections are the collections output's trace lines report, in order.
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(dispatchlog.WithoutCloudLines(output), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(slogLine.ReplaceAllString(dispatchlog.WithoutCloudLines(output), ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -137,28 +145,41 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 	return held - idle.live, nil
 }
 
-// TestCollectionsSkipsAJSONLogLineInsideATraceLine cuts a collection's trace line, as the runtime
-// wrote it under GODEBUG=gctrace=1, with the server's captured JSON listening line, which landed
-// between the runtime's writes of it: collections reads that collection, and the whole one after
-// it, each with its live heap.
-func TestCollectionsSkipsAJSONLogLineInsideATraceLine(t *testing.T) {
+// TestCollectionsSkipsALogLineInsideATraceLine cuts a collection's trace line, as the runtime
+// wrote it under GODEBUG=gctrace=1, with a captured line of the server in each form its log
+// takes, which landed between the runtime's writes of it: collections reads that collection, and
+// the whole one after it, each with its live heap.
+func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
 	t.Parallel()
-	var listening string
-	for _, line := range dispatchlog.ServerLines(serverLinesFixture(t, "json.stderr")) {
-		if line.Message == "dispatch: listening" {
-			listening = line.Raw + "\n"
-		}
-	}
-	if listening == "" {
-		t.Fatal("the captured JSON stderr holds no listening line")
-	}
-	output := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->" + listening +
-		"9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n" +
-		"gc 53 @0.562s 28%: 0.11+4.0+0.003 ms clock, 0.34+0/8.1/0+0.011 ms cpu, 10->10->8 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
-	got, err := collections(output)
-	want := []collection{{number: 52, live: 9 << 20}, {number: 53, live: 8 << 20}}
-	if err != nil || !slices.Equal(got, want) {
-		t.Errorf("collections of a trace line cut by a JSON log line = %+v, %v; want %+v", got, err, want)
+	for _, row := range []struct {
+		form, fixture string
+		read          func(string) (dispatchlog.Line, error)
+	}{
+		{"slog's text", "text.stderr", dispatchlog.TextLine},
+		{"slog's JSON", "text.stderr", dispatchlog.SlogJSONLine},
+		{"logging.NewCloudHandler's JSON", "json.stderr", dispatchlog.CloudLine},
+	} {
+		t.Run(row.form, func(t *testing.T) {
+			t.Parallel()
+			var logged string
+			for line := range strings.Lines(serverLinesFixture(t, row.fixture)) {
+				if _, err := row.read(strings.TrimSuffix(line, "\n")); err == nil {
+					logged = line
+					break
+				}
+			}
+			if logged == "" {
+				t.Fatalf("the captured %s holds no line in %s", row.fixture, row.form)
+			}
+			output := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->" + logged +
+				"9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n" +
+				"gc 53 @0.562s 28%: 0.11+4.0+0.003 ms clock, 0.34+0/8.1/0+0.011 ms cpu, 10->10->8 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
+			got, err := collections(output)
+			want := []collection{{number: 52, live: 9 << 20}, {number: 53, live: 8 << 20}}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("collections of a trace line cut by a log line = %+v, %v; want %+v\n%s", got, err, want, output)
+			}
+		})
 	}
 }
 

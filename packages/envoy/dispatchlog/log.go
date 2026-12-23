@@ -6,46 +6,58 @@ import (
 	"strings"
 )
 
-// ServerLines is each line of output in the Cloud form's keys, in order: one JSON object that
-// names each member once, with a string severity and a string message. It passes over every other
-// line, and over a last line with no newline, which the process may still be writing. It holds a
-// line to those keys alone, not to the whole of CloudLine's form, so a reader that judges a line's
-// time finds a line whose time is missing or wrong and judges it rather than passing it over.
+// ServerLines is each complete line of a server process's output in one of three forms, in order:
+// slog's text form (TextLine), a JSON object with a string level and msg (slog's JSON form), or a
+// JSON object with a string severity and message (the Cloud form). The server's default logger
+// writes slog's text and its writers with handlers of their own write slog's JSON, so a reader of
+// the server's own lines takes every form. A line's Level is as its form writes it: WARN in slog's
+// forms, WARNING in the Cloud form. It passes over every other line, and over a last line with no
+// newline, which the process may still be writing. It holds a JSON line to its level and message
+// keys alone, not to the whole of CloudLine's or SlogJSONLine's form, so a reader that judges a
+// line's time finds a line whose time is missing or wrong and judges it rather than passing it over.
 func ServerLines(output string) []Line {
-	return serverLines(output, false)
-}
-
-// ServerLinesEitherForm is ServerLines that also reads each line TextLine reads, the form an
-// earlier build's server writes, for a reader that can read the lines of such a build.
-func ServerLinesEitherForm(output string) []Line {
-	return serverLines(output, true)
-}
-
-func serverLines(output string, text bool) []Line {
 	end := strings.LastIndexByte(output, '\n')
 	if end < 0 {
 		return nil
 	}
 	var lines []Line
 	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if read, err := readJSON(raw, "severity", "message", cloudKeys); err == nil {
-			lines = append(lines, read)
-		} else if text {
-			if read, err := TextLine(raw); err == nil {
-				lines = append(lines, read)
+		var read Line
+		var err error
+		if strings.HasPrefix(raw, "{") {
+			if read, err = readJSON(raw, "severity", "message", cloudKeys); err != nil {
+				read, err = readJSON(raw, "level", "msg", slogKeys)
 			}
+		} else {
+			read, err = TextLine(raw)
+		}
+		if err == nil {
+			lines = append(lines, read)
 		}
 	}
 	return lines
 }
 
-func cloudKeys(members map[string]jsontext.Value) error {
-	for _, name := range []string{"severity", "message"} {
-		if members[name].Kind() != '"' {
-			return fmt.Errorf("no string %s", name)
+// ServerLinesEitherForm is ServerLines, for a reader of the lines of a build other than this tree's,
+// which can write any of the three forms.
+func ServerLinesEitherForm(output string) []Line {
+	return ServerLines(output)
+}
+
+var (
+	cloudKeys = stringMembers("severity", "message")
+	slogKeys  = stringMembers("level", "msg")
+)
+
+func stringMembers(names ...string) func(map[string]jsontext.Value) error {
+	return func(members map[string]jsontext.Value) error {
+		for _, name := range names {
+			if members[name].Kind() != '"' {
+				return fmt.Errorf("no string %s", name)
+			}
 		}
+		return nil
 	}
-	return nil
 }
 
 // WithoutCloudLines is text with each line CloudLine reads cut out with its newline, wherever the

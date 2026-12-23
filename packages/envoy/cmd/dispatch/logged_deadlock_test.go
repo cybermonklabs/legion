@@ -15,10 +15,9 @@ import (
 // in "(SQLSTATE <code>)" (read with store.TextNamesSQLState), or with the sqlstate field that
 // Dispatch's own logs write for a database error without its message: a document room failure's
 // sqlstate, and docs.LoggedFault's sqlstate, which a failed request logs inside its error group.
-// failOnDeadlockLogged reads an earlier release's log beside this build's, so a field is read in
-// either form, through logtest's reader: the JSON form nests the group as an object, error, and
-// the text form writes it as the key error.sqlstate. The code's characters inside another value,
-// such as an id, are no such sign.
+// A field is read in either form, through logtest's reader: the JSON form nests the group as an
+// object, error, and the text form writes it as the key error.sqlstate. The code's characters
+// inside another value, such as an id, are no such sign.
 func loggedDeadlocks(output string) []string {
 	byField := map[string]bool{}
 	for _, line := range logtest.ServerLinesEitherForm(output) {
@@ -56,11 +55,11 @@ func sqlStateFields(line logtest.Line) []string {
 }
 
 // loggedDeadlocks, which failOnDeadlockLogged (twobuild_ranks_across_projects_test.go) calls on
-// both builds' logs, reads a deadlock in pgx's error text and in each sqlstate field, in the JSON
-// lines this build's server writes and the text lines an earlier build's wrote, and reads neither
-// another code in those places nor the deadlock code's characters inside another value. The lines
-// of the room failure and the failed request are captured from docs' writers, the room failure's
-// sqlstate (roomFailureSQLState) and docs.LoggedFault, given a *pgconn.PgError of the code, through
+// both builds' logs, reads a deadlock in pgx's error text and in each sqlstate field, in text lines
+// and in logging.NewCloudHandler's JSON lines, and reads neither another code in those places nor
+// the deadlock code's characters inside another value. The lines of the room failure and the
+// failed request are captured from docs' writers, the room failure's sqlstate
+// (roomFailureSQLState) and docs.LoggedFault, given a *pgconn.PgError of the code, through
 // logging.NewCloudHandler and through slog's text handler.
 func TestOnlyALoggedDeadlockReadsAsADeadlock(t *testing.T) {
 	t.Parallel()

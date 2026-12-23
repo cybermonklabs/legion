@@ -10,11 +10,11 @@ A rolling update is supported, under two preconditions; the server checks the fi
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches, and every stored refresh token is [sealed under a key derived from the current key](/legion/dispatch/server/identity/).
 Unset, each process mints a key of its own in its own data directory (`cmd/dispatch/startup_auth.go`, `auth.LoadOrCreateSigningKey`), which no other process holds.
 The server refuses that through the registry of live server processes (`internal/dispatch/processes`, migration `0135`):
-once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `"message":"dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
+once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `msg="dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
 the other's current key among its keys, and its current key among the other's.
 The refusal stands only beside a process that stays live:
-refused, a process logs at WARNING which live process refuses it and waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for that process to stop heartbeating, trying again at each [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), before it exits 1, serving nothing meanwhile (a SIGTERM or Ctrl-C during the wait is a clean stop:
-the process logs `"message":"dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
+refused, a process logs at WARN which live process refuses it and waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for that process to stop heartbeating, trying again at each [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), before it exits 1, serving nothing meanwhile (a SIGTERM or Ctrl-C during the wait is a clean stop:
+the process logs `msg="dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
 `DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
@@ -22,7 +22,7 @@ processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
 Each step of a [rotation](/legion/dispatch/server/identity/) passes the check beside processes still on the step before.
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
-the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `"message":"dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
+the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
 **Every release keeps the build before it working** (see [Two builds at once](#two-builds-at-once)):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
@@ -223,9 +223,9 @@ What the two processes share, and what each keeps to itself:
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` ([migration `20261120131444`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261120131444_parent_status_fix.up.sql)).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `"message":"dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
+  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
   A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `"message":"dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
+  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
   A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
   Each change and its comment commit together, so no issue is changed or commented twice.
   With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
@@ -258,7 +258,7 @@ What the two processes share, and what each keeps to itself:
   A row a process left behind (killed, its node lost) counts as live for the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) after its last heartbeat, so a process refused beside it at boot waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for it to lapse before it exits 1 (the signing key precondition, above);
   the prune loop deletes such a row 10 minutes after its last heartbeat, under the lease `server-processes`.
   A process whose heartbeat lapsed (frozen, cut from the database) or whose row was pruned checks its keys again, under the registry's lock, before it counts as live once more:
-  it writes its row again, logging that it rejoined at WARNING, when every live process shares its key set, and otherwise stops, after draining, and exits 1 (the signing key precondition, above).
+  it writes its row again, logging that it rejoined at WARN, when every live process shares its key set, and otherwise stops, after draining, and exits 1 (the signing key precondition, above).
   Operator subcommands never register.
 
 - A sign-in started on one process completes on the other:
@@ -367,7 +367,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 - **Questions about a room.**
   A process asks the other members about a room on `dispatch_doc_query`, and each member answers on `dispatch_doc_answer`.
   For each question, the asker waits 500 ms at most.
-  Then it continues without the members that did not answer, and logs a WARNING that names them.
+  Then it continues without the members that did not answer, and logs a WARN that names them.
   An agent's write asks up to three questions, so it can wait up to 1.5 seconds in all:
 
   1. Before the write forks, every member that holds the room stores its updates, so the write sees what a person on another process typed.
@@ -629,7 +629,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
   An intake that finds a higher generation uses the deployed configuration when taking over its durable, so build N does not revert what build N+1 set (`takeOverConfig` and `keptConfig` in [`delivery/takeover_start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/takeover_start.go)).
   The take-over keeps and updates the existing consumer where allowed and recreates it otherwise ([`delivery/held_durable_takeover.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go)).
-  When the NATS grant refuses the create of the delivery durable `delivery-events` with this build's several filter subjects, the take-over creates it with generation 2's single filter `notifications.github.>` at the same start, logs one WARNING per refused try naming the refused subject, and tries this build's configuration again after 15 minutes and at each start (`deliveryFallbackConfig` in `intake.go`, `heldDurable.fallback`).
+  When the NATS grant refuses the create of the delivery durable `delivery-events` with this build's several filter subjects, the take-over creates it with generation 2's single filter `notifications.github.>` at the same start, logs one WARN per refused try naming the refused subject, and tries this build's configuration again after 15 minutes and at each start (`deliveryFallbackConfig` in `intake.go`, `heldDurable.fallback`).
   The NATS client's error handler also logs one ERROR line naming the denied subject for each refused try.
   Each client chooses its transport from the deployed stream's subjects as it last read them, checking again before a non-role topic would take core NATS (`bus.Client.UsesCoreTransport`, `PublishTakesJetStream`).
   A topic that an older build does not store itself but a newer listener added to the stream is published through JetStream with its message id once the older transport has read subjects that capture it.

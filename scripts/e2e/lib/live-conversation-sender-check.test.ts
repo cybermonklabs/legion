@@ -1487,9 +1487,8 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
-// Lines captured from two local starts of one Dispatch tree, built as it is and with
-// logging.NewCloudHandler as its handler: the slog text an earlier build writes, which
-// --older-dispatch runs, and the JSON this tree writes. Both served on 127.0.0.1.
+// Lines captured from two local starts of one Dispatch tree, one with slog's text handler, as this
+// tree's server writes, and one with logging.NewCloudHandler. Both served on 127.0.0.1.
 const capturedText = {
   request:
     'time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/api/v1/whoami path=/api/v1/whoami caller_kind=shared-token caller="" host=127.0.0.1:17431 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=200 elapsed_ms=0 bytes=123 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0',
@@ -1924,7 +1923,7 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     ],
     transcriptRows: 2,
   });
-  // The same accepts where this tree's Dispatch wrote the second as one JSON object.
+  // The same accepts where a Dispatch wrote the second as one JSON object.
   const jsonAccept = capturedRequest("json", {
     method: "POST",
     path: `/api/v1/messages/${paneSend.id}/deliveries/2/accept`,

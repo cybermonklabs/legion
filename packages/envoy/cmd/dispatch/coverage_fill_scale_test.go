@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,29 +164,55 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	}
 }
 
-// The fill-length check's reader takes its numbers from the lines a start of the head's binary
-// wrote, captured (serverLinesFixture's json.stderr): the listening line, the counts fill's start
-// line and its end line, each in the form logging.NewCloudHandler writes, the one form the head's
-// binary, which the check starts, writes.
+// The fill-length check's reader takes its numbers from captured lines of a start of the server:
+// the listening line, the counts fill's start line and its end line. It reads them in slog's text,
+// which this tree's default logger writes (testdata/coverage-fill-start.stderr, the whole stderr of
+// this tree's binary started by startDispatchProcessWith on a coverageDatabase until its fill
+// ended and it stopped, with its host name and temporary directory replaced), and in
+// logging.NewCloudHandler's form (serverLinesFixture's json.stderr).
 func TestTheFillLengthReaderReadsTheLinesTheHeadWrote(t *testing.T) {
 	t.Parallel()
-	logged := &cmdtest.LockedBuffer{}
-	_, _ = logged.Write([]byte(serverLinesFixture(t, "json.stderr")))
-	// The captured start served on 127.0.0.1:17491 and has ended, so its output is whole.
-	exited := make(chan struct{})
-	close(exited)
-	process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: exited}, port: 17491}
-
-	got := readCountsStart(t, process, "the captured start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
-	listened := time.Date(2026, 12, 18, 23, 34, 38, 789902917, time.UTC)
-	ended := time.Date(2026, 12, 18, 23, 34, 38, 813904418, time.UTC)
-	if !got.listened.Equal(listened) || got.sinceStart != 10740 || got.timeout != 2*time.Minute+40*time.Second ||
-		got.elapsed != 22*time.Millisecond || !got.ended.Equal(ended) {
-		t.Errorf("read %+v from the captured start; want it listened at %s with since_start_ms=10740, its fill under a 2m40s timeout, took 22 ms and ended at %s",
-			got, listened.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano))
+	text, err := os.ReadFile(filepath.Join("testdata", "coverage-fill-start.stderr"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after := got.endedAfterListening(); after != ended.Sub(listened) || after <= 0 {
-		t.Errorf("the captured fill ended %v after the start listened, want %v", after, ended.Sub(listened))
+	for _, row := range []struct {
+		form, output    string
+		port            int
+		listened, ended time.Time
+		sinceStart      int64
+		elapsed         time.Duration
+	}{
+		{
+			form: "slog's text", output: string(text), port: 50657,
+			listened: time.Date(2026, 12, 23, 4, 14, 46, 95_000_000, time.UTC), ended: time.Date(2026, 12, 23, 4, 14, 46, 135_000_000, time.UTC),
+			sinceStart: 983, elapsed: 36 * time.Millisecond,
+		},
+		{
+			form: "the Cloud form", output: serverLinesFixture(t, "json.stderr"), port: 17491,
+			listened: time.Date(2026, 12, 18, 23, 34, 38, 789902917, time.UTC), ended: time.Date(2026, 12, 18, 23, 34, 38, 813904418, time.UTC),
+			sinceStart: 10740, elapsed: 22 * time.Millisecond,
+		},
+	} {
+		t.Run(row.form, func(t *testing.T) {
+			t.Parallel()
+			logged := &cmdtest.LockedBuffer{}
+			_, _ = logged.Write([]byte(row.output))
+			// The captured start has ended, so its output is whole.
+			exited := make(chan struct{})
+			close(exited)
+			process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: exited}, port: row.port}
+
+			got := readCountsStart(t, process, "the captured start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
+			if !got.listened.Equal(row.listened) || got.sinceStart != row.sinceStart || got.timeout != 2*time.Minute+40*time.Second ||
+				got.elapsed != row.elapsed || !got.ended.Equal(row.ended) {
+				t.Errorf("read %+v from the captured start; want it listened at %s with since_start_ms=%d, its fill under a 2m40s timeout, took %v and ended at %s",
+					got, row.listened.Format(time.RFC3339Nano), row.sinceStart, row.elapsed, row.ended.Format(time.RFC3339Nano))
+			}
+			if after := got.endedAfterListening(); after != row.ended.Sub(row.listened) || after <= 0 {
+				t.Errorf("the captured fill ended %v after the start listened, want %v", after, row.ended.Sub(row.listened))
+			}
+		})
 	}
 }
 

@@ -1,7 +1,8 @@
 /** `listening_addr` of `e2e/acceptance/lib-baseline.sh`, which `baseline_boot` there and
  *  `boot_server` of `lib-processes.sh` wait on: the address a Dispatch server's listening line
- *  names, in the slog text form a base build writes and the JSON form this tree's server writes.
- *  The rows read the lines captured from two local starts of one tree (`fixtures/dispatch-listening`). */
+ *  names, in slog's text form, which this tree's server writes, and the JSON form of
+ *  logging.NewCloudHandler. The rows read the lines captured from two local starts of one tree
+ *  (`fixtures/dispatch-listening`). */
 
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";

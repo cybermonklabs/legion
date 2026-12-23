@@ -36,8 +36,9 @@ import (
 //     left out, and a request with no member left notes nothing, so its line carries no
 //     read_shape.
 //
-// So lines carry "read_shape":"exclude=artifacts", "read_shape":"exclude=artifacts;include=children"
-// and "read_shape":"include=text;issue=set;limit=20;slug=set".
+// So lines read read_shape="exclude=artifacts", read_shape="exclude=artifacts;include=children"
+// and read_shape="include=text;issue=set;limit=20;slug=set": the log's text handler quotes every
+// value that holds `=`.
 type readShape struct {
 	members []readShapeMember
 }

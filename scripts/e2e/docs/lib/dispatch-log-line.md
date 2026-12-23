@@ -9,14 +9,15 @@ const stop = dispatchJsonLogLine(line); // { severity, message, fields } or unde
 const request = dispatchLogLine(line);
 ```
 
-Each reads a line as its severity, its message and its other fields.
-`dispatchJsonLogLine` reads the form this tree's server writes, one JSON object of `logging.NewCloudHandler` (`time`, `severity`, `message`, then each attribute), and no other line.
-`dispatchLogLine` reads that form and slog's text line of an earlier build (`time=… level=… msg="…" key=value`), with slog's `WARN` named `WARNING` as Cloud Logging names it, and a text line's values as strings.
+Each reads a line as its severity, its message and its other fields, in any of three forms: slog's text line (`time=… level=… msg="…" key=value`), slog's JSON object (`time`, `level`, `msg`, then each attribute) and the JSON object of `logging.NewCloudHandler` (`time`, `severity`, `message`, then each attribute).
+A line of slog's forms has its `msg` as the message and its `level` as the severity, with slog's `WARN` named `WARNING` as Cloud Logging names it; a text line's values are strings.
+The server's default logger writes slog's text, and its writers with handlers of their own write slog's JSON.
 
-A reader takes both forms where it can read the lines of a build other than the head:
-`results-many-heads.ts` reads the access lines of the head and of the baseline build it runs beside it, and `live-conversation-check.ts` reads the lines of the older Dispatch that `--older-dispatch` runs.
-A reader of the head's own server reads the JSON form alone:
+`dispatchJsonLogLine` is the reader of this checkout's own server, and reads every form as `dispatchLogLine` does:
 `dispatch-live-stop.ts` reads the stop lines of the three Dispatch processes of its rig, each this checkout's build.
 `dispatch-live-stop.sh` copies this file beside the driver into the archived head.
+`dispatchLogLine` is the reader of the lines of a build other than the head:
+`results-many-heads.ts` reads the access lines of the head and of the baseline build it runs beside it, and `live-conversation-check.ts` reads the lines of the older Dispatch that `--older-dispatch` runs.
 
-`dispatch-log-line.test.ts` (`bun test scripts/e2e/lib`) reads the lines of two local starts captured in `testdata/dispatch-log`, one of a text-form build and one of the head's build, and `results-many-heads.test.ts` reads the access lines of both through `accessLinesOf`.
+`dispatch-log-line.test.ts` (`bun test scripts/e2e/lib`) reads the lines captured in `testdata/dispatch-log`: two local starts, one of a build that writes slog's text and one of a build that logs through `logging.NewCloudHandler`, and `slog-json.stderr`, three of their lines' records written through slog's JSON handler.
+`results-many-heads.test.ts` reads the access lines of both starts through `accessLinesOf`.

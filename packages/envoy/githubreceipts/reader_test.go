@@ -638,10 +638,10 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 }
 
 // A receipt reaches the reader as a log line, whose time, level and message are its handler's:
-// slog's JSON handler (the daemon's, and an earlier Dispatch build's) writes time, level and msg,
-// and logging.NewCloudHandler (Dispatch's) writes time, severity and message. The fixture's
-// receipts, made by a real Counter's calls and written by its stream through one of those
-// handlers, read as the fixture itself does: complete, with its verdict, totals and budgets.
+// slog's JSON handler (Dispatch's and the daemon's) writes time, level and msg, and
+// logging.NewCloudHandler writes time, severity and message. The fixture's receipts, made by a
+// real Counter's calls and written by its stream through one of those handlers, read as the
+// fixture itself does: complete, with its verdict, totals and budgets.
 func TestNativeCostReadsReceiptsInEitherLogForm(t *testing.T) {
 	want := ReadNativeCost("testdata/native/pass.json")
 	for _, row := range []struct {

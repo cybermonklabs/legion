@@ -628,7 +628,7 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 				sending, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
-						"message_id", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
+						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
 					continue
 				}
 				// Bound to the attempt this send owes. A human who changes the mode from the
@@ -642,7 +642,7 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 				}
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
-						"message_id", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
+						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)
 				}
 			}
 		}()

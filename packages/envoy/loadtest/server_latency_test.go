@@ -320,7 +320,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "10", "verdict": "pass"})
 	})
 
-	t.Run("the JSON request line and the text one of an earlier build", func(t *testing.T) {
+	t.Run("the JSON request line and the text one", func(t *testing.T) {
 		const whoami = "GET /api/v1/whoami"
 		log := readTestdata(t, "request-lines-forms.txt")
 		r := serverLatencyOver(t, log, "--from", "2026-12-18T17:00:00Z", "--routes", routesFile(t, whoami))

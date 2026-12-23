@@ -349,7 +349,8 @@ func (w lineWant) holding(name, part string) lineWant {
 	})
 }
 
-// at narrows want to the lines of severity, as logging.NewCloudHandler names it (WARNING, ERROR).
+// at narrows want to the lines whose level, as the line's form writes it (logtest.Line's Level), is
+// severity: a warning is WARN in slog's forms and WARNING in the Cloud form.
 func (w lineWant) at(severity string) lineWant {
 	return w.where("severity "+severity, func(line logtest.Line) bool { return line.Level == severity })
 }
@@ -369,9 +370,9 @@ func (p *dispatchProcess) serverLines() []logtest.Line {
 }
 
 // linesOf is each log line of output, a part of the process's output, in order. A process of this
-// tree writes logging.NewCloudHandler's lines (logtest.ServerLines). A process of an earlier build
-// (earlierBuild) can write slog's text lines, so its lines are read in either form
-// (logtest.ServerLinesEitherForm).
+// tree is read through logtest.ServerLines, the reader of this tree's own lines, and one of an
+// earlier build (earlierBuild) through logtest.ServerLinesEitherForm; each takes every form a line
+// is written in.
 func (p *dispatchProcess) linesOf(output string) []logtest.Line {
 	if p.earlierBuild {
 		return logtest.ServerLinesEitherForm(output)

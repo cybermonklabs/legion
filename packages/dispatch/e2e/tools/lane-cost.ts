@@ -305,12 +305,6 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** `value`'s own field `key`, or undefined where `value` is no object or holds no such field. */
-function field(value: unknown, key: string): unknown {
-  if (typeof value !== "object" || value === null || !(key in value)) return undefined;
-  return Object.getOwnPropertyDescriptor(value, key)?.value;
-}
-
 function isDirectory(path: string): boolean {
   return existsSync(path) && statSync(path).isDirectory();
 }
@@ -646,9 +640,9 @@ function serverLog(path: string): ServerLog {
 }
 
 /** The request `line` records, in either form: a record of a run is of whichever build that run
- *  tested, and this tree's server writes JSON where an earlier build wrote slog's text line.
- *  Undefined for any other line, and for a request line without its time, method, route, status
- *  or time taken. */
+ *  tested, which writes slog's text line, as this tree's server does, or one JSON object of
+ *  `logging.NewCloudHandler`. Undefined for any other line, and for a request line without its
+ *  time, method, route, status or time taken. */
 export function requestOf(line: string): Request | undefined {
   const fields = logFields(line);
   if (fields?.message !== REQUEST) return undefined;

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -395,7 +395,7 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	t.Run("empty seed file", func(t *testing.T) {
 		emptyFile := writeFile(t, "empty.seed", "")
 		var stdout, stderr, logged cmdtest.LockedBuffer
-		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, baseEnv(emptyFile), &stdout, &stderr)
 		const want = "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"
 		if code == 0 || !strings.Contains(stdout.String(), want) {

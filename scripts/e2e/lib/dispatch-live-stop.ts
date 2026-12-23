@@ -1521,7 +1521,8 @@ async function oldPage(proof: Proof): Promise<void> {
 }
 
 /** The stop lines each Dispatch of the rig wrote. All three are this checkout's build
- *  (`$work/dispatch`), so each line is read in the JSON form alone (`dispatchJsonLogLine`). */
+ *  (`$work/dispatch`), so each line is read through `dispatchJsonLogLine`, the reader of this
+ *  tree's own lines, which takes each form they are written in. */
 function routeStopLines(proof: Proof): string[] {
   return ["dispatch", "old_dispatch", "no_responder_dispatch"].flatMap((name) => {
     const file = `${proof.rig.evidence}/logs/${name}.log`;

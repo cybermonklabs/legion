@@ -841,33 +841,50 @@ func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	return out
 }
 
-// rhrAccessLines reads the request line as the Dispatch this checkout builds writes it, captured
-// from a start of the head's build (testdata/scratch-dispatch-lines/json.stderr): its time, method,
-// route, path, caller and status. The listening line beside it is no request line, and a read
-// since a moment after the line leaves it out.
+// rhrAccessLines reads the request line in each form of testdata/scratch-dispatch-lines: slog's
+// text line, which the Dispatch this checkout builds writes, captured from a local start of a build
+// whose default handler is slog's text handler (text.stderr), and the JSON line of
+// logging.NewCloudHandler, captured from a local start of a build that installs it (json.stderr):
+// its time, method, route, path, caller and status. The listening line beside it is no request
+// line, and a read since a moment after the line leaves it out.
 func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", "json.stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC)
-	want := rhrAccess{at: at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
-	got := rhrAccessLines(string(raw), at.Add(-time.Second))
-	if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
-		got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
-		t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
-	}
-	if later := rhrAccessLines(string(raw), at.Add(time.Nanosecond)); len(later) != 0 {
-		t.Errorf("a read since just after the request line read %+v, want none", later)
-	}
-	for _, broken := range []string{
-		strings.ReplaceAll(string(raw), `"status":200`, `"status":"not a status"`),
-		strings.ReplaceAll(string(raw), `"message":"dispatch: request"`, `"message":"dispatch: requested"`),
+	for _, form := range []struct {
+		fixture          string
+		at               time.Time
+		status, message  string
+		badStatus, other string
+	}{
+		{"text.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
+			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`},
+		{"json.stderr", time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC),
+			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`},
 	} {
-		if got := rhrAccessLines(broken, at.Add(-time.Second)); len(got) != 0 {
-			t.Errorf("read access lines %+v from malformed or unrelated output: %s", got, broken)
-		}
+		t.Run(form.fixture, func(t *testing.T) {
+			t.Parallel()
+			raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", form.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := rhrAccess{at: form.at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
+			got := rhrAccessLines(string(raw), form.at.Add(-time.Second))
+			if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
+				got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
+				t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
+			}
+			if later := rhrAccessLines(string(raw), form.at.Add(time.Nanosecond)); len(later) != 0 {
+				t.Errorf("a read since just after the request line read %+v, want none", later)
+			}
+			for _, change := range [][2]string{{form.status, form.badStatus}, {form.message, form.other}} {
+				broken := strings.ReplaceAll(string(raw), change[0], change[1])
+				if broken == string(raw) {
+					t.Fatalf("the captured lines hold no %s", change[0])
+				}
+				if got := rhrAccessLines(broken, form.at.Add(-time.Second)); len(got) != 0 {
+					t.Errorf("read access lines %+v from malformed or unrelated output: %s", got, broken)
+				}
+			}
+		})
 	}
 }
 

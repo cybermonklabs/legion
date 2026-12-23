@@ -866,9 +866,8 @@ func (p *memoryServer) refuseWriter() error {
 // offset. So the window's offset alone does not place a line in the window, and the guard reads
 // each line's own time instead (blockIndexPassIn).
 //
-// The lines are logging.NewCloudHandler's, which main installs as the default
-// (cmd/dispatch/startup_preflight.go), and a pass's line is one whose message is
-// "dispatch: block index".
+// The lines are the default logger's, which main installs (cmd/dispatch/startup_preflight.go), and
+// a pass's line is one whose message is "dispatch: block index".
 func noBlockIndexPass(window string, opened time.Time) error {
 	if line, found := blockIndexPassIn(window, opened); found {
 		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
@@ -877,15 +876,18 @@ func noBlockIndexPass(window string, opened time.Time) error {
 }
 
 // blockIndexPassIn answers the first line of window that a block-index pass wrote at or after
-// opened, and whether there is one. A block-index line with no time it can read counts as inside
-// too, since nothing places it before the window.
+// opened, and whether there is one. slog's text handler writes a line's time truncated to the
+// millisecond (log/slog's appendRFC3339Millis), so it is compared with opened truncated the same
+// way: a line of the window's own first millisecond counts as inside it. A block-index line with
+// no time it can read counts as inside too, since nothing places it before the window.
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+	since := opened.Truncate(time.Millisecond)
 	for _, line := range logtest.ServerLines(window) {
 		if line.Message != "dispatch: block index" {
 			continue
 		}
 		if value, found := line.Field("time"); found {
-			if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && stamp.Before(opened) {
+			if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && stamp.Before(since) {
 				continue
 			}
 		}

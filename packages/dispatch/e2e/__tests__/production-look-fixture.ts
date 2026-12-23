@@ -7,16 +7,17 @@
  *  server writes it and the Cloud Logging entry of a line, the entry of the fleet's announcement and
  *  the message it carries, the `gcloud logging read` a look runs, the line that ends a probe, the
  *  reads of what the stand-ins recorded, and the environment a look runs in. It also reads the
- *  Cloud Logging entries of the head server's own lines (`fixtures/dispatch-cloud-lines.json`),
- *  which `excerpt-log-lines.test.ts` takes its JSON lines from as well. It starts no process; each
- *  test file runs its look itself, through `runBounded`. Each helper that writes takes a directory
- *  of the test file's own `temporaryDirectories`, whose hooks remove it. */
+ *  Cloud Logging entries of lines a server that installs logging.NewCloudHandler wrote
+ *  (`fixtures/dispatch-cloud-lines.json`), which `excerpt-log-lines.test.ts` takes its JSON lines
+ *  from as well. It starts no process; each test file runs its look itself, through `runBounded`.
+ *  Each helper that writes takes a directory of the test file's own `temporaryDirectories`, whose
+ *  hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { jsonLogFields, logFields } from "../../scripts/dispatch-log-line";
+import { cloudLogFields, logFields } from "../../scripts/dispatch-log-line";
 import { masked } from "./bounded-subprocess";
 
 /** The directory each look runs from. */
@@ -294,7 +295,7 @@ export function accessLogRead(...terms: readonly string[]): string[] {
   );
 }
 
-/** One access log line as a build before this tree's writes it, through slog's text handler. */
+/** One access log line as this tree's server writes it, through slog's text handler. */
 export function requestLine(line: {
   readonly method: string;
   readonly route: string;
@@ -309,12 +310,12 @@ export function requestLine(line: {
   return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
 }
 
-/** The Cloud Logging entries of lines the head's server wrote, as `gcloud logging read
- *  --format=json` prints them, every name of the deployment a placeholder: an access line (a
- *  signed-in person's read of an ask from a dashboard page), the previous shared token's warning
- *  and the fleet's announcement, each captured from a local start of the head's build, and the two
- *  events of a graph excerpt that holds the task form's comment, rendered from their writer's own
- *  message and attributes (`logExcerptComments`) through logging.NewCloudHandler. */
+/** The Cloud Logging entries of lines a server that installs logging.NewCloudHandler wrote, as
+ *  `gcloud logging read --format=json` prints them, every name of the deployment a placeholder: an
+ *  access line (a signed-in person's read of an ask from a dashboard page), the previous shared
+ *  token's warning and the fleet's announcement, each captured from a local start of such a build,
+ *  and the two events of a graph excerpt that holds the task form's comment, rendered from their
+ *  writer's own message and attributes (`logExcerptComments`) through logging.NewCloudHandler. */
 const cloudLines = JSON.parse(
   readFileSync(new URL("./fixtures/dispatch-cloud-lines.json", import.meta.url), "utf8")
 ) as LogEntry[];
@@ -359,12 +360,12 @@ const capturedBySeverity: Readonly<Record<string, string>> = {
   WARNING: "dispatch: request authenticated with a previous shared agent token",
 };
 
-/** The entry of `line`, a text line of a build before this tree's, as this tree's server writes
- *  it: the captured entry of its severity (`capturedBySeverity`), with its time in the form
- *  NewCloudHandler writes it and each member both lines hold set to `line`'s value, a number where
- *  the captured value is one. A member only `line` holds is left out, and one only the captured
- *  line holds keeps its captured value, as its message does, which an earlier build words
- *  otherwise. */
+/** The entry of `line`, a text line as this tree's server writes it, in the JSON form of
+ *  logging.NewCloudHandler: the captured entry of its severity (`capturedBySeverity`), with its
+ *  time in the form NewCloudHandler writes it and each member both lines hold set to `line`'s
+ *  value, a number where the captured value is one. A member only `line` holds is left out, and
+ *  one only the captured line holds keeps its captured value, as its message does, which another
+ *  build can word otherwise. */
 export function jsonForm(line: string): LogEntry {
   const fields = logFields(line);
   const message = capturedBySeverity[String(fields?.severity)];
@@ -385,9 +386,9 @@ export function jsonForm(line: string): LogEntry {
   return withValues(entry, values);
 }
 
-/** `lines` in `form`: as a build before this tree's writes them (text), as this tree's server
- *  writes them (json, `jsonForm`), or every other line in each (mixed), as production holds them
- *  through a rollout. An empty line stays as it is. */
+/** `lines` in `form`: as this tree's server writes them (text), as logging.NewCloudHandler writes
+ *  them (json, `jsonForm`), or every other line in each (mixed), as a log holds them through a
+ *  rollout between builds of the two forms. An empty line stays as it is. */
 export function inForm(lines: readonly string[], form: "text" | "json" | "mixed"): LogLine[] {
   return lines.map((line, index) =>
     line === "" || form === "text" || (form === "mixed" && index % 2 === 0) ? line : jsonForm(line)
@@ -402,13 +403,12 @@ export type LogEntry = Readonly<Record<string, unknown>>;
 export type LogLine = string | LogEntry;
 
 /** The Cloud Logging entry of one line a container of Dispatch's namespace wrote to stderr,
- *  `container`'s, Dispatch's own unless given. A JSON object, the form this tree's server writes
- *  each line in, is the entry's jsonPayload, without its severity, which is the entry's own, and
- *  with its time as the entry's timestamp; any other line, the slog text line of an earlier build,
- *  is its textPayload, at the severity Logging gives a line of stderr it does not parse (ERROR),
- *  with the time of its `time=` field. The rest is the shape of the entries production's Logging
- *  gave `gcloud logging read --format=json` on 2026-12-18, each name of the deployment a
- *  placeholder. */
+ *  `container`'s, Dispatch's own unless given. A line in the JSON form of logging.NewCloudHandler
+ *  is the entry's jsonPayload, without its severity, which is the entry's own, and with its time
+ *  as the entry's timestamp; any other line, as the slog text line this tree's server writes, is
+ *  its textPayload, at the severity Logging gives a line of stderr it does not parse (ERROR), with
+ *  the time of its `time=` field. The rest is the shape of the entries production's Logging gave
+ *  `gcloud logging read --format=json` on 2026-12-18, each name of the deployment a placeholder. */
 export function logEntry(line: string, container = "envoy-dispatch"): LogEntry {
   const app = container === "envoy-dispatch" ? "dispatch" : container;
   const shape = (timestamp: unknown, severity: unknown) => ({
@@ -436,7 +436,7 @@ export function logEntry(line: string, container = "envoy-dispatch"): LogEntry {
     severity,
     timestamp,
   });
-  const fields = jsonLogFields(line);
+  const fields = cloudLogFields(line);
   if (fields !== undefined) {
     const { severity, ...jsonPayload } = fields;
     return { ...shape(jsonPayload.time, severity), jsonPayload };
@@ -453,8 +453,8 @@ export function logEntries(lines: readonly LogLine[]): string {
   return `${JSON.stringify(entries, null, 2)}\n`;
 }
 
-/** An entry production's Logging held on 2026-12-18 of a build before this tree's, its names
- *  placeholders: an agent's request to another route, by the server's in-cluster address. */
+/** An entry production's Logging held on 2026-12-18, a slog text line, its names placeholders: an
+ *  agent's request to another route, by the server's in-cluster address. */
 export const capturedTextRequest = logEntry(
   'time=2026-12-18T17:35:00.634Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/answers path=/api/v1/agents/01b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d/answers caller_kind=broker-token caller=person@example.com host=dispatch.internal.example:8766 address=10.8.0.20 peer=10.8.0.20 user_agent=example-agent/1.0 status=200 elapsed_ms=89 bytes=110 db_ms=89 db_calls=2 db_wait_ms=0 roster_wait_ms=0'
 );
@@ -533,9 +533,9 @@ export function entryTime(seconds: number, nanoseconds = 0): string {
 }
 
 /** The entry of the fleet's announcement of `commit` (`logEntry`), whose time is `entryTime`'s, in
- *  `form`: the text line of a build before this tree's, in the shape of production's own entry of
- *  2026-12-18, whose own time holds the milliseconds of the entry's; or the captured JSON line of
- *  a local start of the head's build (`capturedEntry`), its commit and time set. */
+ *  `form`: slog's text line, in the shape of production's own entry of 2026-12-18, whose own time
+ *  holds the milliseconds of the entry's; or the captured JSON line of logging.NewCloudHandler
+ *  (`capturedEntry`), its commit and time set. */
 export function announcementEntry(
   seconds: number,
   commit: string,

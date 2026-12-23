@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 )
 
-// The package tests and cmd/dispatch tests share these captured server streams.
+// The package tests and cmd/dispatch tests share these captured server streams (internal/logtest's
+// cloudline_test.go says where each comes from).
 func capture(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "internal", "logtest", "testdata", name))
@@ -85,12 +86,12 @@ func TestCloudLineReadsTheLinesLoggingNewCloudHandlerWrote(t *testing.T) {
 	for _, raw := range cloud {
 		line, err := dispatchlog.CloudLine(raw)
 		if err != nil || !slices.Contains([]string{"DEBUG", "INFO", "WARNING", "ERROR"}, line.Level) || line.Message == "" || line.Raw != raw {
-			t.Errorf("this tree's line reads as %+v, %v: %s", line, err, raw)
+			t.Errorf("the Cloud form's line reads as %+v, %v: %s", line, err, raw)
 		}
 	}
 	for _, raw := range lines(t, "text.stderr") {
 		if line, err := dispatchlog.CloudLine(raw); err == nil {
-			t.Errorf("the earlier build's line reads as %+v: %s", line, raw)
+			t.Errorf("a line of slog's forms reads as %+v: %s", line, raw)
 		}
 	}
 
@@ -186,12 +187,12 @@ func TestTextLineReadsTheLinesOfSlogsTextHandler(t *testing.T) {
 			continue
 		}
 		if err != nil || line.Level == "" || line.Message == "" || line.Raw != raw {
-			t.Errorf("the earlier build's text line reads as %+v, %v: %s", line, err, raw)
+			t.Errorf("the text line reads as %+v, %v: %s", line, err, raw)
 		}
 	}
 	for _, raw := range lines(t, "json.stderr") {
 		if line, err := dispatchlog.TextLine(raw); err == nil {
-			t.Errorf("this tree's line reads as text: %+v", line)
+			t.Errorf("the Cloud form's line reads as text: %+v", line)
 		}
 	}
 
@@ -235,7 +236,12 @@ func TestSlogJSONLineReadsTheLineOfSlogsJSONHandler(t *testing.T) {
 	}
 	for _, raw := range lines(t, "json.stderr") {
 		if line, err := dispatchlog.SlogJSONLine(raw); err == nil {
-			t.Errorf("this tree's line reads in slog's JSON form: %+v", line)
+			t.Errorf("the Cloud form's line reads in slog's JSON form: %+v", line)
+		}
+	}
+	for _, raw := range lines(t, "slog-json.stderr") {
+		if line, err := dispatchlog.SlogJSONLine(raw); err != nil || line.Message == "" || line.Raw != raw {
+			t.Errorf("the line of slog's JSON handler reads as %+v, %v: %s", line, err, raw)
 		}
 	}
 	whole := []string{"kind", "sequence"}
@@ -266,10 +272,14 @@ type wantLine struct {
 
 func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 	t.Parallel()
-	text, cloud := capture(t, "text.stderr"), capture(t, "json.stderr")
+	text, slogJSON, cloud := capture(t, "text.stderr"), capture(t, "slog-json.stderr"), capture(t, "json.stderr")
+	authenticated := map[string]string{"entry": "2", "address": "127.0.0.1", "user_agent": "curl/8.14.1", "path": "/api/v1/whoami"}
 	textLines := []wantLine{
 		{"WARN", "dispatch: meaning search unavailable", map[string]string{
 			"error": "embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config",
+		}},
+		{"INFO", "github_native_cost_receipt", map[string]string{
+			"program": "dispatch", "kind": "open", "sequence": "1", "revision": "cce63f5f161438d541dcc055745477313dd96551",
 		}},
 		{"INFO", "dispatch: HNSW freeze inventory", map[string]string{
 			"threshold": "150000000", "tables": `[{"table":"public.embeddings","age":861}]`,
@@ -287,10 +297,11 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 			"method": "GET", "path": "/api/v1/whoami", "caller": "", "host": "127.0.0.1:17431",
 			"user_agent": "curl/8.14.1", "status": "200", "elapsed_ms": "0", "bytes": "123",
 		}},
-		{"WARN", "dispatch: request authenticated with a previous shared agent token", map[string]string{
-			"entry": "2", "address": "127.0.0.1", "path": "/api/v1/whoami",
-		}},
+		{"WARN", "dispatch: request authenticated with a previous shared agent token", authenticated},
 	}
+	// slog-json.stderr holds text.stderr's two access lines, each written through slog's JSON
+	// handler, so each reads with the fields of its text line.
+	slogLines := textLines[len(textLines)-2:]
 	cloudLines := []wantLine{
 		{"WARNING", "dispatch: meaning search unavailable", map[string]string{
 			"error": "embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config",
@@ -316,9 +327,7 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 			"method": "GET", "path": "/api/v1/whoami", "caller": "", "host": "127.0.0.1:17491",
 			"user_agent": "curl/8.14.1", "status": "200", "elapsed_ms": "0", "bytes": "123",
 		}},
-		{"WARNING", "dispatch: request authenticated with a previous shared agent token", map[string]string{
-			"entry": "2", "address": "127.0.0.1", "path": "/api/v1/whoami",
-		}},
+		{"WARNING", "dispatch: request authenticated with a previous shared agent token", authenticated},
 	}
 	cut := func(output string) string {
 		body := strings.TrimSuffix(output, "\n")
@@ -332,14 +341,16 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		output string
 		want   []wantLine
 	}{
-		{"the JSON entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLines, cloud, cloudLines},
-		{"the JSON entry reads a line in the Cloud form's keys whose time is in another zone", dispatchlog.ServerLines, elsewhere, cloudLines},
-		{"the JSON entry passes over each line of slog's text handler and the line in slog's own JSON keys", dispatchlog.ServerLines, text, nil},
-		{"the JSON entry skips a last line with no newline", dispatchlog.ServerLines, cut(cloud), cloudLines[:len(cloudLines)-1]},
-		{"the either-form entry reads each line of slog's text handler and passes over the line in slog's own JSON keys", dispatchlog.ServerLinesEitherForm, text, textLines},
+		{"the entry reads each line of slog's text handler and the line of a writer with a handler of its own in slog's JSON keys", dispatchlog.ServerLines, text, textLines},
+		{"the entry reads each line of slog's JSON handler", dispatchlog.ServerLines, slogJSON, slogLines},
+		{"the entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLines, cloud, cloudLines},
+		{"the entry reads a line in the Cloud form's keys whose time is in another zone", dispatchlog.ServerLines, elsewhere, cloudLines},
+		{"the entry skips a last text line with no newline", dispatchlog.ServerLines, cut(text), textLines[:len(textLines)-1]},
+		{"the entry skips a last slog JSON line with no newline", dispatchlog.ServerLines, cut(slogJSON), slogLines[:len(slogLines)-1]},
+		{"the entry skips a last Cloud JSON line with no newline", dispatchlog.ServerLines, cut(cloud), cloudLines[:len(cloudLines)-1]},
+		{"the either-form entry reads each line of slog's text handler and the line in slog's JSON keys", dispatchlog.ServerLinesEitherForm, text, textLines},
+		{"the either-form entry reads each line of slog's JSON handler", dispatchlog.ServerLinesEitherForm, slogJSON, slogLines},
 		{"the either-form entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLinesEitherForm, cloud, cloudLines},
-		{"the either-form entry skips a last text line with no newline", dispatchlog.ServerLinesEitherForm, cut(text), textLines[:len(textLines)-1]},
-		{"the either-form entry skips a last JSON line with no newline", dispatchlog.ServerLinesEitherForm, cut(cloud), cloudLines[:len(cloudLines)-1]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -370,15 +381,17 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 
 func TestServerLinesPassesOverALineThatNamesAMemberTwice(t *testing.T) {
 	t.Parallel()
-	cloud, text := lines(t, "json.stderr")[3], lines(t, "text.stderr")[3]
+	cloud, text, slogJSON := lines(t, "json.stderr")[3], lines(t, "text.stderr")[3], lines(t, "slog-json.stderr")[1]
 	for name, twice := range map[string]string{
-		"message":   strings.Replace(cloud, `"addr":`, `"message":"127.0.0.1:17491","addr":`, 1),
-		"addr":      strings.Replace(cloud, `"since_start_ms":`, `"addr":"127.0.0.2:17491","since_start_ms":`, 1),
-		"msg":       strings.Replace(text, ` addr=`, ` msg=127.0.0.1:17431 addr=`, 1),
-		"text addr": text + " addr=127.0.0.2:17431",
+		"message":    strings.Replace(cloud, `"addr":`, `"message":"127.0.0.1:17491","addr":`, 1),
+		"addr":       strings.Replace(cloud, `"since_start_ms":`, `"addr":"127.0.0.2:17491","since_start_ms":`, 1),
+		"msg":        strings.Replace(text, ` addr=`, ` msg=127.0.0.1:17431 addr=`, 1),
+		"text addr":  text + " addr=127.0.0.2:17431",
+		"slog msg":   strings.Replace(slogJSON, `"entry":`, `"msg":"127.0.0.1","entry":`, 1),
+		"slog entry": strings.Replace(slogJSON, `"path":`, `"entry":3,"path":`, 1),
 	} {
-		if twice == cloud || twice == text {
-			t.Fatalf("the captured listening line holds no member to write twice for %s", name)
+		if twice == cloud || twice == text || twice == slogJSON {
+			t.Fatalf("the captured line holds no member to write twice for %s", name)
 		}
 		for _, read := range []func(string) []dispatchlog.Line{dispatchlog.ServerLines, dispatchlog.ServerLinesEitherForm} {
 			if got := read(twice + "\n"); len(got) != 0 {
@@ -398,7 +411,7 @@ func TestWithoutCloudLinesCutsTheServersLineOutOfAnotherWritersLine(t *testing.T
 	}{
 		{"the listening line inside a collection's line", strings.Replace(trace, "%s", listening, 1), whole},
 		{"the listening line between two lines", whole + listening + whole, whole + whole},
-		{"the earlier build's listening line", strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1), strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1)},
+		{"the text form's listening line", strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1), strings.Replace(trace, "%s", lines(t, "text.stderr")[3]+"\n", 1)},
 		{"the listening line with text after it", strings.Replace(trace, "%s", strings.TrimSuffix(listening, "\n")+" x\n", 1), strings.Replace(trace, "%s", strings.TrimSuffix(listening, "\n")+" x\n", 1)},
 		{"a last listening line with no newline", whole + strings.TrimSuffix(listening, "\n"), whole + strings.TrimSuffix(listening, "\n")},
 	} {

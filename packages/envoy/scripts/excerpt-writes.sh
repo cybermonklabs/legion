@@ -753,9 +753,9 @@ mention_xmins() {
 
 # deferral_line prints the first line of the server's log in which the write of version (its
 # argument) of the document left its blocks to the block-index reconciliation, and answers 1 where
-# the log holds none. The base and the head server each write it, an earlier build as slog's text
-# line, so it is read in either form (lib.sh's line_fields); the message is the one
-# internal/dispatch/docs' IndexDocumentReferences writes.
+# the log holds none. The base and the head server each write it, and a build writes it as slog's
+# text line or as one JSON object, so it is read in either form (lib.sh's line_fields); the
+# message is the one internal/dispatch/docs' IndexDocumentReferences writes.
 deferral_line() {
   local line
   line="$(jq -Rrn --arg doc "$document_id" --arg version "$1" "$entry_fields"'first(inputs | . as $raw

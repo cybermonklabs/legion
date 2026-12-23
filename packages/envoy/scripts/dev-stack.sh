@@ -834,7 +834,7 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-# --dispatch-bin can run an earlier build, so its listening line is read in either form.
+# --dispatch-bin can run another build, so its listening line is read in either form.
 entry_fields=$(<"$REPO_ROOT/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
 dispatch_addr_in() {
   jq -Rnr "$entry_fields"'[inputs | line_fields | select(.message == "dispatch: listening") | .addr | strings][0] // empty' "$1"

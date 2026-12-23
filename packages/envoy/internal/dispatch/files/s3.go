@@ -59,14 +59,13 @@ func NewS3FromConfig(cfg aws.Config, bucket string) *S3 {
 
 // LogSDK hands the AWS SDK's log lines to slog, so they are structured like Dispatch's own and its
 // debug lines stay below slog's default level. Every AWS client Dispatch builds (this store, the
-// Bedrock embedder in embed) loads its configuration with it, so the SDK logs one way. The SDK's
-// text goes under sdk_message, since the line's own message is the event's.
+// Bedrock embedder in embed) loads its configuration with it, so the SDK logs one way.
 func LogSDK(classification logging.Classification, format string, v ...any) {
 	level := slog.LevelDebug
 	if classification == logging.Warn {
 		level = slog.LevelWarn
 	}
-	slog.Log(context.Background(), level, "dispatch: aws sdk", "sdk_message", fmt.Sprintf(format, v...))
+	slog.Log(context.Background(), level, "dispatch: aws sdk", "message", fmt.Sprintf(format, v...))
 }
 
 // Put writes body under its hash unless the bucket already holds it, within WriteTimeout. The

@@ -31,7 +31,7 @@ Each force-cancel is a row of `merge_group_cancel_calls`, one a repository and r
 Migration `20261206044103_merge_group_cancel` creates both tables.
 
 The intake also records each `workflow_run` envelope of a listed workflow whose head branch is a `gh-readonly-queue/` branch as its run's row of `merge_group_cancel_runs`, one a repository, workflow and run, under the entry's repository and workflow (`cancel.RecordRun`): the run's attempt, event, head branch and head, status and GitHub's `updated_at`, the newest state of the run winning whatever order the envelopes arrive in.
-A row only chooses which runs the worker reads from GitHub by their IDs, and the worker decides on those reads alone, so a record that fails, or a payload it cannot read, is logged at WARNING and the envelope is acknowledged as it would be: a run with no row costs the worker at most its cancel of that run, and that run is left to CI.
+A row only chooses which runs the worker reads from GitHub by their IDs, and the worker decides on those reads alone, so a record that fails, or a payload it cannot read, is logged at WARN and the envelope is acknowledged as it would be: a run with no row costs the worker at most its cancel of that run, and that run is left to CI.
 Migration `20261216092429_merge_group_cancel_runs` creates the table.
 
 A pass deletes, at most once an hour in each process (`purgeEvery`), each event last received more than 72 hours before (`cancel.Retention`, the span GitHub redelivers a webhook in) that no live claim holds and none of whose force-cancels is still `attempting`, each call row no longer `attempting` whose last attempt and answer are past the same span and that no remaining event names, and each run whose last delivery is past it (`cancel.Purge`).
@@ -89,10 +89,10 @@ The lines:
 | `dispatch: build the merge-group cancel App client` | ERROR | `error`; the process exits |
 | `dispatch delivery: recorded a merge group event for the merge-group cancel` | INFO | `record` (`inserted`, `reopened` or `unchanged`), `repo`, `workflow`, `action`, `head_ref`, `head_sha`, `reason`, `delivery_guid` |
 | `dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on` | INFO | `repo`, `action`, `head_ref`, `head_sha`, `delivery_guid` |
-| `dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back` | WARNING | `subject`, `delivery_guid`, `delivery`, `deliveries_allowed`, `redeliver_after`, `error` |
+| `dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back` | WARN | `subject`, `delivery_guid`, `delivery`, `deliveries_allowed`, `redeliver_after`, `error` |
 | `dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on` | ERROR | `subject`, `delivery_guid`, `deliveries`, `error` |
-| `dispatch delivery: a workflow run was not recorded for the merge-group cancel` | WARNING | `repo`, `workflow`, `run_id`, `status`, `error` |
-| `dispatch delivery: a workflow run's payload names no run, attempt or update time the merge-group cancel can record` | WARNING | `repo`, `workflow`, `run_id`, `run_attempt`, `updated_at`, `error` |
+| `dispatch delivery: a workflow run was not recorded for the merge-group cancel` | WARN | `repo`, `workflow`, `run_id`, `status`, `error` |
+| `dispatch delivery: a workflow run's payload names no run, attempt or update time the merge-group cancel can record` | WARN | `repo`, `workflow`, `run_id`, `run_attempt`, `updated_at`, `error` |
 | `dispatch: merge group cancel request` | INFO | one a GitHub HTTP attempt: `app_id`, `installation`, `auth` (`app_jwt` or `installation_token`), `call` (`token`, `asking_lookup`, `run_list`, `stored_run_read` (a read by its ID of a run the intake recorded), `run_read` (any other read of a run by its ID), `branch_ref`, `base_ref`, `compare` or `force_cancel`), `method`, `template`, `answer`, `rate_resource`, `rate_limit`, `rate_remaining`, `rate_used`, `rate_reset`, each `unknown` where the attempt carried none; never a token, query or body |
 | `dispatch: merge group cancel token scope` | INFO | once a token: `token_repository`, `permissions`, `expires_at` |
 | `dispatch: merge group cancel decision` | INFO | one a judged run: `run_id`, `run_event`, `run_head_branch`, `run_head_sha`, `run_status`, `run_created_at`, `verdict` (`cancel` or `keep`), `why`, `unknown` |
@@ -100,25 +100,25 @@ The lines:
 | `dispatch: merge group cancel outcome` | INFO | `outcome` (the four, or `stopped` for a pass that lost its claim), `why`, `answers`, `first_snapshot`, `second_snapshot`, `last_read` (each its `at`, `branch` (`gone`) and `base` (`unknown`), or `none`; a `last_read` is a read of the branch alone, so its `base` is `unknown`), `asking_run_id` and `asking_run_created_at` once the asking run is found, and `runs_read_from` (`store` or `listing`) once the runs the decision judges are read |
 | `dispatch: merge group cancel waits` | INFO | the event waits for its next due time, held under the pass's claim for its worker, or, where the process is stopping, released, due at once: `next_due_at`, `why`, `first_snapshot`, `second_snapshot`, `last_read` |
 | `dispatch: merge group cancel: took the event over from a pass whose claim and request deadline had passed` | INFO | `previous_owner`, `unknown_attempts` |
-| `dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again` | WARNING | `run_id`, `attempted_at`, `attempt_owner` |
+| `dispatch: merge group cancel: the earlier force-cancel's result is unknown; the run is read before it is asked again` | WARN | `run_id`, `attempted_at`, `attempt_owner` |
 | `dispatch: merge group cancel: the run's force-cancel is recorded as accepted already; no call is made` | INFO | `run_id`, `status`, `by_delivery_guid` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run has completed; no call is made` | INFO | `run_id`, `run_found`, `run_status`, `attempted_at` |
 | `dispatch: merge group cancel: the earlier force-cancel's result is unknown and the run is unfinished; it is force-cancelled again` | INFO | `run_id`, `run_status`, `attempted_at` |
 | `dispatch: merge group cancel: another delivery's pass is force-cancelling the run; this event looks again` | INFO | `run_id`, `by_delivery_guid` |
 | `dispatch: merge group cancel: the run's force-cancel record changed again before this pass could record its attempt; this event looks again` | INFO | `run_id`, `state`, `attempt_owner`, `attempted_at` |
-| `dispatch: merge group cancel: the cancel App's installation lacks actions: write, so no run is force-cancelled; the event is handed to CI's own act` | WARNING | `installation`, `runs` |
-| `dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act` | WARNING | `branch`, `bound` |
-| `dispatch: merge group cancel: a run read by its ID is a run of another workflow; it is left out of the decision` | WARNING | `run_id`, `path`, `named_by` (`record` or `replacement`) |
-| `dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act` | WARNING | none |
-| `dispatch: merge group cancel: the base read failed, so this snapshot's base is unknown` | WARNING | `base`, `error` |
-| `dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act` | WARNING | `scope`, `wait`, `deadline`, `error` |
-| `dispatch: merge group cancel: the event could not be decided on complete reads; it is handed to CI's own act` | WARNING | `error` |
+| `dispatch: merge group cancel: the cancel App's installation lacks actions: write, so no run is force-cancelled; the event is handed to CI's own act` | WARN | `installation`, `runs` |
+| `dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act` | WARN | `branch`, `bound` |
+| `dispatch: merge group cancel: a run read by its ID is a run of another workflow; it is left out of the decision` | WARN | `run_id`, `path`, `named_by` (`record` or `replacement`) |
+| `dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act` | WARN | none |
+| `dispatch: merge group cancel: the base read failed, so this snapshot's base is unknown` | WARN | `base`, `error` |
+| `dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act` | WARN | `scope`, `wait`, `deadline`, `error` |
+| `dispatch: merge group cancel: the event could not be decided on complete reads; it is handed to CI's own act` | WARN | `error` |
 | `dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume` | INFO | `error` |
 | `dispatch: merge group cancel: the process is stopping; the events this worker left waiting are released for another process to take at their due times` | INFO | a whole worker's, once its last pass has returned: `events` |
-| `dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown` | WARNING | `why`, `claim_expires_at`, `answers` |
-| `dispatch: merge group cancel: the claim was lost; the pass makes no further request` | WARNING | `error` |
-| `dispatch: merge group cancel: renew the claim` | WARNING | `claim_expires_at`, `error` |
-| `dispatch: merge group cancel: another pass attempted the run since; its row stands` | WARNING | `run_id`, `status` |
+| `dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown` | WARN | `why`, `claim_expires_at`, `answers` |
+| `dispatch: merge group cancel: the claim was lost; the pass makes no further request` | WARN | `error` |
+| `dispatch: merge group cancel: renew the claim` | WARN | `claim_expires_at`, `error` |
+| `dispatch: merge group cancel: another pass attempted the run since; its row stands` | WARN | `run_id`, `status` |
 | `dispatch: merge group cancel: purged the events and calls past their retention` | INFO | a whole pass's: `retention`, `events`, `calls`, `runs` |
 
 A statement that fails logs at ERROR with its `error`, each line's text after `dispatch: merge group cancel: `.

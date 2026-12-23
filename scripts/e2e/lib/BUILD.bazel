@@ -49,8 +49,9 @@ bun_test(
         # definitions of Dispatch's lines from it.
         "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
         # live-conversation-sender-check.test.ts checks frames with the web app's frame guard,
-        # c-server-production-route-p90.test.ts reads the Cloud Logging entries of the head
-        # server's lines, and report-port.test.ts reads the captured listening lines.
+        # c-server-production-route-p90.test.ts reads the Cloud Logging entries of
+        # logging.NewCloudHandler's lines, and report-port.test.ts reads the captured
+        # listening lines.
         "//packages/dispatch:reads_scripts_e2e_lib",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
@@ -145,9 +146,9 @@ harness_test(
 )
 
 # Job test-arm64: the shared reader of Dispatch's lines that the Python programs take,
-# dispatch_log_line.py, over the captured stderr of two local starts (testdata/dispatch-log) and
-# the Cloud Logging entries packages/dispatch's fixtures hold, with the near misses
-# dispatch-log-line.test.ts holds the TypeScript readers to.
+# dispatch_log_line.py, over the captured stderr of two local starts and the slog JSON lines of
+# testdata/dispatch-log and the Cloud Logging entries packages/dispatch's fixtures hold, with the
+# near misses dispatch-log-line.test.ts holds the TypeScript readers to.
 harness_test(
     name = "dispatch_log_line_test",
     src = "//bazel/sh:python-unittest.sh",
@@ -159,6 +160,7 @@ harness_test(
         "dispatch_log_line.py",
         "test_dispatch_log_line.py",
         "testdata/dispatch-log/head.stderr",
+        "testdata/dispatch-log/slog-json.stderr",
         "testdata/dispatch-log/text.stderr",
         "//packages/dispatch:reads_scripts_e2e_lib",
     ],

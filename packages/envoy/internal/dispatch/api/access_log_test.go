@@ -42,8 +42,8 @@ import (
 // logBuffer is a log sink the server's goroutines may write while the test reads it.
 type logBuffer = logtest.Buffer
 
-// captureLog sends the default logger's lines to a buffer for the test's lifetime, through slog's
-// text handler, whose lines accesslogtest reads.
+// captureLog sends the default logger's lines to a buffer for the test's lifetime, as the
+// deployment's own logger writes them: a text handler, the one cmd/dispatch installs.
 func captureLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
@@ -51,10 +51,10 @@ func captureLog(t *testing.T) *logBuffer {
 	return logged
 }
 
-// serverLog is a buffer and a logger that writes to it through slog's text handler, whose lines
-// accesslogtest reads. A test hands the logger to the server it reads the lines of
-// (testServerOptions.logger, Deps.Logger), so the buffer holds that server's lines and no other
-// test's, and the test runs beside the others.
+// serverLog is a buffer and the logger that writes to it as the deployment's own logger writes:
+// a text handler, the one cmd/dispatch installs. A test hands the logger to the server it reads
+// the lines of (testServerOptions.logger, Deps.Logger), so the buffer holds that server's lines
+// and no other test's, and the test runs beside the others.
 func serverLog() (*logBuffer, *slog.Logger) {
 	logged := &logBuffer{}
 	return logged, slog.New(slog.NewTextHandler(logged, nil))

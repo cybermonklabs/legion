@@ -501,7 +501,7 @@ a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
 input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
 `DISPATCH_E2E_PORT` unset, it writes the server's listening line to stderr once the server serves:
-one JSON object, `{"time":…,"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:<port>",…}`, or the text line `msg="dispatch: listening" addr=127.0.0.1:<port>` of an earlier build that `DISPATCH_E2E_SERVER_BIN` names.
+slog's text line `msg="dispatch: listening" addr=127.0.0.1:<port>`, or one JSON object, `{"time":…,"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:<port>",…}`, from a build that `DISPATCH_E2E_SERVER_BIN` names and that writes its lines in that form.
 Read the port from that line, in either form.
 `$!` of a backgrounded run is the server's pid.
 A caller that needs the port before the server starts (the broker docs rig
@@ -1419,7 +1419,7 @@ Without the script, the commit must define `func browser()` in `tools/bazelci/cm
 The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
 `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
 Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
-The reference scripts read the request line in the slog text form that run 50040966273's build wrote, so they check the port on a record of a build from before the server's JSON lines, while `lane-cost.ts` reads both forms.
+The reference scripts read the request line in slog's text form alone, as run 50040966273's build wrote it, while `lane-cost.ts` reads both forms.
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
 BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
 `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.

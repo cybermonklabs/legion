@@ -242,8 +242,8 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
   );
 }
 
-/** The lines of Dispatch `target`'s log that refuse a page's update in document `room`, each one
- *  JSON object (`processLogFields`). */
+/** The lines of Dispatch `target`'s log that refuse a page's update in document `room`, each read
+ *  by its fields (`processLogFields`). */
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
   return processLogLines(target).filter((line) => {
     const fields = processLogFields(line);

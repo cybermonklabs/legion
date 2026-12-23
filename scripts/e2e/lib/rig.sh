@@ -339,11 +339,11 @@ read_entry_fields() {
 }
 
 # dispatch_listening_port LOG prints the port of Dispatch's listening line in LOG, its addr
-# `127.0.0.1:<port>`, in either form a Dispatch server writes it: this tree's JSON object, or the
-# slog text line of an earlier build, which a caller's run-server.sh runs where
-# DISPATCH_E2E_SERVER_BIN names one or the checkout is an older one. It fails while LOG holds no
-# such line, so it is also the poll that waits for one; a JSON line still being written gives no
-# fields, so a poll never reads half of one.
+# `127.0.0.1:<port>`, in either form a Dispatch server writes it: slog's text line, as this tree's
+# server writes it, or one JSON object of a build that a caller's run-server.sh runs where
+# DISPATCH_E2E_SERVER_BIN names one or the checkout is another. It fails while LOG holds no such
+# line, so it is also the poll that waits for one; a JSON line still being written gives no fields,
+# so a poll never reads half of one.
 dispatch_listening_port() {
   local _port
   read_entry_fields
@@ -356,14 +356,15 @@ dispatch_listening_port() {
 # dispatch_log_lines LOG MESSAGE [KEY=VALUE]... prints each line of Dispatch's log LOG whose
 # `message` is MESSAGE and whose field KEY holds VALUE for each KEY=VALUE: a string field as its
 # text, any other as its JSON (a number's digits, true). A drive that reads it runs this
-# checkout's own Dispatch, which writes each line as one JSON object (logging.NewCloudHandler), so
-# it reads that form alone (json_line_fields) and passes any other line over.
+# checkout's own Dispatch, so it reads through json_line_fields, the reader of this tree's own
+# lines, which takes each form they are written in, and passes any other line over.
 dispatch_log_lines() {
   _dispatch_log_fields "$1" "message=$2" "${@:3}"
 }
 
 # dispatch_log_level_lines LOG LEVEL [KEY=VALUE]... prints each line of LOG whose `severity` is
-# LEVEL (DEBUG, INFO, WARNING or ERROR), held to each KEY=VALUE as dispatch_log_lines holds it.
+# LEVEL (DEBUG, INFO, WARNING or ERROR, json_line_fields reading slog's WARN as WARNING), held to
+# each KEY=VALUE as dispatch_log_lines holds it.
 dispatch_log_level_lines() {
   _dispatch_log_fields "$1" "severity=$2" "${@:3}"
 }

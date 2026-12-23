@@ -188,9 +188,9 @@ export function processLogLines(
 }
 
 /** The fields of one line of `processLogLines`, which a row reads of a process that runs this
- *  tree's build: the JSON object of `logging.NewCloudHandler` that this tree's server writes for
- *  each log line, or undefined for any other line (`jsonLogFields`). A process given another
- *  `binary` writes them in the form of its own build. */
+ *  tree's build, through `jsonLogFields`, the reader of this tree's own lines: slog's text, which
+ *  its server writes, and the JSON of slog and of `logging.NewCloudHandler`; undefined for any
+ *  other line. A process given another `binary` writes them in the form of its own build. */
 export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
   return jsonLogFields(line);
 }

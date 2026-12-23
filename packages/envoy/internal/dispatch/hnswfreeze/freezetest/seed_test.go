@@ -11,9 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// logForms are the two forms a server's log lines take: the JSON of logging.NewCloudHandler, which
-// this tree's server writes, and the slog text of a build before it, such as the seed control's
-// build of main.
+// logForms are the two forms a server's log lines take that its readers read: slog's text, which
+// this tree's server writes, and the JSON of logging.NewCloudHandler.
 var logForms = []struct {
 	name    string
 	handler func(io.Writer) slog.Handler

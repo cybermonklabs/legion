@@ -740,10 +740,10 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	return lines
 }
 
-// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of an earlier
-// build (slog's text) and of this tree (logging.NewCloudHandler's JSON), each the output of a start
-// that served one GET /api/v1/whoami and one on the previous shared token, the fields c-l-proxy (3)
-// reads of the request line and of the previous-token line.
+// TestTheServedAddressesLineReaderTakesBothForms reads, from the captured stderr of a start with
+// slog's text handler, as this tree's server writes, and of one with logging.NewCloudHandler's
+// JSON, each the output of a start that served one GET /api/v1/whoami and one on the previous
+// shared token, the fields c-l-proxy (3) reads of the request line and of the previous-token line.
 func TestTheServedAddressesLineReaderTakesBothForms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ fixture, host string }{

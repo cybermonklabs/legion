@@ -18,8 +18,8 @@ import (
 // tests hold this copy to.
 const Message = "dispatch: request"
 
-// Lines are the access-log lines of logged, a log a test wrote through slog's text handler, in
-// order.
+// Lines are the access-log lines of logged, a log written by slog's text handler as cmd/dispatch
+// installs it, in order.
 func Lines(logged string) []string {
 	var lines []string
 	for _, line := range strings.Split(logged, "\n") {
@@ -30,9 +30,10 @@ func Lines(logged string) []string {
 	return lines
 }
 
-// timings is the run of an access-log line's fields from status on: status, elapsed_ms and bytes,
-// then the four timings, next to each other in the order accesslog writes them, then the line's end
-// or its next field.
+// timings is the run of an access-log line's fields from status on: status, elapsed_ms and bytes
+// next to each other, as a production look reads them
+// (packages/dispatch/e2e/acceptance/priorities-production.sh), then the four timings, then the
+// line's end or its next field.
 var timings = regexp.MustCompile(` status=\d+ elapsed_ms=\d+ bytes=\d+ db_ms=(\d+) db_calls=(\d+) db_wait_ms=(\d+) roster_wait_ms=(\d+)(?: |$)`)
 
 // Timings is the four timings an access-log line carries where the line writes them, in their

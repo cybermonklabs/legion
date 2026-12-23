@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, through
-// slog's text handler, whose lines accesslogtest reads.
+// captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
+// cmd/dispatch's text handler writes them.
 func captureRequestLines(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := &logtest.Buffer{}

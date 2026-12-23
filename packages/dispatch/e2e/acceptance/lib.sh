@@ -1119,9 +1119,9 @@ load_reads() {
 # lab_reads LOG: each access log line of LOG, the lab server's own log (priority-page-lab.sh), of a
 # GET of /api/v1/issues whose user agent begins `<agent_prefix>/`, into `$work/reads` as `<user
 # agent> <status> <elapsed_ms>`, in the order the server wrote them, which load_reads reads. A line
-# is read in either form a build of the server writes, the JSON object or the text line
-# (entry_fields' `line_fields`): the check's control runs on the merge base's checkout, whose
-# server can write text. A line that holds no status or no elapsed_ms ends the run, which cannot
+# is read in either form a build of the server writes, the text line or the JSON object
+# (entry_fields' `line_fields`): the check's control runs on the merge base's checkout, another
+# build than this tree's. A line that holds no status or no elapsed_ms ends the run, which cannot
 # measure (request_numbers).
 # shellcheck disable=SC2154 # agent_prefix is the caller's; status and elapsed request_numbers sets
 lab_reads() {

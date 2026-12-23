@@ -16,12 +16,11 @@ import (
 )
 
 // Each alarm on a line of Dispatch's server counts that line once in either form, so neither alarm
-// goes quiet while builds of the other form write to the log group: the JSON object
-// logging.NewCloudHandler writes, and the slog text earlier builds wrote, which the log group keeps
-// from their tasks and a rollback writes again. Each line is the writer's record, its message and
-// attributes as its source passes them, rendered through the handler each build installs as the
-// default: slog.NewTextHandler, the text build's, and logging.NewCloudHandler. The controls are the
-// same records at INFO, which no filter counts.
+// goes quiet while a build of the other form writes to the log group: the slog text the server
+// writes, and the JSON object of a build whose server installs logging.NewCloudHandler. Each line
+// is the writer's record, its message and attributes as its source passes them, rendered through
+// the handler a build installs as the default: slog.NewTextHandler or logging.NewCloudHandler. The
+// controls are the same records at INFO, which no filter counts.
 func TestDispatchLogAlarmsCountTheirLineInEitherForm(t *testing.T) {
 	children, err := runDefaultDispatch(t, minimalDispatchArgs())
 	require.NoError(t, err)

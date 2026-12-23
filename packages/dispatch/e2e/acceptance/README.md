@@ -348,7 +348,7 @@ The script sends them itself, one at a time, 200 of each form in turn, each with
 1,000 ms by curl's clock.
 It then reads their lines back from the deployment's container logs with `gcloud logging read`,
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
-Each read of the container logs takes a line in either form, the JSON line of this build or the text line of an earlier one:
+Each read of the container logs takes a line in either form, slog's text line, as this build writes it, or the JSON line of `logging.NewCloudHandler`:
 each term of its filter names both, such as `(textPayload:"user_agent=priority-list-production/<probe id>/" OR jsonPayload.user_agent:"priority-list-production/<probe id>/")`, and a JSON entry is read by its fields.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
@@ -359,7 +359,7 @@ GitHub's compare (`identical` or `ahead`).
 probe.
 The server writes a line once, when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`):
-`"message":"dispatch: every live server process serves one build; announced it"`, and in the text line of an earlier build `msg="dispatch: every live server process serves one build; announced it"`.
+`msg="dispatch: every live server process serves one build; announced it"`, or in a JSON line `"message":"dispatch: every live server process serves one build; announced it"`.
 The look reads the newest such line, in either form, of the deployment's container logs over the 7 days before now.
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
@@ -513,10 +513,10 @@ Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live serv
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
 `FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
-The server writes `"message":"dispatch: every live server process serves one build; announced it"` once,
+The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
 when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
-the deployment's container logs over the 7 days before now, in either form (`msg="…"` in the text line of an earlier build).
+the deployment's container logs over the 7 days before now, in either form (`"message":"…"` in a JSON line).
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
 second counted as a whole one.
@@ -588,7 +588,7 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
-Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the `dispatch: model aid run` lines of Dispatch's container logs in either form (`"message":"dispatch: model aid run"`, or `msg="dispatch: model aid run"` in the text line of an earlier build), with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the `dispatch: model aid run` lines of Dispatch's container logs in either form (`msg="dispatch: model aid run"`, or `"message":"dispatch: model aid run"` in a JSON line), with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
 For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
 It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.

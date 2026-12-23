@@ -1679,13 +1679,13 @@ check_role_route_reaches_its_holder() {
     refuse "the held event was tried $attempts times, the dead-letter threshold the outbox gives an event up at" || return 1
   [ "$(agent_wakes_reported "$omp_session")" -eq 0 ] ||
     refuse "the listener's log reports a wake for $omp_session, which has a record, for a held role forward" || return 1
-  # Dispatch's own log, in the words that code writes (internal/dispatch/outbox), one JSON object a
-  # line: the held event's back-off is `dispatch outbox: event waits for its role's holder` at
-  # INFO, naming the holder it waits on and that holder's state (waitForHolders, publisher.go), and
-  # no line of this event is at ERROR, where both `dispatch outbox: publish event`, the line a send
-  # NATS failed writes (backOff), and `dispatch outbox: event reached dead-letter threshold`, the
-  # give-up (backOffAttempt), are written. Every line is read by the event's own id, since this one
-  # log holds every event of every check.
+  # Dispatch's own log, in the words that code writes (internal/dispatch/outbox), read by its
+  # fields in whichever form a line takes: the held event's back-off is `dispatch outbox: event
+  # waits for its role's holder` at INFO, naming the holder it waits on and that holder's state
+  # (waitForHolders, publisher.go), and no line of this event is at ERROR, where both `dispatch
+  # outbox: publish event`, the line a send NATS failed writes (backOff), and `dispatch outbox:
+  # event reached dead-letter threshold`, the give-up (backOffAttempt), are written. Every line is
+  # read by the event's own id, since this one log holds every event of every check.
   event_id=$(outbox_event "$issue" "stalled $marker" id)
   [ -n "$event_id" ] ||
     refuse "Dispatch's database names no event for 'stalled $marker'" || return 1

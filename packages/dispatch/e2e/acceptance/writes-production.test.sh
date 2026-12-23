@@ -5,15 +5,14 @@
 # `gcloud` first on PATH. It reaches nothing past the host, and holds the look's exact stdout and
 # exit code.
 #
-# The fixture holds earlier builds' text lines, for POST /api/v1/issues/{key}/comments: an entry
-# whose quoted user agent carries `status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1
-# db_wait_ms=1` beside the line's own fields (status=201 elapsed_ms=3000 db_calls=60), so a look
-# that read fields inside a quoted value would read a p95 of 120 and pass; one entry written
-# twice, as Cloud Logging's paged read can, so a look that counts lines reads n=5; an entry of a
-# session whose user agent carries ` caller_kind=user `; and entries of other routes, one whose
-# user agent carries the comment route's method and route. This tree's JSON lines come from the
-# captured server lines of ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging
-# stores them (jsonPayload).
+# The fixture holds slog text lines for POST /api/v1/issues/{key}/comments: an entry whose quoted
+# user agent carries `status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1` beside the
+# line's own fields (status=201 elapsed_ms=3000 db_calls=60), so a look that read fields inside a
+# quoted value would read a p95 of 120 and pass; one entry written twice, as Cloud Logging's paged
+# read can, so a look that counts lines reads n=5; an entry of a session whose user agent carries
+# ` caller_kind=user `; and entries of other routes, one whose user agent carries the comment
+# route's method and route. The JSON lines come from the captured lines of logging.NewCloudHandler
+# in ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging stores them (jsonPayload).
 #
 # Usage: bash packages/dispatch/e2e/acceptance/writes-production.test.sh
 
@@ -124,8 +123,8 @@ case_ "timings inside a quoted field a client wrote are not the line's" 1 \
   "POST /api/v1/asks/{id}/answer caller=user $window n=1 ok=100.0 p50=3000 p95=3000 p99=3000 db_calls_p50=60 db_calls_p95=60 db_share=0.90 verdict=OVER" \
   LOG_FILE="$scratch/web-build.json" ROUTES='POST /api/v1/asks/{id}/answer' CALLER=user MIN_N=1
 
-# This tree's captured JSON access line (GET /api/v1/asks/{id}, a person, 404 in 10 ms with
-# db_ms 9 and db_calls 2) beside an earlier build's text line of the same route.
+# The captured JSON access line of logging.NewCloudHandler (GET /api/v1/asks/{id}, a person, 404 in
+# 10 ms with db_ms 9 and db_calls 2) beside a text line of the same route.
 jq --arg text 'time=2026-12-12T13:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/asks/{id} path=/api/v1/asks/a1 caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=30 bytes=41 db_ms=27 db_calls=4 db_wait_ms=0 roster_wait_ms=0' \
   '[.[] | select(.jsonPayload.message == "dispatch: request")]
     + [{timestamp: "2026-12-12T13:00:00.000000000Z", insertId: "earlierbuild001", textPayload: $text}]' \
@@ -201,8 +200,7 @@ at() { date -u -d "@$((now_s - $1 * 86400))" +%Y-%m-%dT%H:%M:%SZ; }
 
 # production NAME FLEET COMMIT:STATUS...: the stand-ins' directory for one case, the merge
 # committed 20 days ago, and each announcement a line `DAYS COMMIT [json]` on stdin, newest first:
-# an earlier build's text line, or, with `json`, the captured JSON announcement of $cloud naming
-# COMMIT.
+# a text line, or, with `json`, the captured JSON announcement of $cloud naming COMMIT.
 production() {
   local dir="$scratch/$1" pair days commit form time
   mkdir -p "$dir"

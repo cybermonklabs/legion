@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -273,14 +274,50 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		line = dispatchLogLine(served.String(), "dispatch: request", map[string]string{"method": http.MethodGet, "path": path})
+		line = accessLogLine(served.String(), http.MethodGet, path)
 		return line != ""
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := dispatchLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
 		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
 	}
+}
+
+// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
+// internal/dispatch/accesslog) for method on path, or "" when it has written none.
+func accessLogLine(output, method, path string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+			return strings.TrimRight(line, "\n")
+		}
+	}
+	return ""
+}
+
+// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
+// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
+func textLogValue(line, key string) string {
+	at := strings.Index(line, " "+key+"=")
+	if at < 0 {
+		return ""
+	}
+	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
+	if strings.HasPrefix(rest, `"`) {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return ""
+		}
+		value, err := strconv.Unquote(quoted)
+		if err != nil {
+			return ""
+		}
+		return value
+	}
+	if end := strings.IndexByte(rest, ' '); end >= 0 {
+		return rest[:end]
+	}
+	return rest
 }
 
 // The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
@@ -675,7 +712,7 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := map[string]string{"addr": fmt.Sprintf("127.0.0.1:%d", d.port)}
+	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
 	command := exec.Command(d.binary)
 	command.Dir = d.dir
 	// No name of the test process's environment that starts DISPATCH_, ENVOY_ or NATS_ reaches the
@@ -733,7 +770,7 @@ func (d *scratchDispatch) start() {
 		}
 		// The wait names this start's process by its own output, a buffer each start makes anew:
 		// its line that it serves the port, then its 200 there.
-		if dispatchLogLine(output.String(), "dispatch: listening", listening) == "" {
+		if !strings.Contains(output.String(), listening) {
 			return false
 		}
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {

@@ -158,7 +158,7 @@ Every record has these fields:
 | `kind` | Event kind from the table below |
 | `at` | Event time, with the distinct meanings below |
 
-The log handler that writes a record adds its own envelope: Dispatch's (`logging.NewCloudHandler`) adds `time`, `severity` and `message`, and the daemon's, like an older Dispatch build's, adds `time`, `level` and `msg`.
+The log handler that writes a record adds its own envelope: slog's JSON handler, which Dispatch and the daemon write receipts through, adds `time`, `level` and `msg`, and `logging.NewCloudHandler` adds `time`, `severity` and `message`.
 The reader takes either envelope, and neither affects the calculation.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.

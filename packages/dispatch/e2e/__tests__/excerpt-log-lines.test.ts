@@ -96,14 +96,15 @@ describe("matchAbsentLines", () => {
   });
 });
 
-/** The line `logging.NewCloudHandler` wrote for an excerpt event: the event's entry of the
+/** The line `logging.NewCloudHandler` writes for an excerpt event: the event's entry of the
  *  fixture (`capturedEntry`, rendered from `logExcerptComments`' own message and attributes
- *  through the handler) at `time`, with `attrs` set, as the server writes it to stderr. */
+ *  through the handler) at `time`, with `attrs` set, as a server that installs it writes it to
+ *  stderr. */
 function jsonLine(time: string, message: string, attrs: Record<string, string | number>): string {
   return stderrLine(withValues(capturedEntry(message), { time, ...attrs }));
 }
 
-describe("the JSON form of this tree's server, beside the text form of a pinned build", () => {
+describe("the JSON form of logging.NewCloudHandler, beside the text form", () => {
   // The fixture's two events are this node's, at the instants of the text lines above.
   const jsonLog = [
     "  ✓  1 [chromium] › e2e/task-comment-drawing.e2e.ts › a row",
@@ -111,7 +112,7 @@ describe("the JSON form of this tree's server, beside the text form of a pinned 
     stderrLine(capturedEntry(MISS_EVENT)),
   ];
 
-  test("finds the server's own JSON line of each owed event of the node", () => {
+  test("finds the JSON line of each owed event of the node", () => {
     const matched = matchOwedLines(
       report({ cause: "no proven whole text", node }),
       jsonLog.join("\n")

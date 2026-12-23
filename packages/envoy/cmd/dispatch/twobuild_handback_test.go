@@ -81,10 +81,9 @@ func handedBackNumbers(lines []logtest.Line) (map[int]bool, error) {
 }
 
 // TestHandedBackNumbersReadsTheSubjectOfEachForm renders the hand-over line of the events intake
-// (Intake.deliver, delivery/intake.go) through the handler of each build the row runs: slog's text
-// handler, an earlier build's, and logging.NewCloudHandler, this tree's. handedBackNumbers reads
-// the pull request each line's subject names, and refuses a hand-over line whose subject names
-// none.
+// (Intake.deliver, delivery/intake.go) through slog's text handler and through
+// logging.NewCloudHandler. handedBackNumbers reads the pull request each line's subject names, and
+// refuses a hand-over line whose subject names none.
 func TestHandedBackNumbersReadsTheSubjectOfEachForm(t *testing.T) {
 	t.Parallel()
 	handOver := func(subject string) slog.Record {

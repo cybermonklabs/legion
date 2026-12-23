@@ -372,11 +372,11 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 
 // A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
 // table while schema_migrations records the three partitioning migrations, so its migrations run
-// nothing. It refuses to start in one JSON line naming the state, whose error field decodes to the
-// command that lets a boot partition the table again, as written, which an operator copies from
-// Cloud Logging's jsonPayload or with jq -r .error; and it leaves the table as it is, rather than
-// serve a table no partition ensure can attach to. The control is the line's raw text, where the
-// command's quotes are escaped, so the command is not in it as written.
+// nothing. It refuses to start, naming the state, and prints the command that lets a boot partition
+// the table again on a line of its own as it is, so an operator copies it as written, not through
+// slog's quoting; and it leaves the table as it is, rather than serve a table no partition ensure
+// can attach to. The control is the slog line, which carries the same refusal with its quotes
+// escaped, so the command is not in it as written.
 func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -394,18 +394,17 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	refused := process.logLines(logLine("dispatch: text_trees is not partitioned; refusing to start").at("ERROR"))
-	if len(refused) != 1 {
-		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
+	if refused := process.logLines(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 || strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
+		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
 	}
-	if reason, _ := refused[0].Field("error"); !strings.HasPrefix(reason, "text_trees is not partitioned") || !strings.Contains(reason, store.TextTreesRecoveryCommand) {
-		t.Errorf("the refusal's error does not decode to the state and the command %q as written:\n%s", store.TextTreesRecoveryCommand, refused[0].Raw)
+	var printed []string
+	for line := range strings.Lines(process.Output.String()) {
+		if strings.Contains(line, store.TextTreesRecoveryCommand) {
+			printed = append(printed, line)
+		}
 	}
-	if strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
-		t.Errorf("control: the refusal line holds the command as written, so its quotes were not escaped and the field check above proves nothing:\n%s", refused[0].Raw)
-	}
-	if lines, read := strings.Count(strings.TrimRight(process.Output.String(), "\n"), "\n")+1, len(process.serverLines()); read != lines {
-		t.Errorf("%d of the process's %d output lines are no JSON log line:\n%s", lines-read, lines, process.Output.String())
+	if len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
+		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {

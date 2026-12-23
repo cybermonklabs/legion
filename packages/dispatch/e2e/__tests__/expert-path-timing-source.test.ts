@@ -890,9 +890,9 @@ console.log("[]");
   rowLimit("short", "short", "short", "short", "short")
 );
 
-// The fleet's announcement as a local start of one tree wrote it, built with each handler: the
-// slog text line of a build before this tree's, a Cloud Logging entry's textPayload, and this
-// tree's JSON line, an entry's jsonPayload with its severity the entry's own.
+// The fleet's announcement as a local start of one tree wrote it, built with each handler: slog's
+// text line, a Cloud Logging entry's textPayload, and logging.NewCloudHandler's JSON line, an
+// entry's jsonPayload with its severity the entry's own.
 test("reads the fleet's announcement in the text and the JSON form", () => {
   const commit = "cce63f5f161438d541dcc055745477313dd96551";
   const text = {

@@ -56,10 +56,11 @@ function head(index: number): string {
   return printf("%-26s %-11s %s %s:", ...fields(index));
 }
 
-/** The Cloud Logging entry of an access line the head's server wrote at a local start, a signed-in
- *  person's read of an ask from a dashboard page (`web_build`), in the shape `gcloud logging read
- *  --format=json` prints, every name of the deployment a placeholder: the one fixture of the
- *  head's lines in Logging that the dispatch package's production looks read too. */
+/** The Cloud Logging entry of an access line a server that installs logging.NewCloudHandler wrote
+ *  at a local start, a signed-in person's read of an ask from a dashboard page (`web_build`), in
+ *  the shape `gcloud logging read --format=json` prints, every name of the deployment a
+ *  placeholder: the one fixture of such lines in Logging that the dispatch package's production
+ *  looks read too. */
 const capturedRequest = (
   JSON.parse(
     readFileSync(
@@ -73,8 +74,8 @@ const capturedRequest = (
 ).find((entry) => entry.jsonPayload?.message === "dispatch: request");
 if (capturedRequest?.jsonPayload === undefined) throw new Error("the fixture holds no access line");
 
-/** A captured text access line from an earlier build, wrapped as a Cloud Logging entry so the
- *  Python reader is checked against both stderr formats rather than two rendered templates. */
+/** A captured slog text access line, as the server writes it, wrapped as a Cloud Logging entry so
+ *  the Python reader is checked against both stderr formats rather than two rendered templates. */
 const capturedTextRequest = (
   JSON.parse(
     readFileSync(
@@ -92,10 +93,11 @@ if (capturedTextRequest === undefined) throw new Error("the text fixture holds n
 const timings = ["elapsed_ms", "db_ms", "db_wait_ms", "db_calls"];
 
 /** A request-log entry of routes[index] whose line carries, of the keys the script reads, only
- *  the keys given, as `gcloud logging read --format=json` prints an entry: the slog text line of a
- *  build before this tree's as its textPayload (text), or the captured JSON line of this tree's
- *  server (`capturedRequest`) as its jsonPayload (json), with the route's method and route, status
- *  200, the given keys' values and its web_build where the route's cohort is the web app's. */
+ *  the keys given, as `gcloud logging read --format=json` prints an entry: slog's text line, as
+ *  this tree's server writes it, as its textPayload (text), or the captured JSON line of
+ *  logging.NewCloudHandler (`capturedRequest`) as its jsonPayload (json), with the route's method
+ *  and route, status 200, the given keys' values and its web_build where the route's cohort is the
+ *  web app's. */
 function entry(
   index: number,
   keys: Record<string, number | string>,

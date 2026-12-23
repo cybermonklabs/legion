@@ -516,9 +516,10 @@ log1="${temporary_dir}/instance1.log"
 psql_calls1="${temporary_dir}/psql-calls-1"
 argv1="${temporary_dir}/argv-1"
 : >"$argv1"
-# Dispatch's listening line as a local start of each build wrote it: this tree's JSON line in
-# instance 1, and an earlier build's slog text line, which --dispatch-bin can run, in the callout
-# run. The fake curl answers any port, so each run serves at the line's own address.
+# Dispatch's listening line as a local start of each form wrote it: logging.NewCloudHandler's JSON
+# line, which a build --dispatch-bin names can write, in instance 1, and slog's text line, as this
+# tree's server writes it, in the callout run. The fake curl answers any port, so each run serves
+# at the line's own address.
 DEV_STACK_TEST_ARGV_FILE="$argv1" DEV_STACK_TEST_DISPATCH_LISTENING="${listening_lines}/json.stderr" \
   run_instance "$log1" "$psql_calls1"
 
@@ -569,7 +570,7 @@ DEV_STACK_TEST_ARGV_FILE="$argv_callout" DEV_STACK_TEST_DISPATCH_LISTENING="${li
 assert_instance_ready 'callout startup' "$log_callout" "$psql_calls_callout"
 [[ "$(exported "$log_callout" DISPATCH_URL)" == "http://127.0.0.1:17431" ]] ||
   fail "callout startup exported DISPATCH_URL=$(exported "$log_callout" DISPATCH_URL), not the address of Dispatch's text listening line"
-printf 'PASS: callout startup read Dispatch'"'"'s address from an earlier build'"'"'s text listening line\n'
+printf 'PASS: callout startup read Dispatch'"'"'s address from its text listening line\n'
 bootstrap_address="$(sed -n 's/.*Listening for client connections on \([^ ]*\)$/\1/p' "$work_dir/logs/natsd-buckets.log")"
 [[ -n "$bootstrap_address" ]] || fail "callout startup reported no bootstrap address"
 callout_url="$(exported "$log_callout" NATS_URLS)"

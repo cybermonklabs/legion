@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,9 +137,9 @@ func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
 	}
 	var skipped int
 	for _, line := range logtest.JSONLines(t, written.String()) {
-		if line["message"] == "dispatch: skipped a suspended GitHub App installation" {
+		if line["msg"] == "dispatch: skipped a suspended GitHub App installation" {
 			skipped++
-			if line["severity"] != "INFO" || fmt.Sprint(line["installation_id"]) != "7397" {
+			if line["level"] != "INFO" || fmt.Sprint(line["installation_id"]) != "7397" {
 				t.Errorf("skip line = %v, want INFO for installation 7397", line)
 			}
 		}
@@ -395,7 +394,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(logging.NewCloudHandler(written)), fake, githubrate.BeforeReset)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -446,15 +445,13 @@ func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
 	return messageLines(t, written, githubrate.Msg)
 }
 
-// messageLines is the lines of written whose message is message. readRates logs through
-// logging.NewCloudHandler, so a line's message is its "message" member, and a read of "msg" finds
-// none.
+// messageLines is the lines of written whose msg is message.
 func messageLines(t *testing.T, written *logtest.Buffer, message string) []map[string]any {
 	t.Helper()
 	lines := logtest.JSONLines(t, written.String())
 	matched := lines[:0]
 	for _, line := range lines {
-		if line["message"] == message {
+		if line["msg"] == message {
 			matched = append(matched, line)
 		}
 	}
@@ -471,9 +468,8 @@ func installationsOf(lines []map[string]any) []string {
 }
 
 // The rate reading of Dispatch (the approved plan's K-2, check C9), with a real App client against
-// a fake GitHub that lists three installations, writes one line per listed installation at each
-// pass through the logger it is handed, in the Cloud form the process's default logger writes
-// (severity and message, no level or msg), and none through the process's default logger. Each
+// a fake GitHub that lists three installations, writes one JSON line per listed installation at
+// each pass through the logger it is handed, and none through the process's own text logger. Each
 // line names the App by GitHub's GET /app, the installation and its owner, how many installations
 // the list held, the installation's permissions as the list named them (one the client reads none
 // of among them), both counters' used count, limit and RFC 3339 reset, and this process's own
@@ -516,8 +512,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
-	// The process's default logger here writes text into the same buffer as the logger the
-	// reading is handed: a reading line written through the default is a line no JSON decodes.
+	// The process's own logger writes text, as main's does, into the same buffer as the reading's
+	// JSON logger: a reading line written through it is a line no JSON decodes.
 	var written logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&written, nil))
 	clock := &steppedClock{at: start, passes: 2}
@@ -542,18 +538,13 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		pass, installation := index/3, github.installations[index%3]
 		where := fmt.Sprintf("pass %d, installation %d: %v", pass+1, installation.id, line)
 		for field, want := range map[string]any{
-			"severity": "INFO", "message": githubrate.Msg, "program": "dispatch", "process": process, "project": "",
+			"level": "INFO", "msg": githubrate.Msg, "program": "dispatch", "process": process, "project": "",
 			"app_id": "4242", "app_slug": "example-app", "owner": installation.owner,
 			"installation_id": strconv.FormatInt(installation.id, 10), "installations": float64(3),
 			"before_reset": pass == 1 && installation.failure == "",
 		} {
 			if got, present := line[field]; !present || got != want {
 				t.Errorf("%s: %s is %#v (present %t), want %#v", where, field, got, present, want)
-			}
-		}
-		for _, field := range []string{"level", "msg"} {
-			if got, present := line[field]; present {
-				t.Errorf("%s: it has %s %#v beside severity and message", where, field, got)
 			}
 		}
 		if got, want := fmt.Sprint(line["permissions"]), fmt.Sprint(installation.permissions); got != want {
@@ -686,7 +677,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(logging.NewCloudHandler(&written)), fake, githubrate.BeforeReset)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -1088,7 +1079,7 @@ func TestARateReadingKeepsTheResetOfACounterReadBeforeAnotherReadFails(t *testin
 			_, base := newRateReadingGitHub(t, reset, time.Time{},
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, failure: rateLimitRefused})
 			var written logtest.Buffer
-			reading := newRateReading(rateReadingClient(t, base), slog.New(logging.NewCloudHandler(&written)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
+			reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
 			resets := reading.pass(t.Context())
 			if want := []time.Time{reset}; until == 50*time.Second {
 				if len(resets) != 0 {
@@ -1120,7 +1111,7 @@ func TestARateReadingRefusesACounterWhoseResetPassedBeforeTheOwnSnapshot(t *test
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 	var written logtest.Buffer
 	reading := newRateReading(rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())),
-		slog.New(logging.NewCloudHandler(&written)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
+		slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
 	reading.pass(t.Context())
 	lines := logtest.JSONLines(t, written.String())
 	if len(lines) != 1 {
@@ -1149,7 +1140,7 @@ func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 		github.serve(w, r)
 	}})
 	var written logtest.Buffer
-	reading := newRateReading(rateReadingClient(t, base), slog.New(logging.NewCloudHandler(&written)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
+	reading := newRateReading(rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
 	reading.appID, reading.appSlug = "4242", "example-app"
 	reading.pass(t.Context())
 	lines := logtest.JSONLines(t, written.String())
@@ -1344,7 +1335,7 @@ func TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine(t *testing.T) 
 					t.Errorf("error is %q, want it to say %q", cause, part)
 				}
 			}
-			if line["message"] != githubrate.Msg || line["app_slug"] != "example-app" || line["installations"] != float64(0) || line["installation_id"] != "" {
+			if line["msg"] != githubrate.Msg || line["app_slug"] != "example-app" || line["installations"] != float64(0) || line["installation_id"] != "" {
 				t.Errorf("the line is %v, want %s naming the App, no installation and installations 0", line, githubrate.Msg)
 			}
 			if _, present := line["core_used"]; present {
@@ -1504,10 +1495,10 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 }
 
 // The rate reading as the real envoy-dispatch binary runs it: main starts it with the App's key,
-// writes its lines through the process's default logger, as JSON on stderr, and every GitHub
-// client of the process that calls with an installation token counts on the one Counter under the
-// caller kind of the code path that called. A loopback GitHub with one installation answers every
-// call an installation token makes with its counters. Its core reset is 62 s after the reading's
+// writes its lines to stderr as JSON among the process's text lines, and every GitHub client of
+// the process that calls with an installation token counts on the one Counter under the caller
+// kind of the code path that called. A loopback GitHub with one installation answers every call
+// an installation token makes with its counters. Its core reset is 62 s after the reading's
 // first core read. With a 60 s lead, the next pass is due soon and its core read waits until
 // the architecture import, the delivery reconcile, the CI reconcile, the API and both delivery
 // intakes have read GitHub with a token. The test saves delivery settings through the API,
@@ -1873,7 +1864,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	if lines[1]["error"] != nil || lines[1]["core_used"] != float64(5076) || lines[1]["core_reset"] != reset.UTC().Format(time.RFC3339) {
 		t.Fatalf("the conflicting answer did not produce a normal reading of the held window: %v", lines[1])
 	}
-	if !strings.Contains(written.String(), `"message":"`+githubrate.ConflictMsg+`"`) {
+	if !strings.Contains(written.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
 		t.Fatalf("the conflict has no separate diagnostic: %s", written.String())
 	}
 	if clock.waits[1] != 4*time.Minute+15*time.Second {

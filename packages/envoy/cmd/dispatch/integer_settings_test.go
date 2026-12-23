@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -176,7 +176,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
 			var logged cmdtest.LockedBuffer
-			logtest.SetDefault(t, logging.NewCloudHandler(&logged))
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5"}); boot.VerdictAppID != "5" {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=5: VerdictAppID = %q, want 5", boot.VerdictAppID)
 			}
@@ -186,14 +186,19 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: VerdictAppID = %q, want +5, which matches no App", boot.VerdictAppID)
 			}
 			var warnings []string
-			for _, line := range logtest.CloudLines(t, logged.String()[start:]) {
-				if !strings.Contains(logtest.MemberText(line["message"]), "DISPATCH_REVIEWER_APP_ID") {
+			for _, line := range logtest.ServerLines(logged.String()[start:]) {
+				if !strings.Contains(line.Message, "DISPATCH_REVIEWER_APP_ID") {
 					continue
 				}
-				warnings = append(warnings, logtest.MemberText(line["severity"])+" value="+logtest.MemberText(line["value"]))
+				level := line.Level
+				if level == "WARNING" {
+					level = "WARN"
+				}
+				value, _ := line.Field("value")
+				warnings = append(warnings, level+" value="+value)
 			}
-			if !slices.Equal(warnings, []string{"WARNING value=+5"}) {
-				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one WARNING line with value +5, in %q", warnings, logged.String()[start:])
+			if !slices.Equal(warnings, []string{"WARN value=+5"}) {
+				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one warning line with value +5, in %q", warnings, logged.String()[start:])
 			}
 			// The kept value matches no App where the pass reads it: a pass built from +5 drops
 			// the `tester` check run App 5 created, which a pass built from 5 records.

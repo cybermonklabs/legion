@@ -45,7 +45,7 @@ Each item below names a function, then what it does.
 
 - `read_entry_fields`
 
-  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` this tree's JSON object alone.
+  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in either form a build writes, and `json_line_fields` reads a line of this tree's own server in each form it takes, with a `message` and a `severity` for each.
   It reads that file, and sources nothing of the acceptance drivers.
   The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
   A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` and pi-legion's `start_dispatch` do: `await_start` and `until_true` discard a poll's output, the failure that names `dispatch-lines.jq` among it
@@ -88,13 +88,13 @@ Each item below names a function, then what it does.
 
 - `dispatch_listening_port LOG`
 
-  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in either form a Dispatch server writes it: this tree's JSON object, or the slog text line of an earlier build that `DISPATCH_E2E_SERVER_BIN` or an older checkout runs.
+  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in either form a Dispatch server writes it: slog's text line, as this tree's server writes it, or one JSON object of a build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
   It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
 
 - `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
 
-  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL, and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
-  A drive that reads them runs this checkout's own Dispatch, so they read its JSON object alone (`json_line_fields`) and pass any other line over
+  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR, slog's `WARN` read as `WARNING`), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
+  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields`, which takes each form a line of this tree's takes, and pass any other line over
 
 - `report_address LOG PATTERN`
 

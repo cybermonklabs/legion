@@ -33,12 +33,12 @@
 # A line counts for a route where it is an access line (its `message` is `dispatch: request`) whose
 # `method` and `route` are that method and route exactly, and, for CALLER=user, whose `caller_kind`
 # is `user`. Its timings are its `status`, `elapsed_ms`, `db_ms` and `db_calls`. Each line is read
-# in either form a build of the server writes it (dispatch-lines.jq's `fields`), since production
-# holds an earlier build's text lines and this tree's JSON lines through a rollout and after a
-# rollback. A field a client writes, as its user agent or its Dispatch-Web-Build header
-# (`web_build`), is one quoted value of the text form, so `key=value` inside it is not read as a
-# field of the line. A percentile is the value at rank ceil(q n) of the n values in ascending
-# order. Every line counts, whatever its status.
+# in either form a build of the server writes it (dispatch-lines.jq's `fields`), slog's text, as
+# this tree's server writes it, or the JSON of logging.NewCloudHandler, since production's log can
+# hold both through a rollout and after a rollback. A field a client writes, as its user agent or
+# its Dispatch-Web-Build header (`web_build`), is one quoted value of the text form, so `key=value`
+# inside it is not read as a field of the line. A percentile is the value at rank ceil(q n) of the
+# n values in ascending order. Every line counts, whatever its status.
 #
 # Output, one line per route:
 #   <M> <route> caller=<c> from=<t> to=<t> n=<n> ok=<pct> p50=<ms> p95=<ms> p99=<ms>
