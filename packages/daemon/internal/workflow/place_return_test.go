@@ -41,8 +41,8 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 // review, cannot take the work back, so the linter runs again at step 2. The critic itself, at step
 // 1, has no step before it at all, so the table holds no row of its fail, and its fail runs it
 // again the same way. No task stops, the issue is not held, and the owner is sent no task-stopped
-// notice. The issue's plan defines the critic and the linter (seedStepsAt): the step starts again,
-// and a start of a plan role on a model the deployment no longer lists stops its task instead
+// notice. The deployment defines the critic and the linter (deploymentEngine): the step starts
+// again, and a start of a role the deployment no longer defines stops its task instead
 // (lostStop).
 func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	t.Parallel()
@@ -53,7 +53,7 @@ func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	}{{"the linter at step 2", 2, "linter"}, {"the critic at step 1", 1, "critic"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := returnEngine()
+			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedStepsAt(t, pool, root.Key, root.Generation, tc.at, map[string]string{"critic": "review", "linter": "testing"}, "critic", "linter", "implementer")
 
