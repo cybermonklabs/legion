@@ -301,5 +301,117 @@ func Families() []string {
 		RetirePrefix + ">",
 		CatchupVisibilitySubject,
 		CatchupWitnessSubject,
+		BrokerWakePrefix + ">",
 	}
+}
+
+// BrokerWakeSubject is the secrets broker's wake of session sid, notifications.envoy.brokerwake.<sid>,
+// which only the broker-wake kind publishes.
+func BrokerWakeSubject(sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return BrokerWakePrefix + sid, nil
+}
+
+// ParseBrokerWakeSubject is the session BrokerWakeSubject named in subject, and false for any other
+// subject.
+func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
+	sid, ok = strings.CutPrefix(subject, BrokerWakePrefix)
+	if !ok || !ValidNativeSessionID(sid) {
+		return "", false
+	}
+	return sid, true
+}
+
+// NoticeSubject is the listener's notice to session sid under project, a project key or the
+// project-less token: notifications.envoy.notice.<project>.<sid>.
+func NoticeSubject(project, sid string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
+}
+
+// ParseNoticeSubject is the project token, a key or the project-less token, and the session
+// NoticeSubject named in subject, and false for any other subject.
+func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, NoticePrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+// The tokens of a merge-state copy around its pull request's number.
+const (
+	mergeStatePullRequestToken = "pr"
+	mergeStateToken            = "merge_state"
+)
+
+// validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
+// whole number from 1, with no leading zero.
+func validPullRequestNumber(n string) bool {
+	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
+}
+
+// githubSegment is part, a GitHub owner or name, as the GitHub producers write it into a subject
+// (each of subjectSegmentReplaced written as '_', as contracts.SanitizeSubjectSegment writes it),
+// refused unless it is then one subject token.
+func githubSegment(part string) (string, error) {
+	token := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, part)
+	if !ValidSubjectToken(token) {
+		return "", fmt.Errorf("native: repository part %q is not one subject token", part)
+	}
+	return token, nil
+}
+
+// MergeStateSubject is the merge-state copy of pull request pullRequest of owner/repo that names
+// session sid, notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>, the owner and name
+// written as the GitHub producers write them, so contracts.SubjectProject's GitHub row reads its
+// repository.
+func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
+	ownerToken, err := githubSegment(owner)
+	if err != nil {
+		return "", err
+	}
+	repoToken, err := githubSegment(repo)
+	if err != nil {
+		return "", err
+	}
+	if !validPullRequestNumber(pullRequest) {
+		return "", fmt.Errorf("native: %q is not a pull request number", pullRequest)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return bounded(githubTopicPrefix + ownerToken + "." + repoToken + "." + mergeStatePullRequestToken + "." + pullRequest + "." + mergeStateToken + "." + sid)
+}
+
+// ParseMergeStateSubject is the owner and name tokens, the pull request's number and the session
+// MergeStateSubject named in subject, and false for any other subject, another GitHub subject of
+// the pull request among them.
+func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, githubTopicPrefix)
+	if !ok {
+		return "", "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 6 || tokens[2] != mergeStatePullRequestToken || tokens[4] != mergeStateToken ||
+		!ValidSubjectToken(tokens[0]) || !ValidSubjectToken(tokens[1]) || !validPullRequestNumber(tokens[3]) || !ValidNativeSessionID(tokens[5]) {
+		return "", "", "", "", false
+	}
+	return tokens[0], tokens[1], tokens[3], tokens[5], true
 }
