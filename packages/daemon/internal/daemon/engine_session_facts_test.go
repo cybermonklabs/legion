@@ -39,11 +39,13 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	facts := make(chan engineevent.EngineSessionFactRequest, 4)
 	var withholdReceiptReply atomic.Bool
 	withholdReceiptReply.Store(true)
+	var revision atomic.Int64
+	revision.Store(10)
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/v2/issues/"+issue:
-			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, issue)
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":%d}`, issue, revision.Load())
 		case r.Method == "POST" && r.URL.Path == "/api/v2/issues/"+issue+"/session-facts":
 			var body json.RawMessage
 			var fields map[string]json.RawMessage
@@ -115,6 +117,7 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	revision.Store(11)
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +131,9 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}
 	if running.RequestID != pending.RequestID {
 		t.Fatalf("retry of the receipt changed its request ID from %s to %s", pending.RequestID, running.RequestID)
+	}
+	if running.ExpectedRevision != pending.ExpectedRevision {
+		t.Fatalf("retry of receipt %s changed its body: revision %d became %d", running.RequestID, pending.ExpectedRevision, running.ExpectedRevision)
 	}
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
 		t.Fatal(err)

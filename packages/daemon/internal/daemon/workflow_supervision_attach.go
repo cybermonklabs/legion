@@ -148,7 +148,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
 	}
 	w.outboxWake.Store(w.outbox)
-	if _, ok := w.dispatch.(engineSessionFactWriter); ok {
+	if _, ok := w.dispatch.(engineRequestWriter); ok {
 		supervision.supervisor.deps.PrepareEngineLaunch = w.prepareEngineLaunch
 		supervision.supervisor.deps.RecordEngineReceipt = w.recordEngineReceipt
 		supervision.supervisor.deps.RecordEngineEnd = w.recordEngineEnd

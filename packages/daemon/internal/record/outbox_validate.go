@@ -47,6 +47,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt")
 			}
 		}
+	case EngineRequestPost:
+		if value.RequestID == "" {
+			return fmt.Errorf("an engine request outbox row requires a request ID")
+		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()

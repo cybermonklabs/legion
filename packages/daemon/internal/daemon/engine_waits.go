@@ -159,7 +159,7 @@ func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context) error {
 func (w *workflowRuntime) recordEngineWaitFacts(ctx context.Context) error {
 	for {
 		var key record.EngineWaitKey
-		var attempt record.SessionAttempt
+		var factID string
 		var found bool
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -167,15 +167,23 @@ func (w *workflowRuntime) recordEngineWaitFacts(ctx context.Context) error {
 			if err != nil || !found {
 				return err
 			}
-			attempt, found, err = record.ReadSessionAttempt(ctx, tx, key.AttemptID)
+			attempt, exists, err := record.ReadSessionAttempt(ctx, tx, key.AttemptID)
+			if err != nil || !exists || attempt.State != record.SessionWaiting {
+				return err
+			}
+			issue, exists, err := record.ReadEngineIssue(ctx, tx, attempt.Issue)
+			if err != nil || !exists {
+				return err
+			}
+			factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionWaiting, "waiting", issue.Revision, w.clockNow(), key.WaitID)
 			return err
 		}); err != nil || !found {
 			return err
 		}
-		if attempt.State != record.SessionWaiting {
+		if factID == "" {
 			continue
 		}
-		if err := w.postEngineSessionFact(ctx, attempt, record.SessionWaiting, "waiting", key.WaitID); err != nil {
+		if err := w.requireEngineFact(ctx, factID); err != nil {
 			return err
 		}
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -11,7 +11,7 @@ import (
 
 const MaxWaitAhead = 24 * time.Hour
 
-func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWait) (EngineWait, bool, error) {
+func DeclareEngineWait(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, claim string, w EngineWait) (EngineWait, bool, error) {
 	attempt, found, err := LiveSessionAttemptForClaim(ctx, tx, claim)
 	if err != nil || !found {
 		return EngineWait{}, false, err
@@ -23,7 +23,12 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
 	w.DeclaredEventSeq = issue.AppliedEventSeq
-	return RegisterEngineWait(ctx, tx, w)
+	stored, accepted, err := RegisterEngineWait(ctx, tx, w)
+	if err != nil || !accepted || stored.State != "open" || stored.FactRecordedAt != nil {
+		return stored, accepted, err
+	}
+	_, err = QueueEngineSessionFact(ctx, tx, queue, attempt, SessionWaiting, "waiting", issue.Revision, stored.DeclaredAt, stored.ID)
+	return stored, accepted, err
 }
 
 type WaitPredicate struct {
@@ -36,16 +41,17 @@ type EngineWait struct {
 	RunEpoch, ModeEpoch, DeclaredEventSeq             int64
 	Deadline, DeclaredAt                              time.Time
 	EndsOn                                            []WaitPredicate
+	FactRecordedAt                                    *time.Time
 }
 
 const declaredWaitColumns = `wait_id, attempt_id::text, issue_key, run_epoch, mode_epoch,
-	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq`
+	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq, fact_recorded_at`
 
 func readEngineWait(row pgx.Row) (EngineWait, bool, error) {
 	var w EngineWait
 	var predicates []byte
 	if err := row.Scan(&w.ID, &w.AttemptID, &w.Issue, &w.RunEpoch, &w.ModeEpoch, &w.SessionID,
-		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq); err != nil {
+		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq, &w.FactRecordedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return EngineWait{}, false, nil
 		}

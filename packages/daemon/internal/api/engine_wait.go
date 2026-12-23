@@ -36,7 +36,7 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 	var accepted bool
 	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		stored, accepted, err = record.DeclareEngineWait(ctx, tx, string(held.Token), declared)
+		stored, accepted, err = record.DeclareEngineWait(ctx, tx, s.records, string(held.Token), declared)
 		return err
 	})
 	if err != nil {

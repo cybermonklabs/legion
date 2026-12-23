@@ -2,24 +2,18 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-type engineSessionFactWriter interface {
-	PostEngineSessionFact(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error)
-}
 
 func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.Locator, bool, error) {
 	var launch runtime.EngineLaunch
@@ -58,6 +52,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		return start, nil
 	}
 	var attempt record.SessionAttempt
+	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
 		if err != nil || !found || issue.Mode != "a2" {
@@ -98,14 +93,16 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		if !found {
 			return supervise.ErrStartLeft
 		}
-		return nil
+		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionStarting, "starting", issue.Revision, w.clockNow(), "")
+		return err
 	}); err != nil {
 		return start, err
 	}
 	if attempt.ID == "" {
 		return start, nil
 	}
-	if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting"); err != nil {
+	enginefault.Crash(enginefault.AfterIntent)
+	if err := w.requireEngineFact(ctx, factID); err != nil {
 		return start, err
 	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
@@ -115,21 +112,33 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 
 func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.Claim) error {
 	var attempt record.SessionAttempt
-	var found bool
+	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
 		var err error
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
+		if err != nil || !found || attempt.State != record.SessionStarting {
+			return err
+		}
+		if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
+			return claim.SameAgentRefusal
+		}
+		issue, found, err := record.ReadEngineIssue(ctx, tx, attempt.Issue)
+		if err != nil {
+			return err
+		}
+		if !found || issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
+			return claim.SameAgentRefusal
+		}
+		if attempt.AgentKey == "" {
+			attempt.AgentKey = "fresh:" + attempt.ID
+		}
+		factID, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, record.SessionRunning, "running", issue.Revision, w.clockNow(), "")
 		return err
-	}); err != nil || !found || attempt.State != record.SessionStarting {
+	}); err != nil || factID == "" {
 		return err
 	}
-	if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
-		return claim.SameAgentRefusal
-	}
-	if attempt.AgentKey == "" {
-		attempt.AgentKey = "fresh:" + attempt.ID
-	}
-	if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running"); err != nil {
+	if err := w.requireEngineFact(ctx, factID); err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -138,6 +147,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	}); err != nil {
 		return err
 	}
+	enginefault.Crash(enginefault.AfterReceipt)
 	if attempt.RequestID != "" {
 		w.signalEngineWait()
 	}
@@ -148,64 +158,67 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
 	}
-	var attempt record.SessionAttempt
-	var found bool
+	var queued bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		return err
-	}); err != nil || !found {
-		return err
-	}
-	if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
-		return nil
-	}
-	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {
-		return err
-	}
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, w.clockNow())
-		return err
-	})
-}
-
-func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
-	writer, ok := w.dispatch.(engineSessionFactWriter)
-	if !ok {
-		return fmt.Errorf("cannot record engine session fact without the Dispatch engine writer")
-	}
-	issue, err := w.dispatch.IssueRow(ctx, attempt.Issue)
-	if err != nil {
-		return err
-	}
-	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
-	for _, key := range eventKey {
-		identity += ":" + key
-	}
-	request := engineevent.EngineSessionFactRequest{
-		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),
-		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: issue.LastSeq,
-		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,
-	}
-	if attempt.RequestID != "" {
-		request.RequestIDOfSession = &attempt.RequestID
-	}
-	if attempt.SessionID != "" {
-		request.SessionID = &attempt.SessionID
-	}
-	if attempt.AgentKey != "" {
-		request.AgentKey = &attempt.AgentKey
-	}
-	answer, err := writer.PostEngineSessionFact(ctx, attempt.Issue, request)
-	if err != nil {
-		return err
-	}
-	if answer.Answer != "committed" {
-		reason := answer.Answer
-		if answer.Reason != nil {
-			reason = *answer.Reason
+		attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
+		if err != nil || !found {
+			return err
 		}
-		return fmt.Errorf("Dispatch did not record %s for attempt %s: %s", state, attempt.ID, reason)
+		if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
+			return nil
+		}
+		issue, found, err := record.ReadEngineIssue(ctx, tx, attempt.Issue)
+		if err != nil {
+			return err
+		}
+		revision := attempt.Revision
+		if found {
+			revision = issue.Revision
+		}
+		now := w.clockNow()
+		_, ended, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, now)
+		if err != nil || !ended {
+			return err
+		}
+		_, err = record.QueueEngineSessionFact(ctx, tx, w.records, attempt, state, cause, revision, now, "")
+		queued = err == nil
+		return err
+	}); err != nil {
+		return err
+	}
+	if queued {
+		w.outbox.wake(c.Issue, record.OutboxKindEngineRequest)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) requireEngineFact(ctx context.Context, id string) error {
+	request, found, err := record.ReadEngineRequest(ctx, w.pool, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("engine session fact %s was not queued", id)
+	}
+	if request.State == "owed" {
+		// Before boot starts the background lanes, a start may still need its answer. Use the
+		// same leased runner as those lanes so a concurrent wake cannot send a second write.
+		row := record.OutboxRow{ID: request.OutboxID, Issue: request.Issue, Kind: record.OutboxKindEngineRequest}
+		if err := w.outbox.runRow(ctx, row); err != nil {
+			return err
+		}
+		w.outbox.wake(request.Issue, row.Kind)
+		request, found, err = record.ReadEngineRequest(ctx, w.pool, id)
+		if err != nil {
+			return err
+		}
+	}
+	if found && request.State == "committed" {
+		return nil
+	}
+	reason := request.State
+	if request.Answer.Reason != nil {
+		reason = *request.Answer.Reason
+	}
+	return fmt.Errorf("Dispatch has not committed engine session fact %s: %s", id, reason)
 }
