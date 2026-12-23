@@ -900,7 +900,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
   | openChoice (s : State) (key : EscalationKey) (owed since : Nat) (limits : NativeTiming.Limits)
       (configured : s.native.limits = some limits)
-      (candidate : s.native.choice.candidate key since) (ready : NativeChoice.ready s.fleet key)
+      (candidate : s.native.choice.candidate key since) (idle : NativeChoice.idleScope s.fleet key)
       (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed)
       (undecided : s.fleet.fleet.engine.world.dispatch.decided owed = none) :
       Step rules s .dispatch (.openChoice key owed) { s with
