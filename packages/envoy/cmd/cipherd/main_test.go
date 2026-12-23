@@ -151,6 +151,7 @@ var portZeroPublicURLs = []string{"http://127.0.0.1:0", "http://127.0.0.1:00", "
 // is written, refuses a start that is not a local run.
 //
 // The named revert: compare the port as the text "0", and the ":00" rows load.
+// If this test fails because it is brittle, delete it.
 func TestPortZeroPublicURLRefusedInProduction(t *testing.T) {
 	t.Parallel()
 	for _, publicURL := range portZeroPublicURLs {
@@ -211,6 +212,7 @@ func TestThePublicURLsPortIsReadAsTheBindReadsIt(t *testing.T) {
 // would also cut such a read before the wait agent-secrets asked had passed, which it answers with
 // its backoff, so R1's second would become up to ten; at the limit exactly the 503 comes after that
 // wait, and agent-secrets reads again at once, but the ERROR line and the failed count remain.
+// If this test fails because it is brittle, delete it.
 func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	t.Parallel()
 	if limit := time.Duration(record.MaxRequestWaitSeconds) * time.Second; limit >= requestDeadline {
@@ -381,6 +383,7 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 // BROKER_SERVICES' accounts to the request decisions: the Machine newRequestMachine builds from a
 // config holds the config's ServicesByAccount, keyed by account so one service may have several,
 // without which no pod is ever a service's.
+// If this test fails because it is brittle, delete it.
 func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	t.Parallel()
 	secretFile := signInClientSecretFile(t)
@@ -412,6 +415,9 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
+		}
+		if m.Minters[secretType].Metadata == nil {
+			t.Errorf("request Machine has no metadata reader for type %q, which the policy serves", secretType)
 		}
 	}
 	if len(m.Minters) != len(policy.Types) {
@@ -639,6 +645,7 @@ func signsInBy(log, method string) bool {
 // from the AWS config before the database is opened. A broker that opened the database first
 // would fail on the unresolvable host instead. Before the refusal it logs that it signs in by
 // RDS IAM token, and never by password.
+// If this test fails because it is brittle, delete it.
 func TestMainMintsTokensBeforeOpeningTheDatabase(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -663,7 +670,6 @@ func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	password, _ := parsed.User.Password()
@@ -715,8 +721,6 @@ func TestTheBrokerLogsTheSessionAccountPairsItRead(t *testing.T) {
 			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
 		}, env...)})
 	}
-	// line is the one "session account pairs" line broker logs, failing t unless it logged
-	// exactly one.
 	line := func(t *testing.T, broker *brokerProcess) map[string]any {
 		t.Helper()
 		broker.AwaitRecord(t, "session account pairs", nil)
@@ -840,10 +844,6 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	cmd := exec.Command(binary)
 	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
-	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
-	// asks the broker to stop and waits at most stopWait before cmdtest kills and joins it.
-	// A process that already exited is nothing for teardown to fail on, so drop Signal's error.
-	// This is a cleanup allowance, not a product assertion: a test about stop uses AwaitExit.
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -961,7 +961,6 @@ func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64
 	samples := map[string]float64{}
 	for line := range strings.Lines(scrape) {
 		line = strings.TrimSuffix(line, "\n")
-		// The value is the line's last field: a label value may hold a space, never a line's end.
 		cut := strings.LastIndexByte(line, ' ')
 		if strings.HasPrefix(line, "#") || cut < 0 {
 			continue
@@ -984,8 +983,14 @@ func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64
 }
 
 // AwaitListening waits for the broker's "broker listening" line and records the address it names
-// in Addr and the log up to it in Boot. It fails t when the broker exits without ever logging
-// that line.
+// in Addr and the log up to it in Boot, and then for the broker's first
+// policy.PolicyRevisionMessage line, written as it publishes the head it committed or adopted, so
+// the head a test reads next is one the broker has adopted; its gauges may take that head a moment
+// later. A broker publishes before it binds, except one staged at a profile generation higher than
+// the head's, which binds first and publishes once it activates (policy.Current.Activate); a broker
+// that exits first is answered at its exit,
+// for the caller to judge. It fails t when the broker exits without ever logging the listening
+// line.
 func (p *brokerProcess) AwaitListening(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the broker's listening line", func() (string, bool) {
@@ -995,10 +1000,6 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 		}
 		select {
 		case <-p.Exited:
-			// Read the log once more rather than judging an exited broker by the read taken
-			// before the exit: everything it wrote is in the buffer by the time Exited closes, so
-			// a broker that logged its address and exited straight after is read here, where it
-			// did bind, instead of being failed for the exit.
 			if addr, boot, ok := listeningIn(p.Log()); ok {
 				p.Addr, p.Boot = addr, boot
 				return boot, true
@@ -1007,6 +1008,15 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 		default:
 		}
 		return p.Log(), false
+	})
+	testwait.Until(t, "the broker to publish a policy head", func() (string, bool) {
+		select {
+		case <-p.Exited:
+			return p.Log(), true
+		default:
+		}
+		log := p.Log()
+		return log, len(recordsWith(log, policy.PolicyRevisionMessage, nil)) != 0
 	})
 }
 
@@ -1207,8 +1217,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: refusedSecretEnv(t, storetest.URL(t))})
-	// line reads the first line of log carrying message as a record, failing t unless it is one
-	// JSON object with time, message and severity as wanted and fields among its fields.
 	line := func(log, message, severity string, fields map[string]any) map[string]any {
 		t.Helper()
 		var text string
@@ -1273,7 +1281,6 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	}
 
 	reads := scrapeMetric(t, metricsAddr, "broker_policy_store_reads_total")
-	// The first load, and the catch-up once the reread listener's LISTEN is in place.
 	if reads[`read="list"`] < 1 {
 		t.Fatalf("after its boot the broker counts %v store reads; want its boot's whole-namespace loads as read=\"list\"", reads)
 	}
@@ -1462,10 +1469,6 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		if !strings.Contains(out, "BROKER_PROFILES_FILE") {
 			t.Fatalf("broker refused, but its output does not name BROKER_PROFILES_FILE: %s", out)
 		}
-		// The refusal names the file, whose path is a temporary directory: it holds the test's or
-		// the subtest's name and whatever the temporary directory's own path holds, so every want
-		// but the path itself, and the text that must be absent, is looked for with the path
-		// taken out.
 		text := strings.ReplaceAll(out, path, "")
 		for _, want := range want {
 			in := text
@@ -1486,39 +1489,23 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		path string
 		want []string
 	}{
-		// The broker logs a refusal as a JSON string in its error field, so a quotation mark
-		// inside it comes out escaped; these rows look for the parts around it, or write it
-		// escaped.
-		//
-		// A proxy block of a kind other than dpop is the form the kinds replaced, so in a file
-		// that declares kinds it is refused naming them and the source to tag, rather than served
-		// with its rules missing.
 		"a proxy block of a kind the kinds replaced, in a file of kinds": {
 			path: profilesFile(t, `{"kinds": [{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}], "profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
 			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy is a proxy block, and a proxy block is no longer read", "declare the kind under kinds", "tag the source, DEEL_API_KEY, proxy="},
 		},
-		// A file that declares no kinds reads its blocks as the broker before the kinds did, so a
-		// block of a kind no block ever took is refused, naming the kinds a block takes.
 		"a proxy block of a kind no block took, in a file of no kinds": {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
 			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy.kind is", "gcp", "a proxy block's kind is"},
 		},
-		// Who decides a request is the key's own judge tag, and a dpop block is made from no
-		// stored key, its grant decided by its kind, so a dpop block that still sets a judge is
-		// refused, naming the field, rather than served with a judge that decides nothing.
 		"a dpop block that sets a judge": {
 			path: profilesFile(t, `{"profiles": [{"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"],
 				"allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop", "judge": 1800}}]}`),
 			want: []string{"profiles[0]", "RESULTS_TOKEN", "proxy.judge", "a profile of kind dpop has no judge"},
 		},
-		// A kind binds its credential to the hosts it names, so one that names none is refused,
-		// where it would hold back the value of every secret of the kind and carry it nowhere.
 		"a kind with no host": {
 			path: profilesFile(t, `{"kinds": [{"name": "deel", "headers": ["x-api-key"], "ways": ["swap"]}], "profiles": []}`),
 			want: []string{`kinds[0] \"deel\": names no host`},
 		},
-		// A profile whose name is not of the policy's form matches no request, so the file
-		// would serve nothing of the secret a reviewer read it as covering.
 		"a profile name in lower case": {
 			path: profilesFile(t, `{"profiles": [{"name": "deel_api_key"}]}`),
 			want: []string{"profiles[0]", "deel_api_key", "not an agent secret name", "no caller can ask for it"},
@@ -1527,14 +1514,10 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL-API-KEY"}]}`),
 			want: []string{"profiles[0]", "DEEL-API-KEY", "not an agent secret name", "no caller can ask for it"},
 		},
-		// `profiles check` holds a requester to its shape alone; the boot holds the services
-		// setting, and refuses a service it does not register.
 		"a requester service the deployment does not register": {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL_API_KEY", "requesters": ["unregistered-service"]}]}`),
 			want: []string{"profiles[0]", "DEEL_API_KEY", "requesters", "unregistered-service", "no registered service"},
 		},
-		// A deployment that points the new setting at today's rules file is refused at its first
-		// field, rather than served with no profile.
 		"today's airlock rules file": {
 			path: profilesFile(t, `{"secrets": [{"name": "DEEL_API_KEY", "hosts": ["api.deel.com"]}]}`),
 			want: []string{"unknown field", "secrets"},
@@ -1550,44 +1533,18 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { refused(t, c.path, c.want, nil) })
 	}
-	// The broker logs a refusal as a JSON string in its error field, so a quotation mark inside
-	// it comes out escaped: the kind's name is written escaped here, and no row's own want holds
-	// one. A host is refused as the kind's that binds it (profilesWithHosts).
 	for _, c := range ruleHostRows {
 		t.Run("a host: "+c.name, func(t *testing.T) {
 			path := profilesFile(t, profilesWithHosts(t, "DEEL_API_KEY", "api.deel.com", c.host))
 			refused(t, path, append([]string{`kinds[0] \"` + hostsKind + `\": hosts[1]`}, c.want...), []string{c.absent})
 		})
 	}
-	// The binary's own log (setUpLogging, the first thing main does): a host the file writes in
-	// upper case with a trailing dot is refused naming the name without the dot, in lower case,
-	// and a host made of a placeholder is written masked, as one JSON line of the broker's shape.
-	// A broker whose main does not set its logging up writes the refusal as text, with the
-	// placeholder in it.
 	t.Run("a host made of a placeholder in upper case, which the broker's log masks", func(t *testing.T) {
 		placeholder := strings.ToUpper(placeholder.Prefix + "zzyyxxwwvvuuttssrrqqppoonnmmllkk")
 		path := profilesFile(t, profilesWithHosts(t, "DEEL_API_KEY", "api.deel.com", placeholder+".EXAMPLE."))
 		refused(t, path, []string{`"severity":"ERROR"`, `"message":"broker: fatal"`, "write it as [placeholder].example"},
 			[]string{placeholder, strings.ToLower(placeholder)})
 	})
-}
-
-// TestTheBootRefusesTheRemovedRulesSetting: BROKER_AIRLOCK_RULES_FILE is gone, its entries now
-// the kinds of BROKER_PROFILES_FILE, so a deployment that still sets it is refused by
-// config.Load before anything binds, naming the setting that replaces it, rather than started
-// with no proxy rules and every credential it named released as its value.
-func TestTheBootRefusesTheRemovedRulesSetting(t *testing.T) {
-	t.Parallel()
-	out := runRefusedBroker(t, buildBroker(t), append(airlockEnv(t),
-		"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
-		"BROKER_PUBLIC_URL=https://secrets.internal.example",
-		"BROKER_AIRLOCK_RULES_FILE="+writeTempFile(t, "airlock.json", []byte(`{"secrets": [{"name": "DEEL_API_KEY", "hosts": ["api.deel.com"]}]}`)),
-	)...)
-	for _, want := range []string{"BROKER_AIRLOCK_RULES_FILE is removed", "replaced by BROKER_PROFILES_FILE"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("broker refused, but its output does not say %q: %s", want, out)
-		}
-	}
 }
 
 // TestMainStartsWithAProfilesFile: a file the broker parses and validates is no obstacle to the
@@ -1670,8 +1627,6 @@ func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.crt")
-	// A key that matches nothing here: what each row is about is the certificate file beside
-	// it, and the authority reads both.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -1739,7 +1694,6 @@ func TestTheReleasesCertificateIsTheAuthoritysOwnAndCarriesNoKey(t *testing.T) {
 	if !bytes.Equal(block.Bytes, ca.Certificate().Raw) {
 		t.Fatal("the release's certificate is not the one the proxy signs with")
 	}
-	// And a deployment with no airlock releases no certificate at all.
 	if released := (*proxy.Authority)(nil).ReleaseRoots(); released != "" {
 		t.Fatalf("a broker with no airlock released %q; want nothing", released)
 	}

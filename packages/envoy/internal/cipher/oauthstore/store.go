@@ -5,7 +5,7 @@
 // sessions, DPoP proof replay records and nonces, which identity holds a session name, and the
 // exchange's replay records, in the tables migrations 0016 and 0018 create, and the tokens a trade
 // narrowed to reading in the table migration 0042 creates. The keys that sign and verify every
-// token and code, and the committed signer, are the issuer ring of migration 0069
+// token and code, and the committed signer, are the issuer ring of migration 0070
 // (issuer_keys.go); each credential row names the key that signed it.
 //
 // A stored request is the JSON of its oauth2.Request fields plus its client's id; reading it back
@@ -98,9 +98,6 @@ var sweepStatements = []struct{ what, sql string }{
 		where expires_at <= now() order by expires_at limit $1)`},
 	{"result grants", `delete from result_grants where id in (select id from result_grants
 		where expires_at <= now() order by expires_at limit $1)`},
-	// Every review trades an approve grant of its own (ApproveGrants), which no read serves once it
-	// has ended, so an ended one goes. The proxy's own copy of its values goes at its pod's next
-	// read of a new grant, by the one rule proxy.Server's valuesFor states.
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
 		where expires_at <= now() order by expires_at limit $1)`},
 }
@@ -1380,7 +1377,7 @@ func (s *Store) IsDPoPNonceValid(ctx context.Context, nonce string) (bool, error
 // Secret answers the secret of the issuer ring's committed signer, and on a database whose ring
 // has no signer yet it first makes one. It makes it the way a broker before the ring did: a random
 // 32-byte insert into the singleton oauth_provider_secret that does nothing when a row is there.
-// Migration 0069's trigger on that table copies the row into the ring as the key "initial" and
+// Migration 0070's trigger on that table copies the row into the ring as the key "initial" and
 // commits generation 1, so brokers of this build and of the one before it, starting together on a
 // new database, make one key between them, and no second secret authority. The broker calls it
 // once at boot. Every later call reads the ring and never the singleton, so it answers the key the

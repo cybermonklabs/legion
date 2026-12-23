@@ -120,8 +120,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, fmt.Errorf("%w: create Google token request: %w", ErrMintUpstream, err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Read before the call, so the expiry below is measured from no later than the moment the
-	// answer describes.
 	now := time.Now
 	if m.Now != nil {
 		now = m.Now
@@ -129,9 +127,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	asked := now()
 	share := m.Retry.start(req.Type)
 	payload, err := mintCall(share, m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
-	// Google's invalid_grant says the login needs a new sign-in only at a status that is a refusal
-	// (oauthrefusal.Refuses): at a 5xx it is Google's own failure, which mintStatusError reads as
-	// upstream.
 	if status := (*mintStatusError)(nil); errors.As(err, &status) && oauthrefusal.Refuses(status.code) {
 		var tokenError googleTokenError
 		if json.Unmarshal(payload, &tokenError) == nil && tokenError.Code == "invalid_grant" {
@@ -145,8 +140,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, err
 	}
 	var token googleTokenResponse
-	// encoding/json's syntax errors quote the offending byte, so this decode does not wrap its
-	// error: Google's answer holds a secret.
 	if json.Unmarshal(payload, &token) != nil {
 		return Minted{}, fmt.Errorf("%w: decode Google token response: not a JSON object of its fields", ErrMintUpstream)
 	}

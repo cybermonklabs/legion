@@ -92,7 +92,6 @@ func TestADeviceCodePastItsLifetimeMintsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The library reads a code's expiry from its stored session, so the codes expire there.
 	if _, err := svc.Store.Pool.Exec(ctx, `update oauth_device_codes set expires_at = now() - interval '1 second',
 		request = jsonb_set(jsonb_set(request, '{session,expires_at,device_code}', to_jsonb(now() - interval '1 second')),
 			'{session,expires_at,user_code}', to_jsonb(now() - interval '1 second'))`); err != nil {
@@ -171,10 +170,9 @@ func TestTheTokenHooksSeeARetireCommittedAfterTheirTransactionBegan(t *testing.T
 		}
 		inTx(t, svc, func(txCtx context.Context) {
 			tx, _ := oauthstore.TxFrom(txCtx)
-			if _, err := tx.Exec(txCtx, `select now()`); err != nil { // the transaction has begun
+			if _, err := tx.Exec(txCtx, `select now()`); err != nil {
 				t.Fatal(err)
 			}
-			// The retire commits on another connection; its now() is later than the transaction's.
 			if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() where id=$1`, credentialID); err != nil {
 				t.Fatal(err)
 			}

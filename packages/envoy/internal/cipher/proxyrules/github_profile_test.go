@@ -199,8 +199,8 @@ func TestEveryGitHubOperationHasAProfileNarrowingRow(t *testing.T) {
 // The negative controls: have Admit read the kind's allow in place of the two lists (delete its
 // "not allowed by the profile's rule" case and read listed from k.Allow alone), and under the first
 // kind every refused row reaches the stand-in and fails, as do the writes under the second; have
-// Admit skip the kind's allow for a profile with an allow of its own (testdata/mutants/
-// go-no-widen.patch), and the repository rows under the second kind reach the stand-in and fail.
+// Admit skip the kind's allow for a profile with an allow of its own, and the repository rows
+// under the second kind reach the stand-in and fail.
 func TestAReadOnlyProfileRefusesEveryGitHubOperationOutsideItsList(t *testing.T) {
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}})
 	minting := serveGitHubStand(t, stand, proxyrulestest.ServiceOptions{Plain: true})

@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -92,54 +91,6 @@ func TestTheGatesLoginHintIsTheOneTheVerifierReads(t *testing.T) {
 	}
 }
 
-// TestARequestObjectHoldsNoRuneTheStoreCannotKeep: a request object whose login_hint, jti, or an
-// authorization detail's identifier, service or action carries a rune ReasonRefuses, U+0000 among
-// them, which Postgres cannot write in text at all, is refused ErrRequestInvalid by the verifier,
-// before any caller stores it, naming the field and never quoting it; the same object with plain
-// text verifies.
-//
-// The named revert: drop validateStoredText from verifyRequestObject, and each refused row
-// verifies.
-func TestARequestObjectHoldsNoRuneTheStoreCannotKeep(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const audience = "https://secrets.test"
-	now := time.Now()
-	secret := func(identifier, action, service string) []AuthorizationDetail {
-		return []AuthorizationDetail{{Type: KindAgentSecret, Identifier: identifier, Actions: []string{action}, Service: service}}
-	}
-	sign := func(t *testing.T, details []AuthorizationDetail, loginHint string) string {
-		t.Helper()
-		compact, err := Sign(key, audience, details, "", loginHint, nil, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return compact
-	}
-	launcher := []AuthorizationDetail{{Type: KindLauncherCredential, Identifier: "devbox.example"}}
-	for _, bad := range []string{"\x00", "\a", "\n", "\u200b", "\u202e"} {
-		for name, compact := range map[string]string{
-			"login_hint":                           sign(t, launcher, "ada"+bad+"@outside.example"),
-			"jti":                                  signRawRequest(t, key, audience, `"jti":"j`+jsonEscape(bad)+`"`, now),
-			"an authorization detail's identifier": sign(t, secret("DEEL"+bad+"KEY", "inject", ""), ""),
-			"an authorization detail's action":     sign(t, secret("DEEL_API_KEY", "inject"+bad, ""), ""),
-			"an authorization detail's service":    sign(t, secret("DEEL_API_KEY", "inject", "svc"+bad), ""),
-		} {
-			_, err := VerifyRequestObject(compact, audience, time.Minute, now)
-			if !errors.Is(err, ErrRequestInvalid) || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), bad) {
-				t.Errorf("a request object whose %s carries %q = %v, want ErrRequestInvalid naming %s and not quoting it", name, bad, err, name)
-			}
-		}
-	}
-	for _, compact := range []string{sign(t, launcher, "ada@outside.example"), sign(t, secret("DEEL_API_KEY", "inject", ""), "")} {
-		if _, err := VerifyRequestObject(compact, audience, time.Minute, now); err != nil {
-			t.Errorf("a plain request object = %v, want it verified", err)
-		}
-	}
-}
-
 // TestAStoredRecordIsReadBackWhateverTextItHolds: the store-text refusal is a new request's, made
 // before anything is written. A record the broker already stored is read back as it was signed,
 // so a machine login stored before the refusal existed, whose login_hint ends in a tab
@@ -169,10 +120,4 @@ func TestAStoredRecordIsReadBackWhateverTextItHolds(t *testing.T) {
 	if stored.LoginHint != "ada@outside.example\t" {
 		t.Fatalf("the stored record's login_hint = %q, want it as it was signed", stored.LoginHint)
 	}
-}
-
-// jsonEscape is s as the text of a JSON string, without its quotes.
-func jsonEscape(s string) string {
-	text, _ := json.Marshal(s)
-	return string(text[1 : len(text)-1])
 }

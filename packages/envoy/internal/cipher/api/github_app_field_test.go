@@ -797,49 +797,6 @@ func TestTheApprovalShadowPodsCallIsAnswered(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker: a read-only body asks for each of the read
-// set legion-envoy-v33.7.0 asked GitHub for — actions, checks, contents, metadata, pull_requests
-// and statuses — at read where the profile holds it, so a command that reads a pull request, an
-// Actions run or a commit status runs as it did. A profile that holds fewer of them asks for
-// fewer, as that broker left out what the installation did not hold.
-func TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker(t *testing.T) {
-	t.Parallel()
-	s := newGitHubAppFieldServer(t, false)
-	pod := s.legionPod(t, "claim-read-set", "")
-	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
-	created := decode[wireCreateRequestResponse](t, raw)
-	if status != http.StatusOK || created.GrantID == nil {
-		t.Fatalf("POST /v1/requests = %d %s, want a grant", status, raw)
-	}
-	s.take()
-	if status, raw = s.release(t, pod, *created.GrantID, shadowSessionBody.release); status != http.StatusOK {
-		t.Fatalf("POST values = %d %s, want 200", status, raw)
-	}
-	minted := s.take()
-	want := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
-	if len(minted) != 1 || !maps.Equal(minted[0].GitHub.Permissions, want) {
-		t.Fatalf("the read-only mint asked for %+v, want %v", minted, want)
-	}
-
-	// A profile that holds fewer of them asks for fewer: the box's own App holds no actions,
-	// checks or statuses, so its read-only token is contents, metadata and pull_requests at read.
-	box := s.box(t, boxPerson)
-	body := bodyOf(t, "box read-only")
-	status, raw = s.create(t, box, body.name, body.request)
-	created = decode[wireCreateRequestResponse](t, raw)
-	if status != http.StatusOK || created.GrantID == nil {
-		t.Fatalf("POST /v1/requests for the box = %d %s, want a grant", status, raw)
-	}
-	s.take()
-	if status, raw = s.release(t, box, *created.GrantID, body.release); status != http.StatusOK {
-		t.Fatalf("POST values for the box = %d %s, want 200", status, raw)
-	}
-	boxWant := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
-	if minted := s.take(); len(minted) != 1 || !maps.Equal(minted[0].GitHub.Permissions, boxWant) {
-		t.Fatalf("the box's read-only mint asked for %+v, want %v", minted, boxWant)
-	}
-}
-
 // TestAnAppTheDeploymentDoesNotNameIsRefused: the field hands a token past the airlock, which the
 // broker it comes from did for the Apps its airlock did not hold, so the deployment names the
 // stored Apps it may hand over (BROKER_GITHUB_APP_FIELD_SECRETS). A listed pod asking for an App

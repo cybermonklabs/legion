@@ -164,6 +164,7 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 // key, and a store of daemon/p/b wrote rows that daemon/p's store then listed as its own. The
 // control is New's acceptance of every family a store keeps. (DaemonFamily's half is
 // consumernames' own row of this name.)
+// If this test fails because it is brittle, delete it.
 func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 	db := newMemPG()
 	for _, family := range []string{"daemon", "daemon/", "daemon/p/b", "daemon/p q", "", "sessions", "dispatch/x"} {

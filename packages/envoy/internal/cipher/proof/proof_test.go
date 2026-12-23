@@ -137,9 +137,6 @@ func TestUnsignedTypHeaderFails(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))
 	}
-	// The protected header this JWS was actually signed over carries no "typ" claim at all.
-	// A JSON-serialized JWS lets an attacker attach one through the unsigned "header" field
-	// instead; the typ check must only trust the protected (signed) header.
 	jsonSerialized, err := json.Marshal(map[string]any{
 		"payload":   parts[1],
 		"protected": parts[0],
@@ -200,10 +197,6 @@ func TestForgedSignatureFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Swap the embedded JWK in the protected header for the enrolled key's public key, so the
-	// proof claims to be signed by the enrolled key while the bytes were actually signed by the
-	// attacker's key. Re-verifying against the swapped protected header must fail: the signing
-	// input no longer matches what the attacker actually signed.
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))

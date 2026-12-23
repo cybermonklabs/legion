@@ -61,6 +61,7 @@ go_test(
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "enrolled_key_test.go",
+        "exchange_keys_deadline_test.go",
         "exchange_test.go",
         "export_test.go",
         "grant_refusal_test.go",

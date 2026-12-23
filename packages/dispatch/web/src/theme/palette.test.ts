@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
+import { contrastRatio, oklchToSrgb8 } from "@legion/design/checks/contrast";
+
 import { CONTRAST_CHECKS } from "./classes";
-import { contrastRatio, oklchToSrgb8 } from "./contrast";
 import { SLATE_50, SLATE_900, SLATE_950 } from "./palette";
 
 describe("oklchToSrgb8", () => {

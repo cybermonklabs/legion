@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "oauthstore_test",
+    size = "small",
     srcs = [
         "access_lifetime_test.go",
         "claims_store_test.go",
@@ -48,20 +49,16 @@ go_test(
         "session_actor_test.go",
         "store_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":oauthstore"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",

@@ -596,7 +596,6 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 		case !errors.Is(err, pgx.ErrNoRows):
 			return PodSessionRegistration{}, err
 		}
-		// Another write inserted the row after the read above began.
 		if locked, found, err = s.lockPodSession(ctx, podUID, session); err != nil {
 			return PodSessionRegistration{}, err
 		}
@@ -607,16 +606,12 @@ func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session,
 	var row pgx.Row
 	switch {
 	case locked.released || locked.registrar != registrar:
-		// A release ended the row's registration, or it is another registrar's or no registrar's
-		// (RegisterPodSession says where a row of none comes from): nothing of it carries over, so
-		// the write sets it as a first write would.
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
 			set registrar = $3, expires_at = $4, jkt = nullif($5, ''), generation = $6, released_at = null
 			where pod_uid = $1 and session = $2
 			returning expires_at, coalesce(jkt, ''), generation`,
 			podUID, session, registrar, expires, jkt, generation)
 	case generation < locked.Generation:
-		// The row's generation is higher, so the write changes nothing: answer the row as it is.
 		return locked.PodSessionRegistration, nil
 	default:
 		row = s.db(ctx).QueryRow(ctx, `update oauth_pod_sessions
@@ -780,8 +775,6 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 	}
 	names := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		// More than a shortcut: it keeps a NUL byte, which Postgres refuses in text, out of the
-		// query below, where it would fail the release.
 		if exchange.ValidSession(session) {
 			names = append(names, session)
 		}

@@ -40,8 +40,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	podKey := issuer.PublishKey(t, "signing-key")
 	const podAudience = "legion-broker-pod"
 	const daemonAccount = "system:serviceaccount:legion-system:legion-daemon-test"
-	// The broker's listed caller of the routes Dispatch's server calls, and the token it presents:
-	// its own projected ServiceAccount token, of the same issuer a pod's comes from.
 	const dispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
 	dispatchClaims := issuer.Claims(dispatchAccount, podAudience)
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
@@ -51,8 +49,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		t.Fatal(err)
 	}
 	broker := startBroker(t, brokerOptions{Env: []string{
-		// This row starts a person's machine login through the device grant, so it names the
-		// page the code is typed into; the setting is optional and off by default.
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -62,8 +58,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudience,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount,
-		// The account the pods below run as, bound to the service the daemon logs in as: what
-		// lets that login enrol them (enroll.Service.podUnderTokenLogin).
 		"BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-worker",
 		"BROKER_API_ACCOUNTS=dispatch=" + dispatchAccount,
 	}})

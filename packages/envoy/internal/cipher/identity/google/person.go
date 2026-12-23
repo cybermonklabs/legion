@@ -77,10 +77,7 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 		Projects:  slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(login),
 		Actor:     machine.Account,
-		// The fleet the box belongs to, which the launcher credential the exchange mints for this
-		// sign-in records as its service: a credential keyed by a subject carries one. Nothing of
-		// the fleet reaches the token's claims — the token is the person's.
-		Fleet: entry.Service,
+		Fleet:     entry.Service,
 	}, nil
 }
 
