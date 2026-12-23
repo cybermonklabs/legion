@@ -6216,8 +6216,8 @@ func announceAwarenessClients(socket *gws.Conn, artifactID string, first, count,
 }
 
 // Spec item 1: two people on one document, each connected to a different process, see each
-// other's typing and cursors within a second, and nobody is disconnected. Each subtest has a
-// document of its own, so one behaviour failing does not decide another's.
+// other's typing and cursors within a second, and nobody is disconnected. The subtests share
+// the same running pair but use separate documents; none waits for another's propagation.
 func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -6226,6 +6226,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	pair.a.createProject(t, project, "Live across processes")
 
 	t.Run("each keystroke reaches the editor on the other process within a second", func(t *testing.T) {
+		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Typed on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		bob := pair.b.openEditorAs(t, "bob", artifactID, "x\n")
@@ -6239,6 +6240,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("cursors and presence cross processes within a second", func(t *testing.T) {
+		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Cursors on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
@@ -6277,6 +6279,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("an edit through B's API reaches an editor on A within a second", func(t *testing.T) {
+		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Written through the other API", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if answer := pair.b.send(t, http.MethodPost, editPath(artifactID), editBody(t, "x", "y", "", false), asUser("bob")); answer.status != http.StatusOK {
@@ -6297,6 +6300,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	// A typist whose socket closes reconnects as the dashboard does, so a process that fails
 	// rooms shows it in the counters rather than stopping the session at its first casualty.
 	t.Run("two hundred alternating keystrokes fail no room and run no lock-waiting compaction", func(t *testing.T) {
+		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Taking turns", "x")
 		typists := []*typist{
 			{who: "alice on A", login: "alice", process: pair.a, text: "a"},
@@ -6348,6 +6352,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	// that is one burst and one version, credited to whoever typed last. Across two processes it
 	// must be too (plan D3.7), whichever process wins the settlement.
 	t.Run("alternating typists within the debounce make one version credited to the last typist", func(t *testing.T) {
+		t.Parallel()
 		issueKey, artifactID := pair.a.createIssueIn(t, project, "One burst", "x")
 		waitForSettlementOwed(t, pair.database, artifactID, false)
 		baseline := latestSeq(t, pair, issueKey)

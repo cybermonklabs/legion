@@ -762,6 +762,11 @@ go_tagged_test(
     timeout = "moderate",
     of = "dispatch_test",
     deadline = 300,
+    # The tagged cases never use the two filled templates that dispatch_test prewarms.
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },
     shard_count = 8,
     tag = "multiprocess",
 )
