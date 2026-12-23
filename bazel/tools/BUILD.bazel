@@ -12,6 +12,7 @@ load(":quint_home.bzl", "quint_home")
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
+# tracked-tree.sh: the source_tree_tracked tool's runfile, which with-tools.sh runs.
 exports_files(
     [
         "alpine-tools.lock.json",
@@ -19,6 +20,7 @@ exports_files(
         "go-module-pinned.sh",
         "prepush-strace/source.json",
         "race_memory.py",
+        "tracked-tree.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -497,4 +499,22 @@ harness_test(
     name = "bun_checkout_test",
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
+)
+
+# Job test-arm64: the source_tree_tracked tool, tracked-tree.sh, over a scratch checkout and the
+# listing bazel/tracked-files.sh writes of it: build makes a tree whose index is the checkout's, a
+# tracked file a .gitignore ignores among it, a declared file the checkout does not track
+# untracked, nothing at a link's path, byte-identical twice and read read-only, and refuses a file
+# the declared files lack, an empty listing and one cut short; check fails a tree that holds a link
+# or lacks a tracked file; then with-tools.sh runs a stand-in test in the tree in place, and fails
+# before it where the tree holds a link.
+harness_test(
+    name = "tracked_tree_test",
+    src = "tracked-tree.test.sh",
+    data = [
+        "tracked-tree.sh",
+        "with-tools.sh",
+        "//.github/scripts:test-lib.sh",
+        "//bazel:tracked-files.sh",
+    ],
 )
