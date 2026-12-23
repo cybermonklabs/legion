@@ -121,8 +121,8 @@ value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
 is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
-`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
-The docs site's
+`google-service-account`, `anthropic-federation`, `slack-login` or `userdata`, or `none` for a
+stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
@@ -828,9 +828,15 @@ cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
-To exercise the pilot socket with both stock clients on Linux, set
-`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
-`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
+
+```sh
+bazel test //packages/envoy/cmd/cipher:cipher_github_session_test
+```
+
+For a native Go run on Linux, set `GH_PILOT_TEST_BIN` to the absolute paths of both stock
+clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL` to a test
+PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
 go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v

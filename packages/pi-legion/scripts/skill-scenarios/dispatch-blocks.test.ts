@@ -291,7 +291,6 @@ function fakeBuild(builds: string[], commit: string) {
       docsGlue: "SeedRendering and ReplacementRendering",
       declares: {
         fileUnderRoleNameRefusal: true,
-        specWriter: true,
         roleFileConversion: true,
         filePreconditionRefusal: false,
         fileVersionTokens: true,
@@ -358,6 +357,9 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
       if (name !== "PATH") process.env[name] = `planted-${name}`;
     }
     process.env.GOFLAGS = "-p=1";
+    // The build's run of go keeps go's standard error in a file under this process's TMPDIR
+    // (goSpawnSync), so TMPDIR names a directory that exists.
+    process.env.TMPDIR = directory;
     const names = path.join(directory, "names");
     const noting = `require("node:fs").appendFileSync(${JSON.stringify(names)}, JSON.stringify(Object.keys(process.env).sort()) + "\\n");`;
     const commit = "e".repeat(40);
@@ -1120,23 +1122,18 @@ test("the document-text glue selects buildable forms, detects handler refusal co
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
 // refuses an element the held document stores and this build cannot write, here the task's issue,
 // so the anchor answers that refusal where Dispatch marks the quote. This build creates both size
-// and issue, so the parser installs its embedded schema as of the version below size's
-// creatable_since, the build before the raise, as Dispatch installs a store's schema
-// (pmdoc.Install). Negative control: the fork-copy glue's declaring form
+// and issue, so the parser installs its embedded schema with both staged for the version after its
+// own, as a build before the raise that creates them reads them: what the row holds turns on
+// whether the build creates them (pmdoc's bridgesMinutes and refuseUncreatable), not on its
+// version number. Negative control: the fork-copy glue's declaring form
 // (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live) in place of
 // UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which then reads
 // the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
   const schema = JSON.parse(built.embeddedSchema());
-  schema.version =
-    schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
-      .creatable_since - 1;
-  // That build's manifest holds no attribute a later version adds (attests, pull_request).
-  for (const type of schema.types as { attributes?: Record<string, { since?: number }> }[]) {
-    for (const [name, attribute] of Object.entries(type.attributes ?? {})) {
-      if ((attribute.since ?? 0) > schema.version) delete type.attributes?.[name];
-    }
-  }
+  const planTask = schema.types.find((type: { name: string }) => type.name === "plan_task");
+  planTask.attributes.size.creatable_since = schema.version + 1;
+  planTask.attributes.issue.creatable_since = schema.version + 1;
   const parser = built.under(caseBlockSchema(schema).staged);
   const plan = (attributes: string) =>
     `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;

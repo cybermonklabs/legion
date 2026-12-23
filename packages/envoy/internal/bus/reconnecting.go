@@ -372,8 +372,9 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	})
 }
 
-// namedRead bounds the call with the context in its options.
-// It names the error as namedWith does, even when ctx ended before the call answered.
+// namedRead bounds the call with the context in its options, which runs it on a goroutine of its
+// own where that context can end (Bounded): each read leaderGet sends pays that goroutine. It
+// names the error as namedWith does, even when ctx ended before the call answered.
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
 	ctx := requestContext(opts)
 	if ctx.Done() != nil && ctx.Err() == nil {

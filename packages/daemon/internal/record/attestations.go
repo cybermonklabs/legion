@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -245,8 +246,7 @@ func ReadCompared(joined map[string]string, task string) (map[string]string, boo
 
 // ReadAnswered is the joined inputs the engine writes for the answer of task's own-head read: the
 // answer's inputs, with beside them the digest of the inputs the read compared (ReadInputsKey) and
-// those inputs themselves (ReadComparedKey). The Lean copy's answeredTask (Fact.lean) writes the same
-// keys, which leancopy's TestReadAnswerAgreesWithTheCopy checks.
+// those inputs themselves (ReadComparedKey).
 func ReadAnswered(answer map[string]string, task string, compared map[string]string) map[string]string {
 	joined := make(map[string]string, len(answer)+2)
 	maps.Copy(joined, answer)
@@ -369,6 +369,31 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+func (s *Postgres) AddSharedReturnReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, place int64, report string, version int, body string) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into shared_return_reports (issue, generation, task, rework_head, place, report, version, body)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
+		issue, int64(generation), task, head, place, report, version, storetext.Text(body))
+	if err != nil {
+		return false, fmt.Errorf("keep shared return report for task %s of %s: %w", task, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s *Postgres) SharedReturnReports(ctx context.Context, tx pgx.Tx, run StepRef, head string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select body from shared_return_reports
+		where issue = $1 and generation = $2 and task = $3 and rework_head = $4 and place = $5 order by ordinal`,
+		run.Issue(), int64(run.Generation()), run.Task().String(), head, int64(run.Position()))
+	if err != nil {
+		return nil, fmt.Errorf("read shared return reports for %s: %w", run.describe(), err)
+	}
+	result, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read shared return reports for %s: %w", run.describe(), err)
+	}
+	return result, nil
 }
 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only

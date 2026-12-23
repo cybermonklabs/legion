@@ -20,15 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const maxAskOptions = 8
+const maxAskInputUnits = 1000
 
 const (
 	askHintLimit         = 8
@@ -69,6 +72,18 @@ func askQuestionHint(question string) string {
 func validateAskQuestion(question string) error {
 	if strings.TrimSpace(question) == "" {
 		return errorf(apicode.InvalidAsk, "ask question is required")
+	}
+	return nil
+}
+
+func validateAskInputLength(value, field string) error {
+	if len(value) <= maxAskInputUnits {
+		return nil
+	}
+	if units := text.Units16(value); units > maxAskInputUnits {
+		err := capExceededError(field, units, maxAskInputUnits)
+		err.message += fmt.Sprintf(". Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
+		return err
 	}
 	return nil
 }
@@ -141,7 +156,7 @@ func (s *server) createAsk(w http.ResponseWriter, r *http.Request) {
 // /api/v1/artifacts/{id}/asks, and of POST /api/v2/issues/{key}/asks (createIssueAskV2) and POST
 // /api/v2/artifacts/{id}/asks (createArtifactAskV2).
 type createAskInput struct {
-	Question string             `json:"question" required:"true"`
+	Question string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	Kind     string             `json:"kind"`
 	Options  []model.AskOption  `json:"options"`
 	Multiple *bool              `json:"multiple"`
@@ -160,11 +175,14 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil)
+	var people []string
+	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
+		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+	}, advice, suggestions))
 }
 
 // askReadBack reads, on q, what a /api/v2 write of an ask answers of the ask id names: on the
@@ -207,9 +225,8 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // createArtifactAskV2) each answer what it opened in their own shape, the /api/v2 routes reading
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
-	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
-	input.Question = pmdoc.LineFeeds(input.Question)
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
 		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
@@ -223,6 +240,11 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	if err := validateAskInputLength(input.Question, "question"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	input.Question = pmdoc.LineFeeds(input.Question)
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -365,6 +387,13 @@ func (s *server) openAsk(
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if err := queuePersonMentions(ledger, inbox.MentionWrite{
+		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		At: ask.CreatedAt, Author: actor, Question: true,
+	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -1561,14 +1590,12 @@ var (
 
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
 // its owner's lock (requireOpenOwner), and the ask's scope beside it (askScopeColumn), which the
-// transition's event names. It takes no row lock: every writer of an ask while requests
-// are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
-// refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
-// a transition, run one after the other, and the ask read here holds still until this transaction
-// ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.) A transition reads the same row in a batch of its own reads
-// (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write of
-// the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
+// transition's event names. It takes no row lock: transitions, replies and all the other writers
+// of asks, including the leased wording restoration, take the owner lock first. The ask read here
+// holds still until this transaction ends. A transition reads the same row in a batch of its own
+// reads (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write
+// of the ask would write (askDocument), whose refusal a caller that writes it answers
+// (deletedError).
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
 	var block, approval askDocument
 	var scope *string
