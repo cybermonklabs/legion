@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,6 +38,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // renameFrom and renameTo are INFRA's pair, the one every test of the rename pass configures.
@@ -1167,4 +1170,58 @@ func addEmptyFlowRenameTallies(want map[string]renameTableTally) {
 	want["flow_runs"] = renameTableTally{}
 	want["flow_merge_observations"] = renameTableTally{}
 	want["flow_legacy_repos"] = renameTableTally{}
+}
+
+func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) {
+	t.Parallel()
+	for _, replayRepo := range []string{renameFrom, renameTo} {
+		t.Run(replayRepo, func(t *testing.T) {
+			t.Parallel()
+			idle := newIdleRig(t)
+			r := &flowDeliveryRig{t: t, pool: idle.pool, records: record.NewStore(), issue: idle.issue, number: 91,
+				now: time.Now().UTC().Truncate(time.Microsecond)}
+			r.issue.Repo, r.issue.GitHubRepo = renameFrom, renameFrom
+			renames := transferredRepositories().renames
+			r.engine = workflow.New(r.records, workflow.Config{Project: r.issue.Project, Repositories: testRepositories,
+				RepositoryRenames: renames, Clock: func() time.Time { return r.now }}, slog.New(slog.NewJSONHandler(&r.log, nil)), workflowtest.Core)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update issues set repo=$2, github_repo=$2 where key=$1`, r.issue.Key, renameFrom); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, r.issue.Project, r.now); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_legacy_repos (project,repo) values ($1,$2)`, r.issue.Project, renameFrom); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+					values ($1,$2,$3,$4,'-infinity')`, r.issue.Project, renameFrom, r.number, r.issue.Key); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+					values ($1,$2,$3,'admission') returning id`, r.issue.Project, r.issue.Key, r.now).Scan(&r.run)
+			})
+			idle.podBuiltFrom(renameFrom)
+			idle.w.repositories = transferredRepositories()
+			idle.w.launched = map[string]ghbranch.Repository{strings.ToLower(r.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+			idle.w.renameAtBoot(t.Context(), renamePodRuntime{idle.rt})
+			if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameFrom) {
+				t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
+			}
+			if reasons := r.readFlowReasons(); !slices.Contains(reasons[renameFrom], "merges-before-record") {
+				t.Errorf("old repository still in use: got reasons %v, want merges-before-record for %s", reasons, renameFrom)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.ReplacePullRequestLinks(ctx, tx, r.issue.Key, []record.PullRequestLink{{Repo: replayRepo, Number: r.number}})
+			})
+			r.now = r.now.Add(time.Minute)
+			r.fact("replay-merge", intake.PullRequestLinkReadDone{Issue: r.issue.Key, Repo: replayRepo, Number: r.number,
+				Branch: claim.IssueBranch(r.issue.Key), HeadRepo: replayRepo, BaseRepo: replayRepo, Base: "main",
+				HeadSHA: "head", MergeSHA: "merge", State: record.PullRequestMerged})
+			r.wantDelivery(r.run, time.Time{})
+			if !strings.Contains(r.log.String(), `"reason":"merge-before-record"`) {
+				t.Fatalf("undated replay on %s reached no legacy delivery judgment\n%s", replayRepo, &r.log)
+			}
+		})
+	}
 }
