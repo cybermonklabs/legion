@@ -689,7 +689,8 @@ func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll 
 }
 
 // runtimePublishBound bounds runtimeAwaitPublished. Each event's insert wakes the outbox (the
-// events_notify trigger, migration 0107), whose batch waits for an undecided mention at most
+// events_notify trigger of migration 0107 notifies dispatch_events, which the outbox listens on,
+// outbox/lease.go:25 at B ccd91893 and H), whose batch waits for an undecided mention at most
 // mentionPendingDelay, 2 s, and records what it published within recordTimeout, 5 s
 // (outbox/publisher.go:49,55 at B ccd91893, :50,56 at H); the bound allows a second batch after one
 // that fails, and a poll.
