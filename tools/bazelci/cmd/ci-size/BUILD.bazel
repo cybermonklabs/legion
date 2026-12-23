@@ -29,6 +29,7 @@ go_binary(
 
 go_test(
     name = "ci-size_test",
+    size = "small",  # keep
     srcs = [
         "jobs_test.go",
         "main_test.go",

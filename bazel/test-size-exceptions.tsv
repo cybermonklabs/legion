@@ -1171,7 +1171,6 @@
 //scripts:task_copies_test	medium	moderate	280
 //tools/bazelci/bep:bep_test	medium	long	900
 //tools/bazelci/cmd/bazel-cache:bazel-cache_test	medium	long	900
-//tools/bazelci/cmd/ci-size:ci-size_test	medium	moderate	-
 //tools/bazelci/cmd/ci-test-results:ci-test-results_test	medium	moderate	-
 //tools/bazelci/cmd/ci-test-results:kept_v10_test	medium	moderate	-
 //tools/bazelci/cmd/runtime-inputs:runtime-inputs_test	medium	moderate	-

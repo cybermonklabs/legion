@@ -64,6 +64,7 @@ func binary() (string, func() error, error) {
 func TestCases(t *testing.T) {
 	for _, group := range []string{"conditions", "jobs", "invocations", "captured", "report", "graph"} {
 		t.Run(group, func(t *testing.T) {
+			t.Parallel()
 			dir := filepath.Join("testdata", "cases", group)
 			entries, err := os.ReadDir(dir)
 			if err != nil || len(entries) == 0 {
