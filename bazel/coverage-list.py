@@ -929,7 +929,7 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args, tags, gotags, race, wrapped}} of the rules a query names, from
+    """Rules and their runner attributes, keyed by label, from
     bazel query --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes). race is a go_test's race attribute
     (on, off or auto), and '' for a rule with none; wrapped is its env's LEGION_WRAPPED_TEST, which a
@@ -947,6 +947,7 @@ def query_rules(text):
                    for entry in attributes.get("env", {}).get("stringDictValue", [])}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"),
                                    **{k: attributes.get(k, {}).get("stringListValue", []) for k in lists},
+                                   **{k: attributes.get(k, {}).get("stringValue", "") for k in ("service", "test")},
                                    "race": attributes.get("race", {}).get("stringValue", ""),
                                    "wrapped": env.get("LEGION_WRAPPED_TEST", "")}
     except bazel_patterns.QueryFailed as error:
@@ -956,9 +957,10 @@ def query_rules(text):
 
 def query_test_rules(tests):
     return query_rules(
-        f'let tests = ({tests}) in $tests + '
-        f'attr(tags, "\\b{INNER}\\b", labels(data, $tests)) + '
-        'labels(service, kind("^timed_service_test rule$", $tests))'
+        f'let tests = ({tests}) in '
+        'let timed = labels(service, kind("^timed_service_test rule$", $tests)) in '
+        'let services = kind("^service_test(_binary)? rule$", $tests + $timed) in '
+        f'$tests + $timed + labels(test, $services) + attr(tags, "\\b{INNER}\\b", labels(data, $tests))'
     )
 
 
@@ -1030,10 +1032,8 @@ def runs_as(label, rule, rules):
     test whose src is deadline.sh runs the src its args name after the seconds, with the args after
     it (bazel/sh/defs.bzl, deadline_test). A with_tools_test whose env names no inner runs the
     runner LEGION_WRAPPED_TEST names with its own args, after a deadline or without one (a Bun
-    target, a requires-docker one among them, or a harness given tools). A service owner
-    (SERVICE_KINDS) runs the one inner test its data holds (a Go owner), or else, with its own
-    args, the runner its data holds (a harness_test or a bun_test with services); one that
-    holds neither cannot be read, which fails the list. Any other test runs itself."""
+    target or a harness given tools). A service owner runs its Go inner or follows the
+    executable named by its service test. Any other test runs itself."""
     package = label[2:].partition(":")[0]
     for word in rule["args"] + [rule.get("wrapped", "")]:
         variable = LABEL_VARIABLE.fullmatch(word)
@@ -1043,22 +1043,23 @@ def runs_as(label, rule, rules):
     args = rule["args"]
     if rule["kind"] in SERVICE_KINDS:
         inners = [item for item in rule["data"] if INNER in rules.get(item, {}).get("tags", [])]
-        runners = [item for item in rule["data"] if item in (HARNESS_RUNNER, CHECKOUT_RUNNER, BUN_RUNNER)]
         if len(inners) == 1:
             return inners[0], rules[inners[0]]
-        if not inners and WITH_TOOLS in rule["data"]:
-            owner = rule
-            if rule["kind"] == "timed_service_test":
-                service = LABEL_VARIABLE.fullmatch(args[1]) if len(args) > 1 else None
-                owner = rules.get(absolute(service.group(1), package), {}) if service else {}
-            variable = LABEL_VARIABLE.fullmatch(owner.get("wrapped", ""))
-            wrapped = absolute(variable.group(1), package) if variable else None
-            if wrapped in rule["data"] and wrapped != WITH_TOOLS:
-                runners = [wrapped]
-        if not inners and len(runners) == 1:
-            return label, {**rule, "kind": "sh_test", "srcs": runners, "args": args[SERVICE_KINDS[rule["kind"]]:]}
-        raise Failed(f"{label}: its {rule['kind']} holds {len(inners)} inner tests the graph has and "
-                     f"{len(runners)} runners in its data, so what it runs cannot be read")
+        owner = rules.get(rule["service"], {}) if rule["kind"] == "timed_service_test" else rule
+        runner_label = owner.get("test")
+        runner = rules.get(runner_label)
+        if not inners and runner is not None:
+            if runner["kind"] in ("go_test", "go_test_binary"):
+                return runner_label, runner
+            if runner["kind"] in ("sh_test", "sh_binary") and len(runner["srcs"]) == 1:
+                srcs = runner["srcs"]
+                if srcs == [WITH_TOOLS]:
+                    variable = LABEL_VARIABLE.fullmatch(owner.get("wrapped", ""))
+                    wrapped = absolute(variable.group(1), package) if variable else None
+                    srcs = [wrapped] if wrapped in runner["data"] and wrapped != WITH_TOOLS else []
+                if srcs:
+                    return runner_label, {**runner, "kind": "sh_test", "srcs": srcs, "args": args[SERVICE_KINDS[rule["kind"]]:]}
+        raise Failed(f"{label}: cannot resolve the executable of its {rule['kind']}")
     if rule["srcs"] == [DEADLINE_RUNNER] and len(args) > 1 and (variable := LABEL_VARIABLE.fullmatch(args[1])):
         rule = {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
     if rule["srcs"] == [WITH_TOOLS] and (variable := LABEL_VARIABLE.fullmatch(rule.get("wrapped", ""))):
@@ -1389,7 +1390,9 @@ def held_by_units(units, tests, rules, checkout, listing):
 
 def from_graph(checkout, units_file):
     rules = query_test_rules(ALL_TESTS)
-    tests = {label: rule for label, rule in rules.items() if not {INNER, SERVICE_INNER} & set(rule["tags"])}
+    tests = {label: rule for label, rule in rules.items()
+             if label.startswith("//") and rule["kind"].endswith("_test")
+             and not {INNER, SERVICE_INNER} & set(rule["tags"])}
     units = load_units(units_file, tests)
     listing = Listing()
     covered = held_by_units(units, tests, rules, checkout, listing)
