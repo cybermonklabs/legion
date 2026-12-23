@@ -167,7 +167,7 @@ for (const { first, name, target } of [
       expect(await storedDescription(repaired.id), "the two pastes stored different bytes").toEqual(
         shortMarkdown
       );
-      expect(engineTables(await goReadBack(shortMarkdown)), "Go reads other tables").toEqual(
+      expect(await engineTables(await goReadBack(shortMarkdown)), "Go reads other tables").toEqual(
         written
       );
     } finally {

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
@@ -24,6 +25,11 @@ export type DocumentShape = {
   readonly marks?: readonly MarkShape[];
   readonly content?: readonly DocumentShape[];
 };
+
+export type EngineRequest =
+  | { readonly mode: "reading" | "document"; readonly input: string }
+  | { readonly mode: "shapes"; readonly input: readonly DocumentJSON[] }
+  | { readonly mode: "read-back"; readonly input: readonly [DocumentJSON, string] };
 
 function keptAttributes(
   attrs: Readonly<Record<string, unknown>>,
@@ -76,24 +82,37 @@ const blockSchema: BlockSchema = JSON.parse(
   )
 );
 const engine = await createHeadlessProof({ blockSchema });
-const input = readFileSync(0, "utf8");
-const mode = process.argv[2];
 const typedBlocks = new Set(blockSchema.types.map(({ name }) => name));
 const shape = (tree: DocumentJSON) => shapeOf(documentFromJSON(engine.schema, tree), typedBlocks);
-if (mode === "shapes") {
-  const trees: DocumentJSON[] = JSON.parse(input);
-  process.stdout.write(JSON.stringify(trees.map(shape)));
-} else if (mode === "read-back") {
-  const [tree, markdown]: [DocumentJSON, string] = JSON.parse(input);
-  const read: DocumentJSON = JSON.parse(JSON.stringify(engine.parseMarkdown(markdown).toJSON()));
-  process.stdout.write(JSON.stringify([shape(tree), shape(read)]));
-} else if (mode === "document") {
-  process.stdout.write(JSON.stringify(engine.parseMarkdown(input).toJSON()));
-} else {
-  const doc = engine.parseMarkdown(input);
+
+async function answer(request: EngineRequest): Promise<unknown> {
+  if (request.mode === "shapes") return request.input.map(shape);
+  if (request.mode === "read-back") {
+    const [tree, markdown] = request.input;
+    const read: DocumentJSON = JSON.parse(JSON.stringify(engine.parseMarkdown(markdown).toJSON()));
+    return [shape(tree), shape(read)];
+  }
+  if (request.mode === "document") return engine.parseMarkdown(request.input).toJSON();
+  const doc = engine.parseMarkdown(request.input);
   const window = new Window();
   const document = window.document as unknown as Document;
   Object.assign(globalThis, { document });
-  process.stdout.write(JSON.stringify(readDocument(doc, document)));
-  await window.happyDOM.close();
+  try {
+    return readDocument(doc, document);
+  } finally {
+    Reflect.deleteProperty(globalThis, "document");
+    await window.happyDOM.close();
+  }
+}
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, request } = JSON.parse(line) as { id: number; request: EngineRequest };
+  let reply: string;
+  try {
+    reply = JSON.stringify({ answer: await answer(request), id });
+  } catch (error) {
+    const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    reply = JSON.stringify({ error: text, id });
+  }
+  process.stdout.write(`${reply}\n`);
 }

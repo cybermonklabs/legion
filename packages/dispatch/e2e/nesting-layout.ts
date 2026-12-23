@@ -1,7 +1,4 @@
-import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { JSHandle } from "@playwright/test";
@@ -598,25 +595,6 @@ export async function editorState(
     return JSON.stringify({ markdown: handle.getMarkdown(), tree: handle.view.state.doc.toJSON() });
   });
   return JSON.parse(text) as { markdown: string; tree: DocumentJSON };
-}
-
-const execFileAsync = promisify(execFile);
-
-const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
-
-export async function engineDocumentWithin(
-  markdown: string,
-  timeout: number
-): Promise<DocumentJSON> {
-  const run = execFileAsync("bun", [ENGINE_SCRIPT, "document"], {
-    encoding: "utf8",
-    killSignal: "SIGKILL",
-    timeout,
-  });
-  run.child.stdin?.on("error", () => {});
-  run.child.stdin?.end(markdown);
-  const { stdout } = await run;
-  return JSON.parse(stdout) as DocumentJSON;
 }
 
 function cut(text: string): string {

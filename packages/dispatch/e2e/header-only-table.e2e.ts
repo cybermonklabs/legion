@@ -58,7 +58,7 @@ async function seedTableThenParagraphs() {
 
 async function storedTableAndParagraphs(id: string, afterTheTable: string) {
   const stored = (await getArtifactText(id)).markdown;
-  return { paragraphsKept: stored.endsWith(afterTheTable), tables: engineTables(stored) };
+  return { paragraphsKept: stored.endsWith(afterTheTable), tables: await engineTables(stored) };
 }
 
 async function expectSettled(id: string): Promise<void> {

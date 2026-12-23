@@ -95,5 +95,5 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
       return stored;
     })
     .toContain(longWord);
-  expect(engineTables(stored)).toEqual([[headings, expected, secondRow]]);
+  expect(await engineTables(stored)).toEqual([[headings, expected, secondRow]]);
 });

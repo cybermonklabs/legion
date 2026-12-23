@@ -785,7 +785,7 @@ test("a backslash before a character reference reads as its text in a document, 
 
     const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
     expect(stored).toBe("Plain &amp;amp; end.\n");
-    expect(engineParagraphs(stored)).toEqual([text]);
+    expect(await engineParagraphs(stored)).toEqual([text]);
 
     const comment = await createComment(issue.key, { body: written }, session);
     await page.goto(`/issues/${issue.key}/conversation`);

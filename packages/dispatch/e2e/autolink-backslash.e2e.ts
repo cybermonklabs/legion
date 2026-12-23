@@ -201,7 +201,7 @@ for (const context of ["paragraph", "table"] as const) {
       await record("step 1: the editor's document", loaded.doc);
       expect(linksOf(loaded.doc), "the editor's document after setDocumentJSON").toEqual(expected);
 
-      const engineTree = engineDocument(first);
+      const engineTree = await engineDocument(first);
       await record("step 2: the browser engine's tree of getMarkdown()", engineTree);
       const uploaded = await uploadedDocument(first, { headers: { "Dispatch-Trees": "1" } });
       const goTree = uploaded.markdown_tree as DocumentJSON | undefined;

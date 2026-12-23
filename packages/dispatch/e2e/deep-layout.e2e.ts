@@ -92,7 +92,6 @@ import {
   editorOf,
   editorState,
   editorTree,
-  engineDocumentWithin,
   type GateCount,
   type Geometry,
   gateProblems,
@@ -452,7 +451,7 @@ async function checkDeepView(
           .catch(() => undefined);
         const state = await editorState(editor);
         const caret = await caretPlace(editor, { ...before, text: `${before.text}${TYPED}` });
-        const readBack = await engineDocumentWithin(state.markdown, ENGINE_MS);
+        const readBack = await engineDocument(state.markdown, ENGINE_MS);
         return {
           before,
           caret,
@@ -563,7 +562,7 @@ test(CONTROL_TITLE, async ({ browser }, testInfo) => {
   const lines = entry.markdown.trimEnd().split("\n");
   const control = `${lines.slice(0, -1).join("\n")}\n`;
   const expected = shapeOf(entry.pm_json);
-  expect(shapeOf(engineDocument(control)).deepest, "the control's deepest level").toBe(
+  expect(shapeOf(await engineDocument(control)).deepest, "the control's deepest level").toBe(
     expected.deepest - 1
   );
   const record = await checkDeepView(browser, testInfo, {
@@ -638,7 +637,7 @@ for (const control of SHAPE_CONTROLS) {
     const entry = fixture(control.document);
     const expected = shapeOf(entry.pm_json);
     const markdown = entry.markdown.replace(control.pattern, control.replacement);
-    const stored = shapeOf(engineDocument(markdown));
+    const stored = shapeOf(await engineDocument(markdown));
     expect(expected.structure, "the corpus file's structure").toEqual(control.corpus);
     expect(stored.structure, "the stored text's structure").toEqual(control.stored);
     expect(stored.blocks.map(({ text }) => text)).toEqual(expected.blocks.map(({ text }) => text));

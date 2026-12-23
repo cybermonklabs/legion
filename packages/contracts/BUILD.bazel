@@ -53,6 +53,12 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = glob([
         "fixtures/**",
         "src/**/*.test.ts",
@@ -61,6 +67,7 @@ bun_script_test(
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

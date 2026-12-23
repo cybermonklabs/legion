@@ -517,9 +517,9 @@ class DeepRow {
     return this.bounded(SERVER_MS, what, work);
   }
 
-  private engine<T>(what: string, run: (timeout: number) => T): T {
+  private async engine<T>(what: string, run: (timeout: number) => Promise<T>): Promise<T> {
     try {
-      return run(ENGINE_MS);
+      return await run(ENGINE_MS);
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ETIMEDOUT") {
         throw new Error(`${what} gave no answer within its ${seconds(ENGINE_MS)} deadline`);
@@ -598,7 +598,7 @@ class DeepRow {
       "Dispatch's round trip of the writing",
       markdownRoundTrip({ markdown })
     );
-    const [written, read] = this.engine(
+    const [written, read] = await this.engine(
       "the shapes of the written document and of the round trip's parse",
       (timeout) => engineReadBack(tree, roundTrip, timeout)
     );
@@ -656,8 +656,10 @@ class DeepRow {
     this.evidence.load.p90Ms = percentile90(this.evidence.load.setDocumentJSONMs);
     if (loaded.length === 0) return;
     await this.attempt("step (1), the loaded documents' shapes", async () => {
-      const [input, ...shapes] = this.engine("the shapes of the loaded documents", (timeout) =>
-        engineShapes([this.fixture.pm_json, ...loaded.map(({ tree }) => tree)], timeout)
+      const [input, ...shapes] = await this.engine(
+        "the shapes of the loaded documents",
+        (timeout) =>
+          engineShapes([this.fixture.pm_json, ...loaded.map(({ tree }) => tree)], timeout)
       );
       for (const [index, { sample }] of loaded.entries()) {
         const shape = shapes[index];
@@ -777,7 +779,7 @@ class DeepRow {
     }
     if (drawn.length === 0) return;
     await this.attempt("step (3), the drawn documents' shapes", async () => {
-      const [want, ...shapes] = this.engine(
+      const [want, ...shapes] = await this.engine(
         "the shapes of the fixture and the drawn documents",
         (timeout) =>
           engineShapes([this.fixture.pm_json, ...drawn.map(({ drawing }) => drawing.tree)], timeout)

@@ -245,9 +245,10 @@ test("live getMarkdown keeps item headings and editor filler", async ({ browser 
     soft(headingsOnMarkerLines(written), "the stored headings on their items' marker lines").toBe(
       HEADING_ITEMS
     );
-    soft(bare(engineDocument(written)), "the browser parser's reading of the stored text").toEqual(
-      bare(EDITED_DOC)
-    );
+    soft(
+      bare(await engineDocument(written)),
+      "the browser parser's reading of the stored text"
+    ).toEqual(bare(EDITED_DOC));
 
     expectItems(await drawnItems(editor), "after the save");
   });

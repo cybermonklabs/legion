@@ -115,7 +115,7 @@ for (const [row, clipboard, header, body] of [
         await expect
           .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
           .toBe(stored);
-        const [table] = engineTables(stored);
+        const [table] = await engineTables(stored);
         const goRead = await goReadBack(stored);
         expect(table.slice(0, 2)).toEqual([header, body]);
         expect(goRead).toContain(tableRows(header, body, indent));
@@ -138,11 +138,11 @@ test("a pipe after two backslashes ends a table cell in Go as in the editor", as
   ];
   const { alice, issue, page } = await openIssue(browser, "Escaped table pipes", written);
   try {
-    expect(engineTables(written)).toEqual([[...cells.slice(0, 2), ["a | b"]]]);
+    expect(await engineTables(written)).toEqual([[...cells.slice(0, 2), ["a | b"]]]);
     await expect.poll(() => drawnRows(page)).toEqual(cells);
     const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
-    expect(engineTables(stored)).toEqual([cells]);
-    expect(engineTables(await goReadBack(stored))).toEqual([cells]);
+    expect(await engineTables(stored)).toEqual([cells]);
+    expect(await engineTables(await goReadBack(stored))).toEqual([cells]);
   } finally {
     await alice.close();
   }
