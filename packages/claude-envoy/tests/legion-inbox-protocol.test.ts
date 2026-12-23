@@ -10,6 +10,7 @@ import {
   type BridgeStopOutcome,
   type BridgeTurn,
   createInboxNotifier,
+  handoffRefusedAck,
   INBOX_ATTEMPT_ROWS_VARIABLE,
   INBOX_RECEIPTS_VARIABLE,
   INBOX_STOP_VARIABLE,
@@ -152,6 +153,8 @@ test("the variables, the lines and the acks are what this plugin writes", async 
     expect(found).toHaveLength(1)
     return found[0] as Line
   }
+  const handoff = ReceiptLineSchema.parse(fixture.receipt_lines["handoff"])
+  if (handoff.kind !== "handoff") throw new Error("the fixture's handoff line is of another kind")
   const written = {
     variables: {
       inbox: INBOX_VARIABLE,
@@ -169,12 +172,15 @@ test("the variables, the lines and the acks are what this plugin writes", async 
       stop: { ...one("stop"), id: fixture.lines["stop"]?.id },
       receipts: { ...one("receipts"), id: fixture.lines["receipts"]?.id },
     },
-    acks: Object.fromEntries(
-      Object.entries(fixture.receipt_lines).map(([kind, line]) => [
-        kind,
-        receiptAck(ReceiptLineSchema.parse(line)),
-      ]),
-    ),
+    acks: {
+      ...Object.fromEntries(
+        Object.entries(fixture.receipt_lines).map(([kind, line]) => [
+          kind,
+          receiptAck(ReceiptLineSchema.parse(line)),
+        ]),
+      ),
+      handoff_refused: handoffRefusedAck(handoff),
+    },
   }
   if (process.env["UPDATE_FIXTURES"] === "1") {
     writeFileSync(FIXTURE, `${JSON.stringify({ ...fixture, ...written }, null, 2)}\n`)
