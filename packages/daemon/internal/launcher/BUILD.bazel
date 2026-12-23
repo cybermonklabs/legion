@@ -20,6 +20,7 @@ go_library(
         "roleinit_other.go",
         "sessionpeer.go",
         "testpg.go",
+        "virtual.go",
         "volumedelete.go",
         "volumedir.go",
         "volumedir_linux.go",
@@ -52,6 +53,7 @@ go_library(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/tlstimeout",
         "@org_golang_x_oauth2//:oauth2",
@@ -65,6 +67,14 @@ go_library(
             "//packages/envoy/programfile",
         ],
         "//conditions:default": [],
+    }),
+)
+
+filegroup(
+    name = "postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
     }),
 )
 
@@ -100,6 +110,7 @@ go_test(
         "process_linux_test.go",
         "reaporphans_test.go",
         "redial_test.go",
+        "roleinit_admin_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
         "roleinit_microvm_helpers_test.go",
@@ -118,6 +129,7 @@ go_test(
         "testpg_disk_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",
         "volumedelete_shipped_test.go",
@@ -135,21 +147,19 @@ go_test(
         "watchman_env_test.go",
         "watchman_test.go",
         "workspace_all_heads_test.go",
+        "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":launcher"],
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short, and the sandbox leaves it writable.
-    env_inherit = ["HOME"],  # keep
+    env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     tags = [
@@ -161,6 +171,8 @@ go_test(
     # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
     # worker image pins, first on PATH, as the launcher finds it in a pod.
     tools = [
+        "git",
+        "jj",
         "postgresql_server",
         "watchman",
     ],  # keep
@@ -199,12 +211,14 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],
     }),
@@ -226,6 +240,7 @@ go_test_part(
     ],
     data = [":listed_go_srcs"],
     deadline = 900,
+    env = {},
     tags = [
         "no-test-services",
         "requires-userns",

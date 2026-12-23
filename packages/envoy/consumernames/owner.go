@@ -25,7 +25,7 @@ func (n *Names) fixed(logical string) string {
 func (n *Names) freshOf(logical, name string) bool {
 	suffix, ok := strings.CutPrefix(name, n.cfg.Prefix(logical)+"~")
 	return ok && suffix != "" && !strings.ContainsFunc(suffix, func(r rune) bool {
-		return !('0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z')
+		return (r < '0' || '9' < r) && (r < 'a' || 'z' < r) && (r < 'A' || 'Z' < r)
 	})
 }
 

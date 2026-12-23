@@ -1313,6 +1313,8 @@ type Store interface {
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
 	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
+	AddSharedReturnReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, place int64, report string, version int, body string) (bool, error)
+	SharedReturnReports(ctx context.Context, tx pgx.Tx, run StepRef, head string) ([]string, error)
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)

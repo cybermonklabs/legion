@@ -89,6 +89,10 @@ copies. A session following `notifications.github.<owner>.<repo>.>` does not rec
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 
+The GitHub push payload's optional `forced` field carries the strings `"true"` or `"false"`,
+from GitHub's Boolean flag.
+A push from an older listener can omit it.
+
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
@@ -1623,8 +1627,8 @@ set may name an older one, so `up` builds its image from the checkout, on the pi
 move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
-The file pins nats-server 2.15.4 by digest: the release Envoy's own tests run their embedded server
-on and the clustered hub runs, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
+The file pins nats-server 2.15.4 by digest: the upstream release of the version Envoy's go.mod
+requires, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
 because the consumer cap the listener sets replaces a limit only 2.15 and later apply: from 2.15 a
 stream that sets no cap is capped by the server at its own default of 1000, where an older server
 leaves such a stream with no limit at all and the listener leaves it as it is. What an older server

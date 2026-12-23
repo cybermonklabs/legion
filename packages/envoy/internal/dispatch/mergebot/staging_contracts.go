@@ -18,8 +18,6 @@ type StagingReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
-	ExecutedTargets(context.Context, string, int64) ([]ExecutedTarget, error)
-	AttemptStarted(context.Context, string, int64, int) (time.Time, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.
@@ -27,6 +25,7 @@ type StagingStore interface {
 	StagingSelectionReader
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
+	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	StartStaging(ctx context.Context, s Staging) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
@@ -50,5 +49,4 @@ type StagingStore interface {
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
-	RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (FailureContext, error)
 }

@@ -69,6 +69,10 @@ const tables = [
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
   "check_states_owed",
+  // The issues owed their task count (migration 20261222175304_task_progress_owed), appended rows
+  // that no foreign key ties to an issue, so the closure below does not find it: a row a scenario
+  // left would owe the next scenario's issue that takes the same key.
+  "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -257,12 +261,17 @@ const tables = [
   "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
+  // A queued parent pull request move left by one scenario would send the next
+  // scenario's pass to GitHub for a row it never wrote.
+  "pull_request_moves_owed",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
   "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_base_force_pushes",
+  "merge_window_file_bootstrap_budget",
   "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
@@ -520,6 +529,8 @@ const kept: Readonly<Record<string, string>> = {
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
+  release_pass_receipts:
+    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   text_trees:

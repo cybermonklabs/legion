@@ -204,8 +204,6 @@ func New(c Config) (*Provider, error) {
 				return nil, err
 			}
 		} else if entry.Session != "" && !exchange.ValidSession(entry.Session) {
-			// An entry naming neither a person nor a job list is a machine that is its service and
-			// nothing else, so its session is all there is to check.
 			return nil, fmt.Errorf("exchange: %s: %s", where, exchange.SessionRule)
 		}
 		if _, listed := p.machines[entry.Account]; listed {
