@@ -1781,15 +1781,12 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
 // (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
-// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. An
-// upgrade whose kept answer has ended by the time the sight gate has resolved its caller is
-// admitted only on the broker's fresh answer, which the gate waits for before anything else
-// (brokerTokenLiveAtUpgrade, liveSocketViewer), so no 101 and no frame goes out on an answer that
-// has ended. Every live socket's first check waits for the upgrade's own resolution of its caller,
-// which the sight gate makes before it reads the caller's viewer (awaitLiveUpgrade,
-// liveSocketViewer), so no check joins and cancels the read that resolution waits on. The checks
-// then run beside the gate's viewer read, as the document socket's do, and a check that closes the
-// socket while that read waits cancels it on purpose and refuses the upgrade with its own answer.
+// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker.
+// Every live socket's first check waits for the upgrade's own resolution of its caller, which the
+// sight gate makes before it reads the caller's viewer (awaitLiveUpgrade, liveSocketViewer), so no
+// check joins and cancels the read that resolution waits on. The checks then run beside the gate's
+// viewer read, as the document socket's do, and a check that closes the socket while that read
+// waits cancels it on purpose and refuses the upgrade with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
@@ -1800,11 +1797,9 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
 // resolves the caller first, with a store or without one, and there observes the upgrade's time on
-// authentication, since nothing behind it resolves the caller again. A broker-issued token whose
-// kept answer has ended by then is asked of the broker afresh (brokerTokenLiveAtUpgrade), and its
-// refusal refuses the upgrade before the socket's checks start. It then signals the resolution
-// (liveUpgradeResolved), whatever the resolution answered, so the socket's checks start, and reads
-// the viewer (requestViewerOf), which reads the resolution the request carries.
+// authentication, since nothing behind it resolves the caller again, and signals the resolution
+// (liveUpgradeResolved), whatever it answered, so the socket's checks start. It then reads the
+// viewer (requestViewerOf), which reads the resolution the request carries.
 //
 // A check that closes the socket while that read waits cancels the read with the socket's context
 // (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
@@ -1815,11 +1810,6 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 		r = s.withResolvedCaller(r)
 	}
 	authTimeOf(r.Context()).observe()
-	if decided, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided.err == nil {
-		if err := s.brokerTokenLiveAtUpgrade(r); err != nil {
-			return r, model.Viewer{}, false, err
-		}
-	}
 	liveUpgradeResolved(r)
 	r, viewer, resolved, err := s.requestViewerOf(r)
 	if err != nil && r.Context().Err() != nil {
@@ -1831,8 +1821,7 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 }
 
 // socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted, or whose broker-issued token's fresh ask at the upgrade did
-// (brokerTokenLiveAtUpgrade): what a request with the same credential is answered where the check
+// the upgrade was admitted: what a request with the same credential is answered where the check
 // judged it, and a fault of the server's where it had no answer in time. A check past its bound
 // (errCheckPastBound), and a broker token's check with no answer from the broker by its deadline
 // (identity.ErrCredentialExpired, brokerTokenStillLive), are errCheckPastBound, which the gate
@@ -1991,12 +1980,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // The gate's wait so adds nothing to how long a revoked credential's socket outlives it. The
 // document socket's checks start inside its credential rule, once its caller is resolved. A broker
 // token's socket's first check falls at the end of the kept answer its upgrade's verification read
-// (brokerTokenActor) where that end comes first. Where that end has passed by the time the upgrade
-// has resolved its caller, as where the proof's spend outlasted it, the upgrade is admitted only on
-// the broker's fresh answer, asked before the checks start (brokerTokenLiveAtUpgrade: the live
-// socket's sight gate waits for it before it signals the resolution, and the document socket's
-// caller before it hands the request on), so the first check falls at that fresh answer's end and
-// asks nothing again for the end that passed (wakeAtKeptEnd).
+// (brokerTokenActor) where that end comes first, and at once where it has passed by then, whatever
+// waited between (wakeAtKeptEnd).
 //
 // For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
 // socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
@@ -2062,9 +2047,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				// anywhere inside the CredentialCheck second before its deadline, so a sound
 				// socket would close for a reopen whenever the broker's answer took longer than
 				// what remained of that second. An end that has already passed is checked at
-				// once when no check has begun since it: the check after one that began before
-				// the end and returned after it, and a first check whose end passed after its
-				// upgrade's fresh ask looked at it (brokerTokenLiveAtUpgrade). An end at or before
+				// once when no check has begun since it: the socket's first check, whatever
+				// waited between the upgrade's verification and its resolution, and the check
+				// after one that began before the end and returned after it. An end at or before
 				// the last check's start is one that check took and did not refresh, as where a
 				// test replaces brokerTokenCheck, and it waits for the next check rather than
 				// re-arm the timer at once on every pass.
@@ -2137,16 +2122,15 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					checked = s.startBoundedCheck(check, stillResolves)
 				case err := <-checked:
 					checked = nil
-					if err == nil {
-						wakeAtKeptEnd()
-					}
-					// Counted once the check after it is armed, and before a refusal closes the
-					// socket, so a test that waits on the count reads where that check falls.
-					s.heartbeatChecks.Add(1)
 					if err != nil {
+						s.heartbeatChecks.Add(1)
 						closeFor(err)
 						return
 					}
+					wakeAtKeptEnd()
+					// Counted once the check after it is armed, so a test that waits on the
+					// count reads where that check falls.
+					s.heartbeatChecks.Add(1)
 				}
 			}
 		}()
