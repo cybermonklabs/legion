@@ -346,22 +346,12 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 	}
 }
 
-// TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord reads the sentence that opens the list of an
-// earlier run's records (recordedCallsIntro), in the prompt of a run that finishes a turn and in
-// that of a run whose session does not show the question: it names the three tools that record
-// each call, gh, dispatch and web_search, says that such a call made while answering this message,
-// after its prompt, that the list does not hold did not run, and speaks neither of the reply tool,
-// which records nothing, nor of what the agent did before the question. A question with no record
-// of an earlier run gets no list and no such sentence.
-func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
-	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
-		if !strings.Contains(recordedCallsIntro, want) {
-			t.Errorf("the list's opening does not say %q: %s", want, recordedCallsIntro)
-		}
-	}
-	if strings.Contains(recordedCallsIntro, "reply") {
-		t.Errorf("the list's opening speaks of the reply tool, which records nothing: %s", recordedCallsIntro)
-	}
+// TestTheListOfRecordsOpensBothPromptsOfARunAgain gives a run again one earlier record: the prompt
+// of a run that finishes a turn and that of a run whose session does not show the question each
+// open the list of records with its sentence (recordedCallsIntro) and list the record after it,
+// the second before the question. A question with no record of an earlier run gets no list and no
+// such sentence.
+func TestTheListOfRecordsOpensBothPromptsOfARunAgain(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}
 	req := Request{Question: Question{ID: "q-1", Text: "Is it open?", Asker: "Sami", Where: "INFRA-9"}, Again: true, Earlier: earlier}

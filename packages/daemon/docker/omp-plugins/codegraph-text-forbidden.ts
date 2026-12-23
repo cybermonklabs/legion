@@ -36,8 +36,7 @@ const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
   first: new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, "")),
 }));
 
-// Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them. Row I
-// of codegraph-text.test.ts calls this on every literal of the CodeGraph bundle (about 48,000), and
+// Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them.
 // matchAll copies its pattern on each call, so a line is tested first with the stateless copy and
 // matchAll runs only on a line that matches. matchAll reads the shared pattern's lastIndex, which
 // nothing here moves, and steps its own copy.

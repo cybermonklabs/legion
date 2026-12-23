@@ -90,16 +90,18 @@ func startShortOfDescriptors() int {
 
 // peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
 //   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
-//     writes the type of each command it reads on stderr (`command <type>`); answers `slow` only
-//     after the next command, get_messages_page with the two pages of pagedMessages (the second
-//     for the cursor the first names; an error for a page of any other limit than messagesPage),
-//     and every other command at once, echoing its type; exits on stdin's end.
+//     writes the type of each command it reads on stderr (`command <type>`); holds the answer to
+//     `slow`, says so in a notice ("holding slow"), and answers it only after the next command;
+//     answers get_messages_page with the two pages of pagedMessages (the second for the cursor the
+//     first names; an error for a page of any other limit than messagesPage), and every other
+//     command at once, echoing its type; exits on stdin's end.
 //   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
 //   - held: writes on stderr the line the pin writes as it stops a session another process writes,
 //     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
 //   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
 //     waits to be killed.
-//   - unready: writes nothing, reads nothing, and waits until a signal ends it.
+//   - unready: writes "unready" on stderr and nothing on stdout, reads nothing, and waits until a
+//     signal ends it.
 func peer(mode string) {
 	out := bufio.NewWriter(os.Stdout)
 	write := func(line string) {
@@ -107,6 +109,7 @@ func peer(mode string) {
 		_ = out.Flush()
 	}
 	if mode == "unready" {
+		fmt.Fprintln(os.Stderr, "unready")
 		time.Sleep(time.Hour)
 	}
 	write(`{"type":"ready","protocolVersion":1,"maxFrameBytes":1048576}`)
@@ -165,6 +168,7 @@ func peer(mode string) {
 		switch command.Type {
 		case "slow":
 			held = answer(command.ID, command.Type)
+			write(`{"type":"notice","level":"info","message":"holding slow"}`)
 			continue
 		case "get_messages_page":
 			page := fmt.Sprintf(`{"messages":[%s,%s],"nextCursor":"page-2","totalMessages":3}`, pagedMessages[0], pagedMessages[1])
@@ -285,7 +289,9 @@ func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
 }
 
 // TestClientAnswersEachCallByItsID has two calls in flight whose responses come in the other order:
-// each call gets its own, and a response that is no success is the call's error with its code.
+// each call gets its own, and a response that is no success is the call's error with its code. The
+// fast call goes out once the peer says it holds the slow call's answer, so the slow call is in
+// flight when the fast one is sent and answered.
 func TestClientAnswersEachCallByItsID(t *testing.T) {
 	c := startPeer(t, "frames", time.Second, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -298,7 +304,14 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 		}
 		slow <- resp
 	}()
-	time.Sleep(200 * time.Millisecond)
+	for held := false; !held; {
+		frame := testwait.Receive(t, "the peer's notice that it holds the slow call's answer", c.Events())
+		if frame.Raw == nil {
+			t.Fatal("the peer's events ended before it held the slow call's answer")
+		}
+		var notice Notice
+		held = frame.Decode(&notice) == nil && notice.Message == "holding slow"
+	}
 	fast, err := c.Call(ctx, "fast", nil)
 	if err != nil || fast.Command != "fast" {
 		t.Fatalf("fast = %+v, %v", fast, err)
@@ -368,7 +381,8 @@ func TestEachMessageReadsEveryPage(t *testing.T) {
 }
 
 // TestCloseEndsAProcessNotYetReadyAtOnce closes a process that has written no ready frame: it reads
-// no command, so Close signals it at once rather than sending abort and waiting out the grace.
+// no command, so Close signals it at once rather than sending abort and waiting out the grace. The
+// close comes once the process says on stderr that it runs.
 func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -379,7 +393,8 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	t.Cleanup(c.Close)
+	testwait.Eventually(t, "the unready peer to say it runs", func() bool { return strings.Contains(c.Stderr(), "unready") })
 	start := time.Now()
 	c.Close()
 	if took := time.Since(start); took > abortWait {

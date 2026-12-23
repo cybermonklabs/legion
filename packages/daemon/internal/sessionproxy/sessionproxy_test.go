@@ -1019,17 +1019,24 @@ func TestCloseLetsAConnectionFinishInsideTheDrain(t *testing.T) {
 // The context a proxy was started with bounds its start and nothing after: once Start has returned,
 // cancelling it leaves the proxy serving, with its dialer open and every connection still dialed
 // upstream, and only Close ends it. The launcher relies on this to serve a child through its stop
-// grace when the container is told to stop and the context it started the proxy with is gone.
+// grace when the container is told to stop and the context it started the proxy with is gone. The
+// proxy's own serving context, which its dialer is built with, is read as cancel returns: it has
+// not ended, and the proxy keeps serving after it.
 func TestCancellingTheContextLeavesAStartedProxyServingUntilClose(t *testing.T) {
 	up := newUpstream(t)
 	dialer := &fakeDialer{addr: up.listener.Addr().String()}
 	socket := socketPath(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	proxy := startProxy(ctx, t, up, dialer, socket)
+	var serving context.Context
+	proxy := startConfigured(ctx, t, up, Config{Socket: socket, NewDialer: func(built context.Context, signer Signer) (Dialer, error) {
+		serving = built
+		return dialer.build(built, signer)
+	}})
 
 	cancel()
-	// Long enough for anything that watched the context to have acted on it.
-	time.Sleep(100 * time.Millisecond)
+	if err := serving.Err(); err != nil {
+		t.Fatalf("the proxy's serving context ended with its start context: %v", err)
+	}
 
 	client, err := net.Dial("unix", socket)
 	if err != nil {

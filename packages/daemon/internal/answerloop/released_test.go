@@ -51,81 +51,36 @@ func releasedNumberedImplementerRig(t *testing.T) (*rig, string) {
 	return r, path
 }
 
-func TestReleasedNumberedAgentReceiveWakesItsOwnClaim(t *testing.T) {
-	t.Parallel()
-	r, path := releasedNumberedImplementerRig(t)
-	before := fileContent(t, path)
-	handoff := dispatchHandoff(numberedImplementerSession, bare("comment.created", person, new("LEGION-9"),
-		map[string]any{"id": "c-numbered", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
-	handoff.RoleToken = string(numberedImplementerToken)
-	r.receive(handoff)
-	if len(r.rec.wakes) != 1 {
-		t.Fatalf("wakes = %+v; want one for implementer-2", r.rec.wakes)
-	}
-	wake := r.rec.wakes[0]
-	if wake.Token != numberedImplementerToken || wake.Role != claim.RoleImplementer || wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" {
-		t.Fatalf("wake = %+v; want implementer-2's own claim and conversation", wake)
-	}
-	if !strings.Contains(wake.Text, "Thanks, that settles it.") || wake.Decision != nil {
-		t.Fatalf("wake = %+v; want the comment with no decision", wake)
-	}
-	if len(r.questions()) != 0 || r.answerCount() != 0 || len(r.dispatch.posts()) != 0 || len(r.listener.posts()) != 0 ||
-		len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || fileContent(t, path) != before {
-		t.Fatal("a comment that asks nothing recorded a question, answered, posted, passed on or changed the conversation")
-	}
+// releasedAgent is an agent whose claim the daemon released, as a row of a test runs for it: its
+// session, its claim's token and role, and the rig that records its conversation and releases it.
+type releasedAgent struct {
+	name    string
+	session string
+	token   claim.Token
+	role    claim.Role
+	rig     func(t *testing.T) (*rig, string)
 }
 
-func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
-	t.Parallel()
-	r, _ := releasedNumberedImplementerRig(t)
-	handoff := dispatchHandoff(numberedImplementerSession, answeredEvent(34, person, askID, "question", []string{"B"}, new("Use B. Why did you test A?")))
-	handoff.RoleToken = string(numberedImplementerToken)
-	r.receive(handoff)
-	q := r.only()
-	if q.Token != numberedImplementerToken || q.Role != claim.RoleImplementer || !q.Wake || !q.HoldsDecision || len(r.rec.wakes) != 0 {
-		t.Fatalf("question = %+v, wakes = %+v; want implementer-2's decision held until its answer is posted", q, r.rec.wakes)
-	}
-	r.drain()
-	q = r.only()
-	if q.State != store.QuestionPosted || r.answerCount() != 1 || len(r.dispatch.posts()) != 1 || len(r.rec.wakes) != 1 {
-		t.Fatalf("question = %+v, answers %d, posts %s, wakes %+v; want one posted answer and one wake",
-			q, r.answerCount(), describe(r.dispatch.posts()), r.rec.wakes)
-	}
-	wake := r.rec.wakes[0]
-	if wake.Token != numberedImplementerToken || wake.Key != q.ID || wake.Role != claim.RoleImplementer ||
-		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
-		t.Fatalf("wake = %+v; want the held decision addressed to implementer-2's own claim", wake)
-	}
-	if !strings.Contains(wake.Text, "already answered the question in this message") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
-		t.Fatalf("wake text = %q, posts at wake = %s; want the answer posted before its wake", wake.Text, r.rec.atWake[0])
-	}
-	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
-		t.Fatal("the numbered agent's held decision was passed on or forwarded instead")
-	}
+var (
+	releasedTester = releasedAgent{name: "the tester", session: "ses_tester", token: testerToken, role: claim.RoleTester, rig: releasedRig}
+	// releasedImplementer2 is a numbered agent: a wake that took its role's first claim for its own
+	// would reach the wrong agent.
+	releasedImplementer2 = releasedAgent{name: "implementer-2", session: numberedImplementerSession, token: numberedImplementerToken,
+		role: claim.RoleImplementer, rig: releasedNumberedImplementerRig}
+)
+
+// to is h addressed to a's own claim.
+func (a releasedAgent) to(h intake.Handoff) intake.Handoff {
+	h.RoleToken = string(a.token)
+	return h
 }
 
-func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) {
-	t.Parallel()
-	r, path := releasedNumberedImplementerRig(t)
-	before := fileContent(t, path)
-	r.answer = func(req answer.Request) (answer.Reply, error) {
-		reply := answered(req, "I would need my working copy.")
-		reply.Kind = answer.NotAnswered
-		return reply, nil
-	}
-	handoff := messageHandoff(numberedImplementerSession, "m-numbered", 1, "Run the suite?")
-	handoff.RoleToken = string(numberedImplementerToken)
-	r.receive(handoff)
-	r.drain()
-	assertWoken(t, r, path, before, "Run the suite?")
-	q, wake := r.only(), r.rec.wakes[0]
-	if q.Token != numberedImplementerToken || q.Role != claim.RoleImplementer || q.HoldsDecision ||
-		wake.Token != numberedImplementerToken || wake.Role != claim.RoleImplementer ||
-		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision != nil {
-		t.Fatalf("question = %+v, wake = %+v; want the unanswered question addressed to implementer-2's own claim", q, wake)
-	}
-	if r.answerCount() != 1 || len(r.rec.decisions) != 0 {
-		t.Fatalf("answers = %d, decisions = %+v; want one attempted answer and no decision passed on", r.answerCount(), r.rec.decisions)
+// assertAddressed fails the test unless wake is addressed to a's own claim and conversation on
+// LEGION-9.
+func assertAddressed(t *testing.T, wake Wake, a releasedAgent) {
+	t.Helper()
+	if wake.Token != a.token || wake.Role != a.role || wake.Session != a.session || wake.Issue != "LEGION-9" {
+		t.Errorf("wake = %+v; want %s's own claim %s (%s) and conversation %s on LEGION-9", wake, a.name, a.token, a.role, a.session)
 	}
 }
 
@@ -148,92 +103,111 @@ func TestIdleReleasedAgentsQuestionIsAnsweredAndWakesNothing(t *testing.T) {
 
 // A person's answer to the released agent's ask that also asks is held: Decisions is told
 // nothing, the question is answered and posted on the ask's thread, and only then is the agent
-// given the answer through one wake, which says where the loop posted its answer. The wake is
-// asked for once its question is done, however often the answer is handed off, and the loop's
-// answer was posted when it was.
+// given the answer through one wake, which says where the loop posted its answer and is addressed
+// to the agent's own claim, a numbered agent's too. The wake is asked for once its question is
+// done, however often the answer is handed off, and the loop's answer was posted when it was.
 func TestIdleReleasedAgentsDecisionThatAlsoAsksIsGivenOnceItsAnswerIsIn(t *testing.T) {
-	r, _ := releasedRig(t)
-	decided := dispatchHandoff("ses_tester", answeredEvent(34, person, askID, "question", []string{"B"}, new("Use B. Why did you test A?")))
-	r.receive(decided)
-	if q := r.only(); !q.Wake || len(r.rec.wakes) != 0 {
-		t.Fatalf("question = %+v and wakes %+v at the hand-off; want the decision held on its question, nothing given yet", q, r.rec.wakes)
-	}
-	r.receive(decided)
-	r.drain()
-	r.restart()
-	r.receive(decided)
-	r.drain()
-	q := r.only()
-	if q.State != store.QuestionPosted || r.answerCount() != 1 || len(r.dispatch.posts()) != 1 {
-		t.Fatalf("question = %s after %d answers and posts %s; want it posted once", q.State, r.answerCount(), describe(r.dispatch.posts()))
-	}
-	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 {
-		t.Fatalf("decisions %+v, passed %+v; want nothing told to the architect or the controller", r.rec.decisions, r.rec.passed)
-	}
-	if len(r.rec.wakes) != 1 {
-		t.Fatalf("wakes = %+v; want one", r.rec.wakes)
-	}
-	wake := r.rec.wakes[0]
-	if wake.Key != q.ID || wake.Session != "ses_tester" || wake.Issue != "LEGION-9" {
-		t.Fatalf("wake = %+v; want the question's own, for ses_tester on LEGION-9", wake)
-	}
-	for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "already answered the question in this message",
-		"dispatch://LEGION-9/ask/" + askID, "do not answer it again"} {
-		if !strings.Contains(wake.Text, want) {
-			t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
-		}
-	}
-	if !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
-		t.Fatal("the wake was asked for before the loop's answer was posted")
+	for _, a := range []releasedAgent{releasedTester, releasedImplementer2} {
+		t.Run(a.name, func(t *testing.T) {
+			r, _ := a.rig(t)
+			decided := a.to(dispatchHandoff(a.session, answeredEvent(34, person, askID, "question", []string{"B"}, new("Use B. Why did you test A?"))))
+			r.receive(decided)
+			if q := r.only(); !q.Wake || !q.HoldsDecision || q.Token != a.token || q.Role != a.role || len(r.rec.wakes) != 0 {
+				t.Fatalf("question = %+v and wakes %+v at the hand-off; want %s's decision held on its question, nothing given yet", q, r.rec.wakes, a.name)
+			}
+			r.receive(decided)
+			r.drain()
+			r.restart()
+			r.receive(decided)
+			r.drain()
+			q := r.only()
+			if q.State != store.QuestionPosted || r.answerCount() != 1 || len(r.dispatch.posts()) != 1 {
+				t.Fatalf("question = %s after %d answers and posts %s; want it posted once", q.State, r.answerCount(), describe(r.dispatch.posts()))
+			}
+			if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
+				t.Fatalf("decisions %+v, passed %+v, listener posts %s; want nothing told to the architect or the controller, nothing forwarded",
+					r.rec.decisions, r.rec.passed, describe(r.listener.posts()))
+			}
+			if len(r.rec.wakes) != 1 {
+				t.Fatalf("wakes = %+v; want one", r.rec.wakes)
+			}
+			wake := r.rec.wakes[0]
+			assertAddressed(t, wake, a)
+			if wake.Key != q.ID || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
+				t.Fatalf("wake = %+v; want the question's own, naming the decision dispatch:34", wake)
+			}
+			for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "already answered the question in this message",
+				"dispatch://LEGION-9/ask/" + askID, "do not answer it again"} {
+				if !strings.Contains(wake.Text, want) {
+					t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
+				}
+			}
+			if !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
+				t.Fatal("the wake was asked for before the loop's answer was posted")
+			}
+		})
 	}
 }
 
 // For a released agent, every reply the loop would not post as its answer, and so would pass on
 // or end with nothing, goes to the agent itself: nothing is posted, nothing is written into the
 // conversation, the controller is told nothing, and the agent is given the message through one
-// wake and the question ends woken.
+// wake, addressed to its own claim (a numbered agent's too) and naming no decision, and the
+// question ends woken.
 // A post refused for good is given the same way in place of its pass-on. The control is
 // TestTheReplyKindDecidesWhatIsPostedAndPassedOn, the same replies for an agent that is not
 // released.
 func TestIdleReleasedAgentsRepliesTheLoopDoesNotPostWakeIt(t *testing.T) {
+	notAnswered := func(req answer.Request) answer.Reply {
+		reply := answered(req, "I would need my working copy.")
+		reply.Kind = answer.NotAnswered
+		return reply
+	}
 	for _, tc := range []struct {
 		name  string
+		agent releasedAgent
 		reply func(req answer.Request) answer.Reply
 	}{
-		{"not answered", func(req answer.Request) answer.Reply {
-			reply := answered(req, "I would need my working copy.")
-			reply.Kind = answer.NotAnswered
-			return reply
-		}},
-		{"needs work", func(req answer.Request) answer.Reply {
+		{"not answered", releasedTester, notAnswered},
+		{"not answered, for a numbered agent", releasedImplementer2, notAnswered},
+		{"needs work", releasedTester, func(req answer.Request) answer.Reply {
 			reply := answered(req, "That needs a run of my phase; nothing starts.")
 			reply.Kind = answer.NeedsWork
 			return reply
 		}},
-		{"asks nothing", func(req answer.Request) answer.Reply {
+		{"asks nothing", releasedTester, func(req answer.Request) answer.Reply {
 			reply := answered(req, "Noted.")
 			reply.Kind = answer.None
 			return reply
 		}},
-		{"a fault with no model call", func(answer.Request) answer.Reply {
+		{"a fault with no model call", releasedTester, func(answer.Request) answer.Reply {
 			return answer.Reply{Kind: answer.NotAnswered, Fault: answer.AnswerSeconds}
 		}},
-		{"a fault after a model call", func(req answer.Request) answer.Reply {
+		{"a fault after a model call", releasedTester, func(req answer.Request) answer.Reply {
 			reply := answered(req, "Half an answer.")
 			reply.Kind, reply.Fault = answer.NotAnswered, answer.ModelCalls
 			return reply
 		}},
-		{"the tool list refused", func(answer.Request) answer.Reply {
+		{"the tool list refused", releasedTester, func(answer.Request) answer.Reply {
 			return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, path := releasedRig(t)
+			a := tc.agent
+			r, path := a.rig(t)
 			before := fileContent(t, path)
 			r.answer = func(req answer.Request) (answer.Reply, error) { return tc.reply(req), nil }
-			r.receive(envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-1", "agent.ses_tester.k1", "Run the suite?"))
+			r.receive(a.to(envoyHandoff("notifications.agent."+a.session, a.session, "evt-1", "agent."+a.session+".k1", "Run the suite?")))
 			r.drain()
 			assertWoken(t, r, path, before, "Run the suite?")
+			q, wake := r.only(), r.rec.wakes[0]
+			assertAddressed(t, wake, a)
+			if q.Token != a.token || q.Role != a.role || q.HoldsDecision || wake.Decision != nil {
+				t.Fatalf("question = %+v, wake = %+v; want the question %s's own, holding no decision, and a wake naming none", q, wake, a.name)
+			}
+			if r.answerCount() != 1 || len(r.rec.decisions) != 0 {
+				t.Fatalf("answers = %d, decisions = %+v; want one attempted answer and no decision passed on", r.answerCount(), r.rec.decisions)
+			}
 		})
 	}
 	t.Run("over the daily limit", func(t *testing.T) {
@@ -418,21 +392,17 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 	})
 }
 
-// A released agent is given what reaches it and asks it nothing, once each by its own identity:
-// a root comment that mentions nobody, a person's decision that asks nothing besides (in place of
-// Decisions), and the loop's own answer to it as an asker (in place of the send that keeps it for
-// a stopped asker). The
-// daemon's own post, an agent's comment carrying the loop's own mark, the daemon's own notice and
-// the broker's message are none of the agent's and give it nothing. For an agent that is not
-// released, the same hand-offs give nothing, and the decision goes to Decisions.
+// A released agent is given what reaches it and asks it nothing, once each by its own identity
+// and addressed to its own claim, a numbered agent's too: a root comment that mentions nobody, a
+// person's decision that asks nothing besides (in place of Decisions), and the loop's own answer to
+// it as an asker (in place of the send that keeps it for a stopped asker). The daemon's own post,
+// an agent's comment carrying the loop's own mark, the daemon's own notice and the broker's message
+// are none of the agent's and give it nothing. For an agent that is not released, the same
+// hand-offs give nothing, and the decision goes to Decisions.
 func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *testing.T) {
 	daemon := intake.DispatchActor{Kind: "session", ID: dispatch.DaemonSessionPrefix + "legion"}
 	// The loop and its tools post in a stopped agent's session alone: there its mark is its own.
 	asker := intake.DispatchActor{Kind: "session", ID: "ses_asker"}
-	comment := dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
-		map[string]any{"id": "c-root", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
-	decided := dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil))
-	ownAnswer := answerHandoff("ses_tester", "ses_asker", "evt-answer", "agent.ses_tester.kans", "Plum.\n\n"+intake.AnswerMarker+"0123 -->")
 	// Each Dispatch event comes in an envelope of its own. A hand-off told to the agent that names no
 	// item a question names (handoffMessage) is keyed by its envelope's dedupe key, so one that shared
 	// the root comment's envelope would share that comment's wake key and hide a wake it wrongly made.
@@ -440,46 +410,69 @@ func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *t
 		h.Envelope.EventID, h.Envelope.DedupeKey = id, id
 		return h
 	}
-	notYours := []intake.Handoff{
-		ownEnvelope(dispatchHandoff("ses_tester", bare("comment.created", daemon, new("LEGION-9"),
-			map[string]any{"id": "c-daemon", "issue_key": "LEGION-9", "body": "LEGION-9 moved to testing."})), "dispatch-daemon"),
-		ownEnvelope(dispatchHandoff("ses_tester", bare("comment.created", asker, new("LEGION-9"),
-			map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + "0123 -->"})), "dispatch-marked"),
-		envoyHandoff("notifications.role."+string(testerToken), "ses_tester", "evt-notice", "legion-outbox:7", "phase-finished on LEGION-9"),
-	}
-	broker := envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-broker", "envoy.k1", "your session was reaped")
-	broker.Envelope.Source = "envoy"
-	notYours = append(notYours, broker)
-
-	r, path := releasedRig(t)
-	before := fileContent(t, path)
-	for _, h := range append([]intake.Handoff{comment, decided, ownAnswer, comment, decided, ownAnswer}, notYours...) {
-		r.receive(h)
-	}
-	if all := r.questions(); len(all) != 0 {
-		t.Fatalf("questions = %+v; want none recorded", all)
-	}
-	if len(r.rec.decisions) != 0 || fileContent(t, path) != before {
-		t.Fatalf("decisions = %+v, conversation changed %t; want neither", r.rec.decisions, fileContent(t, path) != before)
-	}
-	if len(r.rec.wakes) != 3 {
-		t.Fatalf("wakes = %+v; want one each for the comment, the decision and the loop's answer", r.rec.wakes)
-	}
-	for i, want := range []string{"Thanks, that settles it.", "Selected: B", "Plum."} {
-		if !strings.Contains(r.rec.wakes[i].Text, want) {
-			t.Errorf("wake %d tells the agent %q; want it to hold %q", i, r.rec.wakes[i].Text, want)
+	// handoffs are the comment, the decision and the loop's answer that reach a, and the hand-offs
+	// that are none of a's.
+	handoffs := func(a releasedAgent) (comment, decided, ownAnswer intake.Handoff, notYours []intake.Handoff) {
+		comment = a.to(dispatchHandoff(a.session, bare("comment.created", person, new("LEGION-9"),
+			map[string]any{"id": "c-root", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil})))
+		decided = a.to(dispatchHandoff(a.session, answeredEvent(35, person, askID, "question", []string{"B"}, nil)))
+		ownAnswer = a.to(answerHandoff(a.session, "ses_asker", "evt-answer", "agent."+a.session+".kans", "Plum.\n\n"+intake.AnswerMarker+"0123 -->"))
+		broker := envoyHandoff("notifications.agent."+a.session, a.session, "evt-broker", "envoy.k1", "your session was reaped")
+		broker.Envelope.Source = "envoy"
+		for _, h := range []intake.Handoff{
+			ownEnvelope(dispatchHandoff(a.session, bare("comment.created", daemon, new("LEGION-9"),
+				map[string]any{"id": "c-daemon", "issue_key": "LEGION-9", "body": "LEGION-9 moved to testing."})), "dispatch-daemon"),
+			ownEnvelope(dispatchHandoff(a.session, bare("comment.created", asker, new("LEGION-9"),
+				map[string]any{"id": "c-marked", "issue_key": "LEGION-9", "body": "Plum.\n\n" + intake.AnswerMarker + "0123 -->"})), "dispatch-marked"),
+			envoyHandoff("notifications.role."+string(a.token), a.session, "evt-notice", "legion-outbox:7", "phase-finished on LEGION-9"),
+			broker,
+		} {
+			notYours = append(notYours, a.to(h))
 		}
+		return comment, decided, ownAnswer, notYours
 	}
 
-	notReleased := newRig(t)
-	notReleased.conversation("ses_tester", testerToken, 0)
-	for _, h := range append([]intake.Handoff{comment, decided}, notYours...) {
-		notReleased.receive(h)
+	for _, a := range []releasedAgent{releasedTester, releasedImplementer2} {
+		t.Run(a.name, func(t *testing.T) {
+			comment, decided, ownAnswer, notYours := handoffs(a)
+			r, path := a.rig(t)
+			before := fileContent(t, path)
+			for _, h := range append([]intake.Handoff{comment, decided, ownAnswer, comment, decided, ownAnswer}, notYours...) {
+				r.receive(h)
+			}
+			if all := r.questions(); len(all) != 0 {
+				t.Fatalf("questions = %+v; want none recorded", all)
+			}
+			if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || r.answerCount() != 0 || fileContent(t, path) != before {
+				t.Fatalf("decisions = %+v, passed %+v, answers %d, conversation changed %t; want none", r.rec.decisions, r.rec.passed, r.answerCount(), fileContent(t, path) != before)
+			}
+			if len(r.dispatch.posts()) != 0 || len(r.listener.posts()) != 0 {
+				t.Fatalf("posts = %s %s; want none", describe(r.dispatch.posts()), describe(r.listener.posts()))
+			}
+			if len(r.rec.wakes) != 3 {
+				t.Fatalf("wakes = %+v; want one each for the comment, the decision and the loop's answer", r.rec.wakes)
+			}
+			for i, want := range []string{"Thanks, that settles it.", "Selected: B", "Plum."} {
+				assertAddressed(t, r.rec.wakes[i], a)
+				if !strings.Contains(r.rec.wakes[i].Text, want) {
+					t.Errorf("wake %d tells the agent %q; want it to hold %q", i, r.rec.wakes[i].Text, want)
+				}
+			}
+		})
 	}
-	if len(notReleased.rec.wakes) != 0 || len(notReleased.rec.decisions) != 1 {
-		t.Fatalf("for an agent that is not released: wakes %+v, decisions %+v; want no wake and the decision passed on",
-			notReleased.rec.wakes, notReleased.rec.decisions)
-	}
+
+	t.Run("an agent that is not released", func(t *testing.T) {
+		comment, decided, _, notYours := handoffs(releasedTester)
+		notReleased := newRig(t)
+		notReleased.conversation("ses_tester", testerToken, 0)
+		for _, h := range append([]intake.Handoff{comment, decided}, notYours...) {
+			notReleased.receive(h)
+		}
+		if len(notReleased.rec.wakes) != 0 || len(notReleased.rec.decisions) != 1 {
+			t.Fatalf("for an agent that is not released: wakes %+v, decisions %+v; want no wake and the decision passed on",
+				notReleased.rec.wakes, notReleased.rec.decisions)
+		}
+	})
 }
 
 // A wake that gives a released agent a person's decision on its ask names that decision

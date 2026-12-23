@@ -123,15 +123,14 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 // Credentials once the one it holds has expired: a source that keeps its first token (a static
 // one, or one given a fixed Lifetime, which the library never refreshes) hands the connector an
 // expired token at its first refresh after that hour, and every connection the generation opens
-// after it is refused. The fake's tokens expire within seconds, so each dial after the first one
-// finds both tokens expired; every Admin API call must still carry the impersonated tokens, never
-// the pod's own.
+// after it is refused. The fake's tokens expire five seconds after they are minted, inside the ten
+// seconds before its expiry at which the library takes a token as expired (oauth2's expiryDelta),
+// so each token is expired from the moment it is minted and the next dial must mint both again;
+// every Admin API call must still carry the impersonated tokens, never the pod's own.
 func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	usePodCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	// The library takes a token as expired ten seconds before its expiry (oauth2's expiryDelta),
-	// and IAM's expireTime has whole seconds, so each token lasts between one and two seconds.
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	iam := &iamCredentialsFake{t: t, lifetime: 5 * time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
 	if err != nil {
@@ -152,20 +151,14 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 		}
 		return n
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for mints(apiScopes) < 2 || mints(loginScopes) < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("after 20 s of dials, the API source minted %d tokens and the login source %d, want two each: a source that keeps its first token signs in with it after it expires; the fake saw %+v",
-				mints(apiScopes), mints(loginScopes), iam.requests())
+	// Each dial ends with the connector's refusal (the instance has no private address), which drops
+	// the instance from its cache, so the next dial refreshes it and asks both sources again.
+	for dials := 0; mints(apiScopes) < 2 || mints(loginScopes) < 2; dials++ {
+		if dials == 3 {
+			t.Fatalf("after %d dials, the API source minted %d tokens and the login source %d, want two each: a source that keeps its first token signs in with it after it expires; the fake saw %+v",
+				dials, mints(apiScopes), mints(loginScopes), iam.requests())
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if conn, err := dialer.Dial(ctx, testInstance); conn != nil {
-			_ = conn.Close()
-		} else if err == nil {
-			t.Fatal("Dial returned neither a connection nor an error")
-		}
-		cancel()
-		time.Sleep(time.Second)
+		dialOnce(t, dialer)
 	}
 
 	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after its token expired")
@@ -206,20 +199,18 @@ func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t 
 // The kubelet rewrites the writer token before it expires, and a proxy serves its generation for
 // days, so each exchange reads the token file again: a source that kept what it read first would
 // send an expired token once that one ran out, and every connection after it would be refused.
-// Here the federated token and the impersonated ones each last two seconds at most, so dials a
-// second apart exchange again. Once the file is rewritten, the exchanges send its new contents,
-// and none sends the old contents again.
+// Here the federated token lasts a minute, less than writerTokenEarlyRefresh, the margin before its
+// expiry at which the proxy exchanges again, and the impersonated tokens five seconds, less than
+// the library's ten (TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire): each is expired from
+// the moment it is given, so every dial mints and exchanges again. Once the file is rewritten, the
+// next dial's exchanges send its new contents, and none sends the old contents again.
 func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	neverAskThePodsCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWriterToken(t, tokenFile, "writer-token-1")
-	// The proxy exchanges again writerTokenEarlyRefresh before the federated token's expiry, so a
-	// token with two seconds more than that lasts two seconds.
-	sts := newSTSFake(t, int((writerTokenEarlyRefresh+2*time.Second)/time.Second))
-	// As in TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire, each impersonated token lasts
-	// between one and two seconds.
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	sts := newSTSFake(t, 60)
+	iam := &iamCredentialsFake{t: t, lifetime: 5 * time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
 		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, nil)
@@ -231,29 +222,15 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 		t.Fatalf("NewDialer: %v", err)
 	}
 	defer func() { _ = dialer.Close() }()
-	dial := func() {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if conn, err := dialer.Dial(ctx, testInstance); conn != nil {
-			_ = conn.Close()
-		} else if err == nil {
-			t.Fatal("Dial returned neither a connection nor an error")
-		}
-	}
 
-	dial()
+	dialOnce(t, dialer)
 	if len(sts.exchanged()) == 0 {
 		t.Fatal("the first dial made no exchange of the writer token")
 	}
 	writeWriterToken(t, tokenFile, "writer-token-2")
-	deadline := time.Now().Add(20 * time.Second)
-	for !slices.Contains(sts.exchanged(), "writer-token-2") {
-		if time.Now().After(deadline) {
-			t.Fatalf("after 20 s of dials, the exchanges sent the subject tokens %q, want the token file's new contents: a source that keeps what it read first sends an expired token", sts.exchanged())
-		}
-		time.Sleep(time.Second)
-		dial()
+	dialOnce(t, dialer)
+	if !slices.Contains(sts.exchanged(), "writer-token-2") {
+		t.Fatalf("the dial after the rewrite left the exchanges sending the subject tokens %q, want the token file's new contents: a source that keeps what it read first sends an expired token", sts.exchanged())
 	}
 
 	// The exchanges are serialized and the file is replaced whole, so every exchange before the
@@ -755,6 +732,19 @@ func dialThroughConnector(t *testing.T, signer Signer, google googleEndpoints, a
 		t.Errorf("close the connector: %v", err)
 	}
 	return dialErr
+}
+
+// dialOnce dials testInstance through dialer once within 10 s and closes what it opened; a dial
+// that answers neither a connection nor an error fails the test.
+func dialOnce(t *testing.T, dialer *cloudsqlconn.Dialer) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if conn, err := dialer.Dial(ctx, testInstance); conn != nil {
+		_ = conn.Close()
+	} else if err == nil {
+		t.Fatal("Dial returned neither a connection nor an error")
+	}
 }
 
 func certificatePEM(der []byte) string {

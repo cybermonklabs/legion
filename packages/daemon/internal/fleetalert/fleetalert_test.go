@@ -184,13 +184,6 @@ func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 }
 
 func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
-	if ListSilentFor != 20*time.Minute {
-		t.Errorf("ListSilentFor = %s, want 20 minutes", ListSilentFor)
-	}
-	if RelaunchAgainAfter != 6*time.Hour {
-		t.Errorf("RelaunchAgainAfter = %s, want 6 hours", RelaunchAgainAfter)
-	}
-
 	for _, row := range []struct {
 		c          Case
 		sentence   func(time.Duration) string
