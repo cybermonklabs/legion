@@ -50,8 +50,8 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
     case release =>
       cases move
       cases ‹Admission.Step _ _ _ _›
-      rename_i r held canRelease
-      obtain ⟨noRefusal, rowLive⟩ := quiet.occupiedLive r held
+      rename_i canRelease
+      obtain ⟨noRefusal, rowLive⟩ := quiet.occupiedLive _ (by assumption)
       rcases canRelease with ⟨why, refused⟩ | ⟨row, found, reason⟩
       · exact noRefusal why refused
       · obtain ⟨epoch, status⟩ := rowLive row found
@@ -101,10 +101,10 @@ private theorem noTimedRaw {s : RuleRunner.State} (quiet : TimedOffersQuiet s) {
   cases move
   case base => exact noTimedBase quiet (by assumption) need
   case start =>
-    rw [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
+    simp only [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
     exact native.2.2.2.1.elim (quiet.noOwner _) (by intro h; cases h)
   case worker =>
-    rw [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
+    simp only [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
     exact native.2.2.2.1.elim (quiet.noOwner _) (by intro h; cases h)
   case send | timeout | retire => exact noRow (quiet.starts _) (‹s.fleet.pending _ _›.1)
   case finishRelease ep =>
