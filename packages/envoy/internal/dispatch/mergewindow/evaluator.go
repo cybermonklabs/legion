@@ -961,17 +961,24 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	slots := make(chan struct{}, requestsAtOnce)
 	// sent is the questions of the requests the pass sent, in the order it sent them (served).
 	var sent []conflicts.Question
-	// deadline is whether the pass's own deadline stopped it: its clock ran out before it sent
-	// every request, its send margin kept a request back, or a request ended because the pass's
-	// context ran out. Only that changes the budget (served); no worker, no token or a request that
-	// failed for another reason does not.
-	deadline := false
+	// ownDeadline is whether the pass's own deadline, by, ended ctx: not a parent's cancellation,
+	// whose error is context.Canceled, and not a parent's earlier deadline, which ends ctx while the
+	// clock still reads before by.
+	ownDeadline := func() bool {
+		return errors.Is(ctx.Err(), context.DeadlineExceeded) && !e.clock().Now().Before(by)
+	}
+	// sendStop is whether the pass's own deadline stopped it sending: its clock ran out, or its
+	// send margin kept a request back. The send loop alone writes it. failed, under mu, is whether
+	// a request ended with an error; after wg.Wait, with ownDeadline, it says whether the pass's
+	// own deadline ended a request. Only that changes the budget (served): no worker, no token, a
+	// parent's cancellation or a request's own transport timeout does not.
+	sendStop, failed := false, false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
 		if e.Worker == nil || token == "" {
 			break
 		}
 		if ctx.Err() != nil {
-			deadline = true
+			sendStop = ownDeadline()
 			break
 		}
 		select {
@@ -981,8 +988,12 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		// The worker answers a request that reaches it less than DeadlineMargin before its
 		// deadline at once, working on none of it, so the pass sends no such request: its
 		// questions stay unsent.
-		if ctx.Err() != nil || !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
-			deadline = true
+		if ctx.Err() != nil {
+			sendStop = ownDeadline()
+			break
+		}
+		if !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
+			sendStop = true
 			break
 		}
 		sent = append(sent, batch...)
@@ -992,9 +1003,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-					deadline = true
-				}
+				failed = true
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
@@ -1025,7 +1034,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
-	e.served(repo, s.BaseSHA, groups, answers, sent, deadline)
+	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || failed && ownDeadline())
 	return answers, cost.failed == 0
 }
 
@@ -1187,7 +1196,7 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 	got := 0
 	for _, q := range sent {
 		wasSent[q] = true
-		if a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]; ok && a.Verdict != conflicts.VerdictError {
+		if a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]; ok && answered(a) {
 			got++
 		}
 	}
