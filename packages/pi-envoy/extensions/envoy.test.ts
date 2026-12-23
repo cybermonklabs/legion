@@ -122,7 +122,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
-import { nkeys, connect as realConnect } from "nats";
+import { ErrorCode, nkeys, connect as realConnect } from "nats";
 import { z } from "zod";
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json" with {
   type: "json",
@@ -146,11 +146,11 @@ import {
   ANY_CLIENT_INSTANCE,
   configDirectory,
   contextTimers,
+  countLoopbackDials,
   createPi,
   followedTopics,
   forwardedRoleEnvelope,
   hostBuiltins,
-  listenCountingDials,
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
@@ -24850,15 +24850,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
 
-  const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
-  if (dialProbe === null) {
-    console.warn(
-      `127.0.0.1:${NATS_DEFAULT_PORT} is already in use: the rows that count what dials nats.js's ` +
-        "default port are skipped. Every other row of this file still runs."
-    );
-  }
-  afterAll(() => dialProbe?.stop());
-
   for (const { slug, name, configure, why } of [
     {
       slug: "seed-refused",
@@ -24914,18 +24905,15 @@ describe("envoy OMP extension", () => {
       await bothSubscribesRefuse("refusals");
     });
 
-    test.skipIf(dialProbe === null)(
-      `with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`,
-      async () => {
-        if (dialProbe === null) {
-          throw new Error(`nothing of this file's own listens on 127.0.0.1:${NATS_DEFAULT_PORT}`);
-        }
-        natsState.realConnect = true;
-        const before = dialProbe.dialed();
-        await bothSubscribesRefuse("dials");
-        expect(dialProbe.dialed()).toBe(before);
-      }
-    );
+    test(`with ${name}, nothing dials nats.js's default 127.0.0.1:${NATS_DEFAULT_PORT}`, async () => {
+      const dials = countLoopbackDials(NATS_DEFAULT_PORT);
+      natsState.realConnect = true;
+      await bothSubscribesRefuse("dials");
+      expect(dials.dialed()).toBe(0);
+      // nats.js's own default dial is counted, so the 0 above comes from a count that sees it.
+      await expect(realConnect()).rejects.toMatchObject({ code: ErrorCode.ConnectionRefused });
+      expect(dials.dialed()).toBe(1);
+    });
   }
 
   for (const { slug, name, configure } of [

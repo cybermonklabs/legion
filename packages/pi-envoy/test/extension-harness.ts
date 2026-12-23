@@ -1,6 +1,16 @@
-import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  expect,
+  jest,
+  mock,
+  onTestFinished,
+  setSystemTime,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Socket, type TcpSocketConnectOpts } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
@@ -15,6 +25,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -476,27 +487,42 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
 
 export const NATS_DEFAULT_PORT = 4222;
 
-export function listenCountingDials(
-  port: number
-): { readonly dialed: () => number; readonly stop: () => void } | null {
+const LOOPBACK_HOSTS = new Set([undefined, "127.0.0.1", "localhost"]);
+
+/**
+ * Counts the row's dials of 127.0.0.1:`port` through `node:net`, which nats.js dials with, and
+ * sends each to a port the row holds refused. So neither the count nor the dial's refusal depends
+ * on what else on the machine listens on `port`: CI runs a NATS service on 4222, and a developer's
+ * machine can too. Call it inside the row: the row's end takes it off.
+ */
+export function countLoopbackDials(port: number): { readonly dialed: () => number } {
+  const connect = Socket.prototype.connect;
+  let refused: RefusedPort | undefined;
+  onTestFinished(() => {
+    Socket.prototype.connect = connect;
+    refused?.release();
+  });
+  refused = holdRefusedPort();
+  const refusedPort = refused.port;
   let dialed = 0;
-  try {
-    const listener = Bun.listen({
-      hostname: "127.0.0.1",
-      port,
-      socket: {
-        open(socket) {
-          dialed += 1;
-          socket.end();
-        },
-        data() {},
-      },
-    });
-    return { dialed: () => dialed, stop: () => listener.stop(true) };
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") return null;
-    throw error;
-  }
+  Socket.prototype.connect = function (this: Socket, ...args: unknown[]): Socket {
+    // Bun's net.connect and net.createConnection hand connect one array, [options, listener].
+    const [first, ...rest] = Array.isArray(args[0]) ? args[0] : args;
+    const options: TcpSocketConnectOpts =
+      typeof first === "object" && first !== null
+        ? (first as TcpSocketConnectOpts)
+        : { port: Number(first), host: typeof rest[0] === "string" ? rest[0] : undefined };
+    if (Number(options.port) !== port || !LOOPBACK_HOSTS.has(options.host)) {
+      return Reflect.apply(connect, this, args);
+    }
+    dialed += 1;
+    const listener = rest.find((each) => typeof each === "function");
+    return Reflect.apply(connect, this, [
+      { ...options, host: "127.0.0.1", port: refusedPort },
+      listener,
+    ]);
+  } as typeof connect;
+  return { dialed: () => dialed };
 }
 
 const realSetImmediate = globalThis.setImmediate;
