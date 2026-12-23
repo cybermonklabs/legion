@@ -741,3 +741,13 @@ type namedBucket struct {
 }
 
 func (b namedBucket) Bucket() string { return b.name }
+
+// readsUntilTheGiveUp is ctx with a run of reads (withReadLimit) whose read limits run on a fake
+// that nothing moves before the test's give-up (movedAtTheGiveUp), for a row that holds a read's
+// reply until the drop of the connection reaches the client. On the wall clock, once a read of the
+// run is answered, each later read's limit is at most RequestTimeout's ten seconds
+// (readLimit.answered), whatever first limit the row gave (firstReadLimitKey), so a held read
+// would end there, before the drop it waits for. Under -timeout 0 nothing moves the fake.
+func readsUntilTheGiveUp(t testing.TB, ctx context.Context) context.Context {
+	return startReads(ctx, movedAtTheGiveUp(t, clocktest.New(time.Now())))
+}
