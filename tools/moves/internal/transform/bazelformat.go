@@ -91,10 +91,6 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err := r.CheckoutTree(ctx, after, checkout); err != nil {
 		return "", err
 	}
-	// The output base sits beside the checkout so that Gazelle does not walk it. Every bazel
-	// command names it because clean --expunge deletes the output base it runs in, and one that
-	// a user or system rc names with startup --output_base would be shared: the command line wins
-	// over an rc.
 	outputBase := filepath.Join(scratch, "output-base")
 	started := false
 	bazel := func(ctx context.Context, args ...string) error {
@@ -341,7 +337,6 @@ func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m
 }
 
 func goRules(ctx context.Context, tools bazelTools, checkout, d string) ([]string, error) {
-	// Gazelle writes no BUILD.bazel for a package it gives no rules.
 	if _, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {

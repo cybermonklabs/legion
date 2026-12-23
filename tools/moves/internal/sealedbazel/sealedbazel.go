@@ -19,17 +19,10 @@ import (
 
 // Inputs are the declared inputs of a sealed nested Bazel, each a path the test reads.
 type Inputs struct {
-	// Bazel, Buildozer and Buildifier are the programs bazel_format runs. An empty one is left off
-	// PATH, so bazel_format refuses its map naming that program (no-bazel-tool).
 	Bazel, Buildozer, Buildifier string
-	// RepositoryCache is the listing of a declared repository cache, repository-cache.txt, whose
-	// files are under repository-cache/ beside it (repository_cache.bzl).
-	RepositoryCache string
-	// Modules is the GOPROXY=file:// tree of the module versions the nested Bazel's go_repository
-	// rules read (bazel/go/module_proxy.bzl, mode sums).
-	Modules string
-	// CPUs is the CPUs a nested build hands its actions.
-	CPUs string
+	RepositoryCache              string
+	Modules                      string
+	CPUs                         string
 }
 
 // Setup gives the rest of the test, under work, the sealed nested Bazel of in: its programs first
@@ -54,18 +47,12 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		}
 	}
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// A tree's @bun_deps runs bun install against npm's registry. No Go target reads an npm
-	// package, and a query loads the repository only for the package.json label of the tree's
-	// Bun tests, so a repository that exports that one file stands in.
 	bunDeps := filepath.Join(work, "bun-deps")
 	write(t, bunDeps, map[string]string{
 		"REPO.bazel":   "",
 		"BUILD.bazel":  "exports_files([\"package.json\"], visibility = [\"//visibility:public\"])\n",
 		"package.json": "{}\n",
 	})
-	// A tree's go_sdk.nogo names an analyzer built from the tree's own packages, which a fixture's
-	// tree lacks, and rules_go resolves it for every Go rule. Gazelle runs no analyzer, so the
-	// repository that names it holds rules_go's default in its place.
 	nogo := filepath.Join(work, "nogo")
 	write(t, nogo, map[string]string{
 		"REPO.bazel":  "",
@@ -80,16 +67,9 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		"common --repo_env=GOSUMDB=off",
 		"common --override_repository=bun_deps=" + bunDeps,
 		"common --override_repository=rules_go++go_sdk+io_bazel_rules_nogo=" + nogo,
-		// A download the cache cannot answer fails, naming its URL, also where the network is
-		// open.
 		"common --repository_disable_download",
-		// http_archive keys a download in the repository cache by its URLs as well as by its
-		// digest, unless this variable is 0 (@bazel_tools//tools/build_defs/repo:cache.bzl,
-		// get_default_canonical_id), and the declared cache holds each file by its digest alone.
 		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --local_resources=cpu=" + in.CPUs,
-		// bazel_format runs Gazelle in a scratch checkout of its own, as tools/moves/README.md
-		// says, whose Bazel then reuses the Gazelle an earlier checkout built.
 		"build --disk_cache=" + filepath.Join(work, "disk-cache"),
 		"",
 	}, "\n")})
@@ -97,8 +77,6 @@ func Setup(t *testing.T, work string, in Inputs) string {
 	return cache
 }
 
-// copyRepositoryCache copies each file the listing names, a path under the declared repository
-// cache beside it, into dir.
 func copyRepositoryCache(t *testing.T, listing, dir string) {
 	t.Helper()
 	raw, err := os.ReadFile(listing)

@@ -492,8 +492,6 @@ http_file(
     urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
 )
 
-# The Bazel that the sealed native clock test's fixture's .bazelversion names, for each machine CI
-# tests on, held to the release's own SHA-256 (tools/moves/cmd/legion-carry/native_clock.bzl).
 http_file(
     name = "native_clock_bazel_linux_amd64",
     downloaded_file_path = "bazel",

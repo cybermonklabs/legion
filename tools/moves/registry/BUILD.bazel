@@ -11,17 +11,12 @@ registry_test_files(
     ),
 )
 
-# What the go_repository rules of a bazel_format map's nested Bazel read: the module versions the
-# head's sums files and the go.sum of the Gazelle module its lock selects name.
 go_module_proxy(
     name = "head_modules",
     srcs = ["@registry_head_bazel//:sums"],
     mode = "sums",
 )
 
-# The fixtures of the paths that run a nested Bazel or a module fold: registry_native_test runs
-# them, with TestRegistryMoves for the maps that take those paths (registryTargetOf in
-# declared_test.go), and registry_test every other test.
 _NATIVE_TESTS = [
     "TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph",
     "TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules",
@@ -71,11 +66,6 @@ go_test(
     ],
 )
 
-# Its deadline is about 1.5 times its slowest run, 93 s, in sizing run 51303488048 on an arm64 CI
-# runner. It reserves four CPUs and the peak memory, in MB, that its process tree held in sizing
-# runs 51265339421 and 51303488048, and a tenth more: its nested build hands actions two CPUs
-# (registryCPUs in declared_test.go), and the tree's use, Bazel's server and Gazelle beside them,
-# reached 3.7 over 30 s.
 go_test_part(
     name = "registry_native_test",
     size = "medium",

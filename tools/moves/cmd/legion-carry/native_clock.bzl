@@ -22,8 +22,6 @@ _URL = "https://github.com/cybermonklabs/legion.git"
 _COMMIT = "e1d913cca477f8dc94e99aa99fec09691b0d4e78"
 _TREE = "c087f3433b31a19255e02bfdd625106ca2c80292"
 
-# The fixture's sums files: its workspace's and those of each module the root-module map folds
-# (rootModuleMap in bazelformat_test.go).
 _SUMS = [
     "go.work.sum",
     "packages/daemon/go.sum",
@@ -70,8 +68,6 @@ def _native_clock_inputs_impl(rctx):
         rctx.file("sums/fixture/" + path, _blob(rctx, git, path), executable = False)
     rctx.file("sums/gazelle/go.sum", cache.gazelle_sum, executable = False)
 
-    # The test's action key holds fixture.tar's bytes, so its pack is made again from the objects
-    # alone, on one thread with no bitmap: a fetch's own pack differs from one fetch to the next.
     _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-f", "-q")
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "fixture.tar", "fixture.git"])
     if result.return_code != 0:
@@ -104,10 +100,6 @@ native_clock_inputs = repository_rule(
 )
 
 def _native_clock_carry_resources(_os, _inputs):
-    # The runner's whole memory in use while the action ran in sizing runs 51283349030 and
-    # 51293273822 on an arm64 CI runner, 3,872 MB at most (the nested Bazel server leaves the
-    # action's process tree), and a tenth more; and the four CPUs that the carry's nested build,
-    # Gazelle and go commands use.
     return {"cpu": 4, "memory": 4259}
 
 def _native_clock_carried_impl(ctx):
@@ -130,8 +122,6 @@ def _native_clock_carried_impl(ctx):
         env[variable] = files[0].path
         inputs.append(target.files)
 
-    # The test runs programs from directories of its own, and Go runs no program that PATH finds
-    # by a relative path, so it gets every path as one under the execution root.
     ctx.actions.run_shell(
         command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin NATIVE_CLOCK_CARRIED_OUT=$root/$NATIVE_CLOCK_CARRIED_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestNativeClockBuild$" -test.v',
         arguments = [ctx.executable.git.dirname, ctx.executable.test.path],

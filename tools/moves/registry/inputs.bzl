@@ -85,13 +85,8 @@ registry_inputs = repository_rule(
 
 _HEAD_BAZEL = "registry_head_bazel"
 
-# The .github/ci-tools.yaml row of the Bazel release for each machine rctx.os.arch names.
 _BAZEL_ROW = {"amd64": "bazel", "x86_64": "bazel", "aarch64": "bazel-aarch64", "arm64": "bazel-aarch64"}
 
-# The head's files that the bazel_format fixture's tree holds, as the head has them, beside those
-# the rule finds from them (_registry_head_tree): what the nested Bazel reads to resolve the head's
-# module graph and to load and run its //:gazelle. A Bazel run offline on the tree names a file the
-# tree lacks.
 _TREE_ROOTS = [
     ".bazelrc",
     ".bazelversion",
@@ -103,8 +98,6 @@ _TREE_ROOTS = [
     "go.work.sum",
 ]
 
-# The files the tree holds empty, one for each glob of the root BUILD.bazel that must match a file
-# for Bazel to load the package.
 _TREE_PLACEHOLDERS = [
     ".dispatch/architecture/placeholder",
     ".github/docker/placeholder",
@@ -118,11 +111,6 @@ _TREE_PLACEHOLDERS = [
     "docs/testing/placeholder.md",
 ]
 
-# The archive that the module extensions of the head's graph download while the nested Bazel
-# loads //:gazelle, and that MODULE.bazel.lock names by no digest: bats-core, which the
-# bats_toolchains repositories of bazel_lib and aspect_bazel_lib hold (BATS_CORE_VERSIONS in their
-# lib/private/bats_toolchain.bzl), since Bazel loads every registered toolchain. A raise of either
-# module that changes it fails the fixture offline, naming that repository.
 _EXTENSION_ARCHIVES = [
     ("https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
 ]
@@ -208,8 +196,6 @@ def _registry_head_bazel_impl(rctx):
     for name in tree:
         rctx.file("_tree/" + name, head[name], executable = False)
 
-    # Each directory of the tree's files is a package, which a load or a label needs, and the
-    # nested Bazel reads no target of it.
     packages = {name.rpartition("/")[0]: True for name in tree}
     markers = [package + "/BUILD.bazel" for package in sorted(packages) if package and package + "/BUILD.bazel" not in tree]
     for name in markers + _TREE_PLACEHOLDERS:

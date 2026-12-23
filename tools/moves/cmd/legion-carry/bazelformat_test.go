@@ -23,9 +23,7 @@ const (
 )
 
 type nativeCheckout struct {
-	dir, bin string
-	// Every bazel command names outputBase, so an rc's startup --output_base cannot send the
-	// cleanup's expunge to a shared one.
+	dir, bin   string
 	outputBase string
 	started    bool
 }

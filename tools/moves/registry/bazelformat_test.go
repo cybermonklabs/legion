@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// shapeBuild is the BUILD.bazel that Gazelle writes for the fixture's package at dir, a package
-// of the tools module (github.com/sjawhar/legion/tools), with the visibility it gives a library
-// there.
 func shapeBuild(dir, visibility string) string {
 	return `load("//bazel/go:defs.bzl", "go_library")
 

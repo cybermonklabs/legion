@@ -22,9 +22,6 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
-// The inputs of the native clock scenario, each a runfile that the environment variable names by
-// its rlocationpath. The repository cache's runfile is the listing of its files, and the Go SDK's
-// names the SDK's archive among them.
 var nativeClockInputs = []struct{ name, variable string }{
 	{"bazel", "NATIVE_CLOCK_BAZEL"},
 	{"buildozer", outputBaseBuildozer},
@@ -36,30 +33,13 @@ var nativeClockInputs = []struct{ name, variable string }{
 }
 
 const (
-	// nativeClockControl marks a run of this test that only checks its inputs: the prerequisite
-	// controls start the test binary again with one input left out.
-	nativeClockControl = "NATIVE_CLOCK_CONTROL"
-	// nativeClockShard names the importer packages a run builds (nativeClockShardOf); unset, it
-	// builds them all and makes the checks of nativeClockChecks too.
-	nativeClockShard = "NATIVE_CLOCK_SHARD"
-	// nativeClockChecks is the shard whose run applies the maps itself and makes the scenario's
-	// checks of the carry and its tree: the prerequisite controls, native Gazelle's whole-tree
-	// diff before the first map and after each, the moved packages' names and visibility, the
-	// moved and model targets' build, the SDK the build ran and fresh Gazelle's names. It also
-	// requires the carried fixture to hold its own carry's trees.
-	nativeClockChecks = "cipher"
-	// nativeClockCarried names the carried fixture (nativeClockWriteCarried), which the carry
-	// action makes once from the same inputs: every other shard builds its importers on it and
-	// applies no map, which keeps each shard within its time.
-	nativeClockCarried = "NATIVE_CLOCK_CARRIED"
-	// nativeClockCarriedOut, set for the carry action alone, is where it writes the carried
-	// fixture; that run applies the maps and builds nothing.
+	nativeClockControl    = "NATIVE_CLOCK_CONTROL"
+	nativeClockShard      = "NATIVE_CLOCK_SHARD"
+	nativeClockChecks     = "cipher"
+	nativeClockCarried    = "NATIVE_CLOCK_CARRIED"
 	nativeClockCarriedOut = "NATIVE_CLOCK_CARRIED_OUT"
 )
 
-// nativeClockCPUsOf is the CPUs shard's nested build hands its actions, and the go commands'
-// GOMAXPROCS: four, the test's whole reservation, but two for dispatch, whose many test binaries
-// of one package outgrow a CI runner's memory when four build at once.
 func nativeClockCPUsOf(shard string) string {
 	if shard == "dispatch" {
 		return "2"
@@ -67,10 +47,6 @@ func nativeClockCPUsOf(shard string) string {
 	return "4"
 }
 
-// nativeClockShardOf is the shard that builds importer package pkg: each package is in exactly one,
-// so the shards together build every importer the scenario derives. The dispatch shard holds
-// dispatch's api package alone, whose many test binaries take most of a shard's time on two CPUs;
-// the other dispatch packages go to other.
 func nativeClockShardOf(pkg string) string {
 	for _, shard := range []struct{ name, dir string }{
 		{"cipher", "packages/envoy/internal/cipher"},
@@ -132,14 +108,12 @@ func TestNativeClockBuild(t *testing.T) {
 
 	out := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "native-clock")
 	work := t.TempDir()
-	// The carry runs go with GOFLAGS empty, so the module cache it fills is read-only.
 	t.Cleanup(func() { nativeClockWritable(t, filepath.Join(work, "go-mod-cache")) })
 	declaredCache := filepath.Join(filepath.Dir(runfiles["the repository cache"]), "repository-cache")
 	sdk := filepath.Join(declaredCache, strings.TrimSpace(testrepo.Read(t, filepath.Dir(runfiles["the Go SDK"]), filepath.Base(runfiles["the Go SDK"]))))
 	sealedbazel.Unpack(t, sdk, filepath.Join(work, "go-sdk"))
 	fixture := filepath.Join(work, "fixture")
 	sealedbazel.Unpack(t, runfiles["the fixture"], fixture)
-	// The carry's go commands, go mod tidy among them, run the fixture's own Go.
 	t.Setenv("PATH", filepath.Join(work, "go-sdk", "go", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOROOT", "")
 	cache := sealedbazel.Setup(t, work, sealedbazel.Inputs{
@@ -188,9 +162,6 @@ func TestNativeClockBuild(t *testing.T) {
 			stage("the fixture is as Gazelle writes it")
 		}
 
-		// The root is the composed module_merge and patch map, with no bazel_format, applied once by
-		// the CLI to the kind-only map's commit, and it must equal the kind output plus the
-		// configuration diff recorded over it.
 		root := c.rootModule(t, false)
 		prepared := testrepo.Git(t, c.dir, "rev-parse", "HEAD")
 		diffPath := manifest.RegistryDir + "/" + root.ID + "/" + root.Patches[0]
@@ -292,9 +263,6 @@ func TestNativeClockBuild(t *testing.T) {
 		}
 	}
 
-	// The importers: the packages of the one-deep reverse dependencies of the moved packages and
-	// the directories of the changed Go files, less the moved packages; then every
-	// go_library, go_test and go_binary rule of those packages.
 	rdeps := nativeClockQuery(t, c, "rdeps(//..., set("+strings.Join(nativeClockPatterns(moved), " ")+"), 1)")
 	dirs := map[string]bool{}
 	for _, label := range strings.Fields(rdeps) {
@@ -340,8 +308,6 @@ func TestNativeClockBuild(t *testing.T) {
 	if checks {
 		buildMoved = movedAndModel
 	}
-	// The sets are derived from this transformed tree; the counts of the frozen clock proof on the
-	// same pinned tree are a baseline, logged beside each derived count and not a gate.
 	for _, group := range []struct {
 		name           string
 		pkgs, built    []string
@@ -390,8 +356,6 @@ func TestNativeClockBuild(t *testing.T) {
 	}
 
 	if checks {
-		// The native SDK the build ran is the fixture's own: the version of its go.mod, for this
-		// machine.
 		code, outputBase, stderr := c.bazel("info", "output_base")
 		if code != 0 {
 			t.Fatalf("locate native SDK: exit %d: %s", code, stderr)
@@ -416,8 +380,6 @@ func TestNativeClockBuild(t *testing.T) {
 		}
 		nativeClockWrite(t, filepath.Join(out, "native-sdk.txt"), []byte(strings.Join(selected, "\n")+"\n"))
 
-		// Every moved package's names against a fresh native Gazelle generation, then exactly the
-		// CLI's output back.
 		for _, pkg := range moved {
 			if err := os.Remove(filepath.Join(c.dir, pkg, "BUILD.bazel")); err != nil {
 				t.Fatal(err)
@@ -440,8 +402,6 @@ func TestNativeClockBuild(t *testing.T) {
 	nativeClockRequireNoDownload(t, cache, cached)
 }
 
-// nativeClockRequireNoDownload requires the repository cache at cache to hold the files cached
-// alone: the nested Bazel downloaded nothing.
 func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 	t.Helper()
 	if added := slices.DeleteFunc(sealedbazel.Cached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
@@ -479,10 +439,6 @@ func TestNativeClockCarriedFixture(t *testing.T) {
 	}
 }
 
-// nativeClockWriteCarried writes to out the carried fixture: a tar of a bare git repository whose
-// branches base and head hold the trees of base, the clock move's map commit, and head, its
-// output, in commits of a fixed author, date and message. The same trees give the same bytes, so
-// Bazel's cache answers the shards that build on it while the carry's inputs are unchanged.
 func nativeClockWriteCarried(t *testing.T, c *nativeCheckout, base, head, out string) {
 	t.Helper()
 	commit := func(tree string, parents ...string) string {
@@ -510,8 +466,6 @@ func nativeClockWriteCarried(t *testing.T, c *nativeCheckout, base, head, out st
 	t.Logf("the carried fixture holds the clock move's map commit %s and its output %s", carriedBase, carriedHead)
 }
 
-// nativeClockTar writes to out a tar of dir's entry name, its entries in lexical order with no
-// time, owner or group, so the same files give the same bytes.
 func nativeClockTar(t *testing.T, dir, name, out string) {
 	t.Helper()
 	file, err := os.Create(out)
@@ -556,8 +510,6 @@ func nativeClockTar(t *testing.T, dir, name, out string) {
 	}
 }
 
-// nativeClockCarriedCheckout checks out the head of the carried fixture at carried, for a shard
-// that builds on it, and returns the checkout with the clock move's map commit and its output.
 func nativeClockCarriedCheckout(t *testing.T, carried string) (*nativeCheckout, string, string) {
 	t.Helper()
 	dropPodEnvironment(t)
@@ -580,9 +532,6 @@ func nativeClockCarriedCheckout(t *testing.T, carried string) (*nativeCheckout, 
 	return c, testrepo.Git(t, dir, "rev-parse", "base"), testrepo.Git(t, dir, "rev-parse", "head")
 }
 
-// nativeClockCarriedDifference compares the carried fixture at carried with this run's own carry
-// in c, base and head, by their trees' content: it returns the side, base or head, and the first
-// path at which they differ, and an empty path where the trees are the same.
 func nativeClockCarriedDifference(t *testing.T, c *nativeCheckout, carried, base, head string) (string, string) {
 	t.Helper()
 	parent := t.TempDir()
@@ -596,8 +545,6 @@ func nativeClockCarriedDifference(t *testing.T, c *nativeCheckout, carried, base
 	return "", ""
 }
 
-// nativeClockPrerequisiteControls runs this test again once for each input, with that input left
-// out, and requires each run to fail naming the input it lacks, before anything is built.
 func nativeClockPrerequisiteControls(t *testing.T) {
 	t.Helper()
 	for _, input := range nativeClockInputs {
@@ -617,8 +564,6 @@ func nativeClockPrerequisiteControls(t *testing.T) {
 	}
 }
 
-// nativeClockWritable gives every directory under dir its owner's write bit, so that its files can
-// be removed.
 func nativeClockWritable(t *testing.T, dir string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
@@ -632,8 +577,6 @@ func nativeClockWritable(t *testing.T, dir string) {
 	}
 }
 
-// nativeClockRequireBuilt fails unless the native build's own event stream reports each derived
-// target completed successfully with no aspect, so an absent target cannot pass.
 func nativeClockRequireBuilt(t *testing.T, bep string, targets []string) {
 	t.Helper()
 	file, err := os.Open(bep)
@@ -710,7 +653,6 @@ func nativeClockWrite(t *testing.T, path string, data []byte) {
 	}
 }
 
-// nativeClockMap keeps the map m and its patches among the run's evidence.
 func nativeClockMap(t *testing.T, c *nativeCheckout, out string, m manifest.Manifest) {
 	t.Helper()
 	for _, file := range append([]string{"manifest.json"}, m.Patches...) {
@@ -718,8 +660,6 @@ func nativeClockMap(t *testing.T, c *nativeCheckout, out string, m manifest.Mani
 	}
 }
 
-// nativeClockSnapshot keeps the checkout's commit, index, status and Bazel and Go configuration at
-// one stage of the run among its evidence.
 func nativeClockSnapshot(t *testing.T, c *nativeCheckout, out, stage string) {
 	t.Helper()
 	dir := filepath.Join(out, "states", stage)

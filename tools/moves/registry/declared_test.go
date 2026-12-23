@@ -67,16 +67,12 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 	return data
 }
 
-// The two targets of this package, each of which names itself in registryTargetEnv.
 const (
 	registryTargetEnv    = "LEGION_REGISTRY_TARGET"
 	registryTestTarget   = "//tools/moves/registry:registry_test"
 	registryNativeTarget = "//tools/moves/registry:registry_native_test"
 )
 
-// registryTargetOf is the one target that tests map m: registry_native_test for a map whose
-// regeneration runs a nested Bazel (bazel_format) or a module fold (module_merge), which read the
-// native tools and module trees it alone declares, and registry_test for every other map.
 func registryTargetOf(m manifest.Manifest) string {
 	if m.BazelFormat || m.Kind == manifest.ModuleMerge {
 		return registryNativeTarget
@@ -104,7 +100,6 @@ func checkDeclared(t *testing.T) {
 	if target != registryTestTarget && target != registryNativeTarget {
 		t.Fatalf("%s is %q, not the target that runs: %s or %s", registryTargetEnv, target, registryTestTarget, registryNativeTarget)
 	}
-	// A target given the other's label would check the other's maps and skip its own.
 	if running := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"); running != "" && running != target {
 		t.Fatalf("%s names %s, and Bazel runs %s", registryTargetEnv, target, running)
 	}
@@ -139,8 +134,6 @@ func checkDeclared(t *testing.T) {
 	t.Logf("%s checked registry maps [%s] in %d %s comparisons", target, strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
 }
 
-// compareDeclared regenerates each map that target tests (registryTargetOf), or every map where
-// target is empty, and registry_test, or an empty target, checks that no merged map was edited.
 func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (check.Report, error) {
 	var report check.Report
 	for _, entry := range entries {

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The runfiles this test runs, each named by its rlocationpath: Bazel, buildozer, buildifier,
-// and registry.json of a pinned registry of Bazel's default module graph, with the registry files
-// beside it in files/ and the module archives in archives/, each file named by its SHA-256.
 const (
 	outputBaseBazel      = "LEGION_TEST_BAZEL"
 	outputBaseBuildozer  = "LEGION_TEST_BUILDOZER"
@@ -55,8 +52,6 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 	}
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// Bazel resolves the module graph from a local registry and finds each archive in its
-	// repository cache by the integrity the registry gives, so it reads no network.
 	pinned := filepath.Dir(runfiles[outputBaseRegistry])
 	var index struct{ Files map[string]string }
 	if err := json.Unmarshal([]byte(testrepo.Read(t, pinned, "registry.json")), &index); err != nil {
@@ -85,7 +80,6 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		"common --registry=file://" + registry,
 		"common --lockfile_mode=off",
 		"common --repository_cache=" + cache,
-		// The test's own sandbox holds the run: Bazel runs //:gazelle's one action in it.
 		"build --spawn_strategy=standalone",
 		"",
 	}, "\n")})
@@ -94,9 +88,7 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 	t.Setenv("GAZELLE_RAN", ran)
 
 	dir := testrepo.Init(t, map[string]string{
-		"MODULE.bazel": "module(name = \"rc_output_base\")\n",
-		// bazel run //:gazelle runs this stand-in, which records its arguments and changes no
-		// file, in place of Gazelle.
+		"MODULE.bazel":          "module(name = \"rc_output_base\")\n",
 		"BUILD.bazel":           "genrule(\n    name = \"gazelle\",\n    srcs = [\"gazelle.sh\"],\n    outs = [\"gazelle-run.sh\"],\n    cmd = \"cp $< $@ && chmod +x $@\",\n    executable = True,\n)\n",
 		"gazelle.sh":            "#!/bin/sh\necho \"$@\" >> \"$GAZELLE_RAN\"\n",
 		"old/clock/clock.go":    "package clock\n",

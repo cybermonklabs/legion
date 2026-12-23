@@ -14,15 +14,12 @@ repository-cache.txt, the listing of its files.
 _BCR = "https://bcr.bazel.build/"
 _GO_SDK = "@@rules_go+//go:extensions.bzl%go_sdk"
 
-# The Bazel release whose own @remote_coverage_tools fetches _COVERAGE_TOOLS (its embedded
-# tools/test/extensions.bzl), which a query of the tree loads.
 _BAZEL_VERSION = "8.9.0"
 _COVERAGE_TOOLS = (
     "https://mirror.bazel.build/bazel_coverage_output_generator/releases/coverage_output_generator-v2.9.zip",
     "aab349130118497d86bc79e3f735f026d3c36e7d38529063e91da1c29cc2ea47",
 )
 
-# The machine names of this repository's bun_toolchain (bazel/bun/repositories.bzl, _BUN_ARCH).
 _BUN_ARCH = {"amd64": "x64", "x86_64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}
 
 def _cache(sha256):
@@ -123,7 +120,6 @@ def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools, archives
         if not rctx.path(_cache(sha256)).exists:
             rctx.download(url = url, output = _cache(sha256), sha256 = sha256)
 
-    # The Bun binary, from its release, held to the row's digest.
     bun = "bun-linux-" + _BUN_ARCH[rctx.os.arch]
     row = ci_tools_row(what, ci_tools, bun)
     if not rctx.path(_cache(row["digest"])).exists:

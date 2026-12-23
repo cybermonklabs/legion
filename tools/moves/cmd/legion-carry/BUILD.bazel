@@ -68,10 +68,6 @@ go_test(
     ],
 )
 
-# The carry's bazel_format, run by the built CLI under a user .bazelrc whose startup --output_base
-# names an output base that the test holds unchanged. It runs the declared Bazel, buildozer and
-# buildifier on a workspace of Bazel's default module graph, whose registry files and archives
-# @downloader_config_registry pins, so it reads no network and runs in the sandbox.
 go_test_part(
     name = "output_base_test",
     of = "legion-carry_test",
@@ -98,7 +94,6 @@ go_test_part(
     tags = [],
 )
 
-# The Bazel the native clock fixture's .bazelversion names, for the machine the test runs on.
 alias(
     name = "native_clock_bazel",
     actual = select({
@@ -107,17 +102,12 @@ alias(
     }),
 )
 
-# The module versions the native clock fixture's sums files and its Gazelle's go.sum name, as a
-# GOPROXY=file:// tree: what its nested Bazel's go_repository rules and the carry's go mod tidy
-# read.
 go_module_proxy(
     name = "native_clock_modules",
     srcs = ["@native_clock_inputs//:sums"],
     mode = "sums",
 )
 
-# The carried fixture: the native clock scenario's two maps applied once to its fixture, with the
-# inputs of the tests below, by TestNativeClockBuild run as a build action.
 native_clock_carried(
     name = "native_clock_carried",
     testonly = True,
@@ -134,17 +124,6 @@ native_clock_carried(
     test = ":legion-carry_test_inner",
 )
 
-# The sealed native clock scenario (TestNativeClockBuild; tools/moves/README.md, "Native clock
-# build"), one test for each shard of the importer packages it builds (nativeClockShardOf), which
-# together build every Go target the scenario derives. The cipher shard applies the maps itself,
-# makes the scenario's checks, builds the moved packages and untouched model, and requires the
-# carried fixture to hold its own carry; the others build their importers on that fixture. Each
-# declares every input its nested Bazel reads: that Bazel, the fixture commit, the repository
-# cache of the fixture's module graph and the fixture's Go SDK, and its Go modules, so it runs in
-# the sandbox with no network and Bazel's cache answers each test while none of them changes.
-# Each reserves the peak memory, in MB, that its process tree held in its sizing runs on an arm64
-# CI runner, and a tenth more, as .bazelrc's local_resources note asks, and four CPUs, the
-# runner's all, which its nested build and Bazel's server beside it use.
 [
     go_test_part(
         name = "native_clock_%s_test" % shard,

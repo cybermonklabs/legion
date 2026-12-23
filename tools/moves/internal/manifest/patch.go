@@ -36,8 +36,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 	if len(m.Patches) == 0 {
 		return nil
 	}
-	// A commit this repository lacks is no commit of main: main reaches none, and the registry
-	// test's tree pack holds a patches_base only where the comparison's main reaches it.
 	held, err := r.Exists(ctx, m.PatchesBase+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
