@@ -23,7 +23,7 @@ private def workingWorld (merge : OpaqueMerge.State) : World :=
     architectAuthority := put w.daemon.architectAuthority subject (some 3) } }
 private def acceptedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   NativeTiming.acceptReady (buffered merge).fleet 3 ticket (workingWorld merge)
-private def accepted (merge : OpaqueMerge.State) : RuleRunner.State :=
+def accepted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := buffered merge
   let t := acceptedFleet merge
   { s with fleet := t, native := { s.native.captureFleet s.fleet (.connected 3) t with pendingInput := none } }
@@ -42,14 +42,17 @@ private theorem readyDrain (merge : OpaqueMerge.State) :
       · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
     subst id
     have atIssue : i = 0 := by
-      change decide (0 = i) = true at recorded
-      simpa [eq_comm] using recorded
+      have result : (acceptedFleet merge).results 3 = some (.running (buffered merge).fleet.now) := rfl
+      have pending : (NativeDrain.world (buffered merge).fleet).daemon.attempts 3 = some pendingAttempt := rfl
+      have running : (NativeDrain.world (acceptedFleet merge)).daemon.attempts 3 =
+          some { pendingAttempt with phase := .running } := rfl
+      simpa [NativeDrain.captureCommit, result, pending, running, pendingAttempt, subject, eq_comm] using recorded
     subst i
     refine ⟨?_, fun _ => rfl⟩
     intro effect captured
     have same : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
     subst effect
-    exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+    exact ⟨active, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
 
 private theorem connected (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (buffered merge) .daemon (.acceptReady 3) (accepted merge) := by
@@ -58,20 +61,21 @@ private theorem connected (merge : OpaqueMerge.State) :
     .receiveRunning _ 3 pendingAttempt active rfl rfl rfl rfl rfl
   have current : s.fleet.current subject := ⟨active, rfl, rfl, .inl rfl⟩
   exact .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
-    ⟨.inl current, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩ (by decide) running
+    ⟨.inl current, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩ (Nat.zero_lt_succ 0) running
     (by intro _ impossible; cases impossible) (readyDrain merge)
 
 /-- Configured boot to a live architect, with the native execution-grant
 receipt consumed by the exact ready frame. -/
 theorem configuredReadyPrefix (merge : OpaqueMerge.State) :
-    ∃ s r live : RuleRunner.State,
+    ∃ s r : RuleRunner.State,
+      let live := accepted merge
       RuleRunner.Path Original (grantLaunchState merge 0) s ∧
       RuleRunner.Step Original s .daemon (.ingress (.ready 3)) r ∧
       RuleRunner.Step Original r .daemon (.acceptReady 3) live ∧
       (world live).currentArchitect subject 3 ∧
       (timed r).starts 3 = some ticket ∧ (timed r).now + 1 = ticket.dueAt ∧
       (live.native.drain.rows 0).receipts (.executionGrant, 3) = some 0 := by
-  refine ⟨sent merge, buffered merge, accepted merge, ?_, .ingress _ _, connected merge,
+  refine ⟨sent merge, buffered merge, ?_, .ingress _ _, connected merge,
     ⟨rfl, rfl⟩, rfl, rfl, rfl⟩
   exact .next (.next (.next (.next (.next (.next .initial
     (grantLaunchStep merge 0 (by decide))) (grantLaunchStep merge 1 (by decide)))
@@ -125,6 +129,7 @@ theorem configuredReadyThenTimeout (merge : OpaqueMerge.State) :
     (grantLaunchStep merge 2 (by decide))) (grantLaunchStep merge 3 (by decide)))
     (grantLaunchStep merge 4 (by decide))) (grantLaunchStep merge 5 (by decide))
 
+#print axioms accepted
 #print axioms configuredReadyPrefix
 #print axioms configuredReadyThenTimeout
 
