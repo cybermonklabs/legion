@@ -57,9 +57,10 @@
 --   the stream; sequence bounds are a marker when the number of lost messages is unknown.
 --
 -- New tables and their indexes: nothing existing is read, locked or rewritten, and the release
--- before this one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
--- "Database migrations"). Rolling back past it is an image rollback alone: an earlier build ignores
--- the tables.
+-- before this one neither reads nor writes them, so it rolls beside this one
+-- (internal/dispatch/store/README.md, "Rolling releases"). Rolling back past it is an image
+-- rollback alone: an earlier build ignores the tables.
+-- replaces: 20261222141718_ci_check_runs.up.sql sha256:0ae0af498808818dd70deeafec24bd20c9639bf6dbf277d3c9b8d8cba223b477
 create table ci_check_runs (
     check_run_id bigint primary key,
     repository_id bigint not null,

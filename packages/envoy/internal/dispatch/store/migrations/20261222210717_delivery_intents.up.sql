@@ -38,14 +38,15 @@
 -- Expand only: one new table with its indexes and trigger, and two nullable columns with no
 -- default, on comment_mentions and comment_deliveries. The release before this one neither reads
 -- nor writes delivery_intents, comment_mentions.added_at or comment_deliveries.requested_by
--- (cmd/dispatch/README.md, "Database migrations"). The census answers zero: this migration
--- refuses and rewrites no row.
+-- (internal/dispatch/store/README.md, "Rolling releases"). This migration refuses and rewrites no
+-- row.
 --
 -- The two alters take ACCESS EXCLUSIVE on comment_mentions and then on comment_deliveries in one
 -- transaction, so the second waits while the first is held, and every read of comment_mentions
 -- waits behind it. Half a second, shorter than deadlock_timeout, makes this migration give up
 -- first, as 0066 does: it fails the boot with 55P03, applying nothing, the writes it waited behind
 -- finish, and the next boot applies it.
+-- replaces: 20261222210717_delivery_intents.up.sql sha256:37602bacb29394ea76d96e9220f9d3fcc0a71125ce0c564fddf9a96f10b1d039
 set local lock_timeout = '500ms';
 
 create table delivery_intents (

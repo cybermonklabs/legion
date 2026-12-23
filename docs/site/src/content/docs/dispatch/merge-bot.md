@@ -368,11 +368,13 @@ The departure's test names the cause. It is one of these:
 
 - the group's left-out reason and fact at that head;
 - the group's evidence at that head (`verdicts`): the window's rendered verdict, whatever it is,
-  or, for a draft or a pull request whose trunk is not the default branch, that snapshot fact
-  (the window judges neither);
+  or, where the window gave it no verdict, the snapshot fact the group records instead (such as a
+  draft outside the merge queue), in the words of
+  [`evidenceCause`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_drops.go);
 - a new head, with the old and new heads;
 - a unit hold or cooldown;
-- a fresh read that failed (the error goes to the log, not to the issue);
+- a fresh read that failed or found no head (a failed GitHub read's error goes to the log, not to
+  the issue);
 - the layer below, which left;
 - an excluded head (`left_staging`);
 - for a pull request absent from the window's read, that the read behind the group did not
