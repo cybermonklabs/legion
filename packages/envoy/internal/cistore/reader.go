@@ -54,6 +54,9 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 	}
 	bucket, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 	if err != nil {
+		if errors.Is(err, nats.ErrBucketNotFound) {
+			err = fmt.Errorf("KV_%s: %w", bus.CIStateBucket, nats.ErrBucketNotFound)
+		}
 		return nil, err
 	}
 	return &Reader{bucket: bucket, settler: o.settler}, nil
