@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# prepare-attribution.sh <harness commit> <out dir> [smoke]: c-shaped's attribution Job, written as
-# <out dir>/job-cshaped-h14-attribution.json, and the run script it carries, written as
+# prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]: c-shaped's attribution Job,
+# written as <out dir>/job-cshaped-h14-attribution.json, and the run script it carries, written as
 # <out dir>/run-cshaped-h14-attribution.sh. It submits nothing; place-attribution.sh does. With
 # smoke, the short run before it instead (job-cshaped-h14-attribution-smoke.json and its run script):
 # the same Job with one block, three pairs, named not-a-reading, which shows that the real logs
 # parse, that each read's matched steps meet the db_calls test and that the judging runs end to end.
+# With rowbench, the issue row statement's variants under pgbench on the same copy and node shape
+# (job-rowbench.json and run-rowbench.sh): the pieces followed by rowbench.sh, a diagnostic named
+# not-a-reading.
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
 # the stub's source spliced in, as the record's make-run.sh builds it. The Job is the record's
@@ -15,13 +18,14 @@
 # The cluster's admission refuses a required machine type, family, pool or host, so the record's
 # machine type (c4d-highmem-96) and pool (nap-pfz8v6bm) are preferences.
 set -euo pipefail
-commit=${1:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke]} out=${2:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke]}
+commit=${1:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]} out=${2:?usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench]}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: '$commit' is no full commit id" >&2; exit 1; }
 [ -d "$out" ] || { echo "prepare-attribution.sh: no directory $out" >&2; exit 1; }
 case ${3:-} in
-  '') name=cshaped-h14-attribution file=cshaped-h14-attribution BLOCKS=18 deadline=86400 ;;
-  smoke) name=cshaped-h14-attribution-smoke-not-a-reading file=cshaped-h14-attribution-smoke BLOCKS=1 deadline=14400 ;;
-  *) echo "prepare-attribution.sh: '$3' is not smoke" >&2; exit 1 ;;
+  '') name=cshaped-h14-attribution file=cshaped-h14-attribution BLOCKS=18 deadline=86400 tail=cshaped-v26.sh ;;
+  smoke) name=cshaped-h14-attribution-smoke-not-a-reading file=cshaped-h14-attribution-smoke BLOCKS=1 deadline=14400 tail=cshaped-v26.sh ;;
+  rowbench) name=rowbench-not-a-reading file=rowbench deadline=14400 tail=rowbench.sh ;;
+  *) echo "prepare-attribution.sh: '$3' is neither smoke nor rowbench" >&2; exit 1 ;;
 esac
 : "${DISPATCH_SESSION_ID:?the Job names the session its failures report to}"
 ws=/legion/scratch/tmp/ws-shaped-h9
@@ -34,7 +38,9 @@ FILLER='out/infra/infra-7290/record-copy-h4/infra-7290-record-copy-h4-lnzqp-tcrj
 pg_copy='PG_EXTRA_OPTS=-c shared_buffers=8GB -c effective_cache_size=24GB -c maintenance_work_mem=2GB -c max_wal_size=16GB -c checkpoint_timeout=30min'
 
 show() { git -C "$ws" show "$commit:packages/envoy/loadtest/cshaped/$1"; }
-show attribution-statements.txt > /dev/null || { echo "prepare-attribution.sh: $commit holds no cshaped/attribution-statements.txt" >&2; exit 1; }
+needs=attribution-statements.txt
+[ "$tail" = cshaped-v26.sh ] || needs=rowbench.py
+show "$needs" > /dev/null || { echo "prepare-attribution.sh: $commit holds no cshaped/$needs" >&2; exit 1; }
 pieces=(lib.sh corpus.sh copy.sh gcs.sh copy-restore.sh copy-tools-h6.sh copy-restore-serial.sh kept-settle.sh copy-templates-h6.sh evidence.sh)
 declare -A from_commit=([kept-settle.sh]=1 [copy-templates-h6.sh]=1)
 piece() { if [ -n "${from_commit[$1]:-}" ]; then show "$1"; else cat "$jobs/$1"; fi; }
@@ -42,18 +48,27 @@ run=$out/run-$file.sh
 {
   for p in "${pieces[@]}"; do piece "$p"; done
   printf 'CSHAPED_SCRIPT_COMMIT=%s\n' "$commit"
-  show cshaped-v26.sh | python3 -c 'import sys; s = sys.stdin.read(); assert s.count("\nSTUB_ENVOY_SOURCE\n") == 1; sys.stdout.write(s.replace("\nSTUB_ENVOY_SOURCE\n", "\n" + open(sys.argv[1]).read().rstrip("\n") + "\n"))' \
-    "$jobs/stub-envoy.py"
+  if [ "$tail" = rowbench.sh ]; then
+    show rowbench.sh
+  else
+    show cshaped-v26.sh | python3 -c 'import sys; s = sys.stdin.read(); assert s.count("\nSTUB_ENVOY_SOURCE\n") == 1; sys.stdout.write(s.replace("\nSTUB_ENVOY_SOURCE\n", "\n" + open(sys.argv[1]).read().rstrip("\n") + "\n"))' \
+      "$jobs/stub-envoy.py"
+  fi
 } > "$run"
 bash -n "$run"
 for p in "${pieces[@]}"; do echo "piece $p $(piece "$p" | sha256sum | cut -d' ' -f1)${from_commit[$p]:+ (at $commit)}"; done
-echo "piece stub-envoy.py $(sha256sum "$jobs/stub-envoy.py" | cut -d' ' -f1)"
-echo "wrote $run $(sha256sum "$run" | cut -d' ' -f1) from cshaped-v26.sh at $commit"
+[ "$tail" = rowbench.sh ] || echo "piece stub-envoy.py $(sha256sum "$jobs/stub-envoy.py" | cut -d' ' -f1)"
+echo "wrote $run $(sha256sum "$run" | cut -d' ' -f1) from $tail at $commit"
 
 job=$out/job-$file.json
-(cd "$jobs" && python3 make-job.py "$name" "$run" "$H14" --session "$DISPATCH_SESSION_ID" \
-  --env ROLE=rerun --env LIVE_KINDS=minute --env ATTRIBUTION_BLOCKS=$BLOCKS --env SEED=$SEED --env BASE=$BASE \
-  --env HARNESS="$commit" --env COMMENT_PER_START=one --exclusive-label infra-7290-freeze=timed --env DRY_RUN=0 --env P=CSHAPED-V26 \
+if [ "$tail" = rowbench.sh ]; then
+  lead=(--env ROWBENCH_SEED=$SEED) role=(--env P=ROWBENCH)
+else
+  lead=(--env ROLE=rerun --env LIVE_KINDS=minute --env ATTRIBUTION_BLOCKS=$BLOCKS --env SEED=$SEED)
+  role=(--env COMMENT_PER_START=one --env DRY_RUN=0 --env P=CSHAPED-V26)
+fi
+(cd "$jobs" && python3 make-job.py "$name" "$run" "$H14" --session "$DISPATCH_SESSION_ID" "${lead[@]}" --env BASE=$BASE \
+  --env HARNESS="$commit" --exclusive-label infra-7290-freeze=timed "${role[@]}" \
   --env "$pg_copy" --env BASE_NEWEST=20261222051742 --env DUMP_BASE=c2d5629723e750109bab17842fb8af5263079aa8 --env DUMP_SCHEMA=20261220103500 \
   --env READ=census-r7-jsonl@v2 --env "COPY_SHAPES=$(cat copy-r7-shapes.json)" --env "COPY_READ=$(cat copy-r7-read.jsonl)" \
   --env "COPY_DUMP=$DUMP" --env "COPY_FILLER=$FILLER" --deadline "$deadline" --cpu 16 --memory 64 --storage 300) > "$job.raw"
