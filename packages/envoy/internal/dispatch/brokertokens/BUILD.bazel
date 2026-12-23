@@ -19,6 +19,8 @@ go_library(
 
 go_test(
     name = "brokertokens_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "brokertokens_test.go",
         "export_test.go",

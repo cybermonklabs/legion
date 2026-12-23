@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "githubauthority_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "authority_test.go",
         "deadlines_test.go",

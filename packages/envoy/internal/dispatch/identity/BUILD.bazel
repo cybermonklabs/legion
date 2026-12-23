@@ -27,6 +27,8 @@ go_library(
 
 go_test(
     name = "identity_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "bootlog_test.go",
         "cache_test.go",

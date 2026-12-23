@@ -55,7 +55,8 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 			}
 			if cookie.Name != "dsession" || !cookie.HttpOnly || cookie.Path != "/" ||
 				cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 2_592_000 || cookie.Secure != tc.secure {
-				t.Fatalf("Set-Cookie = %#v; want dsession, HttpOnly, Path=/, SameSite=Strict, Max-Age=2592000, Secure=%t", cookie, tc.secure)
+				t.Fatalf("Set-Cookie attributes: name=%q HttpOnly=%t Path=%q SameSite=%d Max-Age=%d Secure=%t; want dsession, HttpOnly, Path=/, SameSite=Strict, Max-Age=2592000, Secure=%t",
+					cookie.Name, cookie.HttpOnly, cookie.Path, cookie.SameSite, cookie.MaxAge, cookie.Secure, tc.secure)
 			}
 			session, ok := VerifySession(cookie.Value, testKeys)
 			if !ok || session.Login != "sami@example.com" || session.Generation != 7 {
@@ -122,25 +123,25 @@ func TestVerifySessionRejectsTamperedCookie(t *testing.T) {
 
 func TestVerifySessionRejectsExpiredCookie(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now()
-		for _, tc := range []struct {
-			name   string
-			offset time.Duration
-			valid  bool
-		}{
-			{"before expiry", time.Millisecond, true},
-			{"at expiry", 0, false},
-			{"after expiry", -time.Millisecond, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				value := signedCookie("sami@example.com", 0, now.Add(tc.offset).UnixMilli(), "signing-key")
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		valid  bool
+	}{
+		{"before expiry", time.Millisecond, true},
+		{"at expiry", 0, false},
+		{"after expiry", -time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				expiry := time.Now().Add(tc.offset)
+				value := signedCookie("sami@example.com", 0, expiry.UnixMilli(), "signing-key")
 				if _, ok := VerifySession(value, testKeys); ok != tc.valid {
 					t.Fatalf("VerifySession validity = %t; want %t", ok, tc.valid)
 				}
 			})
-		}
-	})
+		})
+	}
 }
 
 // parseKeys is ParseSigningKeys for a setting the test knows is valid.

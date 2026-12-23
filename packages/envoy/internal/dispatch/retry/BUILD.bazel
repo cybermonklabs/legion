@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "retry_test",
+    size = "small",
+    timeout = "short",
     srcs = ["retry_test.go"],
     embed = [":retry"],
 )

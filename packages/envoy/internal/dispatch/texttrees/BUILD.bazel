@@ -19,6 +19,8 @@ go_library(
 
 go_test(
     name = "texttrees_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "generic_plan_locks_test.go",
         "texttrees_test.go",

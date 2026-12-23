@@ -26,6 +26,8 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "model_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
@@ -81,6 +83,8 @@ exports_files(
 # keep
 go_test_part(
     name = "model_check_states_test",
+    size = "small",
+    timeout = "short",
     of = "model_test",
     args = [
         "-test.run",

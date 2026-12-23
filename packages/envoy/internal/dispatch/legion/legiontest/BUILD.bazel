@@ -18,6 +18,8 @@ go_library(
 
 go_test(
     name = "legiontest_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "keyword_fill_test.go",
         "legiontest_test.go",

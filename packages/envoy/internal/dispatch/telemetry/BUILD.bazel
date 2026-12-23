@@ -185,6 +185,8 @@ CONTAINERS = [test for parts in [
 
 go_test(
     name = "telemetry_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "acceptance_edges_test.go",
         "design_gate_golden_test.go",

@@ -13,6 +13,8 @@ go_library(
 
 go_test(
     name = "dpopreplay_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",

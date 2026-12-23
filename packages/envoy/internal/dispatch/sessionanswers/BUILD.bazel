@@ -31,6 +31,8 @@ go_library(
 
 go_test(
     name = "sessionanswers_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",

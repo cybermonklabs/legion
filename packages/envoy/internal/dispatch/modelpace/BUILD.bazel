@@ -10,6 +10,8 @@ go_library(
 
 go_test(
     name = "modelpace_test",
+    size = "small",
+    timeout = "short",
     srcs = ["modelpace_test.go"],
     embed = [":modelpace"],
     deps = ["//packages/envoy/internal/dispatch/modeltest"],

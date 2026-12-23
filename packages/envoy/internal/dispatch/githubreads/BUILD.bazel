@@ -13,6 +13,8 @@ go_library(
 
 go_test(
     name = "githubreads_test",
+    size = "small",
+    timeout = "short",
     srcs = ["githubreads_test.go"],
     embed = [":githubreads"],
     deps = [

@@ -22,6 +22,8 @@ go_library(
 
 go_test(
     name = "processes_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "dashboard_build_test.go",
         "excerpt_registration_test.go",

@@ -18,6 +18,8 @@ go_library(
 
 go_test(
     name = "independent_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "independent_test.go",
         "plan_line_test.go",

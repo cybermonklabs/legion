@@ -17,6 +17,8 @@ go_library(
 
 go_test(
     name = "dashboard_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "dashboard_refusal_test.go",
         "dashboard_test.go",

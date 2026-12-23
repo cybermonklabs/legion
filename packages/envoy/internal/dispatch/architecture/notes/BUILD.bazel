@@ -17,13 +17,15 @@ go_library(
 
 go_test(
     name = "notes_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "notes_test.go",
         "parse_test.go",
         "readset_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     embed = [":notes"],
     tags = ["x86_64"],
     # readset_test.go reads its testdata through testcheckout, whose copies in the tree of the

@@ -19,6 +19,8 @@ go_library(
 
 go_test(
     name = "itemblocks_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "align_test.go",
         "bounds_test.go",

@@ -25,6 +25,8 @@ go_library(
 
 go_test(
     name = "text_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "bytes_test.go",
         "code_test.go",
