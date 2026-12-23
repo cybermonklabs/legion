@@ -11,3 +11,10 @@ import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReportFork
 import Engine.Proofs.R12b.RetryCut
 import Engine.Proofs.R12b.Violations
+import Engine.Proofs.R9.R9C
+import Engine.Proofs.R12b.EarlyAnswerHistory
+import Engine.Proofs.R12b.ParentHistory
+import Engine.Proofs.R12b.RetryHistory
+import Engine.Proofs.R12b.ReplayPair
+import Engine.Proofs.R12b.StopRacePrefix
+import Engine.Proofs.R12b.WorkerSettlement
