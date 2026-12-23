@@ -87,8 +87,9 @@ SERVICES = {
         label = "//bazel/clickhouse:replicas",
         env = {
             "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
-            "TELEMETRY_REPLICA_HTTP_2": "http://[::1]:$${@@//bazel/clickhouse:replica_2.http}",
-            "TELEMETRY_REPLICA_NATIVE_PORT": "$${@@//bazel/clickhouse:keeper.replicas_native}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
         },
         data = [],
     ),

@@ -618,7 +618,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None):
+def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}):
     """Build the inner executable of a tagged wrapper: `of`'s sources, dependencies, embedded
     library, data and build options, with the tag selected. The public test holds it in its data
     and carries every attribute of the run.
@@ -630,6 +630,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None):
       data: None inherits `of`'s data. A nonempty list adds the package's all_files.
         Use [] when the wrapper supplies the runtime inputs.
       visibility: the packages allowed to use the inner directly.
+      x_defs: linker variable overrides for this driver.
     """
     _, build = _of(name, of)
     if data == None:
@@ -644,7 +645,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None):
         embedsrcs = build.get("embedsrcs", []),
         deps = build.get("deps", []),
         data = data,
-        x_defs = build.get("x_defs", {}),
+        x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),

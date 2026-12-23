@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, which
-# names it refuses, and how its log lines name them.
+# names it refuses, how its log lines name them, and its refusal of a run with no base.
 #
-# Each case builds a fixture repository with a base commit and a head commit and runs the script
-# there with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable
-# file or one whose text holds the word FINDING, as Squawk fails for a finding. The stub stands in
-# for Squawk, since what is under test is the file selection, the transaction mode and the
-# script's own log lines, not Squawk's rules.
+# Each case builds a fixture repository with a base commit and a head commit, reads the base's
+# change-base listing with bazel/change-base.sh --name '*.up.sql', as MODULE.bazel's
+# envoy_migrations_base reads it, and runs the script's copy in the fixture's tree, the head's files,
+# with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable file or
+# one whose text holds the word FINDING, as Squawk fails for a finding. The stub stands in for
+# Squawk, since what is under test is the file selection, the transaction mode and the script's own
+# log lines, not Squawk's rules.
 #
-# Run from anywhere: .github/scripts/squawk-migrations.test.sh
+# Run from anywhere: packages/envoy/scripts/squawk-migrations.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -18,9 +20,10 @@ done < <(compgen -e GIT_)
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/squawk-migrations.sh"
+change_base="$script_dir/../../../bazel/change-base.sh"
 
 # shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+source "$script_dir/../../../.github/scripts/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -78,14 +81,31 @@ repo() {
   echo "$dir"
 }
 
-# run <dir>: runs the script from dir at the head against the base, capturing its output and exit
-# code.
+# run <dir> [<from>]: the change base of dir's base commit (its state base, its named listing read by
+# change-base.sh), then the script's copy in dir's packages/envoy/scripts run from <from> (dir by default)
+# with that base, capturing its output and exit code. The base is in $base.
 run() {
-  local dir=$1
+  local dir=$1 from=${2:-$1}
+  base="$work/base-${dir##*/}"
+  rm -rf "$base"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$change_base" --name '*.up.sql' "$dir" \
+    "$(git_fixture -C "$dir" rev-parse HEAD~1)" "$base" .squawk.toml
+  # The files change_base.bzl writes beside the reader's: the state and the names patterns.
+  echo base >"$base/state"
+  printf '*.up.sql\n' >"$base/names"
+  mkdir -p "$dir/packages/envoy/scripts"
+  cp "$script" "$dir/packages/envoy/scripts/squawk-migrations.sh"
+  again "$dir" "$from" "$base/state"
+}
+
+# again <dir> <from> <argument>...: the script's copy in dir run again from <from> with those
+# arguments, capturing its output and exit code.
+again() {
+  local dir=$1 from=$2
+  shift 2
   : >"$work/calls"
   set +e
-  out=$(cd "$dir" && CALLS="$work/calls" SQUAWK="$stub" BASE=$(git_fixture -C "$dir" rev-parse HEAD~1) \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$script" 2>&1)
+  out=$(cd "$from" && CALLS="$work/calls" SQUAWK="$stub" "$dir/packages/envoy/scripts/squawk-migrations.sh" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/calls")
@@ -171,7 +191,7 @@ echo "case: invocation from a subdirectory still lints an added migration"
 dir=$(repo subdirectory)
 printf 'create index i on t (c); -- FINDING\n' >"$dir/$store/20261231000001_plain_index.up.sql"
 git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
-run "$dir/packages/envoy"
+run "$dir" "$dir/packages/envoy"
 check "it exits 1 for a finding when invoked from a subdirectory" "$(is "$status" 1)"
 check "it prints the finding from the repository root" "$(contains "$out" 'stub-finding')"
 check "it hands Squawk the path from the repository root" \
@@ -223,6 +243,39 @@ check "it makes one call for each mode" \
   "$(is "$calls" "transaction $store/20261231000004_a.up.sql
 none $store/20261231000005_b.up.sql")"
 
+echo "case: a migration moved to another migrations directory is linted at its new path, as git lists it added"
+dir=$(repo moved)
+git_fixture -C "$dir" mv "$store/0001_held.up.sql" "$cipher/0001_held.up.sql"
+git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1, for the moved file's finding" "$(is "$status" 1)"
+check "it lints the moved file at its new path alone" "$(is "$calls" "transaction $cipher/0001_held.up.sql")"
+
+echo "case: added migrations are handed to Squawk in the byte order of their paths, whatever order the tree lists them in"
+dir=$(repo order)
+for n in 3 1 5 2 4; do
+  printf 'select %s;\n' "$n" >"$dir/$store/2026123100001${n}_order.up.sql"
+done
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0" "$(is "$status" 0)"
+check "it hands Squawk the five files in byte order" \
+  "$(is "$calls" "transaction$(for n in 1 2 3 4 5; do printf ' %s' "$store/2026123100001${n}_order.up.sql"; done)")"
+
+echo "case: a new migrations directory anywhere under packages/envoy is linted, and a *.up.sql of another directory is not"
+dir=$(repo new-directory)
+mkdir -p "$dir/packages/envoy/internal/newstore/migrations" "$dir/packages/envoy/migrations" \
+  "$dir/packages/envoy/internal/dispatch/telemetry/schema"
+printf 'select 1;\n' >"$dir/packages/envoy/internal/newstore/migrations/0001_init.up.sql"
+printf 'select 1;\n' >"$dir/packages/envoy/migrations/0001_top.up.sql"
+printf 'FINDING in a ClickHouse schema file\n' \
+  >"$dir/packages/envoy/internal/dispatch/telemetry/schema/20261217065554_events_store.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0" "$(is "$status" 0)"
+check "it lints both new directories' migrations, in byte order, and not the schema file" \
+  "$(is "$calls" "transaction packages/envoy/internal/newstore/migrations/0001_init.up.sql packages/envoy/migrations/0001_top.up.sql")"
+
 echo "case: an added baseline is not linted, and one line names each baseline it skips"
 dir=$(repo baseline)
 printf -- '-- pgmigrate:baseline\ncreate table t (c int); -- FINDING\n' >"$dir/$store/20261231000010_baseline.up.sql"
@@ -247,12 +300,40 @@ check "it calls Squawk no time for a baseline alone" "$(is "$calls" '')"
 check "it names the baseline it skips" "$(contains "$out" "^squawk-migrations: skipping 1 baseline(s), .*: $store/20261231000010_baseline.up.sql\$")"
 check "it says no migration is left to lint" "$(contains "$out" 'adds no migration to lint')"
 
-echo "control: with no base it refuses to run"
-set +e
-out=$(cd "$dir" && BASE='' SQUAWK="$stub" "$script" 2>&1)
-status=$?
-set -e
-check "it exits 2" "$(is "$status" 2)"
-check "it says BASE names no commit" "$(contains "$out" 'BASE names no commit')"
+# has <text> <string>: true where the text holds the string as it is, with no pattern read.
+has() { [[ $1 == *"$2"* ]] && echo true || echo false; }
+
+echo "control: a run with no base, or a base it cannot read, refuses to run, naming why"
+dir=$(repo control)
+printf 'create index i on t (c); -- FINDING\n' >"$dir/$store/20261231000001_plain_index.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "with its base it exits 1, for the added finding" "$(is "$status" 1)"
+for given in "none|this run has no base (CI_COMPARISON_KIND=none)" \
+  "unset|no change base: LEGION_BASE_SHA is unset in Bazel's environment" \
+  "commit|holds \"commit\", not base, none or unset"; do
+  echo "${given%%|*}" >"$base/state"
+  again "$dir" "$dir" "$base/state"
+  check "state ${given%%|*}: it exits 2" "$(is "$status" 2)"
+  check "state ${given%%|*}: it says why" "$(has "$out" "${given#*|}")"
+  check "state ${given%%|*}: it calls Squawk no time" "$(is "$calls" '')"
+done
+echo base >"$base/state"
+printf '*.sql.up\n' >"$base/names"
+again "$dir" "$dir" "$base/state"
+check "a base whose names lack *.up.sql: it exits 2" "$(is "$status" 2)"
+check "a base whose names lack *.up.sql: it says so" "$(has "$out" "do not hold *.up.sql")"
+printf '*.up.sql\n' >"$base/names"
+rm "$base/named"
+again "$dir" "$dir" "$base/state"
+check "a base with no named listing: it exits 2" "$(is "$status" 2)"
+check "a base with no named listing: it says so" "$(has "$out" "holds no named listing")"
+again "$dir" "$dir" "$work/no-such-state"
+check "a state file that is not there: it exits 2" "$(is "$status" 2)"
+check "a state file that is not there: it says so" "$(has "$out" "cannot read the change-base repository's state file")"
+again "$dir" "$dir"
+check "no argument: it exits 2" "$(is "$status" 2)"
+check "no argument: it prints its usage" "$(has "$out" "usage: squawk-migrations.sh")"
+check "the refusals called Squawk no time" "$(is "$calls" '')"
 
 summary "the migrations the CI lint hands Squawk"

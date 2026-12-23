@@ -40,10 +40,8 @@ go_library(
 # part 9 past its timeout (run 51155846925), and the timeline's figures by issue type part 1: each
 # has a named part too.
 # The GitHub use views' thirty days (github_use_test.go) write 482,146 messages and compare each
-# view with its view of before. In part 1, after the two GitHub use cases before it on the same
-# server, its writes and compares went past the 819 MiB cap of the 1 GiB server in CI (runs
-# 51197649671, 51202484272, 51207000441 and 51221625637): it has a named part, on servers of its
-# own at the same cap.
+# view with its view of before. It runs alone on the 2 GiB service: the 1 GiB
+# service rejected the writes and comparisons when they shared a part.
 # Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
 # it as Dispatch's login, have a named part too.
 # keep
@@ -93,12 +91,7 @@ CONTAINER_PARTS = {
         "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
     ],
     "telemetry_containers_dispatch_reads_test": [
-        "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
-        "TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits",
-        "TestLegionReaderReadsNoDispatchNumberOfAPrivateProject",
-        "TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers",
-        "TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge",
-        "TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction",
+        "TestDispatchReads",
     ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
@@ -184,16 +177,10 @@ CONTAINER_PARTS = {
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_10_test": [
-        "TestIssueCIWaitUnsplitOverlap",
-        "TestIssueCIWaitClassifiesOpenParentAttempt",
-        "TestIssueCIWaitClassifiesNonRunningAndInvalid",
-        "TestIssueCIWaitTracksQueuedStatus",
+        "TestIssueCIWaitIntervals",
     ],
     "telemetry_containers_11_test": [
-        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
-        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
-        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
-        "TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime",
+        "TestIssueCIWaits",
     ],
     "telemetry_containers_12_test": [
         "TestIssueCIWaitReconcilesRunAttemptByStart",
@@ -216,9 +203,7 @@ CONTAINER_PARTS = {
         "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
     ],
     "telemetry_containers_50_test": [
-        "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
-        "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
-        "TestTheRequestOfARunOutlivesItsCompletedDelivery",
+        "TestRepositoryCIReads",
     ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
@@ -252,27 +237,31 @@ _TIMEOUT_FOR_SIZE = {
     "large": "long",
 }
 
-# The parts that reserve more memory than the 1,500 MB below: the claims case's ClickHouse runs on
-# 4 GiB (linearViewsClickHouseMemory), and its controls take a query to its 2,000,000,000-byte
-# limit over the server's own 540 to 760 MiB (volumeClickHouseMemory's comment): 2.7 GiB, with a
-# tenth more 3,000 MB.
+# ClickHouse rejected work at its 819.20 MiB server cap in these parts.
+# Give each the existing 2 GiB service and reserve memory for the reader and test as well.
 # keep
-CONTAINER_PART_MEMORY = {
-    "telemetry_containers_linear_views_claims_test": 3000,
-}
+_EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
 _CLICKHOUSE_SERVICE = {
-    "telemetry_containers_ci_wait_volume_test": "clickhouse_volume",
-    "telemetry_containers_deliveries_projection_test": "clickhouse_volume",
-    "telemetry_containers_linear_views_claims_test": "clickhouse_claims",
-    "telemetry_containers_review_rounds_read_test": "clickhouse_volume",
-    "telemetry_containers_timeline_volume_test": "clickhouse_volume",
+    "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_check_attempts_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_ci_wait_volume_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_deliveries_projection_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_dispatch_reads_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
+    "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_volume_test": ("clickhouse_volume", 1500),
 }
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
 # packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
-# TestNoLoss holds both servers down for five minutes. The combined part waits out a two-minute
-# duplicate window after testing replica restarts. Both need more time than the controls alone.
+# TestNoLoss holds both servers down for five minutes. TestNoLossControls keeps the
+# real 60-second cutoff so it can check that a late delivery does not count.
 # keep
 TWO_REPLICA_PARTS = {
     "telemetry_containers_no_loss_test": [
@@ -425,15 +414,19 @@ filegroup(
         ] else []),
         deadline = budget[1],
         services = [
-            _CLICKHOUSE_SERVICE.get(name, "clickhouse"),
+            clickhouse[0],
             "nats_event_store",
         ],
         tags = [
-            "resources:memory:%d" % CONTAINER_PART_MEMORY.get(name, 1500),
+            "resources:memory:%d" % clickhouse[1],
         ],
     )
     for name, cases in CONTAINER_PARTS.items()
     for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
+    for clickhouse in [_CLICKHOUSE_SERVICE.get(
+        name,
+        ("clickhouse", 1500),
+    )]
 ]
 
 # The parts of the two-replica tests: as the parts above, with two ClickHouse servers capped at
@@ -461,13 +454,3 @@ filegroup(
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]
-
-# The event store's schema, which //packages/envoy:edited_migrations compares with the base's:
-# every file under schema/. pgmigrate.Load refuses a directory in schema/, and the package's
-# //go:embed pattern (schema/*.up.sql) leaves out a file in one, so no other test reads that file.
-# keep
-filegroup(
-    name = "files_schema_all",
-    srcs = glob(["schema/**"]),
-    visibility = ["//packages/envoy:__pkg__"],
-)
