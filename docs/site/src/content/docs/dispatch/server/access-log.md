@@ -20,10 +20,11 @@ A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /ap
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
 A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) writes one where it reads its commit's pull requests through from GitHub.
 A merge bot gate read, which has no request, makes an id of its own where a request's read would write `log_id`.
+Where Dispatch reads results through the secrets broker, a request whose work takes a broker token for GitHub writes one too.
 
-`log_id` is on the request line and on the lines a results read writes through its own logger, and on no other line.
+`log_id` is on the request line, on the lines a results read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (`packages/envoy/cmd/dispatch/README.md`), and on no other line.
 A result's record writes its lines through slog's default logger, so none of them carries it.
-A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held an installation token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
+A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
 Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
 
 A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:

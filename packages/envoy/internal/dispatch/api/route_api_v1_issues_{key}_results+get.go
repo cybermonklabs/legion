@@ -193,7 +193,8 @@ var _ = declareRoute(routeDecl{
 		"with unchanged words, and every named commit read. Older clients print unknown when currency is " +
 		"absent.\n\n" +
 		"Dispatch will remove the field when no client older than pi-envoy " + resultsCurrencyClientVersion + " remains in use.\n\n" +
-		"On a Dispatch that holds a GitHub App, a read at the present time can look up in GitHub the pull " +
+		"On a Dispatch that reads GitHub, with its GitHub App or with the secrets broker's repository tokens, " +
+		"a read at the present time can look up in GitHub the pull " +
 		"requests of a before_merge result's commit that no basis of its check names, in the result's " +
 		"repository (above), unless the App cannot see that repository. This can place a result at a pull " +
 		"request that opened after the result was recorded, or whose webhook Dispatch missed. The lookup is " +
@@ -205,7 +206,7 @@ var _ = declareRoute(routeDecl{
 		"issue or none. How each check then reads is in the first paragraph above.\n\n" +
 		"Dispatch counts the credit of some pull request heads and merges it holds as unproven, such as a " +
 		"credit that rests on a list of the pull request's commits that GitHub cut short. On a Dispatch that " +
-		"holds a GitHub App, a read at the present time can read such a pull request again to prove its " +
+		"reads GitHub, a read at the present time can read such a pull request again to prove its " +
 		"credit. A credit still unproven reads not known: the head stays a basis, each recorded result placed " +
 		"at it reads unknown for read_failed, and so does the head where it is a subject; and an unproven " +
 		"merge can leave a branch check comparing with nothing for read_failed. A read that names a commit " +
@@ -261,7 +262,7 @@ var _ = declareRoute(routeDecl{
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis once Dispatch learns that the pull request advanced, " +
 		"unless another eligible basis still matches it.\n\n" +
-		"A read at the present time that may ask GitHub, one on a Dispatch that holds a GitHub App, runs in one " +
+		"A read at the present time on a Dispatch that reads GitHub runs in one " +
 		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
 		"is taken, until its caller stops waiting. It waits on no GitHub call past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
