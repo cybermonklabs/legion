@@ -258,7 +258,7 @@ func PruneMergedPullRequestProgress(ctx context.Context, pool *store.Pool, keep 
 
 // PullRequestColumns is the delivery_pull_requests select list ScanPullRequest reads, in scan
 // order.
-const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo`
+const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys`
 
 // ScanPullRequest decodes one PullRequestColumns row into a DeliveryPullRequest.
 func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
@@ -275,7 +275,7 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 		&pr.FirstCommitAt, &pr.MergeCommitSHA, &pr.Additions, &pr.Deletions, &pr.Rework,
 		&pr.IssueKey, &pr.Sessions, &pr.Partial, &pr.UnfetchableAt, &pr.UnfetchableReason, &pr.UpdatedAt,
 		&inputs.TitleKeys, &inputs.CitedIssues, &inputs.BranchKeys, &inputs.CommitKeys,
-		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys, &inputs.HeadRepo,
+		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys, &inputs.HeadRepo, &inputs.TitleOnlyKeys,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return DeliveryPullRequest{}, err
@@ -321,15 +321,15 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	}
 	// A write that carries no attribution inputs (a search result, a partial envelope row) keeps
 	// the ones stored, which only a read of the pull request's text replaces. A write that carries
-	// them stores all six, never a nil slice (SQL NULL), and the head repository where its read
-	// named one (AttributionInputs.HeadRepo), keeping the stored one where it carries none. No
+	// them stores empty arrays instead of null and keeps the stored head repository where
+	// the read names none. No
 	// write here ends an edit's stale mark (ForgetAttributionInputs): this write does not say when
 	// its read began, so only the backfill's store, which does, ends it (StoreAttributionInputs).
-	var inputs [6][]string
+	var inputs [7][]string
 	var headRepo *string
 	if a := pr.Attribution; a != nil {
-		inputs = [6][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
-			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys)}
+		inputs = [7][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
+			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
 	_, err := q.Exec(ctx, `
@@ -337,9 +337,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
+			attribution_title_only_keys
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -361,6 +362,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
 			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
 			attribution_head_repo = coalesce(excluded.attribution_head_repo, delivery_pull_requests.attribution_head_repo),
+			attribution_title_only_keys = coalesce(excluded.attribution_title_only_keys, delivery_pull_requests.attribution_title_only_keys),
 			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
 			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
 			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
@@ -371,7 +373,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6],
 	)
 	return err
 }
@@ -413,23 +415,20 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // every pass, and the row is not marked unfetchable (MarkPullRequestUnfetchable): it is complete,
 // the timeline's metrics read it, and nothing would clear that mark.
 //
-// It writes nothing of a row whose inputs are stale (ForgetAttributionInputs, followHeadIssue):
-// those inputs are the text from before an edit, or from before a read of GitHub that credited
-// the head row otherwise, and storing them back would end the mark and let the walk move the head
-// row back to the issue that older text names. Such a row stays unread, the walk writes nothing of
-// it, and the issue the newer read gave stands until a read of GitHub answers again. It backs the
-// row off instead (attributionGoneBackOff), so a row GitHub keeps answering gone does not take one
-// of the backfill's newest-first slots at every pass.
+// Stale inputs can describe the pull request before an edit, and a null title-only array
+// cannot tell a title with no key from a title nobody has read. Reusing either can undo the head's
+// attribution, so leave them unread and back off the GitHub read instead.
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, " and not attribution_inputs_stale"); err != nil {
+	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
+		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
 	return err
 }
 
-// attributionGoneBackOff backs off the stale row $1#$2 the backfill listed at updated_at $3, which
-// GitHub answered gone: the backfill lists it again (ListUnreadAttributionPullRequests) only after
+// attributionGoneBackOff delays a retry of stale or missing title inputs when GitHub answers gone.
+// The backfill lists the row again (ListUnreadAttributionPullRequests) only after
 // a wait as long as the time it has been gone, at least 15 minutes and at most a day, so the waits
 // double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store are
 // unaffected, and writes nothing of a row an edit or a head write marked since the listing.
@@ -438,7 +437,8 @@ const attributionGoneBackOff = `
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
 		attribution_retry_after = now() + least(interval '1 day',
 			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3 and attribution_inputs_stale`
+	where repo = $1 and number = $2 and updated_at = $3
+		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
 func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
@@ -447,11 +447,12 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
+			attribution_title_only_keys = $12,
 			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
 		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
-		inputs.HeadRepo)
+		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys))
 	return err
 }
 
@@ -617,23 +618,12 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 	`)
 }
 
-// attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
-// inputs the backfill reads from GitHub, the one statement of that rule: the inputs were never
-// read (a row stored before they were), the trailer keys were not (a row stored before
-// 20261128154633, or by the release before it, which names neither column), the head repository
-// was not (a row stored before 20261215043907, or by the release before it), or an edit after the
-// merge marked them stale (ForgetAttributionInputs), or a complete head write that credited
-// another issue than the row held did (followHeadIssue), which only a backfill read that began
-// after the mark ends (StoreAttributionInputs). The batch reads a null trailer column as no
-// trailer, so such a row read no further would be judged by its mentions alone for good, while
-// its head row is judged by its trailer; and it cannot tell a fork's head without the head
-// repository. So the walk of the stored rows writes nothing but its checked stamp of a row while
-// this holds (AttributePullRequests), and judges it after the read. Every write of this build
-// stores all six inputs or none, so the body's trailer keys stand for both, and every read of this
-// build stores a head repository (readAttributionInputs stores one for a pull request GitHub
-// answers gone). delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
-// to MarkPullRequestUnfetchable: a row with stored inputs keeps them (readAttributionInputs).
-const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale)`
+// The stored pass needs the same inputs as a GitHub read before it can move a pull request.
+// Null means an input was never stored. In particular, the combined title and body keys
+// cannot say whether the title alone names one key. Only a read begun after an edit or a
+// conflicting head write can clear attribution_inputs_stale (StoreAttributionInputs).
+// Keep this predicate in sync with delivery_pull_requests_attribution_unread.
+const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
