@@ -10,7 +10,7 @@ import { boardMovesSettled } from "./queries";
 export const BOARD_PAGE_ROWS = 50;
 export type BoardCellLane = 0 | 1 | 2 | 3 | null;
 export type BoardFilters = Pick<
-  Query<"/api/v2/issues", "get">,
+  Query<"/api/v2/projects/{key}/issues", "get">,
   "claim" | "label" | "open_asks" | "q" | "roots" | "unread"
 >;
 
@@ -43,11 +43,10 @@ function readCell(
 ) {
   const attempt = () =>
     api.get(
-      "/api/v2/issues",
-      {},
+      "/api/v2/projects/{key}/issues",
+      { key: project },
       {
         ...filters,
-        project: [project],
         status: [status],
         ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
         limit,

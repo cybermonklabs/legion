@@ -23,6 +23,8 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
   await createProject({ key: "LOAD", name: "Board load comparison" });
   const values = Object.entries(counts).map(([status, total]) => `('${status}', ${total})`);
   await sql(`
+    begin;
+    set local session_replication_role = replica;
     insert into issues (key, project_key, number, title, status, closed_at, created_by, rank)
     select 'LOAD-' || n, 'LOAD', n,
            'Synthetic issue ' || n || ': explain the observed change in the active Dispatch workflow',
@@ -32,7 +34,8 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
         select status, row_number() over (order by status, entry)::int as n
           from (values ${values.join(",")}) as sizes(status, count)
           cross join lateral generate_series(1, count) as entry
-      ) fixture;`);
+      ) fixture;
+    commit;`);
   const context = await asUser(browser, "alice");
   try {
     await context.addInitScript(() => {
@@ -43,8 +46,8 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (
-        /^\/api\/v[12]\/issues$/.test(url.pathname) &&
-        url.searchParams.get("project") === "LOAD"
+        url.pathname === "/api/v2/projects/LOAD/issues" ||
+        (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "LOAD")
       ) {
         lists.push({
           limit: url.searchParams.get("limit"),

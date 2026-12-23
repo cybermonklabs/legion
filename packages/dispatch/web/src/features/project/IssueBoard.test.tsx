@@ -20,6 +20,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -146,6 +147,293 @@ function renderBoard(
     },
   };
 }
+
+const eventTime = "2026-09-13T01:00:00Z";
+const person = { kind: "user", id: "bob" } as const;
+
+function eventOf(card: IssueSummary, id: number) {
+  return {
+    actor: person,
+    created_at: eventTime,
+    id,
+    issue_key: card.key,
+    notify: false,
+    project: "CORE",
+    seq: id,
+  };
+}
+
+function issueChange(card: IssueSummary, id: number, field: string): DispatchEvent {
+  return {
+    ...eventOf(card, id),
+    type: "issue.updated",
+    payload: {
+      ...card,
+      project: "CORE",
+      number: Number(card.key.split("-")[1]),
+      labels: [...(card.labels ?? [])],
+      blocked_by: [...(card.blocked_by ?? [])],
+      needs: [...(card.needs ?? [])],
+      advances: card.advances === null ? null : [...card.advances],
+      external_links: [],
+      changed: [field],
+    },
+  };
+}
+
+function askChange(card: IssueSummary, opened: boolean): DispatchEvent {
+  const ask = {
+    id: "board-ask",
+    issue_key: card.key,
+    artifact_id: null,
+    block_id: null,
+    author: person,
+    kind: "question",
+    question: "Is this ready?",
+    options: [{ label: "Yes" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    opened_event_id: 2,
+    created_at: eventTime,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+  } as const;
+  const payload = { ...ask, options: [...ask.options] };
+  if (opened) {
+    return {
+      ...eventOf(card, 2),
+      type: "ask.opened",
+      payload: { ...payload, state: "open", answer: null },
+    };
+  }
+  return {
+    ...eventOf(card, 3),
+    type: "ask.answered",
+    payload: {
+      ...payload,
+      state: "answered",
+      answer: { user: "alice", selected: ["Yes"], text: "", at: eventTime },
+    },
+  };
+}
+
+const heldClaim = { actor: person, at: eventTime } as const;
+const readState = { pinned: false, last_read_seq: 4, dismissed: [], seq: 3 };
+
+interface MembershipCase {
+  readonly name: string;
+  readonly search: string;
+  readonly before: Partial<IssueSummary>;
+  readonly inside: Partial<IssueSummary>;
+  readonly lanes?: boolean;
+  readonly enters: (card: IssueSummary) => DispatchEvent;
+  readonly leaves: (card: IssueSummary, state: UserState) => DispatchEvent;
+}
+
+const membership: readonly MembershipCase[] = [
+  {
+    name: "label",
+    search: "?label=match",
+    before: { labels: [] },
+    inside: { labels: ["match"] },
+    enters: (card) => issueChange(card, 2, "labels"),
+    leaves: (card) => issueChange(card, 3, "labels"),
+  },
+  {
+    name: "search title",
+    search: "?q=Match",
+    before: { title: "Other card" },
+    inside: { title: "Match card" },
+    enters: (card) => issueChange(card, 2, "title"),
+    leaves: (card) => issueChange(card, 3, "title"),
+  },
+  {
+    name: "open asks",
+    search: "?needs-you=1",
+    before: { open_asks: 0 },
+    inside: { open_asks: 1 },
+    enters: (card) => askChange(card, true),
+    leaves: (card) => askChange(card, false),
+  },
+  {
+    name: "unread",
+    search: "?unread=1",
+    before: { last_seq: 0 },
+    inside: { last_seq: 4 },
+    enters: (card) => ({
+      ...eventOf(card, 2),
+      type: "ask.opened",
+      payload: (askChange(card, true) as Extract<DispatchEvent, { type: "ask.opened" }>).payload,
+    }),
+    leaves: (card, state) => {
+      state[card.key] = readState;
+      return {
+        ...eventOf(card, 3),
+        issue_key: null,
+        type: "user_state.updated",
+        payload: { login: "alice", state: readState, changed: ["last_read_seq"] },
+      };
+    },
+  },
+  {
+    name: "takeable claim",
+    search: "?unclaimed=1",
+    before: { claim: heldClaim },
+    inside: { claim: null },
+    enters: (card) => ({
+      ...eventOf(card, 2),
+      type: "issue.released",
+      payload: {
+        key: card.key,
+        status: card.status,
+        claim: null,
+        previous_claim: heldClaim,
+        repo: null,
+        resolved_repo: null,
+        reason: "released",
+      },
+    }),
+    leaves: (card) => ({
+      ...eventOf(card, 3),
+      type: "issue.claimed",
+      payload: {
+        key: card.key,
+        status: card.status,
+        claim: heldClaim,
+        repo: null,
+        resolved_repo: null,
+        reason: "claimed",
+      },
+    }),
+  },
+  {
+    name: "lane priority",
+    search: "",
+    before: { priority: 2, resolved_priority: 2 },
+    inside: { priority: 0, resolved_priority: 0 },
+    lanes: true,
+    enters: (card) => issueChange(card, 2, "priority"),
+    leaves: (card) => issueChange(card, 3, "priority"),
+  },
+];
+
+for (const dimension of membership) {
+  for (const offPage of [false, true]) {
+    test(`Board membership: ${dimension.name} updates ${offPage ? "a card beyond the first page" : "a visible card"} and its count`, async () => {
+      const key = "CORE-1";
+      const common = {
+        key,
+        title: "Match card",
+        status: "todo",
+        rank: offPage ? "z" : "0",
+      } as const;
+      const fillers = Array.from({ length: 51 }, (_, index) =>
+        issue({
+          ...dimension.inside,
+          status: "todo",
+          key: `CORE-${index + 100}`,
+          title: `Match filler ${index + 1}`,
+        })
+      );
+      const target = issue({ ...common, ...dimension.before });
+      const slot = offPage ? fillers.length : 0;
+      const rows = offPage ? [...fillers, target] : [target, ...fillers];
+      const state: UserState = {};
+      const { cleanup, queryClient } = renderBoard(
+        state,
+        false,
+        rows,
+        `/projects/CORE${dimension.search}`,
+        dimension.lanes
+      );
+      try {
+        const board = await screen.findByRole("region", { name: "Project board" });
+        const parent = dimension.lanes
+          ? within(board).getByRole("region", { name: "P0 lane" })
+          : board;
+        const cell = within(parent).getByRole("region", { name: "Todo" });
+        const shown = () => within(cell).queryByRole("article", { name: /^CORE-1 / });
+        const count = () => within(cell).getByTestId("board-column-header");
+        await waitFor(() => expect(count()).toHaveTextContent(/51$/));
+        expect(within(cell).getAllByRole("article")).toHaveLength(50);
+        expect(shown()).toBeNull();
+
+        const inside = issue({ ...common, ...dimension.inside });
+        rows[slot] = inside;
+        await act(async () =>
+          refreshQueries(queryClient, eventRefreshTargets(dimension.enters(inside), "alice"))
+        );
+        await waitFor(() => expect(count()).toHaveTextContent(/52$/));
+        if (offPage) expect(shown()).toBeNull();
+        else expect(shown()).toBeVisible();
+
+        const outside =
+          dimension.name === "unread" ? inside : issue({ ...common, ...dimension.before });
+        rows[slot] = outside;
+        await act(async () =>
+          refreshQueries(
+            queryClient,
+            eventRefreshTargets(dimension.leaves(outside, state), "alice")
+          )
+        );
+        await waitFor(() => expect(count()).toHaveTextContent(/51$/));
+        expect(shown()).toBeNull();
+        expect(within(cell).getAllByRole("article")).toHaveLength(50);
+      } finally {
+        cleanup();
+      }
+    });
+  }
+}
+
+test("a live collapsed Done count keeps the Board visible after its last open match goes away", async () => {
+  const rows = [
+    issue({ key: "CORE-1", title: "Match open", status: "todo" }),
+    issue({ key: "CORE-2", title: "Other done", status: "done" }),
+  ];
+  const { cleanup, queryClient, requests, setShowEdges } = renderBoard(
+    {},
+    true,
+    rows,
+    "/projects/CORE?q=Match"
+  );
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    await waitFor(() =>
+      expect(
+        requests.some((params) => params.get("status") === "done" && params.get("limit") === "50")
+      ).toBe(true)
+    );
+    expect(within(board).getByRole("article", { name: "CORE-1 Match open" })).toBeVisible();
+    setShowEdges(false);
+    const done = () => within(board).getByRole("region", { name: "Done (collapsed)" });
+    await waitFor(() => expect(done()).toHaveTextContent(/^0Done$/));
+
+    const enters = issue({ key: "CORE-2", title: "Match done", status: "done" });
+    rows[1] = enters;
+    await act(async () =>
+      refreshQueries(queryClient, eventRefreshTargets(issueChange(enters, 2, "title"), "alice"))
+    );
+    await waitFor(() => expect(done()).toHaveTextContent(/^1Done$/));
+
+    const leaves = issue({ key: "CORE-1", title: "Other open", status: "todo" });
+    rows[0] = leaves;
+    await act(async () =>
+      refreshQueries(queryClient, eventRefreshTargets(issueChange(leaves, 3, "title"), "alice"))
+    );
+    await waitFor(() =>
+      expect(within(board).queryByRole("article", { name: "CORE-1 Match open" })).toBeNull()
+    );
+    expect(done()).toBeVisible();
+    expect(done()).toHaveTextContent(/^1Done$/);
+    expect(within(board).queryByRole("region", { name: "No matching project issues" })).toBeNull();
+  } finally {
+    cleanup();
+  }
+});
 
 function focusTitleLink(card: Element, key: string): HTMLElement {
   const link = card.querySelector<HTMLElement>("[data-issue-link]");
@@ -527,6 +815,72 @@ test("Shift+L moves the focused card to the top of the next status and focus fol
       ).toEqual([expect.stringContaining("Bravo"), expect.stringContaining("Delta")])
     );
     expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+test("Shift+L moves before the first card of an offscreen column, not after the last project rank", async () => {
+  const viewport = installIntersectionObserver((node) => {
+    const status = node.getAttribute("data-board-column");
+    return status === null ? undefined : { visible: status === "in_progress" ? 0 : 100 };
+  });
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const { cleanup, requests } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const card = within(board).getByRole("article", { name: "CORE-2 Bravo" });
+    expect(
+      requests
+        .filter((params) => params.get("status") === "in_progress")
+        .map((params) => params.get("limit"))
+    ).toEqual(["1"]);
+    act(() => card.focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-2",
+        { status: "in_progress", rank: { before: "CORE-4" } },
+        keyedAttempt
+      )
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("Shift+J uses the next page to move the last loaded card down one position", async () => {
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const { cleanup, requests } = renderBoard({}, undefined, rows);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const card = within(board).getByRole("article", { name: "CORE-50 Row 50" });
+    expect(within(board).queryByRole("article", { name: "CORE-51 Row 51" })).toBeNull();
+    act(() => card.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-50",
+        { rank: { after: "CORE-51", before: "CORE-52" } },
+        keyedAttempt
+      )
+    );
+    expect(
+      requests.some((params) => params.get("status") === "todo" && params.get("offset") === "50")
+    ).toBe(true);
   } finally {
     cleanup();
     patchIssue.mockRestore();

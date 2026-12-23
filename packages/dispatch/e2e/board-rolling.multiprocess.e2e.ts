@@ -16,8 +16,7 @@ test("a filtered Board draws after its first read reaches the previous release",
   });
   let attempts = 0;
   const acceptedRead = (url: URL) =>
-    url.pathname === "/api/v2/issues" &&
-    url.searchParams.get("project") === project &&
+    url.pathname === `/api/v2/projects/${project}/issues` &&
     url.searchParams.get("status") === "triage" &&
     url.searchParams.get("q") === "Wanted";
   await page.route("**/*", (route) => {

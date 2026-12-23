@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import { boardCountQuery } from "./board-reads";
+import { boardCountQuery, boardPageQuery } from "./board-reads";
 
 const cell = { status: "done" } as const;
 
@@ -11,7 +11,7 @@ test("a Board filter refused by the old server retries with the same filter", as
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const sent: string[] = [];
   answerRequests(
-    http.get("/api/v2/issues", ({ request }) => {
+    http.get("/api/v2/projects/CORE/issues", ({ request }) => {
       const query = new URL(request.url).search;
       sent.push(query);
       if (sent.length === 1) {
@@ -26,8 +26,8 @@ test("a Board filter refused by the old server retries with the same filter", as
   try {
     await expect(client.fetchQuery(boardCountQuery("CORE", { q: "work" }, cell))).resolves.toBe(24);
     expect(sent).toEqual([
-      "?q=work&project=CORE&status=done&limit=1&offset=0",
-      "?q=work&project=CORE&status=done&limit=1&offset=0",
+      "?q=work&status=done&limit=1&offset=0",
+      "?q=work&status=done&limit=1&offset=0",
     ]);
   } finally {
     client.clear();
@@ -38,7 +38,7 @@ test("an unrelated unknown query key is not a Board rollout signal", async () =>
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let sent = 0;
   answerRequests(
-    http.get("/api/v2/issues", () => {
+    http.get("/api/v2/projects/CORE/issues", () => {
       sent += 1;
       return Response.json(
         { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "project" },
@@ -51,6 +51,36 @@ test("an unrelated unknown query key is not a Board rollout signal", async () =>
       client.fetchQuery(boardCountQuery("CORE", { q: "work" }, cell))
     ).rejects.toMatchObject({ code: "QUERY_KEY_UNKNOWN" });
     expect(sent).toBe(1);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a full member outside a private project gets no Board cards or counts", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let globalReads = 0;
+  answerRequests(
+    http.get("/api/v2/issues", () => {
+      globalReads += 1;
+      return Response.json({
+        items: [{ key: "PRIVATE-1", title: "Private card" }],
+        total: 1,
+        limit: 1,
+        offset: 0,
+      });
+    }),
+    http.get("/api/v2/projects/PRIVATE/issues", () =>
+      Response.json({ code: "PROJECT_NOT_FOUND", error: "Project not found" }, { status: 404 })
+    )
+  );
+  try {
+    await expect(client.fetchQuery(boardCountQuery("PRIVATE", {}, cell))).rejects.toMatchObject({
+      code: "PROJECT_NOT_FOUND",
+    });
+    await expect(
+      client.fetchInfiniteQuery(boardPageQuery("PRIVATE", {}, cell))
+    ).rejects.toMatchObject({ code: "PROJECT_NOT_FOUND" });
+    expect(globalReads).toBe(0);
   } finally {
     client.clear();
   }

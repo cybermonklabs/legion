@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavigationType, useNavigationType } from "react-router-dom";
 
-import { type BoardReadScope, boardProjectKey } from "../../api/board-reads";
+import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
 import { ApiError } from "../../api/client";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
@@ -535,7 +535,13 @@ export function IssueBoard({
   const questionTookFocusFrom = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
   const projectReads = { queryKey: boardProjectKey(project) };
-  const nextFocus = useRef<{ held: HTMLElement; column: string; shown: number } | null>(null);
+  const nextFocus = useRef<{
+    held: HTMLElement;
+    column: string;
+    shown: number;
+    move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
+  } | null>(null);
+  const neighbourPress = useRef<object | null>(null);
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
     laneId === null
       ? `[data-board-column="${status}"]`
@@ -589,7 +595,12 @@ export function IssueBoard({
     const firstNew = cards?.[next.shown];
     if (firstNew !== undefined) {
       nextFocus.current = null;
-      firstNew.focus();
+      if (next.move === undefined) {
+        firstNew.focus();
+      } else {
+        const { key, status, lane } = next.move;
+        moveWithFocus(key, { status, insertionIndex: next.shown }, lane, "keys");
+      }
     }
   }, [projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
@@ -659,11 +670,51 @@ export function IssueBoard({
     }
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
+    const lane = laneId === null ? undefined : laneFromKey(laneId);
+    const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
+    if (direction === "down" && from?.issues.at(-1)?.key === key) {
+      const column = laneColumnSelector(from.status, laneId);
+      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const held = document.activeElement;
+      if (more != null && held instanceof HTMLElement) {
+        nextFocus.current = {
+          held,
+          column,
+          shown: from.issues.length,
+          move: { key, status: from.status, lane },
+        };
+        more.click();
+        return;
+      }
+    }
     const target = keyboardMove(laneColumns, key, direction);
     if (target === undefined) {
       return;
     }
-    moveWithFocus(key, target, laneId === null ? undefined : laneFromKey(laneId), "keys");
+    const arrival = laneColumns.find((column) => column.status === target.status);
+    if (
+      (direction === "prev" || direction === "next") &&
+      arrival?.issues.length === 0 &&
+      arrival.total !== 0
+    ) {
+      const press = {};
+      neighbourPress.current = press;
+      const address = { status: target.status, ...(lane === undefined ? {} : { lane }) };
+      void queryClient.fetchInfiniteQuery(boardPageQuery(project, scope.filters, address)).then(
+        () => {
+          if (neighbourPress.current === press && cardAround(document.activeElement) === pressed) {
+            moveWithFocus(key, target, lane, "keys");
+          }
+        },
+        () => {
+          if (neighbourPress.current === press)
+            setAnnouncement("Could not load the move destination.");
+        }
+      );
+      return;
+    }
+    neighbourPress.current = null;
+    moveWithFocus(key, target, lane, "keys");
   };
   function moveWithFocus(
     key: string,

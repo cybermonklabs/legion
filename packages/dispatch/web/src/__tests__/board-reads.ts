@@ -27,10 +27,10 @@ export function answerBoardReads(initial: IssueSummary[], state: UserState = {})
     http.get("/api/v2/projects/:key/labels", () =>
       Response.json({ labels: [...new Set(initial.flatMap((issue) => issue.labels ?? []))].sort() })
     ),
-    http.get("/api/v2/issues", async ({ request }) => {
+    http.get("/api/v2/projects/:key/issues", async ({ params: path, request }) => {
       const params = new URL(request.url).searchParams;
       requests.push(params);
-      const project = params.get("project") ?? undefined;
+      const project = String(path.key);
       const labels = params.getAll("label");
       let rows: IssueSummary[];
       try {

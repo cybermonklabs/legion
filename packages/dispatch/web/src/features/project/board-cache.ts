@@ -114,19 +114,24 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   }));
   const hashes = new Set(cells.flatMap(({ count, page }) => [count, page]));
   let previous: BoardProjection | undefined;
-  const states = new Map<string, { readonly data: unknown; readonly error: Error | null }>();
+  const states = new Map<
+    string,
+    { readonly active: boolean; readonly data: unknown; readonly error: Error | null }
+  >();
   const read = () => {
     let changed = previous === undefined;
     let reading = false;
     for (const hash of hashes) {
-      const state = cache.get(hash)?.state;
+      const query = cache.get(hash);
+      const state = query?.state;
+      const active = query?.isActive() === true;
       reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
       const data = state?.data;
       const error = state?.error ?? null;
-      if (old?.data === data && old?.error === error) continue;
+      if (old?.active === active && old.data === data && old.error === error) continue;
       changed = true;
-      states.set(hash, { data, error });
+      states.set(hash, { active, data, error });
     }
     if (!changed && previous !== undefined && previous.reading === reading) return previous;
     const snapshot: Record<string, CellSnapshot> = {};
@@ -134,12 +139,12 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     let awaiting = 0;
     let error: Error | null = null;
     for (const cell of cells) {
-      const page = cache.get(cell.page)?.state;
-      const count = cache.get(cell.count)?.state;
-      const pages = page?.data as BoardPages | undefined;
+      const page = states.get(cell.page);
+      const count = states.get(cell.count);
+      const pages = page?.active ? (page.data as BoardPages | undefined) : undefined;
       const size =
         pages?.pages.at(-1)?.total ?? (typeof count?.data === "number" ? count.data : undefined);
-      const failure = page?.error ?? (pages === undefined ? (count?.error ?? null) : null);
+      const failure = (page?.active ? page.error : count?.error) ?? null;
       total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
@@ -160,7 +165,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     subscribe: (changed: () => void) => {
       const notify = notifyManager.batchCalls(changed);
       return cache.subscribe(({ query, type }) => {
-        if ((type === "updated" || type === "removed") && hashes.has(query.queryHash)) notify();
+        if (hashes.has(query.queryHash) && type !== "observerResultsUpdated") notify();
       });
     },
   };
