@@ -21,14 +21,21 @@ curl --fail-with-body "$ACTIVITY_URL/api/ask?root=VLX-5003&related=VLX-5011" \
 `ACTIVITY_URL` is the deployed explorer URL.
 `root` and `related` are optional; the latter accepts a comma-separated list of issue keys.
 If you supply a tree scope, the server expands it through the same reader as `/api/tree` and the Timeline. `related` without `root` adds trees to the default root; omitting both leaves scope to the question.
-Send optional `from` and `to` as UTC ISO 8601 timestamps to give the model a half-open window.
-Scoped SQL can refer to the server-bound `activity_issue_keys` array and `activity_sessions` relation.
+Send optional `from` and `to` as UTC ISO 8601 timestamps for a half-open window.
+A time span named in the question takes precedence; a supplied `to` anchors relative wording such as “since 03:44 UTC today.”
+Without dates, ordinary reads default to 24 hours and historical comparisons or revision lookups default to 90 days.
+For UTC ranges in generated SQL, `activity_from` and `activity_to` are bound on the server.
+Scoped SQL can refer to the server-bound `activity_issue_keys` array, `activity_sessions` relationship rows, and `activity_markers` Timeline events.
 `activity_sessions` uses the same title, working-folder and claim rules as Timeline. It can contain multiple issue ties per session; count or rank session copies by `(host, id)`.
 These names are local to the Ask query. For a direct read, use `server/sql/timeline/sessions.sql` with the resolved keys, projects and window.
 
-The response has `sql` (the generated query), `rows` (objects keyed by column), `reading` (one sentence from the model, or an unknown notice), and `limitReached` (the read returned the maximum 2,000 rows).
+The response has `sql`, `rows`, and `reading`. Rows appear in SQL order.
+It returns the first 50 rows when a 51st row exists. In that case `limitReached` is true and `rowCount` reports `{ "observed": 51, "exact": false }`, not a total.
+`receipt` reports the resolved roots and issue count, the UTC window and its source, whether the SQL used the server scope and time bindings, and the checks it actually ran.
+All-projects reads report no resolved issue count. A binding not referenced by the SQL is not presented as an enforced filter.
 A `4xx` response means the request or its scope is invalid.
 A `502` means Ask could not complete a read after retrying; `503` means the gateway is not configured.
+Errors include `stage`, `message`, and `error`, plus the available receipt after valid input. A failed model reading can still return a bounded result with a short row summary.
 Inspect SQL and rows before using a reading as evidence.
 An empty result means the answer is unknown, not that nothing happened.
 With a tree scope, Ask retries once if its first query returns no rows but Timeline has a recorded session or event in that scope and window.

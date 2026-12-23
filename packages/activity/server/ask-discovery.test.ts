@@ -37,7 +37,7 @@ test("uses the query error for exactly one retry and does not turn an empty read
         return { sql: attempts.length === 1 ? "SELECT no_such_column" : "SELECT 1" };
       },
       query: async (sql, limit) => {
-        expect(limit).toBe(2_000);
+        expect(limit).toBe(51);
         if (sql.includes("no_such_column")) throw new Error("Unknown identifier no_such_column");
         return [];
       },

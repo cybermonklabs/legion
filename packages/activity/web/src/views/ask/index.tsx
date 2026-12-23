@@ -19,8 +19,8 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useMemo, useRef, useState } from "react";
-import type { AskAnswer, Row } from "../../../../server/ask";
-import { api, scopeParams } from "../../lib/api";
+import type { AskAnswer, AskReceipt, AskStage, Row } from "../../../../server/ask";
+import { scopeParams } from "../../lib/api";
 import { useTimeWindow } from "../../lib/time-window";
 import type { ViewProps } from "../../routes";
 
@@ -160,20 +160,71 @@ function UserMessage() {
   );
 }
 
+const utcTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+function ReadReceipt({ receipt }: { receipt: AskReceipt }) {
+  const { scope, window, controls } = receipt;
+  const target =
+    scope.mode === "tree"
+      ? `${scope.issueCount === null ? "Unresolved tree" : `${scope.issueCount} issues`} · ${scope.roots.join(", ")}`
+      : "All projects";
+  return (
+    <div className="space-y-1 text-xs text-text-muted">
+      <p>
+        {target}
+        {scope.mode === "tree" && !scope.bindingUsed ? " · Tree binding not used" : ""}
+      </p>
+      <p>
+        {window.bindingUsed ? "Window" : "Window not referenced"}:{" "}
+        {utcTime.format(new Date(window.from))} – {utcTime.format(new Date(window.to))} UTC (
+        {window.source})
+      </p>
+      <Collapsible label="Read checks">
+        <ul className="space-y-1">
+          {controls.map((control, index) => (
+            <li key={`${control.stage}-${index}`}>
+              {control.stage.replaceAll("-", " ")}:{" "}
+              {control.outcome === "ok"
+                ? "checked"
+                : control.outcome === "empty"
+                  ? "no rows"
+                  : "failed"}
+              {control.attempt ? ` (attempt ${control.attempt})` : ""}
+              {control.detail ? ` — ${control.detail}` : ""}
+            </li>
+          ))}
+        </ul>
+      </Collapsible>
+    </div>
+  );
+}
+
 function AnswerMessage() {
   const answer = useAuiState(
     (state) => state.message.metadata.custom.answer as AskAnswer | undefined
   );
+  const failure = useAuiState(
+    (state) =>
+      state.message.metadata.custom.failure as
+        | { stage?: AskStage; receipt?: AskReceipt }
+        | undefined
+  );
+  const receipt = answer?.receipt ?? failure?.receipt;
   return (
     <MessagePrimitive.Root className="min-w-0 space-y-3 rounded-2xl rounded-bl-md border border-border bg-surface p-4 text-sm leading-relaxed sm:p-5">
       <div className="font-medium">
         <MessagePrimitive.Parts />
       </div>
-      {answer?.limitReached ? (
-        <p className="text-text-muted">
-          Only the first 2,000 rows are available. Narrow the question to see more detail.
-        </p>
+      {failure?.stage ? (
+        <p className="text-xs text-text-muted">Failed stage: {failure.stage}</p>
       ) : null}
+      {receipt ? <ReadReceipt receipt={receipt} /> : null}
       {answer?.rows.length ? <Results rows={answer.rows} /> : null}
       {answer ? (
         <Collapsible label="SQL">
@@ -262,12 +313,29 @@ export function AskView({ tree, rootKey }: ViewProps) {
             .trim() ?? "";
         try {
           const { scope, time } = request.current;
-          const answer = await api<AskAnswer>(`/api/ask?${scope}`, {
+          const response = await fetch(`/api/ask?${scope}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ question, ...time }),
             signal: abortSignal,
           });
+          const body = (await response.json().catch(() => null)) as
+            | (AskAnswer & { error?: string; stage?: AskStage })
+            | null;
+          if (!response.ok) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: body?.error ?? `Ask could not complete the read (HTTP ${response.status}).`,
+                },
+              ],
+              metadata: { custom: { failure: { stage: body?.stage, receipt: body?.receipt } } },
+            };
+          }
+          if (!body || typeof body.reading !== "string")
+            throw new Error("Ask did not return a readable answer.");
+          const answer: AskAnswer = body;
           return {
             content: [{ type: "text", text: answer.reading }],
             metadata: { custom: { answer } },
