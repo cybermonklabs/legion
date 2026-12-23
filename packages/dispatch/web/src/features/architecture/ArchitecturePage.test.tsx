@@ -529,7 +529,10 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     await screen.findByTestId("work-CORE-2");
     await user.click(screen.getByRole("button", { name: "Expand children of CORE-2" }));
     const children = await screen.findByRole("list", { name: "Children of CORE-2" });
-    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2");
+    expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
+      artifacts: "documents",
+      versions: "latest",
+    });
     const placements = within(children)
       .getAllByRole("listitem")
       .map((row) => row.getAttribute("data-placement"));
