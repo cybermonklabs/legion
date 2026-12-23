@@ -282,6 +282,10 @@ func TestADocumentsReadTakesABlockOfHTMLOnlyWhereTheBrowserEditorReadsItSo(t *te
 		{"a meta tag in a typed block", callout + "<meta>\n:::\n"},
 		{"a closing tag with a space before its name in a footnote definition", "a[^1]\n\n[^1]: </ div>\n"},
 		{"a meta tag in a footnote definition", "a[^1]\n\n[^1]: <meta>\n"},
+		{"a closing tag with a space before its name in a list item", "- </ div>\n"},
+		{"a meta tag in a list item", "- <meta>\n"},
+		{"a closing tag with a space before its name in a quote", "> </ div>\n"},
+		{"a meta tag in a quote", "> <meta>\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for name, read := range reads {

@@ -1,0 +1,3 @@
+[^n]: <style>
+    x
+    </style>

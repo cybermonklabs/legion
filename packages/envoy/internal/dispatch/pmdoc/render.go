@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yuin/goldmark/ast"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -997,31 +999,33 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 
 // interruptsParagraph reports whether paragraph is a block of HTML that opens on the line after a
 // paragraph: one whose first line opens a block of a kind that interrupts a paragraph in both
-// parsers (htmlBlockStart), as the browser editor's writer writes it there.
+// parsers, every kind but 7, as the browser editor's writer writes it there.
 func (r *renderer) interruptsParagraph(paragraph *Node) bool {
-	value, ok := r.blockOfHTML(paragraph)
-	return ok && htmlBlockStart(value, true)
+	_, kind := r.blockOfHTML(paragraph)
+	return kind != 0 && kind != ast.HTMLBlockType7
 }
 
 // closedHTMLBlock reports whether paragraph is a block of HTML whose last line holds the end
 // marker of the kind its first line opens (htmlFlowEnds), so the line after it opens a block of
 // its own in both parsers, as the browser editor's writer writes it there.
 func (r *renderer) closedHTMLBlock(paragraph *Node) bool {
-	value, ok := r.blockOfHTML(paragraph)
-	return ok && htmlFlowEnds(htmlFlowKind(value, 0), value[strings.LastIndexByte(value, '\n')+1:])
+	value, kind := r.blockOfHTML(paragraph)
+	return htmlFlowEnds(kind, value[strings.LastIndexByte(value, '\n')+1:])
 }
 
-// blockOfHTML is the value of paragraph's one html node, where paragraph holds that node alone,
-// which the renderer writes as the block of HTML a document's read takes it as where its first
-// line opens one (browserReadsBlockOfHTML): every decision the renderer makes about writing a
-// block of HTML asks it. A render in the release before's bytes (renderBase) writes every
-// paragraph apart, a blank line between two of them in a tight item too. A nil paragraph, a run's
-// in no paragraph (inlineContext.paragraph), holds none.
-func (r *renderer) blockOfHTML(paragraph *Node) (string, bool) {
+// blockOfHTML is the value of paragraph's one html node and the kind of block of HTML its first
+// line opens (htmlFlowKind), 0 for none, where paragraph holds that node alone; the renderer writes
+// such a value as the block of HTML a document's read takes it as (browserReadsBlockOfHTML). A
+// render in the release before's bytes (renderBase) writes every paragraph apart, a blank line
+// between two of them in a tight item too, so it takes none. A nil paragraph, a run's in no
+// paragraph (inlineContext.paragraph), holds none.
+func (r *renderer) blockOfHTML(paragraph *Node) (string, ast.HTMLBlockType) {
 	if r.mode == renderBase || paragraph == nil || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
-		return "", false
+		return "", 0
 	}
-	return attrsOf[HTMLAttrs](paragraph.Children[0].Attrs.Core).Value.Value(), true
+	value := attrsOf[HTMLAttrs](paragraph.Children[0].Attrs.Core).Value.Value()
+	first, _, _ := strings.Cut(value, "\n")
+	return value, htmlFlowKind(first, 0)
 }
 
 func (r *renderer) writeCodeText(node *Node, prefix string) {

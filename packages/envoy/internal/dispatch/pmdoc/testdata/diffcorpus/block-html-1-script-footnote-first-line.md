@@ -1,0 +1,3 @@
+[^n]: <script>
+    x
+    </script>

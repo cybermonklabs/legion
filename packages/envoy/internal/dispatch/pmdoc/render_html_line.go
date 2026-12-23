@@ -56,7 +56,7 @@ func (r *renderer) htmlProbeHead() string {
 func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool, paragraph *Node) {
 	first, rest, multiline := strings.Cut(value, "\n")
 	if multiline && prefix != "" {
-		if _, alone := r.blockOfHTML(paragraph); alone && htmlBlockStart(first, false) {
+		if _, kind := r.blockOfHTML(paragraph); kind != 0 {
 			r.writeSyntax(first)
 			for line := range strings.SplitSeq(rest, "\n") {
 				r.writeSyntax("\n" + prefix + line)

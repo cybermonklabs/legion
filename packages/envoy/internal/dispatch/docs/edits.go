@@ -1048,7 +1048,7 @@ func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		return nil
 	}
 	with, err := readReplacementWith(tree, at, r, op, byMarker)
-	if err != nil || !with.blocks {
+	if err != nil || with.route != withBlocks {
 		return nil
 	}
 	var rewritten *pmdoc.Node
@@ -2721,19 +2721,14 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 	if err != nil {
 		return pmdoc.Written{}
 	}
-	if read.blocks {
+	if read.route == withBlocks {
 		removed, err := blockReplacementRemoves(at, r)
 		if err != nil {
 			return pmdoc.Written{}
 		}
 		return pmdoc.BlocksOver(removed)
 	}
-	var with *pmdoc.Node
-	if read.definitions {
-		with, err = spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
-	} else {
-		with, err = inlineReplacement(read.markdown, edgesOf(at, r), pmdoc.NewWriteBudget(), read.inlineDefinitions)
-	}
+	with, err := read.textOf(tree, at, r, pmdoc.NewWriteBudget())
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -3156,9 +3151,8 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		if err != nil {
 			return nil, err
 		}
-		blocks, level, tick = read.blocks, read.level, read.tick
-		switch {
-		case blocks:
+		blocks, level, tick = read.route == withBlocks, read.level, read.tick
+		if blocks {
 			if removed, err = blockReplacementRemoves(at, r); err != nil {
 				return nil, err
 			}
@@ -3167,10 +3161,8 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 			}
 			with, err = tree.w.parseFragmentInput(read.markdown, opensDocument(tree.node, r.From), budget, tree.node)
 			err = invalidMarkdownOp("with", err)
-		case read.definitions:
-			with, err = spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), budget, tree.node)
-		default:
-			with, err = inlineReplacement(read.markdown, edgesOf(at, r), budget, read.inlineDefinitions)
+		} else {
+			with, err = read.textOf(tree, at, r, budget)
 		}
 		if err != nil {
 			return nil, err
@@ -3250,14 +3242,36 @@ func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spe
 	pmdoc.AddSpanMarks(with, pmdoc.WithoutWholeLinkWrittenAsItsText(tree.node, pmdoc.WithoutQuotedMarkup(spans, spelled), r))
 }
 
+// withRoute is the way a replace's `with` is written where it lands.
+type withRoute int
+
+const (
+	// withInline writes it as the text of the textblock it lands in (inlineReplacement).
+	withInline withRoute = iota
+	// withInlineDefinitions writes it as that text where it holds HTML that opens a block, its link
+	// reference definitions read as every write reads one (pmdoc.ParseInlineReadingDefinitions).
+	withInlineDefinitions
+	// withDefinitions writes one paragraph holding a link reference definition (spelledReplacement).
+	withDefinitions
+	// withBlocks writes blocks of its own (blockReplacement).
+	withBlocks
+)
+
 type replacementWith struct {
-	markdown          string
-	level             int
-	tick              *bool
-	blocks            bool
-	parsed            *pmdoc.Node
-	definitions       bool
-	inlineDefinitions bool
+	markdown string
+	level    int
+	tick     *bool
+	parsed   *pmdoc.Node
+	route    withRoute
+}
+
+// textOf is the `with` written as the text of the textblock at holds, on every route but
+// withBlocks.
+func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	if read.route == withDefinitions {
+		return spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), budget, tree.node)
+	}
+	return inlineReplacement(read.markdown, edgesOf(at, r), budget, read.route == withInlineDefinitions)
 }
 
 func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (replacementWith, error) {
@@ -3284,18 +3298,22 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	parsed, err := tree.w.memo().ParseFragmentRefusingBlockHTML(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
 	switch {
 	case err == nil:
-		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
 		read.parsed = parsed
+		switch {
+		case !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed):
+			read.route = withBlocks
 		// The inline path's parse reads no link reference definition, where this parse takes each
 		// out of the text and writes its address into every link and image that names it: the
 		// inline path would refuse a definition a blank line parts from the paragraph as a second
 		// paragraph, and write one on the paragraph's own lines as the paragraph's text.
-		read.definitions = !read.blocks && holdsLinkDefinition(replacement, parsed.Children[0])
+		case holdsLinkDefinition(replacement, parsed.Children[0]):
+			read.route = withDefinitions
+		}
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
 		_, refusal := uploadedInput(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
 	case strings.Contains(replacement, "]:"):
-		read.inlineDefinitions = true
+		read.route = withInlineDefinitions
 	}
 	return read, nil
 }

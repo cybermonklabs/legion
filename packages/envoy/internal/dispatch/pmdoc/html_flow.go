@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
-	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 )
 
@@ -151,29 +150,19 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 }
 
 // browserReadsBlockOfHTML reports whether the browser editor's engine reads block, a block of HTML
-// goldmark opened, as a paragraph holding one html node, where that engine's own readings show it
-// doing so: its grammar opens a block of the same kind on the block's first line (htmlFlowKind),
-// and the block stands at the top level or in list items, quotes, typed blocks and footnote
-// definitions, nested in any of those. Goldmark's patterns open blocks that grammar opens none of,
-// or one of another kind - a closing tag with a space before its name (`</ div>`), which that
-// grammar reads as text, `meta`, which it reads as no block-level name, a raw text name that `/>`
-// ends - so a document's read refuses each of those as Parse does, in every container.
+// goldmark opened, as a paragraph holding one html node: its grammar opens a block of the same kind
+// on the block's first line (htmlFlowKind). The engine's own readings show it so at the top level
+// and in list items, quotes, typed blocks and footnote definitions, nested in any of those, which
+// are every container a block of HTML can stand in. Goldmark's patterns open blocks that grammar
+// opens none of, or one of another kind - a closing tag with a space before its name (`</ div>`),
+// which that grammar reads as text, `meta`, which it reads as no block-level name, a raw text name
+// that `/>` ends - so a document's read refuses each of those as Parse does, in every container.
 func browserReadsBlockOfHTML(block *ast.HTMLBlock, source []byte) bool {
 	// Goldmark's patterns open a block after three spaces at most and no tab, the columns a
 	// container left of a tab included, so the line read without those columns opens the same kind
 	// from any column.
 	first := block.Lines().At(0)
-	if htmlFlowKind(source[first.Start:first.Stop], 0) != block.HTMLBlockType {
-		return false
-	}
-	for parent := block.Parent(); parent.Kind() != ast.KindDocument; parent = parent.Parent() {
-		switch parent.Kind() {
-		case ast.KindList, ast.KindListItem, ast.KindBlockquote, kindTypedDirective, extensionast.KindFootnote:
-		default:
-			return false
-		}
-	}
-	return true
+	return htmlFlowKind(source[first.Start:first.Stop], 0) == block.HTMLBlockType
 }
 
 // htmlFlowKind is the kind of block of HTML the browser editor's parser (micromark's html-flow,

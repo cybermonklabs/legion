@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"bytes"
+
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -76,4 +78,45 @@ func removeLinkReferenceDefinitions(root ast.Node) {
 		}
 		node = next
 	}
+}
+
+// ParseInlineReadingDefinitions is ParseInline of markdown less each link reference definition a
+// write's parse takes out of it at the document's level, each use of one in the text left read
+// as that parse reads it, a link to the definition's address and title. A replace's `with` that
+// holds a block of HTML is written as inline text where it lands, where the HTML opens no block
+// (docs' readReplacementWith), and a definition in it is read as every write reads one rather
+// than as that text. The definitions are found by a parse of their own, which spends a budget of
+// its own; a definition inside a list item or a quote is not looked for, and stays the text it
+// is to ParseInline.
+func ParseInlineReadingDefinitions(markdown string, budget *WriteBudget) ([]*Node, error) {
+	source := []byte(LineFeeds(markdown))
+	root, err := blockReader.parse(source, false, NewWriteBudget(), fromStart)
+	if err != nil {
+		return nil, err
+	}
+	context := parser.NewContext()
+	rest := make([]byte, 0, len(source))
+	from := 0
+	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		if !ok {
+			continue
+		}
+		context.AddReference(parser.NewReference(definition.Label, definition.Destination, definition.Title))
+		lines := definition.Lines()
+		end, last := len(source), lines.At(lines.Len()-1).Stop
+		if newline := bytes.IndexByte(source[last:], '\n'); newline >= 0 {
+			end = last + newline + 1
+		}
+		rest = append(rest, source[from:lineStart(source, lines.At(0).Start)]...)
+		from = end
+	}
+	nodes, err := readInline(string(append(rest, source[from:]...)), inlineMarkdown.run, context, budget)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseUncreatableFragment(nodes, nil); err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
