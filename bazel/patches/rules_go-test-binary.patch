@@ -1,7 +1,7 @@
 diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
 --- a/go/private/rules/test.bzl
 +++ b/go/private/rules/test.bzl
-@@ -543,3 +543,8 @@
+@@ -546,5 +546,10 @@
  go_test = go_rule(**_go_test_kwargs)
 -
 +
@@ -10,19 +10,28 @@ diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
 +    "doc": "Builds a Go test executable for a separate test rule to run.",
 +}))
 +
- def _recompile_external_deps(go, external_go_info, internal_archive, library_labels):
+ def go_test_nogo_rule():
+     """Declares a rule that emits nogo findings for test archives without linking a test."""
+     runtime_attrs = [
 diff --git a/go/def.bzl b/go/def.bzl
 --- a/go/def.bzl
 +++ b/go/def.bzl
-@@ -62,4 +62,5 @@
+@@ -69,6 +69,7 @@
  load(
      "//go/private/rules:test.bzl",
      _go_test = "go_test",
 +    _go_test_binary = "go_test_binary",
+     _go_test_nogo_rule = "go_test_nogo_rule",
  )
-@@ -170,3 +171,4 @@
+ load(
+@@ -184,7 +185,8 @@
+ go_binary = _go_binary_macro
+-
++
+ # See docs/go/core/rules.md#go_test for full documentation.
  go_test = _go_test
 +go_test_binary = _go_test_binary
+ go_test_nogo_rule = _go_test_nogo_rule
 -
 +
  # See docs/go/core/rules.md#go_test for full documentation.
