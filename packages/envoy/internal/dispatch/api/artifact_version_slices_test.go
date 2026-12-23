@@ -36,11 +36,10 @@ const spreadVersions = `case n % 5 when 0 then 13 else 12 end`
 
 // seedVersionSlices writes, straight into pool's database, a project of key project with one issue
 // that holds versionSliceCount documents, the document numbered n holding the versions the SQL
-// expression versions of n says, each version's summary padded by pad bytes, and answers the
-// documents in the list's order, which is not the order of their ids. The versions are inserted
-// number by number across every document, so each document's versions lie scattered over the
-// heap.
-func seedVersionSlices(t *testing.T, pool *store.Pool, project, versions string, pad int) []*model.Artifact {
+// expression versions of n says, and answers the documents in the list's order, which is not the
+// order of their ids. The versions are inserted number by number across every document, so each
+// document's versions lie scattered over the heap.
+func seedVersionSlices(t *testing.T, pool *store.Pool, project, versions string) []*model.Artifact {
 	t.Helper()
 	ctx := context.Background()
 	const actor = `{"kind":"user","id":"alice"}`
@@ -57,11 +56,11 @@ func seedVersionSlices(t *testing.T, pool *store.Pool, project, versions string,
 			from generate_series(1, $4::int) n`, []any{issue, project, actor, versionSliceCount}},
 		{"the versions", `insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 			select a.id, v.number, '# ' || a.slug || ' v' || v.number || E'\n', 'text/markdown', jsonb_build_array($2::jsonb),
-			       'Version ' || v.number || repeat('.', $3::int), v.number = 1, now() + make_interval(secs => v.number)
+			       'Version ' || v.number, v.number = 1, now() + make_interval(secs => v.number)
 			from generate_series(1, 13) v(number)
 			join (select id, slug, split_part(slug, '-', 2)::int as n from artifacts where issue_key = $1) a
 			  on v.number <= ` + versions + `
-			order by v.number, a.n`, []any{issue, actor, pad}},
+			order by v.number, a.n`, []any{issue, actor}},
 	} {
 		if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("write %s of %s: %v", statement.what, project, err)
@@ -90,7 +89,7 @@ func TestTheVersionSlicesAnswerWhatOneStatementOverTheWholeListAnswers(t *testin
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, shape := range []struct{ project, versions string }{{"VONE", "1"}, {"VSPR", spreadVersions}} {
-		artifacts := seedVersionSlices(t, database.Pool, shape.project, shape.versions, 0)
+		artifacts := seedVersionSlices(t, database.Pool, shape.project, shape.versions)
 		rows, err := database.Pool.Query(ctx, artifactVersionsStatement, artifactIDs(artifacts))
 		if err != nil {
 			t.Fatalf("%s: main's one statement: %v", shape.project, err)
@@ -130,11 +129,12 @@ func versionsDigest(t *testing.T, byArtifact map[string][]model.Version) (int, s
 	return count, hex.EncodeToString(sum[:])
 }
 
-// versionSlicePlanPad pads each version the plan test writes, so its table holds about nine rows a
-// page, as many pages against a slice's rows as a large table has: with a test's rows of a few
-// dozen bytes the planner reads even 2,500 of its 2,537 artifacts by the index in the order the
-// statement sorts by, sequential scans on or off, so main's statement would show nothing.
-const versionSlicePlanPad = 700
+// versionSlicePlanLayout lays artifact_versions out as a large table lies against a slice: a
+// tenth of each page filled, so a slice's rows, scattered, lie on as many pages as a scan of the
+// table reads. On a test's table filled whole the planner reads even 2,500 of its 2,537 artifacts
+// by the index, in the order the statement sorts by, sequential scans on or off, so main's
+// statement would show nothing.
+const versionSlicePlanLayout = `alter table artifact_versions set (fillfactor = 10)`
 
 // versionSlicePlanStatistics state artifact_versions' artifact_id as spreadVersions spreads it:
 // 12.2 versions an artifact, scattered over the heap. The table's own row and page counts stay
@@ -157,7 +157,10 @@ func TestEveryVersionSliceReadsTheIndexUnderProductionsStatistics(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	artifacts := seedVersionSlices(t, database.Pool, "VPLN", spreadVersions, versionSlicePlanPad)
+	if _, err := database.Pool.Exec(ctx, versionSlicePlanLayout); err != nil {
+		t.Fatalf("lay artifact_versions out (%s): %v", versionSlicePlanLayout, err)
+	}
+	artifacts := seedVersionSlices(t, database.Pool, "VPLN", spreadVersions)
 	for _, statement := range versionSlicePlanStatistics {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("state artifact_versions' statistics (%s): %v", statement, err)
@@ -307,7 +310,7 @@ func versionSliceWireStore(t *testing.T, database *store.Store, tracer pgx.Query
 func TestEachVersionSliceIsOneRoundTripOnAConnectionThatReadBefore(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	artifacts := seedVersionSlices(t, database.Pool, "VTRP", "1", 0)
+	artifacts := seedVersionSlices(t, database.Pool, "VTRP", "1")
 	counter := &roundTrips{}
 	single, watch := versionSliceWireStore(t, database, counter)
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
@@ -340,7 +343,7 @@ func TestEachVersionSliceIsOneRoundTripOnAConnectionThatReadBefore(t *testing.T)
 //nolint:paralleltest // it holds a wall-clock bound: PostgreSQL's answer at 4 s before the client's at 4.5 s.
 func TestAVersionSliceEndsAtItsBoundInItsOneRoundTrip(t *testing.T) {
 	database := storetest.Open(t)
-	artifacts := seedVersionSlices(t, database.Pool, "VBND", "1", 0)[:1]
+	artifacts := seedVersionSlices(t, database.Pool, "VBND", "1")[:1]
 	single, watch := versionSliceWireStore(t, database, nil)
 	ctx := context.Background()
 	if _, err := readArtifactVersions(ctx, single.Pool, artifacts); err != nil {
