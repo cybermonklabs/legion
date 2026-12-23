@@ -304,9 +304,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // What the lists do not hold back. TestTheEdgeGrantsConsumerCallsReachPastItsPublishList,
 // TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
 // TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt and
-// TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete pin these on the clustered hub's image
-// (testnats.HubImage, nats-server 2.15.4); the bucket-stream consumer is read from the server's
-// rule, not run:
+// TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete exercise these on nats-server 2.15.4.
+// The bucket-stream consumer is read from the server's rule, not run:
 //   - The session consumers' calls name the consumer by *, since each session's consumer is named
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own

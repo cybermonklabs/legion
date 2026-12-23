@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# keep
+go_test(
+    name = "legacycap_test",
+    size = "small",
+    srcs = ["legacycap_test.go"],
+    data = ["//bazel/tools:nats_server_2_10_29"],
+    deadline = 60,
+    env = {"TESTNATS_SERVER_2_10_29": "$(rlocationpath //bazel/tools:nats_server_2_10_29)"},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

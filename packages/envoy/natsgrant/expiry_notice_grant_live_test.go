@@ -54,7 +54,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
 	edge := edge(t, "m", "PRIV")
-	_, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, hub.uri = testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
@@ -78,7 +78,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 // Dispatch's stored-message read and by the subscription to every notification topic that
 // ListenerHost and Host hold, and by neither of a session's own sets (natsgrant.Session,
 // natsgrant.SessionPattern). A legacy host's sessions that share its Host user share that user's
-// reach. On the hub's image, with the stream a listener's user owns:
+// reach. On the broker, with the stream a listener's user owns:
 //   - the listener's user stores a message on the subject, and Dispatch's user reads it back with
 //     the stored-message read its outbox makes;
 //   - a publish on the subject by the listener's, Dispatch's, a listener host's and a host's users

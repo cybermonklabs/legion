@@ -121,11 +121,6 @@ go_test(
 go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
