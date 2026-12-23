@@ -547,7 +547,7 @@ theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
   let active := nudgeOutput due 1
   have activeStep := sampledNudge (s := due) ⟨key, 0, 1⟩ 1
     rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl
-    ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, trivial⟩
+    ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl, trivial⟩
   have blocked : ∀ f, ¬ Rules.permitsNativeFleet {} fenced nudgeLabel f := by
     intro f guard
     obtain ⟨_, ⟨owed, _, stored, _, _, _, owns⟩, _⟩ := guard
@@ -583,54 +583,74 @@ private theorem readAtSource (merge : OpaqueMerge.State) :
   subst other
   exact Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
 
-/-- A fabricated future timestamp enabled the old nudge before the deadline,
-without moving the actual sample or the stored deadline. -/
-theorem futureStampNudgesBeforeDeadline (merge : OpaqueMerge.State) :
+private theorem nudgeStepSample {s t : State} {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits)
+    (move : Step {} s .daemon (.fleet nudgeLabel) t) :
+    (NativeDuties.world t.fleet).daemon.nudged 4 = some s.fleet.now := by
+  have sampled {after : TimedFleet.State}
+      (gate : Rules.permitsNativeFleet {} s nudgeLabel after) :
+      (NativeDuties.world after).daemon.nudged 4 = some s.fleet.now := by
+    rw [Rules.permitsNativeFleet, configured] at gate
+    exact gate.2.2.1
+  cases move <;> exact sampled (by assumption)
+
+/-- Even on the plain and tracked routes, a future nudge stamp cannot make
+the same reachable work row look due at the earlier sample. -/
+theorem futureNudgeStampRejected (merge : OpaqueMerge.State) :
     let s := Contracts.Proofs.R9.dutyDepartureState merge 10
     let t := nudgeOutput s 1
     Path {} (grantLaunchState merge 0) s ∧ s.fleet.now < clockOwed.deadline ∧
-      Step {} s .daemon (.fleet nudgeLabel) t ∧ t.fleet.now = 0 ∧
-      (NativeDuties.world t.fleet).dispatch.obligations 4 = some clockOwed ∧
-      (NativeDuties.world t.fleet).daemon.nudged 4 = some 1 := by
+      ¬ Step {} s .daemon (.fleet nudgeLabel) t ∧
+      ¬ Rules.permitsNativeGap {} s (.fleet nudgeLabel) t.fleet := by
   let s := Contracts.Proofs.R9.dutyDepartureState merge 10
-  let issue := ((NativeDuties.world s.fleet).dispatch.issues 0).getD row
-  have gate : Rules.permitsNativeFleet {} s nudgeLabel (nudgeOutput s 1).fleet :=
-    ⟨trivial, ⟨clockOwed, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
-      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, trivial⟩
-  exact ⟨reachablePrefix merge 10 (by decide), Nat.zero_lt_succ 0,
-    sampledNudge clockOwed 1 rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl gate, rfl, rfl, rfl⟩
+  let t := nudgeOutput s 1
+  have blocked : ¬ Rules.permitsNativeFleet {} s nudgeLabel t.fleet := by
+    intro gate
+    have impossible : (some 1 : Option Nat) = some 0 := gate.2.2.1
+    cases impossible
+  refine ⟨reachablePrefix merge 10 (by decide), Nat.zero_lt_succ 0, ?_, blocked⟩
+  intro move
+  have impossible : (some 1 : Option Nat) = some 0 := nudgeStepSample rfl move
+  cases impossible
 
-/-- The read is sampled at zero; a backdated nudge then lets the old guard
-replace at two without giving any replacement grace after the real nudge. -/
-theorem backdatedNudgeAllowsImmediateReplacement (merge : OpaqueMerge.State) :
-    ∃ due nudge ended,
+/-- The real sample is two, and the old read at zero cannot shorten the
+replacement grace after this nudge. The earlier stamp is rejected. -/
+theorem sampledNudgeKeepsReplacementGrace (merge : OpaqueMerge.State) :
+    ∃ due nudged,
       Path {} (grantLaunchState merge 0) due ∧ due.fleet.now = 2 ∧
       due.native.firstDeliveryAt (.work 4, 3) = some 0 ∧
-      Step {} due .daemon (.fleet nudgeLabel) nudge ∧
-      nudge.fleet.now = 2 ∧ (NativeDuties.world nudge.fleet).daemon.nudged 4 = some 1 ∧
-      Step {} nudge .daemon (.replaceSilent 4 3) ended := by
+      ¬ Step {} due .daemon (.fleet nudgeLabel) (nudgeOutput due 1) ∧
+      Step {} due .daemon (.fleet nudgeLabel) nudged ∧
+      nudged.fleet.now = due.fleet.now ∧
+      (NativeDuties.world nudged.fleet).dispatch.obligations 4 = some clockOwed ∧
+      (NativeDuties.world nudged.fleet).daemon.nudged 4 = some 2 ∧
+      ∀ out, ¬ Step {} nudged .daemon (.replaceSilent 4 3) out := by
   let s := Contracts.Proofs.R9.dutyDepartureState merge 10
   let first := clockTick (workRead s)
   let due := clockTick first
   let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
-  let nudged := nudgeOutput due 1
+  let nudged := nudgeOutput due 2
   have gate : Rules.permitsNativeFleet {} due nudgeLabel nudged.fleet :=
     ⟨trivial, ⟨clockOwed, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
-      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, trivial⟩
-  have edge := sampledNudge clockOwed 1 rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl gate
-  have noWait : ¬ (NativeDuties.world nudged.fleet).openPersonWait key := by
-    rintro ⟨_, _, absent, _⟩
-    cases absent
-  have replaced : Step {} nudged .daemon (.replaceSilent 4 3) _ :=
-    .replaceSilent _ 4 3 clockOwed {} 1 rfl rfl rfl ⟨issue, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ rfl
-      noWait (Or.inl ⟨0, rfl, rfl, show max 1 0 + 1 ≤ 2 by decide⟩) rfl
-      (Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩)
-  exact ⟨due, nudged, _, .next (.next (.next (reachablePrefix merge 10 (by decide))
+      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl, trivial⟩
+  have edge := sampledNudge clockOwed 2 rfl rfl rfl rfl (show 1 ≤ 2 by decide) rfl rfl gate
+  refine ⟨due, nudged, .next (.next (.next (reachablePrefix merge 10 (by decide))
     (readAtSource merge)) (takesClockTick _ ⟨{}, rfl⟩ rfl rfl rfl))
-      (takesClockTick first ⟨{}, rfl⟩ rfl rfl rfl), rfl, rfl, edge, rfl, rfl, replaced⟩
+      (takesClockTick first ⟨{}, rfl⟩ rfl rfl rfl), rfl, rfl, ?_, edge, rfl, rfl, rfl, ?_⟩
+  · intro move
+    have impossible : (some 1 : Option Nat) = some 2 := nudgeStepSample rfl move
+    cases impossible
+  · intro out move
+    obtain ⟨_, limit, stamp, read, configured, _, _, shown, _, _, sampled, elapsed⟩ :=
+      move.replacedDeliveredDuty
+    have sameLimit : limit = {} := Option.some.inj (configured.symm.trans rfl)
+    have sameStamp : stamp = 2 := Option.some.inj (shown.symm.trans rfl)
+    have sameRead : read = 0 := Option.some.inj (sampled.symm.trans rfl)
+    subst limit stamp read
+    exact (by decide : ¬ max 2 0 + 1 ≤ 2) elapsed
 
-#print axioms futureStampNudgesBeforeDeadline
-#print axioms backdatedNudgeAllowsImmediateReplacement
+#print axioms futureNudgeStampRejected
+#print axioms sampledNudgeKeepsReplacementGrace
 #print axioms fenceRejectsOldArchitectNudge
 
 #print axioms proposedCarryStopsWithoutSuccessor
