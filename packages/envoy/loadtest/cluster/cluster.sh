@@ -8089,7 +8089,8 @@ DISTURBED_PODS_FILE=disturbed-pods.json
 # The reasons of the events that name a pod's loss to the cluster: the kubelet's preemption of it to
 # admit a critical pod and its eviction for its node's pressure, which leave the pod Failed, and the
 # scheduler's preemption and the taint manager's eviction from a node gone away, which delete it,
-# so that only the event names it.
+# so that only the event names it. The taint manager gives its reason to a deletion it cancels too,
+# which DISTURBED_PODS_JQ does not count.
 DISTURBED_POD_REASONS='["Preempting","Evicted","Preempted","TaintManagerEviction"]'
 # The jq program of disturbed_pods_json, over the run's listing ($listing: its pods and the
 # Deployments, StatefulSets and Jobs that own them) and the namespace's pod events ($events, none
@@ -8097,7 +8098,8 @@ DISTURBED_POD_REASONS='["Preempting","Evicted","Preempted","TaintManagerEviction
 # name of an object of it and a hyphen and more, as the name of a pod its Deployment, StatefulSet or
 # Job made is; its Deployment is the one its dispatch-loadtest/deployment label names, else the
 # longest such object, else its role. Its disturbances are each event of DISTURBED_POD_REASONS
-# that names it since the run was created ($since), timed by the event; and, for a pod no such
+# that names it since the run was created ($since), timed by the event, a TaintManagerEviction only
+# where it marks the pod for deletion; and, for a pod no such
 # event names, its status: the DisruptionTarget condition the API server sets on a pod it preempts,
 # evicts or kills, or, for a pod of no Job, the phase Failed while no delete of it is under way, a
 # phase the kubelet gives a pod of a Deployment or StatefulSet only when it preempts, evicts or
@@ -8110,7 +8112,8 @@ DISTURBED_PODS_JQ='def ts: if type == "string" then sub("\\.[0-9]+Z$"; "Z") else
       | {prefix: (.metadata.name + "-"), name: (.metadata.labels[$dl] // .metadata.name)}] as $owners
   | def owner($pod): [$owners[] | select(.prefix as $p | $pod | startswith($p))] | max_by(.prefix | length) | .name;
     def deployment($p; $pod): $p.metadata.labels[$dl] // owner($pod) // $p.metadata.labels[$rl];
-  [($events[0].items // [])[] | select(.involvedObject.kind == "Pod" and (.reason as $r | any($reasons[]; . == $r)))
+  [($events[0].items // [])[] | select(.involvedObject.kind == "Pod" and (.reason as $r | any($reasons[]; . == $r))
+      and (.reason != "TaintManagerEviction" or ((.message // "") | startswith("Marking for deletion"))))
     | ((.eventTime // .lastTimestamp // .firstTimestamp // .metadata.creationTimestamp) | ts) as $t
     | select($since == "" or ($t != null and $t >= $since))
     | .involvedObject.name as $n | ([$pods[] | select(.metadata.name == $n)][0]) as $p
@@ -8233,7 +8236,12 @@ replay_collect() {
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
   hub_store_json >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
   runner_put "$dir/$HUB_STORE_FILE" "/work/steps/$name/$HUB_STORE_FILE"
-  [ ! -f "$RUN_DIR/cgroup.jsonl" ] || runner_put "$RUN_DIR/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
+  # kubectl cp tars a file at the size it read first, and the sampler appends to the run's samples
+  # until the run ends, so the runner gets a copy that no longer grows.
+  if [ -f "$RUN_DIR/cgroup.jsonl" ]; then
+    cp -- "$RUN_DIR/cgroup.jsonl" "$dir/cgroup.jsonl" || die "replay-mix $name: copying the run's cgroup samples failed"
+    runner_put "$dir/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
+  fi
   if [ -f "$RUN_DIR/replay-prepared.json" ]; then
     cp -- "$RUN_DIR/replay-prepared.json" "$dir/replay-prepared.json" || die "copying replay preparation record failed"
     runner_put "$dir/replay-prepared.json" "/work/steps/$name/replay-prepared.json"

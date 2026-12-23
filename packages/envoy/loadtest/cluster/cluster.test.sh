@@ -1209,6 +1209,12 @@ case $verb in
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, one into the
     # drive's pod under FAKE_DIR/drive, where that pod's execs run, and one into the restore's pod
     # under FAKE_DIR/restore. A link is copied as a link, as kubectl cp's tar copies one.
+    # FAKE_CP_GROWING: a file a writer still appends to, whose copy kubectl cp's tar refuses once
+    # the file outgrows the size it read first.
+    if [ -n "${FAKE_CP_GROWING:-}" ] && [ "$(readlink -f -- "$4")" = "$(readlink -f -- "$FAKE_CP_GROWING")" ]; then
+      echo 'error: archive/tar: write too long' >&2
+      exit 1
+    fi
     case $5 in
       drive-*:*) dst=$FAKE_DIR/drive${5#*:} ;;
       restore-*:*) dst=$FAKE_DIR/restore${5#*:} ;;
@@ -1757,7 +1763,7 @@ export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$bin:$PATH"
-unset FAKE_SAMPLE FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
+unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
@@ -5991,9 +5997,10 @@ part_layout_json() {
 replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi \
   --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi
 split_pods
-# A sample line the run's cgroup.jsonl holds, which the step's copy in the runner must hold too.
+# A sample line the run's cgroup.jsonl holds, which the step's copy in the runner must hold too. The
+# run's file is one the sampler still appends to, which the fake's kubectl cp refuses to copy.
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
-run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix on layout split exited $RC: $(cat "$tmp/out")"
 jq -e '. == {layout: "split",
   deployments: [{name: "dispatch", roles: ["api", "rooms"], replicas: 2, cpu: "8", memory: "16Gi", pools: {DISPATCH_POOL_SIZE_SHARED: "48"}},
@@ -6701,8 +6708,10 @@ at_other=$(date -u -d "@$((t0 + 100))" +%Y-%m-%dT%H:%M:%SZ)
 # critical pod, Failed, its status saying so; the migrate probe's pod, Failed by its own exit, as a
 # Job's pod ends; and the Deployment dispatch-worker and the StatefulSet nats. The namespace's pod
 # events: that pod's Preempting; a TaintManagerEviction of a pod of dispatch-worker deleted outright,
-# timed to the microsecond; an eviction of a pod of no object of the run; a Preempted of nats-0
-# from an hour before the run was created; and the kubelet's Killing of nats-0, a stop of no loss.
+# timed to the microsecond; the taint manager's cancel of the deletion it had scheduled of another
+# pod of dispatch-worker, which stays; an eviction of a pod of no object of the run; a Preempted of
+# nats-0 from an hour before the run was created; and the kubelet's Killing of nats-0, a stop of no
+# loss.
 jq --arg s "$at_status" '{kind: "List", items: ([.items[] | . + {kind: "Pod"}] + [
   {kind: "Pod", metadata: {name: "dispatch-worker-7c9d-x2b7q", labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": "dispatch-worker"}},
    spec: {nodeName: "gke-pool-b-1"}, status: {phase: "Failed", reason: "Preempting", message: "Preempted in order to admit critical pod",
@@ -6716,6 +6725,8 @@ jq -n --arg p "$at_preempt" --arg e "${at_evict%Z}.123456Z" --arg o "$at_old" --
    lastTimestamp: $p, source: {component: "kubelet", host: "gke-pool-b-1"}},
   {involvedObject: {kind: "Pod", name: "dispatch-worker-7c9d-q8w2e"}, reason: "TaintManagerEviction",
    message: "Marking for deletion Pod \($ns)/dispatch-worker-7c9d-q8w2e", eventTime: $e, source: {component: "taint-eviction-controller"}},
+  {involvedObject: {kind: "Pod", name: "dispatch-worker-7c9d-m4n5p"}, reason: "TaintManagerEviction",
+   message: "Cancelling deletion of Pod \($ns)/dispatch-worker-7c9d-m4n5p", eventTime: $e, source: {component: "taint-eviction-controller"}},
   {involvedObject: {kind: "Pod", name: "other-7f8g-k2j4x"}, reason: "Evicted", message: "The node was low on resource: memory.", lastTimestamp: $x},
   {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Preempted", message: "Preempted by a pod of an earlier run", lastTimestamp: $o},
   {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Killing", message: "Stopping container nats", lastTimestamp: $x}]}' >"$fake/events.json"
