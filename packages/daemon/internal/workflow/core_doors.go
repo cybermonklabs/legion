@@ -454,14 +454,13 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.store.SetLinkedReviewDecision(ctx, tx, pr.Repo, pr.Number, decision)
 }
 
-// RecountAfterAttestation updates the task's review decisions without keeping dismissed
-// requests for changes, when the core moves the task's step out of its attestation wait.
+// RecountAfterAttestation updates the task's review decisions when a wait stops suppressing votes.
 func (e *Engine) RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	return e.recountAfterAttestation(ctx, tx, s)
+	return e.recountScopedReviews(ctx, tx, s, s.walk.Wait == record.StepWaitAttestation)
 }
 
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).

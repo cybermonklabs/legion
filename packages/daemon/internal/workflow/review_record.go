@@ -22,14 +22,25 @@ type reviewCountScope struct {
 }
 
 func (s reviewCountScope) isApp(f record.ReviewFact) bool {
-	return s.appLogin != "" && strings.EqualFold(f.Author, s.appLogin)
+	return f.Author == record.LegacyAppReviewAuthor || s.appLogin != "" && strings.EqualFold(f.Author, s.appLogin)
 }
 
 func (s reviewCountScope) reviewedHead(f record.ReviewFact) string {
-	if s.isApp(f) {
+	if s.isApp(f) && (f.AppHead != "" || f.Author != record.LegacyAppReviewAuthor) {
 		return f.AppHead
 	}
 	return f.Head
+}
+
+func (s reviewCountScope) reviewAuthor(f record.ReviewFact) string {
+	if f.Author == record.LegacyAppReviewAuthor && s.appLogin != "" {
+		return strings.ToLower(s.appLogin)
+	}
+	return f.Author
+}
+
+func unknownReviewAuthor(author string) bool {
+	return author == "" || author == record.LegacyUnattributedReviewAuthor || author == record.LegacyAppReviewAuthor
 }
 
 func (s reviewCountScope) candidate(f record.ReviewFact) bool {
@@ -41,6 +52,11 @@ func (s reviewCountScope) candidate(f record.ReviewFact) bool {
 		// A migrated ID-only dismissal marks only that review, not an author's vote.
 		return f.Author != "" && !f.SubmittedAt.IsZero()
 	}
+	if f.Author == record.LegacyAppReviewAuthor && f.AppClaim == "" {
+		// The old daemon had already accepted this App decision. With no submission
+		// record, trust the display only in that round on its original pull request.
+		return true
+	}
 	if s.isApp(f) {
 		return s.claim != "" && f.AppClaim == s.claim
 	}
@@ -50,6 +66,9 @@ func (s reviewCountScope) candidate(f record.ReviewFact) bool {
 func (s reviewCountScope) votes(f record.ReviewFact, own bool) bool {
 	if f.Dismissed || f.State == "" {
 		return false
+	}
+	if f.Author == record.LegacyAppReviewAuthor {
+		return !s.waitingToStart && !f.RecordedAt.Before(s.start) && (f.AppEntry == 0 || f.AppEntry == s.entry)
 	}
 	if s.isApp(f) {
 		return !s.waitingToStart && f.AppEntry != 0 && f.AppEntry == s.entry
@@ -75,12 +94,13 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 	newest := make(map[string]record.ReviewFact)
 	hasPriorVote := prior != nil && prior.ReviewID != 0
 	retainPrior := false
+	var retainedAuthor string
 	for source, facts := range sources {
 		if source != key && !shared[source] {
 			continue
 		}
 		for _, f := range facts {
-			if source != key && (target.HeadSHA == "" || s.reviewedHead(f) != target.HeadSHA) {
+			if source != key && (unknownReviewAuthor(f.Author) || target.HeadSHA == "" || s.reviewedHead(f) != target.HeadSHA) {
 				continue
 			}
 			if hasPriorVote && f.Dismissed && f.ReviewID == prior.ReviewID && !(s.isApp(f) && s.commentReviews) {
@@ -88,12 +108,14 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 					return nil, 0
 				}
 				retainPrior = s.waitingForAttestation && prior.State == "changes_requested"
+				retainedAuthor = s.reviewAuthor(f)
 			}
 			if s.inactive || !s.candidate(f) {
 				continue
 			}
-			if old, ok := newest[f.Author]; !ok || newerReviewFact(f, old) {
-				newest[f.Author] = f
+			author := s.reviewAuthor(f)
+			if old, ok := newest[author]; !ok || newerReviewFact(f, old) {
+				newest[author] = f
 			}
 		}
 	}
@@ -118,14 +140,14 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 			refusal = reviewHeadRefusal(head, target.HeadSHA)
 			continue
 		}
-		if app {
+		if app && f.Author != record.LegacyAppReviewAuthor {
 			appID = f.ReviewID
 		}
 		rank := 1
 		switch {
 		case f.State == "changes_requested":
 			rank = 4
-			if f.Author == "" {
+			if unknownReviewAuthor(f.Author) {
 				rank = 5 // An old request with no recorded author still blocks this round.
 			}
 		case head != "" && head == standingHead:
@@ -140,7 +162,9 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 		}
 	}
 	if retainPrior {
-		return prior, appID
+		if latest, found := newest[retainedAuthor]; !found || latest.Dismissed && latest.ReviewID == prior.ReviewID {
+			return prior, appID
+		}
 	}
 	if bestRank == 0 {
 		if prior != nil && prior.State == "" && prior.Refused == refusal {
@@ -153,6 +177,9 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 	}
 	selected := record.ReviewDecision{State: best.State, Body: best.Body, Head: bestHead,
 		Person: !s.isApp(best), ReviewID: best.ReviewID, Author: best.Author}
+	if unknownReviewAuthor(best.Author) {
+		selected.Author = "" // Preserve the identity and notice marks of the old display.
+	}
 	if sameReview(&selected, prior) {
 		return prior, appID
 	}

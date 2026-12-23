@@ -1151,7 +1151,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			row.State = ""
 		}
 		changed, err := e.store.UpsertReviewFact(ctx, tx, row)
-		if err != nil || !changed && !appSubmission {
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !changed && !appSubmission {
+			if active && !fact.KeptAt.IsZero() {
+				// Receipt correction can change the projection, but the arriving fact
+				// cannot take a second action on the round.
+				_, err = e.projectReviewRound(ctx, tx, s, &reviewer, &pulls, entry, reviewerClaim, s.walk.Wait == record.StepWaitAttestation)
+			}
 			return intake.Result{}, err
 		}
 		if err := e.store.MarkIssueMoved(ctx, tx, s.issue.Key, now); err != nil {
@@ -1606,12 +1614,11 @@ func worksLinks(s TaskScope) bool {
 	return s.walk.Task == merging
 }
 
-// roundPullsOn reads linked candidates for the task that works the links while
-// its review round stands, including holds and joins. Drafts remain candidates
-// so withPull can judge a fact against their prior flags.
+// roundPullsOn reads the open linked candidates of the task that works the links, including
+// before its review step starts. Keep drafts so a later observation can restore their prior flags.
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
 	pulls := roundPulls{own: own}
-	if !worksLinks(s) || !s.reviewRoundStands() {
+	if !worksLinks(s) {
 		return pulls, nil
 	}
 	scoped, err := e.issuePullRequests(ctx, tx, s.issue, own)
@@ -1633,6 +1640,9 @@ func (e *Engine) roundPullsAt(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	}
 	if e.roundsOwn(own, *pr) {
 		own = pr
+	}
+	if !s.reviewRoundStands() {
+		return roundPulls{own: own}, nil
 	}
 	pulls, err := e.roundPullsOn(ctx, tx, s, own)
 	if err != nil {

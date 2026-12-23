@@ -1,13 +1,16 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -134,6 +137,8 @@ func replayVotesRejoin(t *testing.T) {
 	})
 
 	t.Run("R19", replayOldReviewState)
+	t.Run("R20", replayNewerApprovalDuringAttestation)
+	t.Run("R21", replayVerifyingReleaseCountsStoredReview)
 }
 
 func assertReplayOwnDecision(t *testing.T, r rejoinedReviewer, want, author string) {
@@ -310,4 +315,139 @@ func replayOldReviewState(t *testing.T) {
 			assertLinked("approved/201@" + linked.HeadSHA)
 		})
 	}
+}
+
+func TestRT6RetainedDismissedRequestHidesTheSameAuthorsNewerApproval(t *testing.T) {
+	t.Parallel()
+	replayNewerApprovalDuringAttestation(t)
+}
+
+func replayNewerApprovalDuringAttestation(t *testing.T) {
+	labels := []string{"approve-3", "dismiss-2"}
+	replayOrders(t, labels, func(t *testing.T, order []int) {
+		r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+		request := r.review(2, "head-c", "changes_requested", "Again.")
+		mustTake(t, "request 2 returns A", r.apply("review-2", request))
+		f := r.f
+		assertWaits(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "c", stepPlace(1), record.StepWaitAttestation)
+		events := []intake.PullRequestReview{r.review(3, "head-c", "approved", "Looks good."), dismissalOf(request)}
+		for _, i := range order {
+			mustTake(t, labels[i], r.apply(labels[i], events[i]))
+		}
+		assertReplayOwnDecision(t, r, "approved/3@head-c", "maintainer")
+		startReplayHeldRejoin(t, r)
+		finishReplayHeldRejoin(t, r, true)
+	})
+}
+
+func TestRT6VerifyingReleaseCountsStoredReview(t *testing.T) {
+	t.Parallel()
+	replayVerifyingReleaseCountsStoredReview(t)
+}
+
+func replayVerifyingReleaseCountsStoredReview(t *testing.T) {
+	r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+	f, key := r.f, r.f.issue.Key
+	mustTake(t, "request 2 returns A", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
+	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitAttestation)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		stored, err := f.engine.store.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		z, _ := stored.TaskOf("z")
+		if err := f.engine.store.MoveTask(ctx, tx, z.ID, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update issues set issue_state = 'verifying' where key = $1`, key)
+		return err
+	})
+	deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
+	report := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
+	report.Commit, report.HandoffRecord = "head-a", "a-third"
+	report.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
+	mustTake(t, "A's repair passes", r.apply("a-third", report))
+	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitVerifying)
+	mustTake(t, "approval 3 arrives while verifying", r.apply("review-3", r.review(3, "head-c", "approved", "Looks good.")))
+	assertReplayOwnDecision(t, r, "changes_requested/2@head-c", "maintainer")
+	setReplayRejoinClock(r, stepClock.Add(10*time.Minute))
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set issue_state = '' where key = $1`, key); err != nil {
+			return err
+		}
+		return f.engine.coreEvents.Settle(ctx, tx, key, "verification-completed")
+	})
+	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
+	assertReplayOwnDecision(t, r, "approved/3@head-c", "maintainer")
+	finishReplayHeldRejoin(t, r, true)
+}
+
+func TestRT6RoundStartExcludesClosedLinks(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestClosed, record.PullRequestMerged} {
+		t.Run(string(state), func(t *testing.T) {
+			_, _, base, pool := dismissalFixture(t, false, false)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			own := storedPullRequest(t, pool, base.Repo, base.Number)
+			linked := seedDismissalLink(t, pool, base.Repo)
+			linked.State = state
+			seedPR(t, pool, linked)
+			issue := issueOf(t, pool, engine, own.Issue)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := engine.store.UpsertReviewFact(ctx, tx, record.ReviewFact{
+					Repo: linked.Repo, Number: linked.Number, ReviewID: 7, Author: "maintainer", State: "approved",
+					Head: headOne, CanWrite: true, SubmittedAt: engine.now(), RecordedAt: engine.now(),
+				}); err != nil {
+					return err
+				}
+				return engine.startReviewRound(ctx, tx, issue, "", readPull(own), false)
+			})
+			want := "none"
+			if state == record.PullRequestOpen {
+				want = "approved/7@" + headOne
+			}
+			replayAuthorityDecision(t, "the new round's own decision", reviewerDecision(t, pool), want)
+		})
+	}
+}
+
+func TestRT6LegacyReviewProvenance(t *testing.T) {
+	t.Parallel()
+	t.Run("app", func(t *testing.T) {
+		_, _, base, pool := dismissalFixture(t, false, false)
+		own := storedPullRequest(t, pool, base.Repo, base.Number)
+		seedPhase(t, pool, record.PhaseRow{Issue: own.Issue, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 10, ToldStuckHead: headOne}})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		recountLegacyFixture(t, pool, engine, *own)
+		got := reviewerDecision(t, pool)
+		if got == nil || got.Person || got.ToldStuckHead != headOne || got.ReviewID != 10 {
+			t.Errorf("adopted App decision = %+v, want the same App approval and notice mark", got)
+		}
+	})
+	t.Run("unattributed", func(t *testing.T) {
+		_, _, base, pool := dismissalFixture(t, false, false)
+		own := storedPullRequest(t, pool, base.Repo, base.Number)
+		linked := seedDismissalLink(t, pool, base.Repo)
+		linked.ReviewDecision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 20, Person: true}
+		seedPR(t, pool, linked)
+		seedPhase(t, pool, record.PhaseRow{Issue: own.Issue, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, ReviewID: 10, Person: true}})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		recountLegacyFixture(t, pool, engine, *own)
+		replayAuthorityDecision(t, "the own request", reviewerDecision(t, pool), "changes_requested/10@"+headOne)
+	})
+}
+
+func recountLegacyFixture(t *testing.T, pool *pgxpool.Pool, engine *Engine, own record.PullRequest) {
+	t.Helper()
+	issue := issueOf(t, pool, engine, own.Issue)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		s, err := engine.scopeOf(ctx, tx, issue, "")
+		if err != nil {
+			return err
+		}
+		return engine.recountScopedReviews(ctx, tx, s, false)
+	})
 }

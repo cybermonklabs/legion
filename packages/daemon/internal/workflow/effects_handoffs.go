@@ -89,24 +89,9 @@ func (e *Engine) startReviewRoundOn(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if err != nil {
 		return err
 	}
-	pulls := roundPulls{own: pull.row}
-	if worksLinks(s) {
-		links, err := e.store.PullRequestLinksOf(ctx, tx, s.issue.Key)
-		if err != nil {
-			return err
-		}
-		for _, link := range links {
-			if link.Refused != "" || pull.row != nil && reviewKey(link.Repo, link.Number) == reviewKey(pull.row.Repo, pull.row.Number) {
-				continue
-			}
-			row, err := e.pullRequestRow(ctx, tx, link.Repo, link.Number)
-			if err != nil {
-				return err
-			}
-			if row != nil && row.Issue == s.issue.Key {
-				pulls.others = append(pulls.others, *row)
-			}
-		}
+	pulls, err := e.roundPullsOn(ctx, tx, s, pull.row)
+	if err != nil {
+		return err
 	}
 	at := e.now()
 	prior := reviewRoundStart(s, entry)

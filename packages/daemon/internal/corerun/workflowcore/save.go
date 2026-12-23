@@ -52,17 +52,6 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err != nil {
 		return err
 	}
-	for _, task := range next.Tasks {
-		before, found := taskIn(was.Tasks, task.ID)
-		// A rejoin advances both numbers; requeuing a carried join advances only
-		// the attempt. The latter keeps the current round and its votes.
-		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
-			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
-			if err := c.flow.StartReviewRound(ctx, tx, *issue, task.ID, true); err != nil {
-				return err
-			}
-		}
-	}
 	if err := c.saveEvidence(ctx, tx, *issue, was.Evidence, next.Evidence); err != nil {
 		return err
 	}
@@ -101,6 +90,26 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 		if err := c.flow.PutLinkedDecision(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision)); err != nil {
 			return err
+		}
+	}
+	// A release from verifying can rejoin in the same core step. Recount the old round
+	// after saving the new wait, but before the rejoin takes its held approval from the row.
+	for _, old := range was.Tasks {
+		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitVerifying && now.Wait != workflow.WaitVerifying {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID); err != nil {
+				return err
+			}
+		}
+	}
+	for _, task := range next.Tasks {
+		before, found := taskIn(was.Tasks, task.ID)
+		// A rejoin advances both numbers; requeuing a carried join advances only
+		// the attempt. The latter keeps the current round and its votes.
+		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
+			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
+			if err := c.flow.StartReviewRound(ctx, tx, *issue, task.ID, true); err != nil {
+				return err
+			}
 		}
 	}
 	for _, old := range was.Tasks {

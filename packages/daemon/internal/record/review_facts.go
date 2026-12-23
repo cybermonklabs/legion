@@ -34,15 +34,31 @@ type HeldReviewApproval struct {
 	Head   string `json:"head"`
 }
 
+// These are not GitHub logins. They identify a legacy decision known only from its display.
+const (
+	LegacyAppReviewAuthor          = ":legacy-app:"
+	LegacyUnattributedReviewAuthor = ":legacy-unattributed:"
+)
+
 func (s *Postgres) UpsertReviewFact(ctx context.Context, tx pgx.Tx, fact ReviewFact) (bool, error) {
 	if fact.State == "" {
 		fact.Body, fact.BodyTruncated = "", false
 	}
-	// A submission replaces the entire incomplete snapshot, including zero values. A real
-	// dismissal can also fill a legacy tombstone that had only an ID. Neither replaces a
-	// stored submission on redelivery.
-	const fillsReview = `((prior.state = '' or prior.legacy) and excluded.state <> '' or
-		prior.state = '' and prior.legacy)`
+	// A submission wins over a dismissal snapshot or a legacy row. Among conflicting
+	// deliveries of a submission, use GitHub's time, not the receipt time. At the same
+	// GitHub time prefer a request, then no write permission, then a complete body.
+	// The remaining fields break ties without using delivery order.
+	const newerSnapshot = `(
+		coalesce(excluded.submitted_at, '-infinity'::timestamptz), excluded.state collate "C",
+		not excluded.can_write, not excluded.body_truncated,
+		excluded.author collate "C", excluded.commit_id collate "C", excluded.body collate "C"
+	) > (
+		coalesce(prior.submitted_at, '-infinity'::timestamptz), prior.state collate "C",
+		not prior.can_write, not prior.body_truncated,
+		prior.author collate "C", prior.commit_id collate "C", prior.body collate "C"
+	)`
+	const fillsReview = `((excluded.state <> '' and (prior.state = '' or prior.legacy or ` + newerSnapshot + `))
+		or (prior.state = '' and excluded.state = '' and (prior.legacy or ` + newerSnapshot + `)))`
 	// Use the stored spelling of the pull request's key. The foreign key follows changes to
 	// that spelling and rejects a fact for a pull request that the record does not hold.
 	tag, err := tx.Exec(ctx, `insert into pull_request_reviews as prior
@@ -58,14 +74,26 @@ func (s *Postgres) UpsertReviewFact(ctx context.Context, tx pgx.Tx, fact ReviewF
 					prior.can_write, prior.body_truncated, prior.legacy where not `+fillsReview+`),
 			dismissed = prior.dismissed or excluded.dismissed,
 			recorded_at = least(prior.recorded_at, excluded.recorded_at)
-		where (excluded.dismissed and not prior.dismissed) or excluded.recorded_at < prior.recorded_at or `+fillsReview,
+		where (excluded.dismissed and not prior.dismissed) or `+fillsReview,
 		fact.Repo, fact.Number, fact.ReviewID, strings.ToLower(fact.Author), fact.State, fact.Head, fact.Body,
 		nullTime(fact.SubmittedAt), fact.RecordedAt.UTC(), fact.CanWrite, fact.Dismissed, fact.BodyTruncated)
 	if err != nil {
 		return false, fmt.Errorf("record review %d of %s#%d: %w", fact.ReviewID, fact.Repo, fact.Number, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() != 0, nil
+	if tag.RowsAffected() != 0 {
+		return true, nil
+	}
+	// A kept delivery can correct the original receipt time without supplying a new fact.
+	// Save the earlier time without telling the caller to apply the review's effects again.
+	tag, err = tx.Exec(ctx, `update pull_request_reviews set recorded_at = $4
+		where lower(repo) = lower($1) and number = $2 and review_id = $3 and recorded_at > $4`,
+		fact.Repo, fact.Number, fact.ReviewID, fact.RecordedAt.UTC())
+	if err != nil {
+		return false, fmt.Errorf("correct receipt of review %d of %s#%d: %w", fact.ReviewID, fact.Repo, fact.Number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return false, nil
 }
 
 func (s *Postgres) ReviewFacts(ctx context.Context, tx pgx.Tx, prs []StepPullRequest) ([]ReviewFact, error) {
@@ -107,6 +135,13 @@ func (s *Postgres) AdoptLegacyReviewFacts(ctx context.Context, tx pgx.Tx, pr Ste
 	var id int64
 	if decision != nil && (decision.State == "approved" || decision.State == "changes_requested") {
 		state, author, head, body, id = decision.State, strings.ToLower(decision.Author), decision.Head, decision.Body, decision.ReviewID
+		if author == "" {
+			if decision.Person {
+				author = LegacyUnattributedReviewAuthor
+			} else {
+				author = LegacyAppReviewAuthor
+			}
+		}
 	}
 	// Claim the conversion even when there is no old display or dismissal. A later recount may
 	// put a copied decision on a pull request whose own review facts are still empty; that

@@ -337,9 +337,85 @@ func TestRollbackRetiresReviewFactsAndRollForwardAdoptsTheOldDaemonsDecision(t *
 		must(t, records.AdoptLegacyReviewFacts(ctx, tx, keys[0], oldDaemon.ReviewDecision, next))
 		facts, err := records.ReviewFacts(ctx, tx, keys[:1])
 		must(t, err)
+		if len(facts) == 0 || facts[0].Author != LegacyAppReviewAuthor {
+			t.Fatalf("the authorless legacy App decision has no App provenance: %+v", facts)
+		}
+		// Check the remaining adopted fields against the old decision, which had no login.
+		facts[0].Author = ""
 		assertReviewFacts(t, facts,
 			ReviewFact{Repo: pulls[0].Repo, Number: 41, State: "changes_requested", Head: "head", Body: "old daemon's decision", CanWrite: true, RecordedAt: next},
 			ReviewFact{Repo: pulls[0].Repo, Number: 41, ReviewID: 11, Dismissed: true, RecordedAt: next},
 			ReviewFact{Repo: pulls[0].Repo, Number: 41, ReviewID: 21, Dismissed: true, RecordedAt: next})
+	})
+}
+
+func TestRT6SubmissionDeliveriesConvergeInEitherOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	issue, at := issueFixture("LEGION-208"), planGivenAt
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		for i, sameTime := range []bool{false, true} {
+			for j, newerFirst := range []bool{false, true} {
+				pr := reviewFactPull(issue, 60+i*2+j)
+				must(t, records.PutPullRequest(ctx, tx, pr))
+				want := ReviewFact{Repo: pr.Repo, Number: pr.Number, ReviewID: 17,
+					Author: "maintainer", State: "changes_requested", Head: "head", Body: "the full request",
+					SubmittedAt: at, RecordedAt: at.Add(time.Minute)}
+				other := want
+				other.Body, other.BodyTruncated, other.CanWrite = "the full", true, true
+				other.RecordedAt = at.Add(2 * time.Minute)
+				if !sameTime {
+					// The newer GitHub submission wins even if it has the less complete body.
+					want.SubmittedAt = at.Add(-time.Second)
+				}
+				left, right := want, other
+				if newerFirst {
+					left, right = right, left
+				}
+				for _, f := range []ReviewFact{left, right} {
+					_, err := records.UpsertReviewFact(ctx, tx, f)
+					must(t, err)
+				}
+				if !sameTime {
+					other.RecordedAt = want.RecordedAt
+					want = other
+				}
+				got, err := records.ReviewFacts(ctx, tx, []StepPullRequest{{Repo: pr.Repo, Number: pr.Number}})
+				must(t, err)
+				if len(got) != 1 || got[0] != want {
+					t.Errorf("same GitHub time=%t, reverse delivery=%t: facts = %+v, want %+v", sameTime, newerFirst, got, want)
+				}
+			}
+		}
+	})
+}
+
+func TestRT6ReviewReceiptCorrectionIsNotANewFact(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	issue, at := issueFixture("LEGION-208"), planGivenAt
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		pr := reviewFactPull(issue, 68)
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		f := ReviewFact{Repo: pr.Repo, Number: pr.Number, ReviewID: 17, Author: "maintainer",
+			State: "approved", Head: "head", CanWrite: true, SubmittedAt: at, RecordedAt: at.Add(time.Minute)}
+		changed, err := records.UpsertReviewFact(ctx, tx, f)
+		must(t, err)
+		if !changed {
+			t.Fatal("first submission did not count as new")
+		}
+		f.RecordedAt = at
+		changed, err = records.UpsertReviewFact(ctx, tx, f)
+		must(t, err)
+		if changed {
+			t.Error("correcting the receipt time alone counted as a new review")
+		}
+		got, err := records.ReviewFacts(ctx, tx, []StepPullRequest{{Repo: pr.Repo, Number: pr.Number}})
+		must(t, err)
+		assertReviewFacts(t, got, f)
 	})
 }

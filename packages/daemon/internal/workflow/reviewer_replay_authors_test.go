@@ -294,6 +294,7 @@ func replayOwnApprovalsAcrossHeads(t *testing.T) {
 					wantAuthorReplayDecision(t, "at H2 before either delivery", reviewerDecision(t, pool), authorReplayDecision{})
 				} else {
 					wantOnlyOldAuthorReplayApproval(t, "at H2 before B arrives", reviewerDecision(t, pool), first)
+					wantAuthorReplayDecision(t, "at H2 before B arrives, A still votes on H1", reviewerDecision(t, pool), first)
 				}
 				for _, i := range order[cut:] {
 					mustTake(t, labels[i], apply(labels[i], events[i]))
@@ -301,6 +302,9 @@ func replayOwnApprovalsAcrossHeads(t *testing.T) {
 				wantAuthorReplayDecision(t, "after synchronize and both reviews", reviewerDecision(t, pool), second)
 				mustTake(t, "D200", apply("D200", dismissalOf(events[1])))
 				wantOnlyOldAuthorReplayApproval(t, "at H2 after dismissing B200", reviewerDecision(t, pool), first)
+				wantAuthorReplayDecision(t, "at H2 with only A's off-head vote", reviewerDecision(t, pool), first)
+				mustTake(t, "D100", apply("D100", dismissalOf(events[0])))
+				wantAuthorReplayDecision(t, "both reviewers dismissed", reviewerDecision(t, pool), authorReplayDecision{})
 				wantAuthorReplayPhase(t, pool, "no reviewer completion", phase.Reviewing)
 			})
 		})
@@ -380,10 +384,46 @@ func replayLinkedRequestAcrossHeads(t *testing.T) {
 					wantAuthorReplayDecision(t, step, pr.ReviewDecision, authorReplayDecision{})
 				} else if step == "D100" && b.CommitID == linkedOldHead {
 					wantOnlyOldAuthorReplayApproval(t, "after dismissing A on the reopened head", pr.ReviewDecision, oldApproval200)
+					wantAuthorReplayDecision(t, "B's off-head vote is still present", pr.ReviewDecision, oldApproval200)
 				} else {
 					wantAuthorReplayDecision(t, step, pr.ReviewDecision, approval200)
 				}
 			}
 		})
 	}
+	t.Run("both reviewers at every synchronize cut", replayLinkedAuthorsAtEveryPushCut)
+}
+
+func replayLinkedAuthorsAtEveryPushCut(t *testing.T) {
+	replayOrders(t, []string{"request-100", "approve-200", "synchronize"}, func(t *testing.T, order []int) {
+		_, _, base, pool := dismissalFixture(t, false, false)
+		pr := seedReviewerVoteLink(t, pool, base.Repo, true, base.SubmittedAt.Add(-time.Hour))
+		apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		request := authorReplayDecision{"changes_requested", 100, linkedOldHead, replayAuthorA}
+		approval := authorReplayDecision{"approved", 200, linkedNewHead, replayAuthorB}
+		a := authorReplayReview(base, pr.Number, request.id, request.head, request.author, request.state, 0)
+		b := authorReplayReview(base, pr.Number, approval.id, approval.head, approval.author, approval.state, time.Minute)
+		var want authorReplayDecision
+		for _, step := range order {
+			switch step {
+			case 0:
+				mustTake(t, "A's request", apply("request-100", a))
+				mustStoreReview(t, pool, a)
+				want = request
+			case 1:
+				mustTake(t, "B's approval", apply("approve-200", b))
+				mustStoreReview(t, pool, b)
+				if want.id == 0 {
+					want = approval
+				}
+			case 2:
+				synchronizeTo(t, apply, pr, "synchronize", linkedOldHead, linkedNewHead, base.SubmittedAt.Add(30*time.Second))
+			}
+			wantAuthorReplayDecision(t, "after each delivery", authorReplayPull(t, pool, pr).ReviewDecision, want)
+		}
+		mustTake(t, "dismiss A", apply("dismiss-100", dismissalOf(a)))
+		wantAuthorReplayDecision(t, "B's standing approval", authorReplayPull(t, pool, pr).ReviewDecision, approval)
+		mustTake(t, "dismiss B", apply("dismiss-200", dismissalOf(b)))
+		wantAuthorReplayDecision(t, "both reviewers dismissed", authorReplayPull(t, pool, pr).ReviewDecision, authorReplayDecision{})
+	})
 }

@@ -103,7 +103,7 @@ type Engine interface {
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// StartReviewRound records a new round. A rejoin can keep a person's approval.
 	StartReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rejoin bool) error
-	// RecountAfterAttestation updates the task's review decisions once its attestation wait ends.
+	// RecountAfterAttestation updates the task's decisions after it leaves an attestation or verifying wait.
 	RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
