@@ -144,11 +144,13 @@ def heartbeatOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 18 :=
   appendNative (meteredOriginal merge) .agent (.workerClock (.heartbeat 7)) (dueSample merge)
     (heartbeat (limits := {}) rfl rfl rfl).1 (Or.inr (Or.inl trivial))
 
-def heartbeatFaultPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 18 :=
-  let atBudget := appendNative (WorkerLaunch.replayRunningPrefix .heartbeat merge) .daemon (.fleet .tick)
+private def meteredFault (merge : OpaqueMerge.State) : Prefix heartbeatFault 17 :=
+  appendNative (WorkerLaunch.replayRunningPrefix .heartbeat merge) .daemon (.fleet .tick)
     (dueSample merge) (clockStep heartbeatFault rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+def heartbeatFaultPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 18 :=
   let s := dueSample merge
-  appendNative atBudget .agent (.workerClock (.heartbeat 7))
+  appendNative (meteredFault merge) .agent (.workerClock (.heartbeat 7))
     { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) }
     (heartbeat (limits := {}) rfl rfl rfl).2 (Or.inr (Or.inl trivial))
 
@@ -182,6 +184,47 @@ noncomputable def heartbeatFaultSettledPrefix (merge : OpaqueMerge.State) : Pref
   WorkStop.appendExit .restartsWorkerProgressOnHeartbeat (heartbeatFaultRetiredPrefix merge) 21
     ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
     ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+private theorem originalHeartbeatFrame (merge : OpaqueMerge.State) {n : Nat} (early : n ≤ 17) :
+    (heartbeatOriginalSettledPrefix merge).state n = (meteredOriginal merge).state n ∧
+    (heartbeatOriginalSettledPrefix merge).sender n = (meteredOriginal merge).sender n := by
+  have exit := WorkStop.appendExitFrame .original (heartbeatOriginalRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+    (Nat.le_trans early (by decide : 17 ≤ 22))
+  have stop := WorkStop.appendStopFrame .original (heartbeatOriginalPrefix merge)
+    (heartbeatCanStop false merge) (heartbeatCanAnswer false merge) (Nat.le_succ_of_le early)
+  have beat := (heartbeat (s := dueSample merge) (limits := {}) rfl rfl rfl).1
+  have beatState := Contracts.Proofs.R12b2.appendNativeState (meteredOriginal merge) beat
+    (Or.inr (Or.inl True.intro)) early
+  have beatSender := Contracts.Proofs.R12b2.appendNativeSender (meteredOriginal merge) beat
+    (Or.inr (Or.inl True.intro)) early
+  exact ⟨exit.1.trans (stop.1.trans beatState), exit.2.trans (stop.2.trans beatSender)⟩
+
+private theorem faultHeartbeatFrame (merge : OpaqueMerge.State) {n : Nat} (early : n ≤ 17) :
+    (heartbeatFaultSettledPrefix merge).state n = (meteredFault merge).state n ∧
+    (heartbeatFaultSettledPrefix merge).sender n = (meteredFault merge).sender n := by
+  have exit := WorkStop.appendExitFrame .restartsWorkerProgressOnHeartbeat (heartbeatFaultRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+    (Nat.le_trans early (by decide : 17 ≤ 22))
+  have stop := WorkStop.appendStopFrame .restartsWorkerProgressOnHeartbeat (heartbeatFaultPrefix merge)
+    (heartbeatCanStop true merge) (heartbeatCanAnswer true merge) (Nat.le_succ_of_le early)
+  have beat := (heartbeat (s := dueSample merge) (limits := {}) rfl rfl rfl).2
+  have beatState := Contracts.Proofs.R12b2.appendNativeState (meteredFault merge) beat
+    (Or.inr (Or.inl True.intro)) early
+  have beatSender := Contracts.Proofs.R12b2.appendNativeSender (meteredFault merge) beat
+    (Or.inr (Or.inl True.intro)) early
+  exact ⟨exit.1.trans (stop.1.trans beatState), exit.2.trans (stop.2.trans beatSender)⟩
+
+theorem heartbeatSharedCut (merge : OpaqueMerge.State) {n : Nat} (early : n ≤ 17) :
+    (heartbeatOriginalSettledPrefix merge).state n = (heartbeatFaultSettledPrefix merge).state n ∧
+    (heartbeatOriginalSettledPrefix merge).sender n = (heartbeatFaultSettledPrefix merge).sender n := by
+  obtain ⟨good, sendGood⟩ := originalHeartbeatFrame merge early
+  obtain ⟨bad, sendBad⟩ := faultHeartbeatFrame merge early
+  exact ⟨good.trans bad.symm, sendGood.trans sendBad.symm⟩
+
+#print axioms heartbeatSharedCut
 
 #print axioms heartbeatOriginalPrefix
 #print axioms heartbeatFaultPrefix
