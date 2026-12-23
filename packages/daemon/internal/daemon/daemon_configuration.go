@@ -126,6 +126,7 @@ type overrides struct {
 	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
 	// refusal without waiting five minutes.
 	admissionReconcileBound time.Duration
+	bootTimeout             time.Duration
 	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
 	// and of the restore of the held catch-ups once it holds a connection (plan.heldCatchUpsRestore);
 	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the

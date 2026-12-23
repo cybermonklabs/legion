@@ -1493,7 +1493,7 @@ GROUPS = [
         "TestAnIssueClosesWhenTheChecksOfItsGoalPass",
         "TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease",
         "TestAnUnrecordedPullRequestsFactsApplyInStreamOrder",
-        "TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds",
+        "TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget",
         "TestEachIssueWalksItsOwnStepsWithARoleOfItsRepository",
         "TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry",
         "TestEachRecordNamesItsOwnAgentsSessionAndModel",
