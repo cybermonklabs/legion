@@ -141,6 +141,26 @@ func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	}
 }
 
+// requireUpkeepTriggersEnabled fails unless each search upkeep trigger of embeddings and
+// embedding_queue, which every item batch turns off and on, stands enabled after the seed.
+func requireUpkeepTriggersEnabled(t *testing.T, database *store.Store) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select c.relname::text || '.' || t.tgname::text || ' ' || t.tgenabled::text
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relname in ('embeddings', 'embedding_queue') and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
+		order by 1`)
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the search upkeep triggers: %v", err)
+	}
+	if len(states) != 8 || slices.ContainsFunc(states, func(state string) bool { return !strings.HasSuffix(state, " O") }) {
+		t.Fatalf("after the seed the search upkeep triggers stand %q; want all eight enabled, as their migrations made them", states)
+	}
+}
+
 func vectorsAndCopies(t *testing.T, database *store.Store) (vectors, copies int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `select
@@ -313,6 +333,7 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 		t.Fatalf("the seed answered %v; want its vector step refused by %s", err, check)
 	}
 	requirePerRowCopyEnabled(t, database)
+	requireUpkeepTriggersEnabled(t, database)
 	vectors, copies := vectorsAndCopies(t, database)
 	if vectors < embeddingBatch || copies != vectors {
 		t.Fatalf("after the failed batch: %d vectors and %d copies; want the first batch's %d or more, each with its copy", vectors, copies, embeddingBatch)
