@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// keyRead is infra/README.md's read of the rows a key signed ("Rotating the hold signing key",
-// step 3), with <old> the key's id, and keyDeletes its hand repair's deletes by name (step 4), for
-// each table the statements to run in order for one row the read lists, each placeholder a value
-// it lists: a log entry's hold's journal goes before the entry, since a journal names the log
-// entries its entries were written under. logDelete deletes one log entry by generation.
 const keyRead = `select 'nats_hold' as tbl, gen::text as row from nats_hold where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_log', gen::text from nats_hold_log where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_records', hold_id || ' ' || kind || ' ' || key from nats_hold_records where split_part(sig, '.', 1) in ('<old>', sig)
@@ -40,7 +35,6 @@ var keyDeletes = map[string][]string{
 	"nats_cutover":             {"delete from nats_cutover where family = '<family>';"},
 }
 
-// readKeyRows runs keyRead with kid, answering each row it lists as its table and name.
 func readKeyRows(t *testing.T, r rig, kid string) [][2]string {
 	t.Helper()
 	rows, err := r.Pool.Query(context.Background(), strings.ReplaceAll(keyRead, "<old>", kid))
@@ -62,8 +56,6 @@ func readKeyRows(t *testing.T, r rig, kid string) [][2]string {
 	return listed
 }
 
-// runKeyDeletes runs step 4's deletes, as keyDeletes writes them, for each listed row keep takes,
-// and answers the tables the read listed.
 func runKeyDeletes(t *testing.T, r rig, listed [][2]string, keep func(table, name string) bool) map[string]bool {
 	t.Helper()
 	tables := map[string]bool{}
@@ -121,8 +113,6 @@ func TestHoldJournalManualRepair(t *testing.T) {
 		}
 		return mismatch.RestoreGen
 	}
-	// putBack inserts a log entry the operator's key signed at gen, an hour before now: an entry
-	// of another history of the tables, put back by a database writer.
 	putBack := func(t *testing.T, r rig, gen uint64, phase natsgrant.OperatorPhase, holdID string) {
 		t.Helper()
 		at := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
@@ -143,11 +133,6 @@ func TestHoldJournalManualRepair(t *testing.T) {
 	}
 
 	t.Run("B5: the live hold's own released entry from another history, put back mid-hold: the released restore is refused", func(t *testing.T) {
-		// Claude's round-9 probe B5: a point-in-time restore taken while h-live was prepared, whose
-		// first history released it an hour before the second history held it again. The put-back
-		// released entry names h-live, but its journal shows buckets create's intent pending, so
-		// that entry did not end it. Fails while a verified released entry ends a hold before its
-		// journal is read, as at e481b26500: released is stored, and both replicas read it.
 		r := newRig(t)
 		c := r.client(t)
 		held := liveHold(t, c, "h-live")
@@ -167,9 +152,6 @@ func TestHoldJournalManualRepair(t *testing.T) {
 	})
 
 	t.Run("an entry from another history put back above a live hold: the refusal names it; deleted by gen and the replica restarted, the held restore stores", func(t *testing.T) {
-		// Claude's round-9 probe REPAIR, B2's shape, followed by infra/README.md's repair. Fails
-		// while the refusal names only the other two causes, as at e481b26500, which leaves the
-		// operator no way to find the entry to delete.
 		r := newRig(t)
 		c := r.client(t)
 		held := liveHold(t, c, "h-live")
@@ -196,8 +178,6 @@ func TestHoldJournalManualRepair(t *testing.T) {
 	})
 
 	t.Run("a live hold's journal deleted: the released restore names the missing record and the hand repair, not a held restore the client refuses", func(t *testing.T) {
-		// Claude's round-9 probe F7. Fails while the refusal advises restoring the row held, as at
-		// e481b26500: RestoreRow of held reads the journal first and refuses a hold with none.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
@@ -219,10 +199,6 @@ func TestHoldJournalManualRepair(t *testing.T) {
 	})
 
 	t.Run("a leaked key's hand repair, followed as written, leaves the view known and a restore stored", func(t *testing.T) {
-		// Claude's round-9 probe LEAK, TN deep's Minor 1. Every row was signed by a key that then
-		// leaked, the released row and a cutover row included. Fails with the repair's deletes
-		// limited to journals and log entries, as e481b26500's README wrote it: the leaked key's
-		// row stays, the view reads unknown and the restore answers row_exists.
 		r := newRig(t)
 		c := r.client(t)
 		held := hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
@@ -244,7 +220,7 @@ func TestHoldJournalManualRepair(t *testing.T) {
 		if !tables["nats_hold"] || !tables["nats_cutover"] || !tables["nats_hold_log"] || !tables["nats_hold_records"] {
 			t.Fatalf("the read by the leaked id listed %v; want the hold row, log entries, records and the cutover row", listed)
 		}
-		r.RestartListing() // the leaked key removed, and the replica restarted
+		r.RestartListing()
 		fresh := r.client(t)
 		err = fresh.Bootstrap(ctx)
 		var mismatch *holdrecord.RestoreGenError
@@ -263,12 +239,8 @@ func TestHoldJournalManualRepair(t *testing.T) {
 	})
 }
 
-// leakRepairDeletes reports whether the leaked key's hand repair deletes the row of table named
-// name that the read lists: every row of the five tables, the hold row and the cutover rows
-// included.
 func leakRepairDeletes(table, name string) bool { return len(keyDeletes[table]) > 0 && name != "" }
 
-// signedBy re-signs the hold row, every log entry and every record with key: rows that key signed.
 func signedBy(t *testing.T, r rig, key ed25519.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()

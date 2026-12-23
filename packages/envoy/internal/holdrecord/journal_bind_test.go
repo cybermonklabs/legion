@@ -37,14 +37,6 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 	}
 
 	t.Run("B5-JOURNAL: another history's journal of the live hold, at a higher gen, with no restart: refused, naming the row its log does not hold", func(t *testing.T) {
-		// Claude's round-10 probe B5-JOURNAL, as a genuine fork: a point-in-time restore taken
-		// while h-live was held with buckets create's intent pending. History 1 ran on the second
-		// replica: create done, then hold release, the row moved to released at gen 4. Its journal
-		// was saved, the tables restored to the restore point, and the first replica, which never
-		// restarted and never saw history 1, serves the restore. Both histories share h-live's held
-		// entry, so a journal bound to that entry alone would pass; history 1's release done entry
-		// was written under its released row at gen 4, which this log does not hold. Fails with no
-		// binding check, as at 886868daac: released is stored, and the first replica reads it.
 		r := newRig(t)
 		liveHold(t, r.client(t))
 		tables := []string{"nats_hold", "nats_hold_log", "nats_hold_records", "nats_hold_record_deletes", "nats_cutover"}
@@ -77,12 +69,6 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 	})
 
 	t.Run("a journal entry that names no hold row it was written under is unknown", func(t *testing.T) {
-		// Claude's round-10 probe B5-JOURNAL as written: h-live's journal with entries appended
-		// that name no row (create done, then hold release), signed by the operator at a higher
-		// gen. Every entry the operator's client writes names its row, and this PR writes the
-		// first journals, so an entry that names none is no journal of the routes. Fails with no
-		// binding check, as at 886868daac: released is stored on the replica that never
-		// restarted.
 		r := newRig(t)
 		c := r.client(t)
 		liveHold(t, c)
@@ -113,14 +99,6 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 	})
 
 	t.Run("a log cut back below an ended hold's entries, its journal kept: refused, naming the row the log lost; the README's repair stores on every replica", func(t *testing.T) {
-		// A database writer's residual infra/README.md lists: the log cut back below h-a's
-		// entries leaves h-a's journal naming rows the log no longer holds, which the restore
-		// cannot tell from another history's journal put back alone, so it reads it as unknown;
-		// the hand repair deletes the journal by name, then restarts each replica that served the
-		// row before the cut (the Legion reviewer's round-11 M-6: the second replica, which served
-		// the row and did not start again, keeps refusing the cut log under it). Fails with no
-		// binding check, as at 886868daac: released is stored; and on a0a2c7622f's README, which
-		// names no restart after the delete.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-a", holdrecord.WorkflowBucketsCreate, nil)

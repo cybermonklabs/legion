@@ -1,61 +1,5 @@
 package holdrecord
 
-// This file is the executable model of the writer hold's workflows, moved into the package whose
-// journal it checks. Its admission and journal rules are this package's own: for the current rules
-// each admission is the package's Decide on the record the model's state gives, and the step-1
-// map, the proofs, the epochs, the expected disks and the moved answer the model reasons from are
-// checked against the package's Step1, Proven, Epoch, Expected and Moved at every hub-restore state
-// it reaches, so the model and the code it models cannot drift apart.
-//
-// Every workflow starts from its true initial state: the row `prepare` with the hold's id, and no
-// `done` record. Every later state is reached only through modeled commands: `hold set` with each
-// of its writes and refusals, `hold abort` from `prepare`, and the workflow's own commands, each
-// with every refusal the hold's design states for it, and a crash between any two of a command's
-// writes. In hub-restore a restore lands on any target as an outside event, from the hold's
-// snapshot or another one, and in every workflow the row may be lost and restored `held` at a new
-// gen (a database admin deletes it, and the operator restores it), or, for the rules since the
-// bundle, lost in `prepare` and restored `released` with the hold's id, which leaves the hold's
-// cohort and journal until hold abort on the released row ends them. A prove names any non-empty set
-// of targets, its done entry records those alone, and the step-1 map is what hold set's reads gave
-// it. For the rules added since the frozen bundle, any command may also fail for good after its
-// intent, before its change or after it, and every later run of it fails again: in hub-restore the
-// census and a prove after a done prove, and every command of the other workflows. The record
-// keeps each stop, as the code writes it, and a stop records what every run of its command in the
-// hold left (LeftUnchanged's rule), so a rerun that changes nothing itself still records an earlier
-// run's change. Hold abort, admitted in every workflow once a command has stopped and no intent is
-// pending (in hub-restore after a done prove, once a command stopped after it), ends the hold. In
-// hub-restore after a done prove, abort compares each disk with the prove's record, as the hold's
-// command does, and releases over the proven disks, the residual the design states; once a command
-// has failed for good there, the operator may restore a target back onto the done prove's disk.
-// Hold release never moves the row on a record that is not complete while a run's change outside
-// the journal stands.
-//
-// It explores every reachable state breadth-first, for every workflow, with two operator
-// processes. An admission is what the code does: with AtomicAdmit, one compare-and-swap step that
-// decides and writes the intent, and without it, a read that decides and a later write of the
-// intent. It checks these invariants at every state of every workflow:
-//
-//   - liveness: every state whose row is not released, or whose released row left a hold's cohort
-//     and journal (a row lost in prepare), can reach a released row with no such hold through
-//     admitted operator steps alone, with no hand-signed PUT;
-//   - one command at a time: no two processes are past their intent at once (hold set from its
-//     row move on);
-//   - no command outside its hold: the row is never released while another process is past its
-//     intent;
-//   - no false completion: complete is true only when the workflow's final command is the last
-//     done entry and no command's intent is pending (but hold release's own, and hold abort's
-//     after a done prove, whose one effect, the row move, has not happened while the row is held);
-//   - hub-restore's safety: abort never releases over a restored disk, but after a done prove
-//     under HubAbortAfterStop, where it releases over the disks that prove proved and never over
-//     another; a disk is judged only by its step-1 id as recorded, and never against a target the
-//     step-1 map lacks.
-//
-// The current rules must find no counterexample, and every earlier rule set and every rule set
-// with one fix removed must find a counterexample of each class it names, which the test asserts
-// by the class's name. The frozen bundle's profiles do not model the failing buckets command, so
-// their state and counterexample counts are those the bundle gave, and a port that changed what the
-// model explores fails here too; the current rules and their control model it, with pinned counts.
-
 import (
 	"fmt"
 	"hash/maphash"
@@ -68,40 +12,25 @@ import (
 	"testing"
 )
 
-// modelRules is a rule set as the model runs it: the rules the package's table and Decide read
-// (rules), and the choices only the model's transitions read, which the hold's commands make
-// outside this package.
 type modelRules struct {
 	rules
 	Name                         string
-	Step1Recorded                bool // hold set records the step-1 map, and abort, prove and release compare against it
-	AbortMoveBeforeDone          bool // abort moves the row before its done entry
-	PendingBlocksComplete        bool // an earlier design's rule: a final done entry is refused while another admitted command's intent is pending
-	AtomicAdmit                  bool // admission and intent are one compare-and-swap write
-	Step1Whole                   bool // hold set refuses a target it cannot read, and a target the map lacks is UNKNOWN
-	ExpectedMap                  bool // DisksMoved compares Proven's ids for the named targets and Step1's for the rest
-	PrepareMarksUnresolved       bool // restore --prepare marks a name with no start and goes on; restore --finish stops
-	CompletionSurvivesRowRestore bool // release does not compare hold_gen, so a row restored by RestoreRow can release
-	// DiskGoneRestore: after abort's disk check finds the done prove's disk gone and its stop names
-	// it, the operator restores that target onto another disk, where a new prove can pass.
-	DiskGoneRestore bool
-	// RestoreBack: once a command has failed for good after a done prove, the operator restores a
-	// target back onto the done prove's disk (step 1's for a target the prove did not name), where
-	// abort's disk check passes after a disk moved and no prove can prove the new one.
-	RestoreBack bool
-	// PrepareRowLoss: the row may be lost in prepare and restored released with the hold's id (the
-	// restore route admits released after a prepare entry), which leaves the hold's cohort and,
-	// once hold set's reads wrote it, its journal.
-	PrepareRowLoss bool
+	Step1Recorded                bool
+	AbortMoveBeforeDone          bool
+	AtomicAdmit                  bool
+	Step1Whole                   bool
+	ExpectedMap                  bool
+	PrepareMarksUnresolved       bool
+	CompletionSurvivesRowRestore bool
+	DiskGoneRestore              bool
+	RestoreBack                  bool
+	PrepareRowLoss               bool
 }
 
-// currentModel is the current rules as the model runs them: the package's currentRules and every
-// choice of the model's own.
 var currentModel = modelRules{rules: currentRules, Name: "current", Step1Recorded: true, AbortMoveBeforeDone: true,
 	AtomicAdmit: true, Step1Whole: true, ExpectedMap: true, PrepareMarksUnresolved: true, CompletionSurvivesRowRestore: true,
 	DiskGoneRestore: true, RestoreBack: true, PrepareRowLoss: true}
 
-// The counterexample classes. A control names the classes its run must find.
 const (
 	classTwoWrites   = "ITEM-1 (admission and intent as two writes: a command admitted before the completion writes its intent after it, and the hold is stranded)"
 	classTwoRun      = "ITEM-1 (two commands past their intent at once)"
@@ -127,19 +56,12 @@ const (
 	classOrphan      = "ORPHAN (a row lost in prepare and restored released leaves its hold's cohort, and its journal when written, and no command ends them)"
 )
 
-// releasedOverAChange is the invariant hold release keeps: it never moves the row on a record that
-// is not complete while a run's change outside the journal stands.
 const releasedOverAChange = "the row is released as unchanged over a change outside the journal"
 
-// modelProfile is a rule set and the classes its run must find: none for the current rules, and
-// each control's own. Fail models a command that fails for good after its intent, which the frozen
-// bundle did not model, so only the profiles of the rules added since set it.
 type modelProfile struct {
 	modelRules
-	Want []string
-	Fail bool
-	// OwnRunOnly is the control of LeftUnchanged's every-run rule: a stop records what its own run
-	// left alone.
+	Want       []string
+	Fail       bool
 	OwnRunOnly bool
 }
 
@@ -178,18 +100,6 @@ func modelProfiles() []modelProfile {
 		a.f(&r)
 		out = append(out, modelProfile{modelRules: r, Want: a.want})
 	}
-	// The current rules, with a command that fails for good modeled, and their controls: the same
-	// rules without WayOut, without EveryCommandStoppable (the buckets commands alone Stoppable),
-	// without HubAbortAfterStop (a done prove excludes abort for good), without DiskGoneRestore
-	// (no restore onto another disk after abort's stop names the done prove's disk gone) and
-	// without RestoreBack (no restore back onto the done prove's disk after a disk moved), each of
-	// which strands the hold, without ReleasedPrepareAbort (no abort on a row lost in prepare and
-	// restored released) and without ReleasedNoJournalAbort (no abort there when the journal was
-	// never written), each of which orphans its hold, and the same rules with each stop recording
-	// its own run alone (OwnRunOnly), under which hold release moves the row over an earlier run's
-	// change. AbortAfterOwnStop has no control here: without it a doomed census's rerun writes a stop
-	// after the new prove, which admits abort, so its absence strands no hold, and its rows in
-	// table_test.go and journal_test.go are its controls.
 	noWayOut := currentModel
 	noWayOut.Name, noWayOut.WayOut = currentModel.Name+"-WayOut", false
 	bucketsAlone := currentModel
@@ -217,27 +127,19 @@ func modelProfiles() []modelProfile {
 		modelProfile{modelRules: ownRun, Want: []string{classEveryRun}, Fail: true, OwnRunOnly: true})
 }
 
-// modelTable is what the model's transitions ask of a rule set's table. For the current rules it
-// is the package's own Decide, Final and Stoppable, which is what the hold's commands call; for an
-// earlier rule set or a control it is that set's table.
 type modelTable struct {
 	decide    func(d Done, req modelRequest) error
 	final     func(w Workflow, command string) bool
 	stoppable func(w Workflow, command string) bool
-	decided   *modelDecided // one walk's answers of decide (explore makes it)
+	decided   *modelDecided
 }
 
-// modelDecided is one walk's answers of decide: whether it admitted each request on the record
-// of each journal the walk asked about. A state's steps ask about the state's one journal again
-// and again, so the journal asked about last is kept at hand, with its answers.
 type modelDecided struct {
 	byJournal map[modelJournal]*modelAnswers
 	last      modelJournal
 	answers   *modelAnswers
 }
 
-// modelAnswers is decide's answer to each request on one journal's record, by modelAsk.index:
-// 0 while not asked, then answerAdmitted or answerRefused.
 type modelAnswers [numCmds << 3]uint8
 
 const (
@@ -245,7 +147,6 @@ const (
 	answerRefused
 )
 
-// index is the request's place in a modelAnswers: its command, and a bit for each of its flags.
 func (a modelAsk) index() int {
 	i := int(a.cmd) << 3
 	if a.disksMoved {
@@ -260,10 +161,6 @@ func (a modelAsk) index() int {
 	return i
 }
 
-// admits reports whether decide admits a on the record j stands for in this walk's scenario.
-// decide reads the record and request; toDone also reads the scenario's workflow and hub flag.
-// explore gives each walk a fixed scenario and table and its own modelDecided, so journal and
-// request contain every varying input and each pair needs to be decided only once per walk.
 func (t modelTable) admits(sc modelScenario, j modelJournal, a modelAsk) bool {
 	d := t.decided
 	if d.answers == nil || d.last != j {
@@ -305,8 +202,6 @@ func tableOf(r modelRules) modelTable {
 	return modelTable{decide: t.Decide, final: t.Final, stoppable: t.Stoppable}
 }
 
-// ---------------------------------------------------------------- exploration
-
 func startLabel(sc modelScenario, s modelState) string {
 	l := "start: prepare"
 	switch {
@@ -320,19 +215,13 @@ func startLabel(sc modelScenario, s modelState) string {
 	return l
 }
 
-// stateSeed is the seed of the visited set's state hash.
 var stateSeed = maphash.MakeSeed()
 
-// modelVisited is a walk's visited set: each state's node, under a 64-bit hash of the state. A
-// key holds a state only when the node under it holds that very state, so the set never takes two
-// states for one; a state whose hash another state's node holds goes under the next free key.
 type modelVisited struct {
 	node map[uint64]int32
 	hash func(modelState) uint64
 }
 
-// find returns the node that holds s, or false and the key a node of s goes under. stateOf is a
-// node's state.
 func (v modelVisited) find(s modelState, stateOf func(int32) *modelState) (int32, uint64, bool) {
 	for h := v.hash(s); ; h++ {
 		j, ok := v.node[h]
@@ -345,30 +234,23 @@ func (v modelVisited) find(s modelState, stateOf func(int32) *modelState) (int32
 	}
 }
 
-// modelReading is what disagreement reads of a state: its journal and its disks.
 type modelReading struct {
 	journal modelJournal
 	cur     [2]modelDisk
 }
 
-// modelUnsafe is one unsafe step's kind and the node it reaches, each counted once.
 type modelUnsafe struct {
 	kind string
 	to   int32
 }
 
-// nodeChunk is how many nodes a chunk of a walk's nodes holds.
 const nodeChunk = 1 << 14
 
-// nodeList is a walk's nodes, held in chunks of nodeChunk, so a walk that grows to hundreds of
-// megabytes never copies the nodes it holds, and never holds two copies of them, as a slice's
-// growth does. The first chunk grows as a slice does, so a small walk allocates little.
 type nodeList[T any] struct {
 	chunks [][]T
 	n      int32
 }
 
-// add appends v and returns its index.
 func (l *nodeList[T]) add(v T) int32 {
 	last := len(l.chunks) - 1
 	if last < 0 || len(l.chunks[last]) == nodeChunk {
@@ -386,12 +268,7 @@ func (l *nodeList[T]) add(v T) int32 {
 
 func (l *nodeList[T]) at(i int32) *T { return &l.chunks[i/nodeChunk][i%nodeChunk] }
 
-// explore walks every state of one workflow under the rules and returns how many it reached, every
-// counterexample, and every state at which the package's readings and the model's differ (checked
-// for the current rules alone, whose readings the package's functions are).
 func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []modelViolation, []string) {
-	// A node is a state, the node it was first reached from, and that step's label, an index into
-	// labels. It holds no pointer, so the collector never scans the walk's nodes.
 	type node struct {
 		s      modelState
 		parent int32
@@ -411,8 +288,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	visited := modelVisited{node: map[uint64]int32{}, hash: func(s modelState) uint64 { return maphash.Comparable(stateSeed, s) }}
 	stateOf := func(j int32) *modelState { return &nodes.at(j).s }
-	// reach returns the node of s, which it adds, reached from parent by the step label, when s is
-	// new.
 	reach := func(s modelState, parent int32, label string) int32 {
 		j, h, ok := visited.find(s, stateOf)
 		if !ok {
@@ -421,9 +296,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 		}
 		return j
 	}
-	// The operator steps, which liveness may use, in one list: node i's lead to the nodes
-	// opTo[opFrom[i]:opFrom[i+1]]. A node's steps are all found while it is expanded, which the
-	// walk does in node order.
 	var opFrom []int
 	var opTo []int32
 	trace := func(i int32) []string {
@@ -449,11 +321,9 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	seenUnsafe := map[modelUnsafe]bool{}
 	t.decided = &modelDecided{byJournal: map[modelJournal]*modelAnswers{}}
-	// readings is disagreement's answer for each journal and disks the walk reached: a function of
-	// the two, so each pair is checked once and every state with that pair takes its answer.
 	readings := map[modelReading]string{}
 	current := r == currentModel
-	var edges []modelEdge // next's steps from one state, the buffer reused for every state
+	var edges []modelEdge
 	for i := int32(0); i < nodes.n; i++ {
 		s := nodes.at(i).s
 		opFrom = append(opFrom, len(opTo))
@@ -491,8 +361,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	opFrom = append(opFrom, len(opTo))
 	n := nodes.n
-	// The operator steps reversed, in one list too: the steps into node j come from the nodes
-	// revFrom[revStart[j]:revStart[j+1]], in node order.
 	revStart := make([]int, n+1)
 	for _, j := range opTo {
 		revStart[j+1]++
@@ -534,9 +402,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	return int(n), viol, differ
 }
 
-// modelRun is one rule set's run at one bound: its states and counterexamples in all, by
-// workflow, and by class, the workflows each class was found in, the shortest trace of each class,
-// and where the package's readings differed from the model's.
 type modelRun struct {
 	states, total int
 	byWorkflow    map[string]int
@@ -570,8 +435,6 @@ func runModel(r modelRules, bound int, fail, ownRunOnly bool) modelRun {
 	return out
 }
 
-// found is how many of the run's counterexamples are of the class want names: a class whose name
-// starts with it, as a control's class names a prefix (R27-A's names each workflow after it).
 func (m modelRun) found(want string) int {
 	n := 0
 	for c, k := range m.byClass {
@@ -582,17 +445,6 @@ func (m modelRun) found(want string) int {
 	return n
 }
 
-// failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
-// states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
-// CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
-// cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
-// end, so the test.log of each CI run of //packages/envoy/internal/holdrecord:holdrecord_test (in
-// its test leg's bazel-bep-<job>-<leg> artifact, under testlogs/, and go-test-events/ when the run
-// executed it) carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and that
-// target passes: 2.5 GiB is under the test's own 4 GiB soft memory limit
-// (debug.SetMemoryLimit(4 << 30) in TestTheHoldJournalModel), with room for the spread between
-// runs, up to 387,148 kB in two runs at four on a 4-CPU build machine. Above it, failWalks is
-// three, measured the same way.
 var failWalks = make(chan struct{}, 4)
 
 // The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
@@ -614,21 +466,10 @@ var failWalks = make(chan struct{}, 4)
 // over an earlier run's change (classEveryRun). At every hub-restore state of the current rules the
 // package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
-	// A soft memory limit keeps the heap near its live size if the model grows. The default run at
-	// parallelism 4, four large walks at once (failWalks), peaks under the limit's 4 GiB
-	// (pinnedBound2's cost). Cleanup restores the limit after the parallel subtests; a defer would
-	// run before they resume. Bound 3's opt-in walk has no measured live size with this
-	// representation, so it runs without the limit in the capped scope below.
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
 	}
-	// Cleanup logs the test binary's peak RSS once the parallel subtests have ended, the reading
-	// failWalks's rule takes from each CI test.log of holdrecord_test (CI's bazel test --config=ci
-	// runs Go tests with -test.v=test2json, so the log keeps every log line). Linux's getrusage(2)
-	// gives ru_maxrss in kilobytes; another system may not (macOS's gives bytes), so there it logs
-	// nothing. It asserts nothing: the line is a measurement, and a failed getrusage is logged as
-	// such.
 	t.Cleanup(func() {
 		if runtime.GOOS != "linux" {
 			return
@@ -644,7 +485,7 @@ func TestTheHoldJournalModel(t *testing.T) {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
 			t.Parallel()
-			if p.Fail { // the walks with a failing command are the large ones: at most four at once
+			if p.Fail {
 				failWalks <- struct{}{}
 				defer func() { <-failWalks }()
 			}
@@ -678,19 +519,12 @@ func TestTheHoldJournalModel(t *testing.T) {
 					got.classIn[c], got.shortest[c].Workflow, strings.Join(got.shortest[c].Trace, " -> "))
 			}
 			if p.Name == currentModel.Name+"-HubAbortAfterStop" && got.classIn[classWayOut]["hub-restore"] == 0 {
-				// Without the rule a done prove excludes abort for good, so a census that fails for
-				// good after a prove strands hub-restore.
 				t.Errorf("control %s found no %s in hub-restore", p.Name, classWayOut)
 			}
 			if (p.Name == currentModel.Name+"-DiskGoneRestore" || p.Name == currentModel.Name+"-RestoreBack") && got.classIn[classWayOut]["hub-restore"] == 0 {
-				// Without the restore onto another disk, an abort whose stop names the done prove's
-				// disk gone can never pass its check, and no prove can be admitted that it reads;
-				// without the restore back, an abort after a disk moved cannot pass its check either.
 				t.Errorf("control %s found no %s in hub-restore", p.Name, classWayOut)
 			}
 			if p.Name == currentModel.Name+"-EveryCommandStoppable" {
-				// The fix is every command's stop, not the buckets commands' alone: without it the
-				// hold is stranded in workflows that run no buckets command.
 				for _, w := range []string{"cutover", "rollback", "selection-recovery", "streams-update", "streams-census"} {
 					if got.classIn[classWayOut][w] == 0 {
 						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
@@ -698,9 +532,6 @@ func TestTheHoldJournalModel(t *testing.T) {
 				}
 			}
 			if p.Name == currentModel.Name+"-WayOut" {
-				// Without WayOut no workflow but hub-restore has a way out of a stopped command: the
-				// record keeps each stop, as the code writes it, so hold release reads the stopped
-				// command as a change in every workflow, the buckets ones included.
 				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
 					"buckets-restore", "streams-update", "streams-census"} {
 					if got.classIn[classWayOut][w] == 0 {
