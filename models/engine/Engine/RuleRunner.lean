@@ -825,7 +825,7 @@ theorem Step.dutyEffect {rules : Rules} {s t : State} {p event}
   cases step
   · assumption
   · rcases original with original | notFinalized
-    · have fault : rules.creditsWrongDelivery _ _ _ := by assumption
+    · have fault := ‹rules.creditsWrongDelivery _ _ _›
       simp [Rules.creditsWrongDelivery, original] at fault
     · cases notFinalized
   · rcases original with original | notFinalized
@@ -839,10 +839,11 @@ theorem Step.dutySourceAtomic {rules : Rules} {s t : State} {p e src key owed}
     (source : NativeDuties.sourceCommit e t.native.duties = some (src, key, owed)) :
     ∃ d, t.fleet.fleet.engine.world.dispatch.obligations owed = some d ∧ d.key = key := by
   cases step
-  · exact (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).sourceAtomic source
-  · exact (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).sourceAtomic source
+  · exact (‹NativeDuties.Step _ _ _ _ _ _ _ _›).sourceAtomic source
+  · have recorded := ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    exact recorded.sourceAtomic source
   · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-    have fresh : NativeDuties.FreshOwed _ _ _ := by assumption
+    have fresh := ‹NativeDuties.FreshOwed _ _ _›
     simp [NativeDuties.sourceCommit, NativeDuties.Event.source, fresh.1] at source
 
 theorem Step.finalizedEffect {rules : Rules} {s t : State} {p key result owed}
@@ -852,10 +853,10 @@ theorem Step.finalizedEffect {rules : Rules} {s t : State} {p key result owed}
       t.native.finalization committed := by
   cases step
   · obtain ⟨_, _, committed, _, record, _⟩ :=
-      (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).finalizationExactly
+      (‹NativeDuties.Step _ _ _ _ _ _ _ _›).finalizationExactly
     exact ⟨committed, record⟩
   · obtain ⟨_, _, committed, _, record, _⟩ :=
-      (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).finalizationExactly
+      (‹NativeDuties.Step _ _ _ _ _ _ _ _›).finalizationExactly
     exact ⟨committed, record⟩
   · cases (recorded.1.symm.trans recorded.2)
 
