@@ -21,8 +21,6 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 	github.endAttempt1WithReleaseFailed(runID)
 	storedNewer := make(chan error, 1)
 	github.beforeJobs(func() {
-		// The fake has captured attempt 1's response already. Store attempt
-		// 2's final listing before allowing that older response to return.
 		github.beforeJobs(nil)
 		github.endAttempt2WithReleaseSucceeded(runID)
 		storedNewer <- func() error {
@@ -46,8 +44,6 @@ func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 	if err := testwait.Receive(t, "the newer attempt's final listing", storedNewer); err != nil {
 		t.Fatalf("store attempt 2 while attempt 1's listing is in flight: %v", err)
 	}
-	// A later pass must leave attempt 2's successful release visible, whether
-	// it skips an intact final listing or repairs a stale one.
 	reconcile.runOnce(ctx)
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
 	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
