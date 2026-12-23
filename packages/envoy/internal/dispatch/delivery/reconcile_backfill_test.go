@@ -557,7 +557,6 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		// The jobs read while the run ran: one job, not yet finished.
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, ListedWhileRunning()); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
@@ -646,11 +645,7 @@ func TestTheRegularStepAndThePreviousReleaseKeepEachOthersProgress(t *testing.T)
 func TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheRule(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// saved is the settings' last save less the previous release's through; racing records that
-		// through as a pass that read the settings before a save does, the save in between; chain
-		// records first a row a minute before the save, as a pass that raced it, then the later
-		// passes' through, beside run 990, created before the save, whose job row holds storedApply.
+		name        string
 		saved       time.Duration
 		racing      bool
 		chain       bool
@@ -671,7 +666,6 @@ func TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheR
 			previousStep, previousScope := "runs/"+string(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow)
 			through := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
 			if row.racing {
-				// The pass reads its clock, and then the settings, before the save commits.
 				through = time.Now().UTC().Truncate(time.Second)
 				if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
 					t.Fatalf("save the settings: %v", err)
