@@ -105,6 +105,7 @@ def release_targets():
         tools = [
             "changie",
             "pyyaml",
+            "tar",
         ],
     )
 
