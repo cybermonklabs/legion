@@ -355,23 +355,27 @@ pane_rig_prerequisites() {
   pass
 }
 
-# pane_rig_build builds the `legion` every part of the run uses — the daemon, the operator's
-# commands and the worker shim each pane runs — from the checkout, so the run proves the tree it
-# stands in. A caller that set pane_rig_legion built it already, at a path it had to name before
-# the run: a deployment whose panes run as a user of their own has that path in its sudo rule,
-# and a binary under this run's own directory could be in no rule written beforehand.
+# pane_rig_build builds the `legion` every part of the run uses — the operator's commands and the
+# worker shim each pane runs — and the `legiond` beside it that `legion start` execs, from the
+# checkout, so the run proves the tree it stands in. A caller that set pane_rig_legion built both
+# already, legiond beside it, at a path it had to name before the run: a deployment whose panes run
+# as a user of their own has that path in its sudo rule, and a binary under this run's own directory
+# could be in no rule written beforehand.
 pane_rig_build() {
   begin build
   if [ -n "$pane_rig_legion" ]; then
     [ -x "$pane_rig_legion" ] || fail "pane_rig_legion is $pane_rig_legion, which is no executable"
     legion=$pane_rig_legion
-    note "the caller built $legion and named it to this run; this check builds nothing"
+    [ -x "$(dirname "$legion")/legiond" ] || fail "no executable legiond beside pane_rig_legion $legion"
+    note "the caller built $legion and the legiond beside it and named them to this run; this check builds nothing"
   else
     legion=$work/bin/legion
     go -C "$root/packages/daemon" build -o "$legion" ./cmd/legion ||
       fail "packages/daemon/cmd/legion did not build"
+    go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond ||
+      fail "packages/daemon/cmd/legiond did not build"
   fi
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" | sed 's/^/   /'
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" "$(dirname "$legion")/legiond" | sed 's/^/   /'
   pass
 }
 

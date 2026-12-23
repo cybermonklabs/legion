@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -68,7 +69,7 @@ var parentLookupUnset = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN
 // names, and whether argv and env are that lookup: argv is exactly leakguard.ParentLookupArgs of a
 // name GitHub could serve (ghrepo.Parse), env's GH_HOST is exactly github.com, and env sets none
 // of parentLookupUnset. A name set to the empty string counts as set: the check takes the names
-// out, and environmentOf keeps an empty value. Every other call, one that differs from the lookup
+// out, and clicmd.EnvironmentOf keeps an empty value. Every other call, one that differs from the lookup
 // by one word or one of these variables included, takes the path it takes with no lookup to
 // answer.
 func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repository, bool) {
@@ -155,7 +156,7 @@ func ghGuardReadEnviron(environ []string) []string {
 // leakguard.RunByRealGhVar the real gh, and no pager program (runGh says why), from the
 // allowlist of environ (ghChildEnviron, withGitHubUseHTTPPath).
 func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	dir := env["GH_CONFIG_DIR"]
 	if ghroute.CallerToken(env) == "" {
 		var err error
@@ -215,7 +216,7 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 		if err != nil {
 			return leakguard.GhReadChild{}, errors.New("the guard's visibility read names no repository GitHub could serve")
 		}
-		readEnv := environmentOf(environ)
+		readEnv := clicmd.EnvironmentOf(environ)
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
 		}
@@ -275,7 +276,7 @@ func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 // the call's own environment, which still holds the caller's token variables where the read
 // dropped them (ghGuardReadEnviron), decides neither the owner nor the app slug.
 func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string) {
-	read := environmentOf(childEnv)
+	read := clicmd.EnvironmentOf(childEnv)
 	if ghroute.CallerToken(read) != "" {
 		return
 	}

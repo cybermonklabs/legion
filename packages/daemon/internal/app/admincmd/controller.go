@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -20,10 +20,11 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -47,29 +48,29 @@ import (
 // a secret file.
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
-// stdinIsTerminal says whether this process's stdin is a terminal; a test replaces it.
-var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+// controllerLegionExecutable is replaced by the in-process controller tests.
+var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 // newControllerStartCommand is `legion controller start` (controllerStart). stderr takes the
-// command's own lines, through the URL rule (newRoot), and attempts is the process's stderr as it
+// command's own lines, through the URL rule (Commands), and attempts is the process's stderr as it
 // is, which the Oh My Pi probe hands each foreground attempt as that child's own.
 func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start --config <controller.yaml>",
-		Short: "start the operator's controller from controller.yaml",
-		Args:  noArguments,
+		Short: clicmd.ControllerStartShort,
+		Args:  clicmd.NoArguments,
 	}
 	configPath := cmd.Flags().String("config", "", "path to the operator-side controller.yaml (required)")
 	daemonURL := cmd.Flags().String("daemon-url", "", "the daemon's API address, overriding the file's daemon_url")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		if *configPath == "" {
-			return refuse(cmd, "--config is required")
+			return clicmd.Refuse(cmd, "--config is required")
 		}
 		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr, attempts)
 		if err != nil {
-			// Through the URL rule (printRefusal): a refusal that names the daemon names daemon_url
+			// Through the URL rule (redact.PrintRefusal): a refusal that names the daemon names daemon_url
 			// as written, and a *url.Error masks only its password.
-			printRefusal(stderr, "legion controller start", err)
+			redact.PrintRefusal(stderr, "legion controller start", err)
 			return 1
 		}
 		return code
@@ -118,7 +119,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	cfg, err := loadControllerConfig(configPath, daemonURL)
+	cfg, err := clicmd.LoadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -137,6 +138,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// under the state directory but the probe's own directory, removed again on a refusal: the
 	// daemon mints a fresh capability on every request and revokes the incumbent controller's, so
 	// a failure found here never cuts the running controller off for nothing.
+	executable, err := controllerLegionExecutable()
+	if err != nil {
+		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
+	}
 	if cfg.EnvoyTokenFile != "" {
 		if _, err := config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile); err != nil {
 			return 0, err
@@ -221,7 +226,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// environment is GH_CONFIG_DIR, which names
 	// the default owner's directory only once the credential fetch after the mint has named that
 	// owner.
-	env := processEnvironment()
+	env := clicmd.ProcessEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
 	delete(env, natsauth.ServiceTokenFileVariable)
@@ -293,10 +298,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}
 	// The controller inherits the operator's PATH (controllerEnvironment), so Install reads its
 	// first git there to decide whether the launcher directory holds a git wrapper.
@@ -372,22 +373,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}
 	return 0, nil
-}
-
-// loadControllerConfig reads the controller's file at configPath with the strict operator-side
-// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
-// links resolved and made absolute first, a path that does not resolve refused as a file that
-// could not be read. `legion controller start` (controllerStart) and `legion reopened-report`
-// (reopenedReportReader) read it so.
-func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	return config.LoadController(absolute, daemonURL)
 }
 
 // controllerEnvironment is what the controller's Oh My Pi is told on top of the operator's own
@@ -514,8 +499,8 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // in no pod, is served it in the shape this contract writes. controllerStart runs it before the
 // capability mint, so a daemon that does not answer as a conforming one does, or refuses the
 // operator's bearer, is found before the mint revokes a running controller for a replacement that
-// will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
-// (main.go's get).
+// will not start. Bounded by clicmd.RequestTimeout, as every other CLI read of the daemon's API is
+// (legion's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
 // bundle the daemon answers after the mint (controllerStartGitHubCredential): the review App's
@@ -530,9 +515,9 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
 func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken string) error {
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := clicmd.Operator{Base: daemonURL, Bearer: operatorToken}.Do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -630,7 +615,7 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 // deployment that gates no step, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
-	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
+	status, body, err := clicmd.Operator{Base: daemonURL, Bearer: operatorToken}.Do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
 	if err != nil {
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
@@ -640,7 +625,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, clicmd.Refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {

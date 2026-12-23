@@ -335,6 +335,17 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
+	// `legion start` and `legion config check` exec the legiond beside legion; a build whose tree has
+	// none runs its daemon in legion, so a legiond an earlier build left here goes.
+	legiond := filepath.Join(bin, "legiond")
+	if _, err := os.Stat(filepath.Join(filepath.Dir(server.Legion), "legiond")); err == nil {
+		h.copyExecutable(filepath.Join(filepath.Dir(server.Legion), "legiond"), legiond+".server-next")
+		if err := os.Rename(legiond+".server-next", legiond); err != nil {
+			h.t.Fatal(err)
+		}
+	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
+		h.t.Fatal(err)
+	}
 	h.helper = helpers
 	app := func(role string) string {
 		body := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,
