@@ -1,4 +1,7 @@
 import { resolve } from "node:path";
+import { z } from "zod";
+import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
+import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
 
 interface Node {
   readonly $ref?: string;
@@ -23,8 +26,8 @@ function goName(identifier: string): string {
     .split(/[._-]/)
     .map((part) => {
       if (!part) throw new Error(`Invalid Go identifier: ${identifier}`);
-      if (["ci", "id", "ids", "pr", "uuid", "url"].includes(part)) return part.toUpperCase();
-      if (part.endsWith("Ids")) return `${part.slice(0, -3)}IDs`;
+      if (part === "ids") return "IDs";
+      if (["ci", "id", "pr", "uuid", "url"].includes(part)) return part.toUpperCase();
       return part[0].toUpperCase() + part.slice(1);
     })
     .join("");
@@ -108,7 +111,7 @@ function goType(node: Node, path: string, defs: Definitions): string {
       const field = goName(key);
       let type = goType(value, `${path}.${key}`, defs);
       if (optional) {
-        // A pointer folds absent and explicit null together. Legacy fields can carry both.
+        // An optional nullable field must distinguish explicit null from omission.
         type = nullableMember(value) || value.type === "null" ? "json.RawMessage" : `*${type}`;
       }
       return `\t${field} ${type} \`json:"${key}${optional ? ",omitempty" : ""}"\``;
@@ -148,19 +151,60 @@ function goType(node: Node, path: string, defs: Definitions): string {
   }
 }
 
+function legacyPayload(schema: z.ZodType): Node {
+  const { $schema: _, ...payload } = z.toJSONSchema(schema, {
+    io: "output",
+    unrepresentable: "throw",
+    reused: "inline",
+  });
+  // These two Zod object schemas use the supported subset, checked by generation and fixtures.
+  return payload as unknown as Node;
+}
+
+function deriveArchitectPayloads(defs: Definitions) {
+  const askEvent = defs["ask.answered.architect"].properties;
+  const askEngine = defs["ask.answered.engine"].properties?.payload;
+  const checkEvent = defs["check.state_changed.architect"].properties;
+  if (!askEvent || !askEngine?.properties || !checkEvent) {
+    throw new Error("The engine event schema must declare its ask and check event forms.");
+  }
+  const ask = legacyPayload(AskAnsweredEventPayloadSchema);
+  askEvent.payload = {
+    ...ask,
+    properties: { ...askEngine.properties, ...ask.properties },
+    required: [...(askEngine.required ?? []), ...(ask.required ?? [])],
+  };
+  checkEvent.payload = legacyPayload(CheckStateChangedEventPayloadSchema);
+}
+
 export async function engineGoOutputs() {
   const schemas = [...new Bun.Glob("engine-*.schema.json").scanSync(schemaDir)].sort();
-  return Promise.all(
+  const sets = await Promise.all(
     schemas.map(async (file) => {
-      const { $defs } = (await Bun.file(resolve(schemaDir, file)).json()) as {
-        $defs: Definitions;
-      };
+      const path = resolve(schemaDir, file);
+      const source = await Bun.file(path).text();
+      const document = JSON.parse(source) as { $defs: Definitions };
+      const schemaOutputs = [];
+      if (file === "engine-events.schema.json") {
+        const before = JSON.stringify(document);
+        deriveArchitectPayloads(document.$defs);
+        schemaOutputs.push({
+          path,
+          rendered:
+            JSON.stringify(document) === before ? source : `${JSON.stringify(document, null, 2)}\n`,
+          language: "json" as const,
+        });
+      }
       const output = `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`;
-      return {
-        path: resolve(outputDir, output),
-        rendered: render(file, $defs),
-        language: "go" as const,
-      };
+      return [
+        ...schemaOutputs,
+        {
+          path: resolve(outputDir, output),
+          rendered: render(file, document.$defs),
+          language: "go" as const,
+        },
+      ];
     })
   );
+  return sets.flat();
 }

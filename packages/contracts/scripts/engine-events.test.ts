@@ -5,24 +5,19 @@ import fixtures from "../fixtures/engine-events/events.json";
 
 const source = "engine-events.schema.json";
 const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
-const schema = (await file.exists())
-  ? ((await file.json()) as { $defs: Record<string, object> })
-  : undefined;
+const schema = (await file.json()) as { $defs: Record<string, object> };
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
-if (schema) ajv.addSchema(schema, source);
+ajv.addSchema(schema, source);
 
 function validatorFor(definition: string) {
-  expect(schema, "the shared engine event schema must exist").toBeDefined();
   const validate = ajv.getSchema(`${source}#/$defs/${definition}`);
   if (!validate) throw new Error(`missing definition ${definition}`);
   return validate;
 }
 
 test("every schema form has a fixture", () => {
-  const forms = Object.keys(schema?.$defs ?? {}).filter((name) =>
-    /\.(engine|architect)$/.test(name)
-  );
+  const forms = Object.keys(schema.$defs).filter((name) => /\.(engine|architect)$/.test(name));
   expect(forms.length).toBeGreaterThan(0);
   expect(forms.sort()).toEqual(Object.keys(fixtures).sort());
 });
@@ -62,20 +57,27 @@ for (const [type, key] of [
   });
 }
 
-test("the replay feed includes engine facts and not architect-only events", () => {
-  const validate = validatorFor("EngineReplayEvent");
+test("the engine subject includes engine facts and not architect-only events", () => {
+  const validate = validatorFor("EngineSubjectEvent");
   const [rank] = fixtures["rank.committed.engine"];
   const [report] = fixtures["work.report_recorded.engine"];
   const [fullReport] = fixtures["work.report_recorded.architect"];
   expect(validate(rank)).toBe(true);
   expect(validate(report)).toBe(true);
   expect(validate(fullReport)).toBe(false);
+  const architectOnly = new Set<string>();
   for (const [definition, events] of Object.entries(fixtures)) {
     if (!definition.endsWith(".engine")) continue;
     for (const event of events) {
-      expect(validate(event), definition).toBe(Object.keys(event.payload).length > 0);
+      const carriesFacts = Object.keys(event.payload).length > 0;
+      expect(validate(event), definition).toBe(carriesFacts);
+      if (!carriesFacts) {
+        expect(ajv.validate(source, event), definition).toBe(false);
+        architectOnly.add(definition);
+      }
     }
   }
+  expect(architectOnly.size).toBe(9);
 });
 
 test("the replay header requires an issue epoch and a known mode", () => {
@@ -228,4 +230,40 @@ test("A1 accepts a sub-owner report without an attempt, but an A2 worker report 
   expect(
     validate({ ...worker, payload: { ...worker.payload, late: true, obligation_id: null } })
   ).toBe(true);
+});
+
+test("only readable A2 pull request outcomes carry an obligation", () => {
+  const [merged, a1, unread] = fixtures["pull_request.finalized.architect"];
+  const validate = validatorFor("pull_request.finalized.architect");
+  expect(validate(merged)).toBe(true);
+  expect(validate(a1)).toBe(true);
+  expect(validate(unread)).toBe(true);
+  expect(validate({ ...merged, payload: { ...merged.payload, obligation_id: null } })).toBe(false);
+  for (const event of [a1, unread]) {
+    expect(
+      validate({
+        ...event,
+        payload: { ...event.payload, obligation_id: merged.payload.obligation_id },
+      })
+    ).toBe(false);
+  }
+});
+
+test("a report gets a request answer, but a separate review verdict does not", () => {
+  const report = fixtures["request.answered.architect"].find(
+    (event) => event.payload.request_kind === "report"
+  );
+  if (!report) throw new Error("missing committed report fixture");
+  const validate = validatorFor("request.answered.architect");
+  expect(validate(report)).toBe(true);
+  expect(
+    validate({
+      ...report,
+      payload: {
+        ...report.payload,
+        request_kind: "review_verdict",
+        result: { evidence_id: report.payload.request_id, round_state: "ready" },
+      },
+    })
+  ).toBe(false);
 });

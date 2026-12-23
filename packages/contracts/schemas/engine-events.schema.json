@@ -2,16 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Dispatch engine events",
   "anyOf": [
-    { "$ref": "#/$defs/EngineReplayEvent" },
-    { "$ref": "#/$defs/issue.parent_changed.engine" },
-    { "$ref": "#/$defs/issue.approval_changed.engine" },
-    { "$ref": "#/$defs/check.state_changed.engine" },
-    { "$ref": "#/$defs/pull_request.independent_pass_changed.engine" },
-    { "$ref": "#/$defs/pull_request.finalized.engine" },
-    { "$ref": "#/$defs/defect.recorded.engine" },
-    { "$ref": "#/$defs/defect.withdrawn.engine" },
-    { "$ref": "#/$defs/work.task_terminal.engine" },
-    { "$ref": "#/$defs/session.fact_recorded.engine" },
+    { "$ref": "#/$defs/EngineSubjectEvent" },
     { "$ref": "#/$defs/issue.status_changed.architect" },
     { "$ref": "#/$defs/issue.parent_changed.architect" },
     { "$ref": "#/$defs/issue.labels_changed.architect" },
@@ -45,7 +36,7 @@
     { "$ref": "#/$defs/request.answered.architect" }
   ],
   "$defs": {
-    "EngineReplayEvent": {
+    "EngineSubjectEvent": {
       "oneOf": [
         { "$ref": "#/$defs/issue.status_changed.engine" },
         { "$ref": "#/$defs/issue.labels_changed.engine" },
@@ -101,34 +92,6 @@
       ]
     },
     "EngineMode": { "enum": ["a1", "a2"] },
-    "EngineEventEnvelope": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "event_id",
-        "event_seq",
-        "type",
-        "issue_key",
-        "project",
-        "revision",
-        "run_epoch",
-        "mode",
-        "mode_epoch",
-        "committed_at"
-      ],
-      "properties": {
-        "event_id": { "$ref": "#/$defs/DispatchEventID" },
-        "event_seq": { "type": "integer", "minimum": 1 },
-        "type": { "type": "string" },
-        "issue_key": { "anyOf": [{ "$ref": "#/$defs/IssueKey" }, { "type": "null" }] },
-        "project": { "$ref": "#/$defs/ProjectKey" },
-        "revision": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
-        "run_epoch": { "type": "integer", "minimum": 0 },
-        "mode": { "$ref": "#/$defs/EngineMode" },
-        "mode_epoch": { "type": "integer", "minimum": 0 },
-        "committed_at": { "type": "string", "format": "date-time" }
-      }
-    },
     "EngineEventPullRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -877,7 +840,7 @@
           "required": ["ask_id", "asker_session", "obligation_id"],
           "properties": {
             "ask_id": { "$ref": "#/$defs/UUID" },
-            "asker_session": { "$ref": "#/$defs/SessionKey" },
+            "asker_session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
             "obligation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }
           }
         }
@@ -911,33 +874,11 @@
         "mode_epoch": { "type": "integer", "minimum": 0 },
         "committed_at": { "type": "string", "format": "date-time" },
         "payload": {
+          "readOnly": true,
           "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "ask_id",
-            "asker_session",
-            "obligation_id",
-            "id",
-            "issue_key",
-            "author",
-            "kind",
-            "question",
-            "options",
-            "multiple",
-            "urgency",
-            "anchor",
-            "state",
-            "answer",
-            "opened_event_id",
-            "created_at",
-            "asked_of",
-            "asked_of_by",
-            "asked_of_at",
-            "edited_at"
-          ],
           "properties": {
             "ask_id": { "$ref": "#/$defs/UUID" },
-            "asker_session": { "$ref": "#/$defs/SessionKey" },
+            "asker_session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
             "obligation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
             "anchor_block": {
               "readOnly": true,
@@ -1733,7 +1674,30 @@
               "additionalProperties": false
             },
             "named_targets": { "type": "array", "items": { "type": "string" } }
-          }
+          },
+          "required": [
+            "ask_id",
+            "asker_session",
+            "obligation_id",
+            "id",
+            "issue_key",
+            "author",
+            "kind",
+            "question",
+            "options",
+            "multiple",
+            "urgency",
+            "anchor",
+            "state",
+            "answer",
+            "opened_event_id",
+            "created_at",
+            "asked_of",
+            "asked_of_by",
+            "asked_of_at",
+            "edited_at"
+          ],
+          "additionalProperties": false
         }
       }
     },
@@ -2631,8 +2595,30 @@
             "base_ref": { "type": "string", "minLength": 1 },
             "protected_base": { "type": "boolean" },
             "in_delivery_set": { "type": "boolean" },
-            "obligation_id": { "$ref": "#/$defs/UUID" }
+            "obligation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }
           }
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": { "const": "a2" },
+          "payload": {
+            "type": "object",
+            "properties": { "outcome": { "not": { "const": "unread" } } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": { "obligation_id": { "$ref": "#/$defs/UUID" } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "payload": { "type": "object", "properties": { "obligation_id": { "type": "null" } } }
         }
       }
     },
@@ -2720,8 +2706,8 @@
               "additionalProperties": false,
               "required": ["session", "agent_key"],
               "properties": {
-                "session": { "$ref": "#/$defs/SessionKey" },
-                "agent_key": { "$ref": "#/$defs/AgentKey" }
+                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
+                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
               }
             },
             "summary": { "type": "string" },
@@ -2816,8 +2802,8 @@
               "additionalProperties": false,
               "required": ["session", "agent_key"],
               "properties": {
-                "session": { "$ref": "#/$defs/SessionKey" },
-                "agent_key": { "$ref": "#/$defs/AgentKey" }
+                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
+                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
               }
             },
             "summary": { "type": "string" },
@@ -3103,7 +3089,7 @@
             "action_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "$ref": "#/$defs/TaskKey" },
             "work_label": { "type": "string" },
-            "model": { "type": "string" }
+            "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
           }
         }
       }
@@ -3878,22 +3864,13 @@
         "standing": { "enum": ["holds", "stale", "unread"] }
       }
     },
-    "EngineRequestReviewVerdictResult": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["evidence_id", "round_state"],
-      "properties": {
-        "evidence_id": { "$ref": "#/$defs/UUID" },
-        "round_state": { "enum": ["ready", "pending", "superseded", "unread"] }
-      }
-    },
     "EngineRequestDefectResult": {
       "type": "object",
       "additionalProperties": false,
       "required": ["defect_id", "obligation_id"],
       "properties": {
         "defect_id": { "$ref": "#/$defs/UUID" },
-        "obligation_id": { "$ref": "#/$defs/UUID" }
+        "obligation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }
       }
     },
     "EngineRequestDefectWithdrawResult": {
@@ -3973,7 +3950,6 @@
             "delivery_set",
             "report",
             "acceptance",
-            "review_verdict",
             "defect",
             "defect_withdraw",
             "protected_bases",
@@ -4182,26 +4158,6 @@
           ],
           "properties": {
             "request_id": { "$ref": "#/$defs/UUID" },
-            "request_kind": { "const": "review_verdict" },
-            "answer": { "const": "committed" },
-            "reason": { "type": "null" },
-            "current_revision": { "type": "integer", "minimum": 0 },
-            "result": { "$ref": "#/$defs/EngineRequestReviewVerdictResult" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "request_id",
-            "request_kind",
-            "answer",
-            "reason",
-            "current_revision",
-            "result"
-          ],
-          "properties": {
-            "request_id": { "$ref": "#/$defs/UUID" },
             "request_kind": { "const": "defect" },
             "answer": { "const": "committed" },
             "reason": { "type": "null" },
@@ -4353,7 +4309,6 @@
                 "delivery_set",
                 "report",
                 "acceptance",
-                "review_verdict",
                 "defect",
                 "defect_withdraw",
                 "protected_bases",
@@ -4440,7 +4395,6 @@
                 "delivery_set",
                 "report",
                 "acceptance",
-                "review_verdict",
                 "defect",
                 "defect_withdraw",
                 "protected_bases",
