@@ -81,6 +81,12 @@ func newSettingsScopeRig(t *testing.T) *controllerAPIRig {
 	return newControllerAPIRig(t, architectureAppOptions(t, twoSourceFake()))
 }
 
+// Every write of a setting, in /api/v1 and /api/v2, refuses a credential that does not hold the
+// settings scope, 403 OAUTH_SCOPE_REQUIRED under the challenge naming it, before it writes: a
+// personal token holding person and approve, which is what these writes needed before, and the
+// deployment's shared token. A personal token holding settings alone makes every one, so the
+// scope replaces person and no handler asks for another. The PATCH of a project's gated steps,
+// which the daemon publishes, needs no scope.
 func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)
@@ -181,6 +187,12 @@ func settingsEvents(t *testing.T, rig *controllerAPIRig, project string) int64 {
 	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type <> 'project.controller_changed'`, project)
 }
 
+// The project's registered Legion controller, published with its P0 binding (controller_p0 on), on its broker credential that proves the
+// controller's session and holds no settings or p0 scope, writes every setting of its own project
+// the controller rule admits, in /api/v1 and /api/v2, and makes its own project's work P0 in both.
+// The same credential is refused both on another public project, the one it is not named for,
+// even where that project binds the same session as its controller: settings writes 403 naming
+// settings, P0 writes 403 naming p0. A deployment-wide setting stays refused to it.
 func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)
@@ -225,6 +237,10 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 	}
 }
 
+// A controller whose daemon publishes its status binding alone (controller_p0 off: status_session
+// names it and session is null) still reopens a closed child of its own project, and is refused
+// every settings write the controller rule admits, 403 naming settings: the settings exception
+// follows the P0 binding, which controller_p0 publishes.
 func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 	t.Parallel()
 	options := architectureAppOptions(t, twoSourceFake())
@@ -246,6 +262,13 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 	}
 }
 
+// A settings write the controller rule admitted reads the binding again inside its transaction,
+// under the share lock, just before it commits (recheckAdmittedController): the project's daemon replaces
+// the controller after the gate admitted the request and before the write, and every route that
+// names the rule, in /api/v1 and /api/v2, refuses the write 403 naming settings and commits
+// nothing. Each case has a twin that lands: the same write with the binding left alone. The cases
+// are held to the routes the table names the rule on (controllerRuleRoutes), so a route that names
+// it later fails this test until it has a case.
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(brokerTestProject)
@@ -329,6 +352,8 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 	}
 }
 
+// A keyed v2 PATCH installs its own before-commit step. It must not replace the controller's
+// recheck, whether the binding stays in place or changes after admission.
 func TestKeyedControllerSettingsWriteRechecksTheBinding(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)
@@ -359,6 +384,9 @@ func TestKeyedControllerSettingsWriteRechecksTheBinding(t *testing.T) {
 	}
 }
 
+// A credential named for one project that is no controller still makes an ordinary write in
+// another public project, as it did before the controller rule: the rule narrows nothing but the
+// settings writes and P0 writes it admits.
 func TestANamedCredentialStillWritesAnotherPublicProject(t *testing.T) {
 	t.Parallel()
 	rig := newSettingsScopeRig(t)

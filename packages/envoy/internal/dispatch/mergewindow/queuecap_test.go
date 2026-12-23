@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// capped is a window of acme/widgets whose rules require the window check, whose queue cap is
+// limit and whose merge queue holds entries, front first.
 func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	s := window(prs...)
 	s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
@@ -19,6 +21,8 @@ func capped(limit int, entries []mergewindow.QueueEntry, prs ...mergewindow.Pull
 	return s
 }
 
+// inQueue is a merge queue that holds pull requests numbers, front first, each at its head h<n>
+// and at the position GitHub gives its place, with no merge group built for any of them.
 func inQueue(numbers ...int) []mergewindow.QueueEntry {
 	entries := make([]mergewindow.QueueEntry, len(numbers))
 	for k, n := range numbers {
@@ -27,6 +31,7 @@ func inQueue(numbers ...int) []mergewindow.QueueEntry {
 	return entries
 }
 
+// queuedPulls is pull requests numbers, each in the merge queue at place 37.
 func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, len(numbers))
 	for k, n := range numbers {
@@ -35,6 +40,7 @@ func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	return prs
 }
 
+// approvedAt dates every approval of a pull request at.
 func approvedAt(at time.Time) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) {
 		for k := range p.Approvals {
@@ -43,10 +49,12 @@ func approvedAt(at time.Time) func(*mergewindow.PullRequest) {
 	}
 }
 
+// evaluate is Evaluate of s with every conflict question answered clean but those edges name.
 func evaluate(s mergewindow.Snapshot, edges ...edge) mergewindow.Evaluation {
 	return mergewindow.Evaluate(s, answer(s, edges...))
 }
 
+// requireLine fails the test unless #n's line holds every phrase of says.
 func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, says ...string) {
 	t.Helper()
 	_, v := verdictOf(t, verdicts, n)
@@ -57,10 +65,16 @@ func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, says .
 	}
 }
 
+// capTitle is the title of a head whose first waiting pull request is #n under a cap of limit: it
+// names nothing that moves as the queue does.
 func capTitle(n, limit int) string {
 	return fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", n, limit)
 }
 
+// capWaitWords is what a line of a pull request that waits for the queue cap says it waits on:
+// the queue's length and cap, the places taken first and the pull requests that hold them, the
+// places given to heads above it in this pass, the places its head needs, and how many pull
+// requests wait above it, each count of 1 in the singular.
 func capWaitWords(length, limit int, taken []int, given, needed, above int) string {
 	entries := fmt.Sprintf("%d entries", length)
 	if length == 1 {
@@ -91,6 +105,13 @@ func capWaitWords(length, limit int, taken []int, given, needed, above int) stri
 		entries, limit, places(len(taken)), takenBy, places(given), places(needed), waiting)
 }
 
+// requireWait fails the test unless #n waits for the queue cap at a head it is the first of:
+// its title names the wait, #n and the cap; its line names the queue's length, the cap, the
+// places taken first with the pull requests that hold them, the places given to heads above it
+// in this pass, the places its head needs and how many pull requests wait above it; its figures
+// obey the sum rule, the queue's length and the places taken first, given and needed summing to
+// more than the cap unless a pull request waits above it; its head needs a place for each of its
+// pull requests that wait; and its verdict carries no layer below it.
 func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, limit, above int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForCap, capTitle(n, limit))
@@ -114,6 +135,8 @@ func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, li
 	requireLine(t, verdicts, n, "waits for the queue cap: "+capWaitWords(length, limit, w.Taken, w.Given, w.Needed, above))
 }
 
+// requireWaitPlaces checks the taken, given and needed places independently of the other
+// figures and of the text checked by requireWait.
 func requireWaitPlaces(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, taken []int, given, needed int) {
 	t.Helper()
 	_, v := verdictOf(t, verdicts, n)
@@ -128,6 +151,10 @@ func requireWaitPlaces(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, 
 	}
 }
 
+// With a cap of 3 and two entries in the queue, one place is free: of three ready pull requests
+// every other rule frees, the highest-ranked gets a success, and the other two wait. Each wait
+// names the queue's length, the cap, the place given to #11, the places its head needs and the
+// waits above it, with no place taken first. The two in the queue keep their success.
 func TestQueueCapFreesTheHighestRankedReadyPullRequestForEachFreePlace(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2), pull(10, issueAt("ACME", 35)), pull(11, issueAt("ACME", 25)), pull(12, issueAt("ACME", 45)))
@@ -141,6 +168,7 @@ func TestQueueCapFreesTheHighestRankedReadyPullRequestForEachFreePlace(t *testin
 	requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 }
 
+// A queue at its cap frees no ready pull request, however high its rank.
 func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2, 3), pull(10, issueAt("ACME", 10)))
@@ -149,6 +177,8 @@ func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	requireWaitPlaces(t, v, 10, nil, 0, 1)
 }
 
+// When an entry leaves the queue, the next ready pull request by rank gets a success, and the
+// others still wait, each counting the ones above it.
 func TestQueueCapFreesTheNextByRankWhenAnEntryLeaves(t *testing.T) {
 	t.Parallel()
 	waiting := []mergewindow.PullRequest{pull(10, issueAt("ACME", 35)), pull(11, issueAt("ACME", 25)), pull(12, issueAt("ACME", 45))}
@@ -168,6 +198,8 @@ func TestQueueCapFreesTheNextByRankWhenAnEntryLeaves(t *testing.T) {
 	requireWait(t, twoLeft, 12, 1, 3, 0)
 }
 
+// A pull request already in the queue keeps its success, even when the queue holds more than its
+// cap, as it may the first time a cap applies.
 func TestQueueCapKeepsTheSuccessOfAPullRequestInTheQueue(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2, 3, 4, 5), pull(10, issueAt("ACME", 10)))
@@ -178,6 +210,9 @@ func TestQueueCapKeepsTheSuccessOfAPullRequestInTheQueue(t *testing.T) {
 	requireWait(t, v, 10, 5, 3, 0)
 }
 
+// The cap frees by delivery rank, never by arrival: a lower-ranked pull request that became
+// ready first waits while a higher-ranked one that became ready later takes the free place, in
+// one project as across projects.
 func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	t.Parallel()
 	early, late := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
@@ -194,6 +229,10 @@ func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	}
 }
 
+// At equal rank, the pull request that became ready first, by the time of the approval that
+// makes it ready, takes the place; at the same time the lower number does; a time no record holds
+// comes after every time one does. Two different issues always have an order, so equal ranks are
+// of one issue, or of no issue.
 func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
 	t.Parallel()
 	nine, ten := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
@@ -216,6 +255,8 @@ func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
 	}
 }
 
+// Every entry of the queue counts against the cap: one a client put in against a held verdict,
+// and one GitHub names no pull request for, as much as one the window freed.
 func TestQueueCapCountsAnEntryPutInAgainstAHeldVerdict(t *testing.T) {
 	t.Parallel()
 	entries := inQueue(1, 2, 3)
@@ -229,6 +270,8 @@ func TestQueueCapCountsAnEntryPutInAgainstAHeldVerdict(t *testing.T) {
 	requireWait(t, v, 10, 3, 3, 0)
 }
 
+// With a cap and no read of the queue recorded, the queue's length is not known, so no ready pull
+// request is freed for it: each is Not judged, naming the queue.
 func TestQueueCapNotJudgesWhileTheQueueWasNeverRead(t *testing.T) {
 	t.Parallel()
 	s := capped(3, nil, pull(10, issueAt("ACME", 10)))
@@ -236,6 +279,14 @@ func TestQueueCapNotJudgesWhileTheQueueWasNeverRead(t *testing.T) {
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
 }
 
+// A snapshot holds the queue its last recorded read found, and names the queue as not read where
+// no read of it is recorded, as before the first one: an empty queue read and a queue never read
+// are not one fact. A recorded read older than the repository's last complete read, which a
+// replica of an older release can make without recording the queue, or older than
+// GitHubReadBound, is not read either; nor is one older than a queue fact written after it, as a
+// replica of an older release writes in a refresh of the queue alone: a pull request queued by a
+// read of its queue place that the recorded queue does not hold; nor one whose order and GitHub's
+// positions disagree, which the tail removal refuses for the same reason.
 func TestQueueCapReadsTheQueueTheSnapshotRecords(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -286,6 +337,8 @@ func TestQueueCapReadsTheQueueTheSnapshotRecords(t *testing.T) {
 	}
 }
 
+// A recorded queue read older than the repository's last complete read is a length the window
+// cannot trust: under a cap, a ready pull request is Not judged rather than freed on it.
 func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -297,6 +350,8 @@ func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T)
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
 }
 
+// In a repository with no cap, every ready pull request the other rules free gets a success,
+// however long its queue.
 func TestQueueCapLeavesARepositoryWithNoCapAsItWas(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2, 3, 4), pull(10, issueAt("ACME", 35)), pull(11, issueAt("ACME", 25)))
@@ -310,6 +365,8 @@ func TestQueueCapLeavesARepositoryWithNoCapAsItWas(t *testing.T) {
 	}
 }
 
+// The cap judges what every other rule leaves free: a held pull request stays held and takes no
+// place, so the free place goes to the next ready one.
 func TestQueueCapAppliesAfterEveryOtherRule(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2), pull(50, issueAt("ACME", 25)), pull(51, issueAt("ACME", 15)), pull(52, issueAt("ACME", 35)))
@@ -700,6 +757,10 @@ func TestQueueCapAccountsForHeadsNotJudged(t *testing.T) {
 	})
 }
 
+// Under a cap, a pull request that is not ready but that every other rule frees takes a place
+// only after every ready one has one, by rank, then number, and else waits: a success it held
+// while a ready pull request waited would let it in the moment it turns ready, ahead of the ready
+// one and past the cap.
 func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *testing.T) {
 	t.Parallel()
 	notReady := func(n, place int) mergewindow.PullRequest {
@@ -782,6 +843,9 @@ func TestIneligibleHolderKeepsTheRankOfItsOwnCheck(t *testing.T) {
 	}
 }
 
+// Two ready pull requests at one head share its check, so the head takes a place for each, and
+// waits whole while fewer places are free; a lower-ranked head behind it waits too, though one
+// place is free.
 func TestQueueCapGivesASharedHeadAPlaceForEachReadyPullRequestAtIt(t *testing.T) {
 	t.Parallel()
 	shared := []mergewindow.PullRequest{pull(40, issueAt("ACME", 25)), pull(41, issueAt("ACME", 25), atHead(headOf(40))), pull(42, issueAt("ACME", 35))}
@@ -801,6 +865,8 @@ func TestQueueCapGivesASharedHeadAPlaceForEachReadyPullRequestAtIt(t *testing.T)
 	requireWaitPlaces(t, room, 42, nil, 2, 1)
 }
 
+// A rank not read is above none and below none in the actual allocation. A head whose own
+// verdict is Not judged can still take a place in the hypothetical allocation.
 func TestQueueCapNotJudgesARankNotReadOnlyWhilePlacesAreShort(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"))
@@ -819,6 +885,10 @@ func TestQueueCapNotJudgesARankNotReadOnlyWhilePlacesAreShort(t *testing.T) {
 	requireKind(t, ample, 40, mergewindow.Free, freeTitle(40))
 }
 
+// Evaluate answers the admission list beside the verdicts: every pull request the other rules
+// free, freed ones first, in the order the cap gives places while places are short, each with its
+// effective rank, board rank included, its readiness, when it became ready and its reason, and
+// none already in the queue.
 func TestQueueCapAnswersTheRankedAdmissionList(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2), pull(10, issueAt("ACME", 35)), pull(11, issueAt("ACME", 25)), pull(12, issueAt("ACME", 45)))
@@ -848,6 +918,9 @@ func TestQueueCapAnswersTheRankedAdmissionList(t *testing.T) {
 	}
 }
 
+// A wait's title names nothing that moves as the queue does: as the queue grows and more pull
+// requests wait above it, a waiting head keeps its title, so the evaluator patches its summary
+// rather than creating a new run, which would wake its merger; the summary names the new numbers.
 func TestQueueCapKeepsAWaitsTitleAsTheQueueMoves(t *testing.T) {
 	t.Parallel()
 	waiting := []mergewindow.PullRequest{pull(10, issueAt("ACME", 25)), pull(12, issueAt("ACME", 45))}
@@ -862,6 +935,12 @@ func TestQueueCapKeepsAWaitsTitleAsTheQueueMoves(t *testing.T) {
 	}
 }
 
+// A pull request whose queue place waits for a read after a move of it, and that the recorded
+// queue does not name, is on its way in and may already be in the queue: it takes a place first
+// and keeps its verdict, as a pull request at a queued one's head does, so a pull request ranked
+// above it cannot take a place it may hold. One the recorded queue names, its move waiting for a
+// read and a run published at its head, keeps that run until the read answers, and its entry in
+// the record counts.
 func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueAt("ACME", 35), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
@@ -880,6 +959,8 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 	requireKept(t, recorded, 50)
 }
 
+// A pull request at a queued one's head takes a place first, so another head waits even though
+// the recorded queue is below its cap. The wait names that charged pull request, not the queued one.
 func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
 	t.Parallel()
 	shared := pull(5, issueAt("ACME", 35), atHead(headOf(1)))
@@ -896,6 +977,8 @@ func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
 	}
 }
 
+// requireKept fails the test unless the head of #n is kept as it was published, nothing posted
+// there, and #n is neither freed nor given a wait by the cap: no admission names it.
 func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	t.Helper()
 	v, p := verdictOf(t, e.Heads, n)
@@ -907,12 +990,22 @@ func requireKept(t *testing.T, e mergewindow.Evaluation, n int) {
 	}
 }
 
+// keeping is the window of moved #3 with the record's three entries under a cap of limit, a run
+// published at #3's head, beside #10 at place 15 and #11 at place 65.
 func keeping(limit int, moved mergewindow.PullRequest) mergewindow.Snapshot {
 	s := capped(limit, inQueue(1, 2, 3), append(queuedPulls(1, 2), moved, pull(10, issueAt("ACME", 15)), pull(11, issueAt("ACME", 65)))...)
 	s.Published = []string{headOf(3)}
 	return s
 }
 
+// A pull request the recorded queue names, with a queue move that waits for a read and a run
+// published at its head, keeps that run until the queue read answers, whatever the move was: a
+// dequeue or an ejection (its facts still say queued), a late delivery of an enqueue the read
+// already found, or a re-enqueue after a push (its facts no longer say queued). It is neither
+// freed nor given a wait for the cap, so it gets no success ahead of its rank and no failure while
+// it may be in the queue, and it counts against the cap as the record says: with the record's
+// three entries under a cap of 4, the one free place goes to #10, and #11 waits with no pull
+// request above it. In a repository with no cap, its head is not kept.
 func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -940,6 +1033,11 @@ func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARea
 	}
 }
 
+// The keep is only against the cap: a head keeps its published run only where a run is
+// published there, its own verdict is one the cap alone decides, and the queue record and
+// GitHub's facts are read. Otherwise the head gets the window's own verdict: a conflict holds the
+// dequeued #3 (Held by #10); at a head pushed since, with no run published there, the cap judges
+// it and it waits behind #10; with the queue record or GitHub not read, it is Not judged.
 func TestQueueCapKeepsARunOnlyWhereTheCapAloneDecides(t *testing.T) {
 	t.Parallel()
 	moved := pull(3, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
@@ -980,6 +1078,11 @@ func TestQueueCapKeepsARunOnlyWhereTheCapAloneDecides(t *testing.T) {
 	})
 }
 
+// A lower layer the recorded queue names, its queue move waiting for a read and a run published at
+// its head, keeps that run and counts against the cap as the record says, so for the layers above
+// it, it is settled as a layer in the queue is: a ready top layer is freed while that layer's queue
+// place is unread as it is once the place is read, and the read that answers it posts no new run
+// that would wake a merger.
 func TestQueueCapFreesALayerAboveALowerLayerKeptAsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1002,6 +1105,8 @@ func TestQueueCapFreesALayerAboveALowerLayerKeptAsRecorded(t *testing.T) {
 	}
 }
 
+// A moving head keeps its reservation, but an unread rank cannot authorize
+// a new success for another member of that head.
 func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 	t.Parallel()
 	moving := pull(50, issueAt("ACME", 35), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
@@ -1020,6 +1125,11 @@ func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 	requireKind(t, evaluate(room).Heads, 51, mergewindow.Free, freeTitle(51))
 }
 
+// requireBelow fails the test unless #n waits for #below, a layer under it that is neither queued
+// nor freed, and not for the cap: its verdict carries that layer and no wait for the cap, its title
+// names that layer alone, stable as the queue moves, and its line names the layer and that #n
+// cannot enter the queue before it, and names no queue length, cap or count above, so it never
+// moves as the queue does.
 func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForLayer, fmt.Sprintf("Waiting for #%d, a layer below it, to enter first", below))
@@ -1035,6 +1145,12 @@ func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int
 	}
 }
 
+// A layer of a stack enters the queue only after every layer below it, so the cap never frees an
+// upper layer while a lower layer of its landing run is neither queued nor freed in the same pass.
+// Where the lower layer cannot be freed at all, here one with no approval, the upper layer waits
+// for that layer, not for the cap, holds no place and stops no one: the place goes to the next
+// pull request, and the upper layer's admission names the layer and no queue cap. In a repository
+// with no cap, the upper layer is freed.
 func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
@@ -1052,6 +1168,10 @@ func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) 
 	requireKind(t, evaluate(capped(0, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, other)...)).Heads, 31, mergewindow.Free, freeTitle(31))
 }
 
+// A stack whose bottom layer is not ready while its top is ready takes places only after every
+// ready pull request has one: the bottom cannot enter before it is ready, and the top cannot
+// enter before the bottom. The bottom then takes a place left over, and the top one more. While
+// the bottom waits, the top's wait names the bottom, so the log shows why a ready top waits.
 func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), changesRequested)
@@ -1072,6 +1192,11 @@ func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *
 	}
 }
 
+// The count of pull requests that wait above one that waits for the cap leaves out a layer that
+// waits for a lower layer that cannot be freed at all, here one with no approval: that layer does
+// not wait for the cap and does not take the next place. With one free place, the ready top layer
+// #31, at place 15, waits for #30, #40, at place 45, takes the place, and #41, at place 55, waits
+// with no pull request above it.
 func TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
@@ -1082,6 +1207,10 @@ func TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter(t *testing.T)
 	requireWait(t, e.Heads, 41, 2, 3, 0)
 }
 
+// After the line stops, a layer whose lower layer cannot be freed at all is left out of the count
+// too: #50, at place 25, takes the one free place, #51, at place 35, waits for the cap, the top
+// layer #31, at place 36, waits for #30, which has no approval, and #41, at place 55, waits with
+// #51 alone above it.
 func TestQueueCapCountsNoLayerAfterTheStopWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
@@ -1094,6 +1223,11 @@ func TestQueueCapCountsNoLayerAfterTheStopWhoseLowerLayerCannotEnter(t *testing.
 	requireWait(t, e.Heads, 41, 2, 3, 1)
 }
 
+// A layer whose lower layer itself waits for the cap still counts above a later wait for the cap,
+// since it takes a place right after that layer: #50, at place 25, takes the one free place, the
+// stack's bottom #30 waits for the cap, its top #31 waits for #30, the top layer #61, at place 45,
+// waits for #60, which has no approval, and #41, at place 55, waits with #30 and #31 above it,
+// not #61.
 func TestQueueCapCountsALayerAboveAWaitWhoseLowerLayerWaitsForTheCap(t *testing.T) {
 	t.Parallel()
 	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"))
@@ -1109,6 +1243,10 @@ func TestQueueCapCountsALayerAboveAWaitWhoseLowerLayerWaitsForTheCap(t *testing.
 	requireWait(t, e.Heads, 41, 2, 3, 2)
 }
 
+// A head that takes more places than the cap, here two pull requests at one head under a cap of
+// 1, is freed when it is first in the cap's order and the queue is empty, so it stops the line no
+// longer than any head that does not fit; behind a pull request that takes the one place, it
+// waits.
 func TestQueueCapFreesAHeadLargerThanTheCapFirstIntoAnEmptyQueue(t *testing.T) {
 	t.Parallel()
 	shared := []mergewindow.PullRequest{pull(40, issueAt("ACME", 25)), pull(41, issueAt("ACME", 25), atHead(headOf(40))), pull(42, issueAt("ACME", 35))}
@@ -1126,6 +1264,10 @@ func TestQueueCapFreesAHeadLargerThanTheCapFirstIntoAnEmptyQueue(t *testing.T) {
 	requireWait(t, behind, 40, 0, 1, 0)
 }
 
+// A pass judges a snapshot again only when what its verdicts read changed: under a cap, the
+// queue's length and the numbers its entries name; with no cap, nothing of the queue. A change of
+// an entry's state, position, merge group or held mark alone, or of the queue of a repository with
+// no cap, leaves the fingerprint as it was.
 func TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, 3} {
@@ -1149,6 +1291,9 @@ func TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads(t *testing.T) {
 	}
 }
 
+// Each admission's line in the pass's log carries its verdict, its effective rank with its board
+// rank, its readiness, when it became ready and its reason, so the log alone shows whether a
+// higher-ranked ready pull request waited for the cap while another was freed.
 func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)

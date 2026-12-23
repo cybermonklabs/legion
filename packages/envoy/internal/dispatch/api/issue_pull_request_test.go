@@ -72,6 +72,12 @@ func wantNoPullRequest(t *testing.T, handler http.Handler, key string) {
 	}
 }
 
+// An issue's read names its pull request (R22 of dispatch://INFRA-6229): of the rows
+// pull_request_heads attributes to the issue, the open one with the highest number first, else
+// the one that merged last (missing merge times last), else the closed one with the highest number.
+// It reads the row's repository, number, state and address, which is the stored url, or the one
+// built from the repository and the number where the row stores none. An issue with none carries
+// no field, and the answer's other fields are what they were before the read named one.
 func TestIssueDetailsPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

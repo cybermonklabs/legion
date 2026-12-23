@@ -8,6 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// RequiredHeadChecks puts the ruleset's whole-CI gate first. The window and bot's own checks
+// are excluded to avoid circular readiness.
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
 	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
@@ -24,10 +26,18 @@ func RequiredHeadChecks(rules []string) []string {
 	return checks
 }
 
+// IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
+// Treating these outputs as inputs to the readiness decision would make that decision circular.
 func IsMergeOutputCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
+// FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
+// head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
+// success and that the view does not group failed. An unpinned check succeeds
+// by SuccessfulChecks, which holds strict successes only, so a running, skipped, neutral or
+// cancelled check, and one with no recorded conclusion, is unsuccessful. The window in stage and
+// land mode and the bot's readiness judge head checks by this one rule.
 func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
 		pins := apps[name]
@@ -44,6 +54,8 @@ func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][
 	return "", false
 }
 
+// checkRunOfApp finds one rule's exact check producer. A status or a run from another App
+// supplies no result for that rule.
 func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 	for _, run := range runs {
 		if run.Name == name && run.App == app {

@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// designGateReads is a staging store whose design gate read fails with err where it is set, and
+// otherwise finds the gate published with the verdict open.
 type designGateReads struct {
 	mergebot.StagingStore
 	open *bool
@@ -27,6 +29,11 @@ func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool,
 	return s.open, true, true, nil
 }
 
+// In stage mode the bot reads a pull request's design gate before its issue's results, and a gate
+// read that fails is no closed gate: whether the bot would take the pull request is not known, so
+// WouldTake answers it unread, naming the pull request, and the window frees no lower pull request
+// that conflicts with it. The controls are a gate that reads closed, which the bot would not take,
+// and one that reads open, which it would.
 func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

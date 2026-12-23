@@ -358,6 +358,33 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 	return fields
 }
 
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
+// its test hooks, through the server whole:
+//
+//   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
+//     values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among them: no field of an
+//     answer holds anything of HIDDEN (hiddenMarkers) beyond the values the request sent, but the
+//     fields sightKnownLeaks names; where a sightPath row refuses it, its answer is its answer at
+//     the values of rows nobody holds (sightMissing), byte for byte once each value is a
+//     placeholder (sightNormalized), and where another class refuses it the answer is 403
+//     RESTRICTED_MEMBER;
+//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
+//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
+//     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
+//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
+//     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
+//     their caller sees. The restricted member is refused there, and that refusal is checked;
+//   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
+//     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
+//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
+//     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
+//     which a count does; a call that names no row of either project, the same call at both, reads
+//     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
+//     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
+//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
+//
+// The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

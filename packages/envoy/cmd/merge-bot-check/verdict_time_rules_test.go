@@ -35,6 +35,9 @@ func contexts(required requiredSet) []string {
 	return names
 }
 
+// TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
+// journal records a required run unless mergewindow.IsMergeOutputCheck names it, so a name added
+// to that set leaves the check's facts of a verdict too.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
 		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
@@ -56,6 +59,8 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	}
 }
 
+// TestRequiredAtReadsTheVersionInForce holds requiredAt to the version of each ruleset in force at
+// the time it reads, the last one written at or before it, and to no ruleset made after it.
 func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -87,6 +92,8 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	}
 }
 
+// TestNeededVersionsAreTheOneInForceAndTheDays holds the collection to the versions a day needs:
+// the one in force when it began, and each one written during it.
 func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -116,6 +123,8 @@ func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	}
 }
 
+// TestOnMainAppliesTheConditions holds each condition the check applies to whether a ruleset's
+// rules hold on main of acme/widgets, and refuses the ones it cannot apply.
 func TestOnMainAppliesTheConditions(t *testing.T) {
 	t.Parallel()
 	refs := func(include, exclude []string) *nameCondition {
@@ -153,6 +162,9 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 	}
 }
 
+// TestRulesetFaultsNameWhatTheDayCannotRead holds the check to UNKNOWN where the record cannot say
+// what main's rules required: a ruleset that stood when the day began with no version then, a
+// version with no state, and conditions the check cannot apply.
 func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -173,6 +185,7 @@ func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	}
 }
 
+// TestHistoryPathByTheRulesetsSource holds the history read to the path of the ruleset's source.
 func TestHistoryPathByTheRulesetsSource(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

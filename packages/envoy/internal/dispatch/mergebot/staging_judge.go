@@ -17,6 +17,8 @@ const (
 
 const StagingRunEvent = "push"
 
+// judgeRun requires a whole-run verdict at the staged head. A partial job listing must not turn a
+// skipped or missing verdict into a pass.
 func judgeRun(jobs []RunJob, head string) RunState {
 	verdict := VerdictJobName(
 		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
@@ -67,7 +69,10 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 		return Cause{}, err
 	}
 	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
+		// The cached listing stays whole: drop setup-only jobs from a copy.
 		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
+		// Like cancelled work, setup that never ran its tests forbids landing,
+		// but cannot erase a test target's independently known attribution.
 		failures.Cancelled = true
 	}
 	if !failures.usesMemberChanges() {

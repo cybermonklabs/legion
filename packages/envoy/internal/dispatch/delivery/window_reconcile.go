@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
+// unrepaired at most. One pass takes at most windowPassMost, which leaves windowPassMargin of it.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -38,10 +40,16 @@ const windowReviewPages = 10
 
 const windowReplayHorizon = 72 * time.Hour
 
+// CIRecords is what the reconcile reads failed checks from, and the intake a merged head's runs
+// (keepMergedHeadCI): the listener's CI record bucket (cistore.ClientReader) in the server, a fake
+// in a test. Head answers false where the bucket holds no record of the head, and an error for a
+// read that failed.
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
 
+// WindowReconcile is the merge window's reconcile pass over the repositories of
+// DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
 	pool                *store.Pool
 	github              *githubapp.Client
@@ -63,17 +71,28 @@ type WindowReconcile struct {
 	mergeableMore       bool
 }
 
+// NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
+// attributor, until WithHeads gives it the process's own, is one of its own whose merge window is
+// repos (Attributor.WithMergeWindow).
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(),
 		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
 }
 
+// WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
+// attribution, with its merge window, and append their attribution events through broker.
 func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broker) *WindowReconcile {
 	r.attributor, r.broker = attributor, broker
 	return r
 }
 
+// WithApprovalCheck has the reconcile read check, the deployment's approval check
+// (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), from GitHub's
+// check runs in the fields of each pull request's reviews (windowApprovalCheckSelection), and
+// write it with them (writePull). In a repository whose rules require it, it also reads the pull
+// requests the head's checks name a run of it for (readRetained) and those a settlement asks a read
+// of (Refresh). Name "" reads nothing more, and asks GitHub what a reconcile without it asks.
 func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *WindowReconcile {
 	r.approvalCheck, r.selection = check, windowPullSelection
 	if check.Name != "" {
@@ -82,6 +101,14 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 	return r
 }
 
+// WithEveryPullRequest has the reconcile read every open pull request of repos, the repositories
+// of the setting whose merge bot mode is not off, where the window judges each open pull request
+// that is not a draft, approved or not (Attributor.LoadEveryWindowSnapshot): a pass records each
+// pull request GitHub's list answers there (readOpen), and reads directly each open head row of
+// them the list did not answer (readRetained), so a push, a draft change or a close no event
+// carried reaches the window's facts and the head row (headRow) at the next pass. A pull request
+// whose reviews end on the list's page costs no query beyond the list's: the list's answer carries
+// its head, draft flag, mergeable answer and stack.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
 	return r
@@ -162,6 +189,36 @@ const (
 	windowLinkRetryAfter    = time.Minute
 )
 
+// Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
+// the one lease connection leases reserves for it, so the complete passes and the refreshes share
+// one connection and one lease, and never run at
+// once. No attempt starts sooner than windowWakeGap after the last one began. Its due times, its
+// retries and the loop's timer and gaps run on the reconcile's clock.
+//
+//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
+//     that period, so one process serves each period. A tick whose pass this process could not
+//     run stays owed until a pass of its own runs or the period's record says another process
+//     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held
+//     elsewhere may be a sibling's refresh, which serves no period. While a pass is owed this
+//     process tries the pass again a gap later and makes no refresh, so no refresh of its own
+//     consumes the period either.
+//   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move, a
+//     submitted approval or request for changes, a dismissal, a writers-only read an event fenced
+//     off, an issue write that owes the window the read of a pull request whose link it changed and
+//     a checks settlement that asks a read of the approval check (recordWindowChecks) notify, and
+//     which the hub also signals after each LISTEN), one Refresh under the same lease
+//     with no period. A wake during a pass or a refresh is kept, so a move a running read began
+//     too early for is read after it. A complete pass that succeeds serves every wake before it
+//     began, since it reads all a refresh reads; one that fails is followed by a refresh a gap
+//     later, and a period another process served by a refresh at once. An attempt that runs
+//     neither, its lease held elsewhere, is tried again a gap later, each try writing
+//     duty.Exclusive's skip line, as every leased woken loop's does. A refresh selects what is due
+//     from the facts rows and the reads links owe (pull_request_link_reads), so a wake whose
+//     refresh did not run is not lost, and neither is a wake no process heard. A refresh that
+//     fails is not tried again on its own. An approval it did not read has its reviews unread
+//     until a complete pass reads it; another read waits for the next wake or pass.
+//   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
+//     later, even without a wake. A complete pass due sooner takes precedence.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -228,6 +285,47 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	})
 }
 
+// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
+// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
+// It then reads what events and issue links left due between complete passes, in this order:
+//
+//   - directly (readDirect), with the writers-only read of every pass, each open pull request that
+//     holds an approval a review event recorded and no writers-only read has answered
+//     (recordWindowReview), so a writer's approval counts once GitHub says the reviewer can write
+//     to the repository, and an approval of an account that cannot write never does; and in the
+//     same reads, where an approval check is configured, each open pull request a checks
+//     settlement asked a read of that check for
+//     (approval_check_asked_at, recordWindowChecks), so a run of it counts at the refresh its
+//     settlement wakes rather than at the next complete pass. The read ends each ask it took,
+//     whether it wrote, GitHub answered no pull request or it failed, and an ask it did not answer
+//     ends with the check marked unread (answerApprovalCheckAsks), which the complete pass reads
+//     (readRetained) rather than each wake. Only an ask an event's fence stamped again (writePull)
+//     or a later settlement asked again stays due;
+//   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
+//     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
+//     which answers every move recorded before it began;
+//   - each pull request an issue link owes the window a read of and whose read is due
+//     (readLinkedHeads), which an issue write that linked or unlinked it owed in its transaction
+//     (Attributor.QueueLinkedReads), at most windowHeadReads of a repository, asking for
+//     another refresh while reads it was owed are still due.
+//
+// A pull request whose reviews are unread waits for the complete pass, which reads it, by the
+// list or directly (readRetained), whether or not it still holds an approval or a queue place: a
+// read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
+// A link's read that GitHub refused waits windowLinkRetryAfter before a refresh asks for it again,
+// and the complete pass reads it whatever its wait.
+// One deadline (windowPassTimeout, on the reconcile's clock), one pace and one log line cover the
+// whole refresh. A due query that fails, the selection of a repository's queue move and approvals,
+// marks that repository's unconfirmed approvals unread and the refresh goes on to the next
+// repository; one the refresh's end cuts short marks that repository's and every later
+// repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
+// as it ends a complete pass's read of it (Pass), and the refresh goes on to the next repository:
+// the direct read marks each approval of its repository it did not write, and every link's read
+// it did not end stays owed. The deadline at a read ends the refresh: every unconfirmed approval
+// of the repositories after it has its reviews marked unread as well. Any other failure of one
+// read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
+// caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
+// test harness, may call it directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -437,6 +535,21 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
+// Pass reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. Then it reads the changed files of each repository it read completely
+// (readPassFiles), with time of their own past that deadline, so no backlog of file lists keeps a
+// later repository from its read and no repository read leaves the file reads no time. It gives
+// the first turn to the repository whose last first turn was longest ago, from a shared record, so
+// a repository started near a deadline still gets a full first turn after a lease handoff; the file
+// reads take the same order. An attempt is recorded before its read starts and is not a complete
+// read. Where the order cannot be read, the repositories are read in configuration order. The reads
+// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
+// another unless the deadline ends. A repository
+// the deadline left unstarted is a failure of the pass, logged as not started, while file reads
+// their end left undone are none. Each repository logs its result and failed stage; the pass's line
+// counts the repositories read completely (complete); every call is counted under the window
+// caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -909,6 +1022,8 @@ type windowDirectRepository struct {
 	failures      map[string]error
 }
 
+// UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
+// request.
 func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {

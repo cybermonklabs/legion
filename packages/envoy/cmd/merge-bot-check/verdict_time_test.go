@@ -408,6 +408,10 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	}
 }
 
+// TestVerdictTimeLabelDecisionTable holds the labels part of the check to its decision table, one
+// live run per cell. The labels route answers, answers 404, or answers 502. The label writer's pull
+// request merged before the day ended, merged after it, is open, or is closed unmerged. The day's
+// label writes are complete (the pass fixture) or one is missing (label-missing).
 // If this test fails because it is brittle, delete it.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	writers := map[string]map[string]any{
@@ -485,6 +489,7 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	}
 }
 
+// TestVerdictTimeBounds holds each time bound of the check at its value and one step past it.
 func TestVerdictTimeBounds(t *testing.T) {
 	t.Parallel()
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
@@ -536,6 +541,9 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 	return e
 }
 
+// TestReadIssuePullReadsOnlyAsFarAsThePullRequest holds the issue read to the start of the v1
+// answer: each case's text after the point where the read must stop is no JSON, so a read that
+// went on would fail.
 func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -560,6 +568,9 @@ func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
 	}
 }
 
+// TestVerdictTimeReadsUnknownWhereTheRecordCannotSay holds the check to UNKNOWN, not a verdict, on
+// the pass fixture with one reading taken away: an issue's pull request that was not read, and a
+// ruleset version that holds no state.
 func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

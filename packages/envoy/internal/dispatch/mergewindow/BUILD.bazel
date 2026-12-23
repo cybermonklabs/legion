@@ -48,6 +48,7 @@ go_library(
     ],
 )
 
+# The test mergewindow_check_states_test runs; mergewindow_test skips it.
 CHECK_STATES_TESTS = [
     "TestForwardMergeOnly",
 ]
@@ -109,13 +110,17 @@ go_test(
         "window_lease_test.go",
         "window_test.go",
     ],
+    # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
+    # package runs it once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
     shards = 4,  # keep
     tools = ["git"],
     deps = [
@@ -150,6 +155,9 @@ go_test(
     ],
 )
 
+# The forward-merge test a check names, under one name at every head, and its one run in a CI run:
+# mergewindow_test skips it. Its data is mergewindow_test's and the check.state_changed contract,
+# so a change to the contract selects it. It starts mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -162,6 +170,8 @@ go_test_part(
     tools = ["git"],
 )
 
+# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
+# every test that imports it.
 # keep
 exports_files(
     ["testdata/origin.sh"],

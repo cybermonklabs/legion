@@ -44,6 +44,25 @@ type windowEvent struct {
 	at             *time.Time
 }
 
+// RecordWindowEvents journals the GitHub events of one envelope of a repository in repos, p being
+// the payload's string fields (flatPayload) and fields the payload as decoded, under the
+// repository as repos names it:
+//
+//   - a pull_request action windowPullRequestKinds names, at the payload's head and
+//     pull_request.updated_at, the head as source_id of a push (opened or synchronize); a queue
+//     entry or exit instead at GitHub's time of the move, which github reads (windowQueueEventAt);
+//   - base_ref_changed, at the same head and time, where the payload's base differs from
+//     formerBase, the base the window's facts held before this envelope's (windowFormerBase);
+//   - an approving review (approved) and a review that asks for changes (changes_requested), each
+//     at its submitted_at, and a dismissal (review_dismissed), each at the payload's head with the
+//     review id as source_id;
+//   - a push to the default branch (main_push), as number 0, with the pushed sha as head and
+//     source_id;
+//   - each concluded run of a required check in the settlement's per-App view, except the bot's
+//     and window's own checks, when the settlement names the open pull request's current head
+//     (check_run, windowCheckRunEvents).
+//
+// A row the journal holds is not written again (writeWindowEvent).
 func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {

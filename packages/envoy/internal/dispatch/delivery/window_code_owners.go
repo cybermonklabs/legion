@@ -40,6 +40,9 @@ func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error 
 	return err
 }
 
+// WindowCodeOwners is the reconcile's last read of a repository's code owners
+// (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
+// "" where none exists. Unread says why it is no read, "" where it is one.
 type WindowCodeOwners struct {
 	Path, Content, Unread string
 }

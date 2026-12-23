@@ -1,3 +1,9 @@
+// Reconcile (LEGION-567): the five-minute GitHub-App pass that backfills 28 days on first run and
+// catches whatever intake's NATS consumer missed, through the same upserts intake uses -- so
+// "reconcile catches a missed event" is provable as "reconcile and intake write through the same
+// store functions", never two implementations that can drift. Shares its jittered-ticker loop
+// with architecture.Run via duty.RunJittered (idle without GitHub App credentials, same shape as
+// architecture.Importer and Intake).
 package delivery
 
 import (
@@ -21,16 +27,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// ReconcileInterval is the longest reconcile waits after a pass before it re-imports GitHub facts
+// again: each wait is more than 0.9 of it and at most it (duty.RunJittered). The Delivery page's
+// freshness row promises a missed event appears "by the next five-minute reconcile".
 const ReconcileInterval = 5 * time.Minute
 
+// BackfillWindow is how far back the first reconcile pass imports, per the issue's "28-day
+// backfill on first run".
 const BackfillWindow = 28 * 24 * time.Hour
 
 const reconcileOverlap = time.Hour
 
+// PullRequestCloses is the close of stale pull requests (package prclose), which a pass runs after its head refresh.
 type PullRequestCloses interface {
 	ClosePass(ctx context.Context, now time.Time) error
 }
 
+// Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
+// database, the GitHub App client and the event broker the issue.deployed events go through
+// (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
+// architecture.Importer and Intake.
 type Reconcile struct {
 	pool            *store.Pool
 	github          *githubapp.Client
@@ -52,30 +68,51 @@ type reconcileClock interface {
 	Now() time.Time
 }
 
+// NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
+// attributor, the process's Attributor, and whose passes read their moment, and whose page reads
+// wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
 }
 
+// ClosePullRequests sets the close step. A nil closer leaves the step off.
 func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 	r.prCloses = c
 	return r
 }
 
+// ServesBuild names the commit this process serves, which the move of the parent pull requests
+// waits for every live process to serve (processes.EveryLiveServes). An unstamped build names ""
+// (or never calls it), which is one build with every other unstamped process and not with a
+// stamped one.
 func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	r.buildCommit = commit
 	return r
 }
 
+// FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
+// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
+// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
+// comes within one tick interval of the start, so it can land in that bucket and find it served.
+// A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
 func (r *Reconcile) FirstPassAtStart() *Reconcile {
 	r.atStart = true
 	return r
 }
 
+// TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
+// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
+// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
+// it: five minutes is what the Delivery page's freshness row promises.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
 	return r
 }
 
+// RecordGitHubReads makes each leased pass record its attempt at reading GitHub through record,
+// as the newest attempt of githubreads.DeliveryReconcile, which GET /healthz answers: whether a
+// GitHub read of the pass failed, and the first failure. Without it a pass records nothing.
 func (r *Reconcile) RecordGitHubReads(record githubreads.Recorder) *Reconcile {
 	r.gitHubReads = record
 	return r
@@ -88,12 +125,44 @@ func (r *Reconcile) tickInterval() time.Duration {
 	return ReconcileInterval
 }
 
+// HasApp reports whether the GitHub App credentials needed to do any work are configured.
 func (r *Reconcile) HasApp() bool {
 	return r != nil && r.github != nil
 }
 
 const deliveryReconcileLease = "delivery-reconcile"
 
+// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
+// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
+// pass before the loop. TickEvery can override the interval for a test. A server without App
+// credentials logs once and stops.
+//
+// Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
+// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
+// row with a read_via, which the parent pull requests step reads instead, under its own caller
+// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
+// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
+// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
+// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
+// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
+// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
+// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
+// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// Before it reads, and only while every live process serves this build
+// (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
+// every other unstamped process), it moves to the parent's key each row the release before keyed
+// under the fork, whose url names a pull request of the repository GitHub names as the fork's
+// parent and whose head a read with the fork's token shows lives in the fork; a row that names
+// another repository and is no parent's (another fork's pull request, a transfer, a rename to a
+// repository the App is not installed on) stays where it is, named once a process at WARN, and a
+// move that fails is logged at WARN and noted on the pass's attempt, holds back no other row, and
+// does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
+// one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
+// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
+// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
+// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
+// delivery settings or the deploy repository permission check. The remaining deployment-timeline
+// work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
