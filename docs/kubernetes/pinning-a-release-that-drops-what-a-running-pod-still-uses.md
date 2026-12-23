@@ -359,10 +359,10 @@ The daemon reads three arms for each root and lists them in `architectStalls`; i
   Once a turn of the architect has confirmed a task of that entry, it counts from no earlier than that first confirmation (`claims.handshake_confirmed_at`), which comes after the pacing let the architect's launch out.
   So the time an architect waits for its launch in the pacing counts only while no turn has confirmed its entry's task, and an architect that has confirmed none in 90 minutes has something other than the queue wrong with it, such as a start that never ran.
 
-The daemon reads the three arms on every admission pass, and its sweep of each minute runs while an arm holds that no wake has told yet, so in a project where no other fact arrives the controller is woken within a minute of the arm holding.
-While no controller is registered for the project, the daemon marks no arm told and queues no wake, and its sweep does not run for an arm alone, so the first pass after a controller registers tells it.
-Each tree root of `GET /legion/v1/state` carries `architectStalls`, the arms that hold for its architect at that read (`took-nothing`, `claim-unreachable`, `slow-before-gate`), whether or not the controller was told of them.
-The daemon reads them by the same rules as the wake, and the plain `legion state` prints them, with each arm's words, on its line of the roots a wake names, which names a root for nothing else, whatever its two numbers say.
+The daemon reads the three arms on every admission pass, and its sweep of each minute runs while the slow-before-gate arm holds for a root whose architect has not been told in that run, so the architect hears within a minute of the arm holding, whether or not a controller is registered.
+Each tree root of `GET /legion/v1/state` carries `architectStalls`, the arms that hold for its architect at that read (`took-nothing`, `claim-unreachable`, `slow-before-gate`).
+The daemon reads them by the same rules on every pass, and the plain `legion state` prints them, with each arm's words, on the line of each root an arm holds for.
+Before rolling back to a release without the `design-gate-overdue` notice, take the step in [Rolling back the release that reminds architects of an overdue design gate](../rollbacks/sections/rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate.md#rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate).
 While the project is paused the daemon reads no arm, and after a pause each arm counts its time from no earlier than the end of the latest pause ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 With or without a pause, the first arm counts no time in which the architect's launch waits in the wake pacing, and the third counts that time only while no turn of the architect has confirmed its entry's task.
 
