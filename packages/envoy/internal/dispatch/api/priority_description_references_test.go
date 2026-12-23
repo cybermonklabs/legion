@@ -102,8 +102,14 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	handler, _, _, _ := newRegisteredTestServer(t, options)
+	options, database := tracedIssueReadOptions(t, counter)
+	// Until a fill of priority_members reads done, a server reads the fill's record again on the
+	// first request at least fillRecordReread after it last read it (fillRecordRead), so whether a
+	// count paid that statement would turn on the time between the counts. The fills are done, and
+	// read done, before the first count.
+	fillPriorityMembers(t, database)
+	handler, _, _, srv := newRegisteredTestServer(t, options)
+	requirePriorityMembersRead(t, srv, true, true, "the cited priorities' store")
 	cited := createInteractionIssue(t, handler, "CORE", "The cited issue", "A spec.\n")
 	var asks, comments, issues []string
 	cite := func() {
