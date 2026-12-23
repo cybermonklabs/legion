@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// podEndFaults is the release's store with the end of a pause's hold on the pod refused once
-// (outbox.podDeleted), the first act after the runtime's answer of a teardown that records no
-// release. Every other call reaches the real store.
 type podEndFaults struct {
 	outboxTrees
 	refused bool
@@ -28,8 +25,6 @@ func (s *podEndFaults) EndPausePodHold(ctx context.Context, project, issue strin
 	return s.outboxTrees.EndPausePodHold(ctx, project, issue, end, at)
 }
 
-// holdTeardownBack holds the issue's teardown row back an hour, so the outbox's drain leaves it
-// and the test runs each of its attempts itself (teardownDueAgain makes the row due).
 func holdTeardownBack(t *testing.T, rig *idleRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() + interval '1 hour' where issue = $1 and kind = 'issue_release'`,
@@ -38,9 +33,6 @@ func holdTeardownBack(t *testing.T, rig *idleRig) {
 	}
 }
 
-// teardownDueAgain makes the issue's teardown row due again, as its backoff leaves it. died
-// leaves the row as a daemon that died in the failed attempt leaves it: with no attempt counted,
-// since only a run's retry counts one (record.QueuedSupervise.Attempts).
 func teardownDueAgain(t *testing.T, rig *idleRig, died bool) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() - interval '1 minute',
@@ -49,8 +41,6 @@ func teardownDueAgain(t *testing.T, rig *idleRig, died bool) {
 	}
 }
 
-// retriedTeardownRecorded checks what the retried teardown left: its mark cleared, so it finished,
-// and want releases recorded.
 func retriedTeardownRecorded(t *testing.T, rig *idleRig, want int) {
 	t.Helper()
 	if rig.marked(t) {
@@ -74,21 +64,13 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name string
-		// foundNothing is a runtime that holds no Sandbox of the issue from the first attempt on
-		// (releaseRuntime.sandboxGone), whose teardown fails at the end of the pod's hold;
-		// otherwise the first attempt takes the pod and its runtime fails after its first write, and
-		// the Sandbox is gone from then on.
+		name         string
 		foundNothing bool
-		// died leaves the failed attempt as a daemon that died in it leaves its row: not counted.
-		died bool
-		// failure is the error the failed attempt's row logs.
-		failure string
-		// note is what the mark says of the teardown after the failed attempt.
-		note store.ReleaseTeardown
-		// records is how many releases the retry leaves recorded, and line the one line it logs.
-		records int
-		line    string
+		died         bool
+		failure      string
+		note         store.ReleaseTeardown
+		records      int
+		line         string
 	}{
 		{name: "an attempt that took the pod and failed before its record",
 			failure: "the Secrets of the issue's Sandbox could not be deleted", note: store.TeardownReached, records: 1, line: idleRigUnownedTeardown},
@@ -125,8 +107,6 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 			if err := rig.runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the teardown once: %v", err)
 			}
-			// The attempt failed where the row says: before the record, or at the end of the pod's
-			// hold of a teardown that records nothing. Either way no release is recorded yet.
 			failed := loggedMessages(t, logs.String(), "outbox row failed")
 			if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), tc.failure) || faults.refused != tc.foundNothing {
 				t.Fatalf("the failed attempt's lines = %v and the end of the pod's hold was refused = %t; want one failure naming %q, refused only for a teardown that found nothing",
@@ -144,14 +124,11 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 			if attempts != 1 || store.ReleaseTeardown(note) != tc.note {
 				t.Fatalf("after the failed attempt the teardown has %d attempts and its mark says %q, want 1 and %q", attempts, note, tc.note)
 			}
-			// The Sandbox is gone before the retry, so the retry's runtime takes nothing.
 			gone()
 			teardownDueAgain(t, rig, tc.died)
 			rig.drain(t)
 
 			retriedTeardownRecorded(t, rig, tc.records)
-			// The retry asked the runtime again: no record named the mark, so it did not read the
-			// mark as a release that took its pod (store.ReleaseDecision.PodTaken).
 			asked := rig.rt.teardownsAsked()
 			if !slices.Equal(asked, []string{"ReleaseIssue", "ReleaseIssue"}) {
 				t.Fatalf("the runtime was asked %v, want the release's teardown twice: the retry found no record and asked again", asked)
@@ -171,9 +148,6 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 	}
 }
 
-// clearFaults is the release's store with the clear of a release's mark refused once
-// (ClearIssueRelease), the last act of a teardown, after its record. Every other call reaches the
-// real store.
 type clearFaults struct {
 	outboxTrees
 	refused bool
@@ -208,9 +182,8 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 		rig.w.releaseUnownedPods(ctx)
 	}
 	for _, release := range []struct {
-		name  string
-		queue func(t *testing.T, rig *idleRig)
-		// line is the release line the teardown logs once it has recorded the release.
+		name         string
+		queue        func(t *testing.T, rig *idleRig)
 		line         string
 		refuseRecord bool
 	}{
@@ -241,7 +214,6 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
 			}
 			if release.refuseRecord {
-				// Refuse the real store's insert until the first attempt has run.
 				if _, err := rig.pool.Exec(ctx, `alter table pod_releases add constraint test_refuses_release_record check (false)`); err != nil {
 					t.Fatalf("refuse the release's record: %v", err)
 				}
@@ -260,7 +232,6 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 				if got := loggedMessages(t, logs.String(), release.line); len(got) != 0 {
 					t.Fatalf("the teardown whose record failed logged %d lines %q, want none: the line follows the record", len(got), release.line)
 				}
-				// The record's error is logged once, by the row's failure, and by no line of its own.
 				refused := loggedLines(t, logs.String(), "test_refuses_release_record")
 				if len(refused) != 1 || refused[0]["msg"] != "outbox row failed" || refused[0]["kind"] != "issue_release" {
 					t.Fatalf("the lines that name the refused record = %v, want one: the teardown row's failure", refused)

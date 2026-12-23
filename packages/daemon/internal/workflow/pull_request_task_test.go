@@ -32,16 +32,12 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	// Each child stands at admitted, where its rows put it: no task of it has left its wait.
 	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	}
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
-	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
-	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-" + key, Source: record.PlanSourceOwner,

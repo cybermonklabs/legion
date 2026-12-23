@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loadedStateCase is one record state of a task, on its issue, and the core state the loader must give it.
 type loadedStateCase struct {
 	name  string
 	l     line
@@ -18,10 +17,6 @@ type loadedStateCase struct {
 	want  workflow.TaskState
 }
 
-// loadedStateCases is each state the store holds for a task (plan_tasks_state_check, store migration
-// 20261206214137_task_attestations: waiting, running, held, passed, done, stopped, left), and a run with no plan rows on
-// each state of its issue, with the core state line.state gives it. A planned line steps, then reviews, retro and
-// merge, so its done task merges.
 func loadedStateCases() []loadedStateCase {
 	steps := []record.PlanStep{{Position: 1}}
 	planned := func(state record.TaskState, reason record.HoldReason) line {
@@ -51,15 +46,10 @@ func loadedStateCases() []loadedStateCase {
 	}
 }
 
-// loadedFour is the core's states outside a hold, the Lean copy's LoadedState (Fact.lean): what the review handler
-// reads of a task it reviews.
 var loadedFour = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed, workflow.TaskVerifying, workflow.TaskDone}
 
-// loadedHolds is the core's holds, which the Lean copy's NoHolds excludes.
 var loadedHolds = []workflow.TaskState{workflow.TaskHeld, workflow.TaskHeldForChildren, workflow.TaskAwaitingChildren}
 
-// loadedStateFaults is each case state gives a state other than the one the record holds, or a state that is none of
-// the core's four and no hold.
 func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []string {
 	var faults []string
 	for _, c := range loadedStateCases() {

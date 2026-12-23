@@ -63,16 +63,12 @@ type TurnEnd struct {
 // Code bridge writes a start with none (internal/claudebridge), which is a step with no call to
 // name.
 type ToolStep struct {
-	Claim     claim.Token
-	Tool      string
-	CallID    string
-	ArgsBytes int
-	ArgsHash  string
-	End       bool
-	// ConnSequence is the registration sequence of the connection the frame arrived on
-	// (Conn.Sequence), as LateRefusal carries it: the supervisor compares it with the claim's
-	// live connection, and a frame of a connection that has since been replaced says what the
-	// agent was doing, not what it is doing now.
+	Claim        claim.Token
+	Tool         string
+	CallID       string
+	ArgsBytes    int
+	ArgsHash     string
+	End          bool
 	ConnSequence uint64
 }
 
@@ -131,26 +127,14 @@ type PromptResult struct {
 // there too. Error is OMP's reason, verbatim, for the log, and Outcome the member minted here from
 // the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
 type LateRefusal struct {
-	Claim      claim.Token
-	DeliveryID string
-	Error      string
-	Outcome    runtime.Outcome
-	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
-	// backlog: it answers a prompt an earlier connection sent.
-	Replayed bool
-	// Unanswered is a refusal for a prompt this connection sent and stopped waiting on: its wait
-	// ran out before any answer came (runtime.ErrPromptUnanswered), and this is that answer, late.
-	// It says the prompt ran no turn.
-	Unanswered bool
-	// ConnSequence is the registration sequence of the connection the refusal arrived on
-	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
-	// through.
+	Claim        claim.Token
+	DeliveryID   string
+	Error        string
+	Outcome      runtime.Outcome
+	Replayed     bool
+	Unanswered   bool
 	ConnSequence uint64
-	// Request is the request id of the prompt refused, as the refusal names it (Conn.Prompt): every
-	// prompt of a task carries its one delivery id, so only the request tells which send of the
-	// task is refused. A refusal the shim fans out to a later request of the same delivery names
-	// that later request (shimwire's Dedupe).
-	Request string
+	Request      string
 }
 
 // Answered is OMP's message_end of an assistant message: the model that answered, under
@@ -214,14 +198,6 @@ func (Closed) isEvent()       {}
 func (Drained) isEvent()      {}
 func (Passed) isEvent()       {}
 
-// eventQueue is the ordered, unbounded hand-off between every connection's reader and the one
-// channel Events() returns.
-//
-// Unbounded because a connection's reader is also the goroutine that answers its requests: a
-// reader parked on a full channel would leave a GetState answer unread behind it, and a consumer
-// that asked for that state before draining the channel would wait on itself. The shipped
-// listener has the same property by construction — its callbacks never wait on a consumer. What
-// grows it is one small struct per turn boundary, not per frame.
 type eventQueue struct {
 	mu     sync.Mutex
 	items  []Event
@@ -243,8 +219,6 @@ func (q *eventQueue) push(event Event) {
 	q.signal()
 }
 
-// close ends the queue: every event already pushed is still delivered, then the channel closes.
-// Nothing may push after it; the listener calls it once every connection's reader has returned.
 func (q *eventQueue) close() {
 	q.mu.Lock()
 	q.closed = true

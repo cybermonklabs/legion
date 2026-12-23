@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// basisAt is LEGION-100's approval of version 3 of its spec, registered at registered.
 func basisAt(registered time.Time) record.GateBasis {
 	return record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 3,
 		Approval: record.EventMark{Seq: 31, At: registered.Add(-time.Hour)}, Approver: "user:alice",

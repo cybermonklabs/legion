@@ -22,8 +22,6 @@ import (
 // one, and is resumed from nowhere.
 func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testing.T) {
 	t.Parallel()
-	// What stands in the daemon's legion.yaml. It is written with no password in it, so the line
-	// itself carries no credential; the file is the daemon's key all the same (config.DaemonKeyFiles).
 	const dsn = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
 	host := &paneUserSessions{find: nothingFound, carry: func(wanted paneuser.CarrySessionRequest) paneuser.ActLine {
 		path := filepath.Join(wanted.Dir, wanted.Name)
@@ -36,8 +34,6 @@ func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testi
 		return paneuser.ActLine{Kind: paneuser.LineDone, Path: path}
 	}}
 	p := newPaneUserRuntime(t, host, nil)
-	// The daemon's own legion.yaml, where an operator keeps it: under the daemon's home, which no
-	// pane searches and the pane user cannot read.
 	key := filepath.Join(p.stateDir, "daemon-home", ".config", "legion", "legion.yaml")
 	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
 		t.Fatal(err)
@@ -46,8 +42,6 @@ func TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession(t *testi
 		t.Fatal(err)
 	}
 
-	// The claim's next launch, resuming what its agent registered. Whether it refuses or starts a
-	// fresh agent is the runtime's to decide.
 	_ = p.resume(t, key, "")
 
 	if slices.Contains(host.ops, paneuser.OpCarrySession) {

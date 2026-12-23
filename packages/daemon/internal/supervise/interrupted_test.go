@@ -1,10 +1,5 @@
 package supervise
 
-// A worker whose process dies in a turn of its task is relaunched as the same session, and Oh My Pi
-// does not continue an interrupted turn on resume, so the task goes back to waiting for the
-// relaunched agent (interrupted). These tests pin what that take-back keeps, what it changes, and
-// what a write that fails leaves behind.
-
 import (
 	"testing"
 

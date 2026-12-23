@@ -43,8 +43,6 @@ const (
 	DaemonSeedVariable     = "NATS_DAEMON_NKEY_SEED"
 )
 
-// names are the three names one seed is read under: the configuration key naming its file, the
-// variable naming its file, and the variable holding it.
 type names struct{ fileKey, fileVariable, variable string }
 
 var (
@@ -103,18 +101,11 @@ func SeedFile(file string) (string, error) {
 	return fileSource(paneSeed.fileKey, file, config.ReadPrivateSecretPointer).seed()
 }
 
-// seedSource is one place a seed is read from: the key or variable that names it (setting), its
-// name, which every refusal of what it holds carries (the setting, and a file's path), and read,
-// which answers the seed or why the source holds none.
 type seedSource struct {
 	setting, name string
 	read          func() (string, error)
 }
 
-// resolve is the one precedence every reader of a seed shares, under n's names: file when the
-// configuration names one, else the file variable when set, else the seed variable when set,
-// whatever each holds; ok is false when none is. read reads a file source (the key or variable
-// naming it, and its path).
 func resolve(n names, file string, lookup func(string) (string, bool), read func(key, path string) (string, error)) (seedSource, bool) {
 	if file != "" {
 		return fileSource(n.fileKey, file, read), true
@@ -138,12 +129,10 @@ func resolve(n names, file string, lookup func(string) (string, bool), read func
 	return seedSource{}, false
 }
 
-// fileSource is the file path that key (a configuration key or a variable) names, which read reads.
 func fileSource(key, path string, read func(key, path string) (string, error)) seedSource {
 	return seedSource{key, fmt.Sprintf("%s (%s)", key, path), func() (string, error) { return read(key, path) }}
 }
 
-// seed is the source's seed, refused unless it is a user's nkey seed.
 func (s seedSource) seed() (string, error) {
 	seed, err := s.read()
 	if err != nil {
@@ -200,12 +189,6 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 	return dial(urls, name, options)
 }
 
-// dial is the dial Connect and ConnectService share, once each has refused what it refuses and
-// added its credential to options: urls joined with commas, the server list nats.go reads, with
-// options and then the options every daemon connection carries, so neither function can drop one:
-// detectSilentCuts, no reconnect buffer (nats.ReconnectBufSize(-1), Connect) and nats.Name(name),
-// last, so these pings, this buffer and this name hold whatever the options before them set. A
-// connect that fails prints as its class alone (natsconn.ConnectionError).
 func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error) {
 	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
 	conn, err := nats.Connect(strings.Join(urls, ","), options...)
@@ -215,19 +198,6 @@ func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error)
 	return conn, nil
 }
 
-// unreadableURL refuses the first of urls that nats.go would read other than as written once
-// Connect joins the list with commas: one holding a comma (natsurl.CommaReason), or one the rules
-// natsurl.CheckEntries runs on the list as nats.go reads it refuse (a URL that does not parse, an
-// "@" after its host, a websocket URL whose handshake URL does not parse, a later scheme-less URL
-// read with the pool's scheme), each read trimmed and an empty one dropped, as nats.go reads them.
-// Not the tail rule: the configuration ran it (config.readNatsURLs runs natsurl.Check on the list,
-// and refuses every unquoted flow item that carries a user name, so a YAML list that split a
-// credential at its comma never loads), and Connect dials what the configuration accepted, so a
-// later entry with a user name and any scheme connects. Nor the configuration's mixing and address
-// rules: every rule here is one the configuration runs too, so Connect refuses no list it loads. It
-// names the URL by its position in urls alone, as the configuration's refusal of a nats_urls entry
-// does (config.readNatsURLs), with natsurl's fixed reason: any text of such a URL can be a part of
-// the credential, and url.Parse's error quotes the URL whole.
 func unreadableURL(urls []string) error {
 	for index, raw := range urls {
 		if strings.Contains(raw, ",") {
@@ -240,7 +210,6 @@ func unreadableURL(urls []string) error {
 	return nil
 }
 
-// fullCommit is a whole commit id, the only form of a build a connection name carries.
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // ConnectionName is name with the build of the binary built from commit revision after it,
@@ -264,31 +233,17 @@ func ReconnectForever() nats.Option {
 	return nats.MaxReconnects(-1)
 }
 
-// silentCutPingInterval and silentCutMaxPingsOut are the pings of detectSilentCuts. nats.go counts
-// a ping out at each interval and declares the connection stale on the interval that would put a
-// third one out, and any PONG clears the count, so a server that stops answering is found two to
-// three seconds later, while a PONG may still take two seconds before a loaded server is taken for
-// a cut one. The daemon's ReconnectForever makes that mistake cheap: a false cut costs a redial,
-// never a closed connection.
 const (
 	silentCutPingInterval = time.Second
 	silentCutMaxPingsOut  = 2
 )
 
-// detectSilentCuts is the connection option, set by dial itself on every connection Connect and
-// ConnectService open, that finds a server which stops answering without closing the connection:
-// packets that stop, with no reset. nats.go's own defaults (a ping every two minutes, two
-// outstanding) leave the daemon reading connected for minutes into such a cut, and the daemon reads
-// nothing in those minutes. A connection declared lost here reconnects as one whose server closed
-// it does.
 func detectSilentCuts(o *nats.Options) error {
 	o.PingInterval = silentCutPingInterval
 	o.MaxPingsOut = silentCutMaxPingsOut
 	return nil
 }
 
-// permissionRefusal is the operation and subject a server's permissions violation names
-// (`Permissions Violation for Subscription to "<subject>"`, or `… Publish to …`).
 var permissionRefusal = regexp.MustCompile(`(?i)(publish|subscription) to "([^"]+)"`)
 
 // LogEvents is the connection option that logs what the server reports about the connection
@@ -309,7 +264,6 @@ var permissionRefusal = regexp.MustCompile(`(?i)(publish|subscription) to "([^"]
 // own Close runs neither of the last two.
 func LogEvents(log *slog.Logger) nats.Option {
 	return func(o *nats.Options) error {
-		// Connect has set the servers by the time an option runs (nats.Connect).
 		servers := slices.Clone(o.Servers)
 		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
 			if fault.NATS(fault.NATSAsync, err).Class != fault.Permanent {
@@ -326,7 +280,6 @@ func LogEvents(log *slog.Logger) nats.Option {
 			}
 			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))
 		}
-		// A nil cause is a terminal close, which ClosedCB logs with its cause.
 		o.DisconnectedErrCB = func(_ *nats.Conn, err error) {
 			if err != nil {
 				log.Warn("NATS connection lost", "error", natsconn.ConnectionClass(err))
@@ -335,9 +288,6 @@ func LogEvents(log *slog.Logger) nats.Option {
 		o.ReconnectedCB = func(c *nats.Conn) {
 			log.Info("NATS connection restored", "server", natsconn.ServerPosition(servers, c.ConnectedUrl()))
 		}
-		// The daemon's own Close runs no callback (NoCallbacksAfterClientClose), so a close here is
-		// terminal and its cause is the connection's LastError. A permission refusal or a slow
-		// consumer also sets LastError and leaves it set, but only while the connection is up.
 		o.NoCallbacksAfterClientClose = true
 		o.ClosedCB = func(c *nats.Conn) {
 			if err := c.LastError(); err != nil {
@@ -388,8 +338,6 @@ func PublicKey(seed string) (string, error) {
 	return user.PublicKey()
 }
 
-// userKey is seed's key pair, refused, naming source, when seed is no nkey seed or the seed of
-// something other than a user.
 func userKey(seed, source string) (nkeys.KeyPair, error) {
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {

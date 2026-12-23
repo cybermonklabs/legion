@@ -16,10 +16,6 @@ const (
 	checkStatesH3   = "3333333333333333333333333333333333333333"
 )
 
-// Each test of this file holds the store as a Store, the interface a reader outside this package
-// reads it through, so a check-state method Store does not carry fails the build of these tests.
-
-// headStatesOf is what the store holds of issue's checks at head of checkStatesRepo.
 func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates {
 	t.Helper()
 	var records Store = NewStore()

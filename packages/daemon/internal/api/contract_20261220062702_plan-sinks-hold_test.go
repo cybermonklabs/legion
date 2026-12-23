@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planSinksIssue is an issue held for its plan's tasks that no task needs (record.HoldPlanSinks).
 const planSinksIssue = "LEGION-238"
 
 // A caller below the plan-sinks-hold entry reads `holdReason` with a `z.enum` of the three reasons

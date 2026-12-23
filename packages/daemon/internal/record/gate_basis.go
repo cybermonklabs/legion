@@ -5,12 +5,6 @@ import (
 	"time"
 )
 
-// The rules of a step that an ancestor's approval opens, or that waits on an ancestor's open
-// approval request (dispatch://INFRA-3320, R1 to R3), written once here, where both the store's
-// reader and internal/classify reach them. Each transition takes the gate as the caller holds it
-// and returns the gate after the move, as classify.ApplyDesignGateEvent does, and none writes
-// through a pointer of the gate it is given, so a caller that compares the two reads what moved.
-
 // OnBasis says whether a basis stands open on the step: an ancestor's approval opened it, and no
 // new version of the issue's own document, review of it at the version registered or later, or
 // re-registration has ended it since.
@@ -60,9 +54,6 @@ func (g DesignGate) RestsOnIssue(ancestor string) bool {
 	return ancestor != "" && (slices.Contains(g.RestsOn, ancestor) || g.Basis != nil && g.Basis.Issue == ancestor)
 }
 
-// openedAt is the moment the step opened, as the waiting line orders it (TreeGate.OpenedAt): the
-// daemon's own time of the registration for a step a basis opened, never zero, and where Dispatch
-// recorded the person's approval otherwise.
 func (g DesignGate) openedAt() time.Time {
 	if g.OnBasis() {
 		return g.Basis.RegisteredAt
@@ -101,7 +92,6 @@ func OpenOnBasis(gate DesignGate, basis GateBasis) DesignGate {
 	registered := basis.RootVersion
 	gate.ApprovedVersion, gate.ApprovedMark = &registered, EventMark{}
 	if !slices.Contains(gate.RestsOn, basis.Issue) {
-		// Clipped, so the append never writes into the backing array of the caller's gate.
 		gate.RestsOn = append(slices.Clip(gate.RestsOn), basis.Issue)
 	}
 	return gate
@@ -194,17 +184,6 @@ func RegisteredRootVersion(gate DesignGate) int {
 	return gate.Verdict.Version
 }
 
-// heldByPerson says whether a person's own approval of the issue's own document holds the step,
-// which no basis outranks (R3): OpenOnBasis and PendOnBasis leave such a step as it is. A step a
-// basis stands open on is held by that basis, not by a person. Any other step is held, in version
-// mode, where GateOpen reads it open, an approval of the latest version; in hash mode, where
-// Dispatch's verdict on the root's own document is that the approval stands (GateVerdict.Current),
-// which the row keeps under a basis too. Where no digest is owed that is the verdict at the latest
-// version, so an approval of an older version that Dispatch reports current holds the step and a
-// changes request does not; inside a fill window (DigestOwed) it is the standing of the person's
-// approval at the verdict's version, so a version that owes its digest leaves a standing approval
-// holding it. It reads no told standing (ToldOpen): the standing a basis told stays on the row
-// after that basis ends or turns pending, and says nothing of a person's approval.
 func heldByPerson(gate DesignGate) bool {
 	switch {
 	case gate.OnBasis():
@@ -215,18 +194,6 @@ func heldByPerson(gate DesignGate) bool {
 	return gate.Verdict.Current
 }
 
-// basisAsWritten is gate as this release reads a row whose basis a release before the basis
-// moved: such a release names none of the basis columns, so a write of its own leaves them on a
-// row whose approval it changed. A standing basis is only ever written at the step's latest
-// version with no mark of a person's (OpenOnBasis), so a row read otherwise is the earlier
-// release's move, and is read as this release's rule would have made it: a changes request (no
-// approval) or a person's approval (a mark) ended the basis and the approval it kept; a newer
-// version (an approval below the latest) closed it, falling back to the kept approval rather than
-// to the version the basis opened. That last reading holds only where no digest is owed
-// (DigestOwed): a version of the issue's own document that owes its digest raises the latest
-// version under this release too, and leaves the basis for the digest to settle. A pending row a
-// person's approval opened at its latest version, or whose own verdict reads it open, has ended
-// its wait. The next write of the row clears what is left (Store.PutGate).
 func basisAsWritten(gate DesignGate) DesignGate {
 	switch {
 	case gate.PendingOnBasis() && (approvedAtLatest(gate) || GateOpen(gate)):

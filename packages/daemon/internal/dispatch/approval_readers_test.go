@@ -21,23 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-// updateApprovalReads makes TestBaselineApprovalReadReplaysTheCapturedAnswers write
-// daemon-approval-reads.json rather than require it.
 var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts/fixtures/approval-readers/daemon-approval-reads.json")
 
-// approvalReaderFixtures is packages/contracts/fixtures/approval-readers from this package: the
-// answers Dispatch's own routes gave about a document's reviews and approval, which
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers in packages/envoy/internal/dispatch/api
-// captures, and what this client sent for them and read of them.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
 
-// carriedReason is the reason Dispatch wrote on the approval it carried to version 3 of the
-// captured notes. The baseline tells that carry by its carries_version (Review.CarriesVersion,
-// intake's DispatchArtifact.Carry), never by these words.
 const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
-// approvalReaderAnswers is one captured fixture's answers, by scenario, each the bytes Dispatch
-// answered (indented by the capture).
 func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(approvalReaderFixtures, name))
@@ -51,8 +40,6 @@ func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage
 	return answers
 }
 
-// sentRequest is what one request of the client looked like to the server that took it: its
-// method, path, query, headers and how many body bytes it carried.
 type sentRequest struct {
 	Method    string            `json:"method"`
 	Path      string            `json:"path"`
@@ -61,7 +48,6 @@ type sentRequest struct {
 	BodyBytes int               `json:"body_bytes"`
 }
 
-// recordedRequest is r as the server took it.
 func recordedRequest(t *testing.T, r *http.Request) sentRequest {
 	t.Helper()
 	var body bytes.Buffer
@@ -75,7 +61,6 @@ func recordedRequest(t *testing.T, r *http.Request) sentRequest {
 	return sentRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Headers: headers, BodyBytes: body.Len()}
 }
 
-// replayServer serves one captured body at a time at any path, and keeps each request it took.
 type replayServer struct {
 	mu       sync.Mutex
 	body     []byte
@@ -101,7 +86,6 @@ func newReplayServer(t *testing.T) *replayServer {
 	return server
 }
 
-// serve makes body the answer of every later request, and answers the requests taken so far.
 func (s *replayServer) serve(body []byte) []sentRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,7 +94,6 @@ func (s *replayServer) serve(body []byte) []sentRequest {
 	return taken
 }
 
-// withEveryReview is body, a captured review list, with change applied to each review.
 func withEveryReview(t *testing.T, body []byte, change func(review map[string]any)) []byte {
 	t.Helper()
 	var reviews []map[string]any
@@ -127,8 +110,6 @@ func withEveryReview(t *testing.T, body []byte, change func(review map[string]an
 	return changed
 }
 
-// approvalRead is what TestBaselineApprovalReadReplaysTheCapturedAnswers records of one read: the
-// request the client sent, the Approval it decoded and the verdicts that Approval gives.
 type approvalRead struct {
 	Request                sentRequest `json:"request"`
 	Approval               Approval    `json:"approval"`
@@ -305,9 +286,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 	sessionsPlanReview := Review{Version: 1, State: "approved", Actor: Actor{Kind: "session", ID: "session-0123456789abcdef"}, At: at(11),
 		Kind: new("plan_review"), CarryKnown: true}
 	wants := map[string]struct {
-		reviews []Review
-		// before is the version ApprovedVersionBefore is asked about, approved the version it
-		// answers, and passed the approvals it passes over as no person's.
+		reviews          []Review
 		before, approved int
 		passed           []Review
 	}{

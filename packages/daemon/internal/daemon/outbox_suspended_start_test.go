@@ -37,7 +37,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		// works is the one task the worker is left with once the slot has come.
 		works string
 	}{
 		{"suspended by the linger", supervise.StateSuspended, owedTask},
@@ -56,9 +55,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
 			}
-			// The claim as the daemon holds it when the tree stopped and the re-admission comes:
-			// stopped where it stood, keeping its session and the unconfirmed task of the phase it
-			// was working.
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: tc.state, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 				SuspendedBy: supervise.SuspendedByDaemon,
@@ -79,9 +75,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 			}
 
-			// The start as the re-admission writes it, with no slot for the issue: one row, which
-			// carries the phase's task and which the outbox holds unclaimable until the slot comes
-			// (record.Store's outboxInOrder).
 			owed := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Generation: issue.Generation, Phase: issue.Phase, Task: owedTask, ResumeTask: true, NeedsSlot: true}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, owed, clock))
@@ -101,8 +94,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 				t.Fatalf("outbox rows while the issue holds no slot = %d, want the one start waiting for the slot", left)
 			}
 
-			// The slot comes: that row brings the claim back, and exactly one task reaches the
-			// worker — never the kept one and a second prompt of its own.
 			holdSlot(t, pool, issue.Key)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the start row: %v", err)

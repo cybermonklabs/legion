@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// completionsOf is each row of rows that holds a completion, a handoff Commit or a handoff Record,
-// and, of those, each whose Completed is not above 0.
 func completionsOf(rows []workflow.Row) (held, uncompleted []workflow.Row) {
 	for _, row := range rows {
 		if row.Commit == "" && row.Record == "" {

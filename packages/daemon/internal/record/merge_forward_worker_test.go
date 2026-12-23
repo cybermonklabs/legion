@@ -45,8 +45,6 @@ func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 			})
 		}
 	}
-	// The architect works the owner's acceptance, and no hold or landed reaches it: the ask's
-	// checks-red notice tells it.
 	owners := Issue{Key: "LEGION-208", Running: []RunningStep{{Task: "default", Place: TaskPlace{Kind: PlaceStep, Position: 5}, Role: claim.RoleArchitect, Phase: phase.Accepting}}}
 	for _, step := range []MergeForwardStep{MergeForwardHold, MergeForwardLanded} {
 		if worker, told := MergeForwardWorker(step, owners, nil, "", phase.Accepting); told || worker != claim.RoleArchitect {

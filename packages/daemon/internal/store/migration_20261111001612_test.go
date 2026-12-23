@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// releaseKindVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const releaseKindVersion = 20261111001612
 
 // A release's mark says which of the two rules wrote it. The idle rule releases a pod whose
@@ -52,7 +50,6 @@ func TestAReleaseMarkNamesItsRuleWith20261111001612(t *testing.T) {
 	}
 	t.Logf("before the migration the mark that names no role is refused: %v", err)
 
-	// The release in flight across the migration, which it must keep.
 	if err := mark("LEGION-209", "implementer"); err != nil {
 		t.Fatalf("mark the idle release standing before the migration: %v", err)
 	}

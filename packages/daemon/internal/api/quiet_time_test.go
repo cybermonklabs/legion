@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// quietTimeState is a state whose two issues of one live tree carry that tree's quiet time — the
-// root, which holds a slot, and a child of it past its own review, which holds none — beside an
-// issue of a tree that has left the workflow, which carries neither key. The pair is the tree's,
-// so the two members carry the same two values, which is what a reader of either of them reads.
 func quietTimeState() State {
 	movedAt := time.Date(2026, 11, 9, 7, 30, 0, 0, time.UTC)
 	quiet := 2.5
@@ -30,12 +26,6 @@ func quietTimeState() State {
 	}
 }
 
-// quietTimesServed is the tree quiet time of every issue of a state body that carries one, by
-// issue key: the raw movement and the raw hours, read by name (TreeMovedAtField, QuietHoursField).
-// An issue carrying neither key is in no entry, because whether the keys are on the wire at all
-// is what the strip is read by: a reader below quietTimeContract is to be served neither, whether
-// its own schema would refuse a key it does not name or quietly drop it. An issue carrying one of
-// the two alone is an entry all the same, so that half a measure is seen rather than passed over.
 func quietTimesServed(t *testing.T, body []byte) map[string][2]json.RawMessage {
 	t.Helper()
 	var state struct {

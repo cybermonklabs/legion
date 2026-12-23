@@ -39,8 +39,6 @@ func TestResolveFindsTheCheckInTheDocumentedOrder(t *testing.T) {
 	if err := os.WriteFile(pointer, []byte(pointed+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Isolated puts HOME and the configuration home under it in the environment, so the pointer
-	// file above is the one Resolve reads.
 	base := fixtureenv.Isolated(home)
 	for _, tc := range []struct {
 		name  string
@@ -148,7 +146,6 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 		env               []string
 	}{
 		{name: CheckVar, said: CheckVar, env: []string{CheckVar + "=" + checkName, withBin}},
-		// PATH holds no file of the check's name here, or PATH would answer before the pointer.
 		{name: "the pointer file", said: "the pointer file " + pointer, env: []string{"PATH=/usr/bin:/bin"}},
 		{name: "the Check option", said: "the guard's own Check option", check: checkName, env: []string{withBin}},
 	} {
@@ -286,7 +283,6 @@ func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 	})
 }
 
-// aHeldCheck is a held check whose every manifest file holds the copy of its name.
 func aHeldCheck() heldCheck {
 	held := heldCheck{files: map[string][]byte{}}
 	for _, name := range ManifestFiles {
@@ -339,7 +335,6 @@ func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
 		Visibility: answers(Public, &asked),
 		Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
 	})
-	// An owner GitHub serves none under: a name beginning with a hyphen.
 	err := guard.Text(bound(t), TextRequest{Repo: "-invented-org/invented-repo", Text: "a clean title\n"})
 	failed := setupFailure(t, err)
 	if !strings.Contains(failed.Why, "no repository GitHub serves") {
@@ -391,20 +386,10 @@ exit 0
 	}
 }
 
-// stopsAfterItsInput is a stand-in shared check that reads its standard input, as the real one
-// does, and then waits on a sleep that outlasts any test binary's deadline, so it never answers on
-// its own: a check whose git waits on a remote that never answers, as the guard sees one. The sleep
-// is bash's child in the check's own process group, and the check writes its pid to pids.
 func stopsAfterItsInput(pids string) string {
 	return "cat >/dev/null\nsleep 86400 &\necho $! >" + shQuote(pids) + "\nwait\n"
 }
 
-// stoppedPush is a push under ctx through a guard whose shared check is stopsAfterItsInput, as
-// the setup failure it must be, and how long the push took, once the stop the guard made of the
-// check has also ended the check's sleep (sleepEnded). onceSleeping runs on the test's goroutine
-// as soon as the check has written its sleep's pid; a push that answers before then fails the row.
-// The shared check runs before a push reads anything of its repository, so the push needs none. It
-// also answers the pid file and the call's start, for the interval to an event deadline.
 func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*SetupFailure, time.Duration, string, time.Time) {
 	t.Helper()
 	pids := filepath.Join(t.TempDir(), "sleep")
@@ -450,8 +435,6 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 	return failed, took, pids, began
 }
 
-// answered runs call and waits for it to return with testwait.Receive: a call that never returns
-// fails the row by name before the package's timeout, and one a loaded machine makes slow passes.
 func answered(t *testing.T, what string, call func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -462,11 +445,6 @@ func answered(t *testing.T, what string, call func()) {
 	testwait.Receive(t, what, done)
 }
 
-// sleepEnded waits, with the test binary's deadline as its only bound (testwait.Eventually), for the
-// sleep whose pid a stand-in, a shared check or a promisor's upload-pack, wrote to pids to be gone:
-// the kill the guard sends the process group of the program it started reaches it. A sleep the
-// kill missed would run on for a day, past any deadline, so the wait fails the row by name; it is
-// killed when the test ends, whatever the wait read.
 func sleepEnded(t *testing.T, pids string) {
 	t.Helper()
 	text, err := os.ReadFile(pids)
@@ -485,19 +463,15 @@ func sleepEnded(t *testing.T, pids string) {
 	testwait.Eventually(t, fmt.Sprintf("the stand-in's sleep (pid %d) to end with the process group the guard stopped", pid), func() bool { return !sleepRunning(pid) })
 }
 
-// sleepRunning is whether pid is a sleep that has not exited: its /proc entry names sleep and its
-// state is not a zombie's.
 func sleepRunning(pid int) bool {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return false
 	}
-	// The fields after the command's closing parenthesis begin with the state.
 	name, rest, ok := strings.Cut(string(stat), ") ")
 	return ok && strings.HasSuffix(name, "(sleep") && !strings.HasPrefix(rest, "Z")
 }
 
-// says fails the test for each of wants that the setup failure's line does not hold.
 func says(t *testing.T, failed *SetupFailure, wants ...string) {
 	t.Helper()
 	for _, want := range wants {
@@ -507,17 +481,11 @@ func says(t *testing.T, failed *SetupFailure, wants ...string) {
 	}
 }
 
-// boundAfterCheck gives the caller its bound at the first Deadline query after the shared check
-// is released. holdCheck's FIFO holds that check until a writer meets its reader. Releasing it
-// starts no clock: the check's remaining work and any delay before the first query consume none
-// of the interval. Later work, including a push's destination read, can consume some of it.
-// An earlier Deadline query returns no deadline and records a failure for stopSaid.
 type boundAfterCheck struct {
 	*testwait.PassedDeadline
-	bound time.Duration
-	let   chan struct{}
-	early atomic.Bool
-	// mu guards the interval and its timer, armed once at the first post-release query.
+	bound    time.Duration
+	let      chan struct{}
+	early    atomic.Bool
 	mu       sync.Mutex
 	firstAsk time.Time
 	deadline time.Time
@@ -544,15 +512,12 @@ func (c *boundAfterCheck) Deadline() (time.Time, bool) {
 	return c.deadline, true
 }
 
-// interval is the first post-release query and its deadline, both zero if no such query occurred.
 func (c *boundAfterCheck) interval() (time.Time, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.firstAsk, c.deadline
 }
 
-// answered keeps the guard-call worker available for holdCheck's cleanup join if the verdict wait
-// ends before the call does.
 func (c *boundAfterCheck) answered(t *testing.T, what string, call func()) {
 	t.Helper()
 	c.callDone = make(chan struct{})
@@ -563,8 +528,6 @@ func (c *boundAfterCheck) answered(t *testing.T, what string, call func()) {
 	testwait.Receive(t, what, c.callDone)
 }
 
-// holdCheck replaces guard's shared check with one held on a FIFO. Its caller's interval starts
-// at the first post-release Deadline query, not at the FIFO release.
 func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck {
 	t.Helper()
 	dir := t.TempDir()
@@ -576,7 +539,6 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 	c := &boundAfterCheck{PassedDeadline: testwait.NewPassedDeadline(), bound: bound, let: make(chan struct{})}
 	released := make(chan error, 1)
 	t.Cleanup(func() {
-		// Pass also ends a call that never asked for Deadline and therefore armed no timer.
 		c.Pass()
 		defer func() {
 			c.mu.Lock()
@@ -585,7 +547,6 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 				c.timer.Stop()
 			}
 		}()
-		// Keep this reader open until the writer joins, even if it has not begun its open yet.
 		reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			t.Errorf("open the held check's cleanup reader: %v", err)
@@ -610,16 +571,6 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 	return c
 }
 
-// stopSaid is the sentence the stop beneath err says of program, its times as the guard says them
-// (spoken), once that stop is held to ctx, the call's context. The guard counts from the moment it
-// started program (Guard.run), so the start it counted from is the deadline less the bound, and
-// the moment of the stop is that start plus the run. The start must come no earlier than the
-// guard's first ask for the deadline after release (ctx's firstAsk), since the guard starts
-// program only after that ask, and before the deadline, which program ran until; the stop no
-// earlier than the deadline, which is what ended program, and no later than now, after the call
-// answered. So the bound is more than 0 and no more than the caller's, and the run no shorter than
-// the bound. None of these comparisons rounds, so however long the guard took before it started
-// program, the verdict is the same.
 func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) string {
 	t.Helper()
 	answered := time.Now()
@@ -923,9 +874,6 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 // and the stop to that first query and the caller's deadline (stopSaid), without rounding.
 func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 	t.Parallel()
-	// neverAnswers is the PATH entry of a directory whose one program is name, which sleeps past
-	// any test binary's deadline, in front of the test's own PATH: the guard's lookup finds it
-	// before the real one, and the check's bash still finds everything else.
 	neverAnswers := func(t *testing.T, name string) string {
 		dir := t.TempDir()
 		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
@@ -943,8 +891,6 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
-		// The read of the clone's promisor remotes, before the shared check, finds none (exit 1,
-		// no key matches), so the push is read after the check, as in a clone that is not partial.
 		guard := gitFirst(t, `case " $* " in
 *" ls-remote "*) exit 0 ;;
 *" config "*) exit 1 ;;

@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// The endpoint a pod's launcher serves: a socket in the generation's own private
-// directory, and an IAM login, which holds an `@`.
 var testEndpoint = Endpoint{
 	SocketDir: "/var/run/legion/private/generation-1",
 	Database:  "legion_sessions",
@@ -72,7 +70,6 @@ func TestValidInstanceIsTheConnectorsRule(t *testing.T) {
 	}
 }
 
-// testWriterAudience is a workload identity provider's full resource name, with placeholder ids.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 
 // A writer audience is valid exactly when it is a provider's full resource name whole: the IAM

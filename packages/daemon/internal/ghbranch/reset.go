@@ -90,9 +90,6 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		}
 	}
 	if !found {
-		// GitHub answers 404 for a branch it lacks and for a repository the token cannot see, so
-		// the repository is read before the base is named missing: a hidden repository is GitHub's
-		// not-found, as a create names it, and never no-base, which names a cause that is not one.
 		if _, err := Read(ctx, github, repo); err != nil {
 			return Result{}, err
 		}
@@ -110,9 +107,6 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 			result.Outcome = Made
 			return result, nil
 		}
-		// A branch another party made after the read is no refusal: GitHub refuses the create of
-		// a ref that exists, as Create reads it (alreadyExists), and the branch is read again and
-		// judged below as any other.
 		var answer *githubrest.Answer
 		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer.Body) {
 			return Result{}, fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, made)
@@ -152,7 +146,6 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 			result.Tip, result.Outcome = tip, Moved
 			return result, nil
 		}
-		// The branch moved after the read: its new tip is judged below, as any other.
 		tip = now
 	}
 	result.Tip = tip
@@ -171,26 +164,10 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 	return result, nil
 }
 
-// updateRefsMutation is GitHub's GraphQL mutation updateRefs over one ref: its update to afterOid
-// is made only while the ref points at beforeOid, and force allows an update that is no
-// fast-forward (GitHub's GraphQL reference, the Git category: updateRefs and RefUpdate).
 const updateRefsMutation = `mutation($repositoryId: ID!, $name: GitRefname!, $beforeOid: GitObjectID!, $afterOid: GitObjectID!, $force: Boolean!) {
   updateRefs(input: {repositoryId: $repositoryId, refUpdates: [{name: $name, beforeOid: $beforeOid, afterOid: $afterOid, force: $force}]}) { clientMutationId }
 }`
 
-// moveFrom moves branch of repo from the commit from to the commit to, with force, only while its
-// ref points at from (updateRefs's beforeOid), and answers whether it moved. The mutation names the
-// repository by its node id, which the REST API answers beside its name (`node_id`). A failure of
-// the mutation itself is a mutationFailure, so its refusal reads as the GraphQL API's. A refusal
-// GitHub answers in the mutation's errors reads the branch again: GitHub answers a stale beforeOid
-// with an error of no type and a generic message (a 200 with no data, seen when it was tried on a
-// scratch branch), so the refusal is judged by the branch rather than by its words. Where the
-// branch no longer points at from, it moved after the caller's read, and moveFrom answers false
-// and the branch's tip now. Where it still does, or GitHub no longer has it, the refusal is an
-// error naming GitHub's words. An answer with no errors and no update (a null updateRefs) moved
-// nothing GitHub says it moved, so it is judged by the branch the same way, and a branch that
-// points at to is the move: no answer that updated nothing is reported as a move. A rate limit or
-// any other failure is an error.
 func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, from, to string) (bool, string, error) {
 	ref := "refs/heads/" + branch
 	var repository struct {
@@ -241,9 +218,6 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 	return false, now, nil
 }
 
-// refCommit is the commit refs/heads/<branch> of repo names, and whether GitHub has that branch:
-// GitHub's 404 for the ref is no such branch, and every other answer other than 2xx is an error
-// naming the ref and wrapping GitHub's *githubrest.Answer.
 func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, bool, error) {
 	var read struct {
 		Object struct {

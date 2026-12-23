@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// Guarantees 7a and 8a: Cores/Workflow/DoneKept.lean.
-
 var doneKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.DoneKept",
 	"Workflow.DoneKept.step_keeps_tasks", "Workflow.DoneKept.run_keeps_tasks")
 
@@ -80,7 +78,6 @@ func TestLean_Faults_DoneEarly_refuted(t *testing.T) {
 	doneEarly.Check(t, "Workflow.Faults.DoneEarly.refuted")
 }
 
-// 7a(1) at the passed head.
 var doneOnStalePass = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneOnStalePass",
 	"Workflow.Faults.DoneOnStalePass.copy_keeps_passed", "Workflow.Faults.DoneOnStalePass.fires",
 	"Workflow.Faults.DoneOnStalePass.meets_no_head", "Workflow.Faults.DoneOnStalePass.attester_head_accepts",

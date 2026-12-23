@@ -105,14 +105,10 @@ func providerHTTPCode(in providerInput) string {
 
 var providerRows = [...]ruleRow[providerInput]{
 	{Turn, Architect, []rule[providerInput]{
-		// A gateway relays a cyber_policy refusal as a 503 or a 400, and a 400
-		// alone would fail the claim; the plugin has already moved its model.
 		{
 			input: "cyber_policy, any status", class: Transient, code: CyberPolicy,
 			matches: func(in providerInput) bool { return in.code == CyberPolicy },
 		},
-		// An outage can clear; a credential failure needs a fleet credential
-		// fixed, not a failure against each affected claim.
 		{
 			input: "401, 403, 408, 429, 500 and above (including 529)", class: Transient, codeFrom: providerHTTPCode,
 			matches: func(in providerInput) bool {
@@ -123,12 +119,10 @@ var providerRows = [...]ruleRow[providerInput]{
 			input: "other 4xx, including cost_cap and no_route", class: Permanent, codeFrom: providerHTTPCode,
 			matches: func(in providerInput) bool { return in.status >= 400 && in.status <= 499 },
 		},
-		// A cost cap can clear when raised.
 		{
 			input: "cost_cap without a permanent HTTP status", class: Transient, code: CostCap,
 			matches: func(in providerInput) bool { return in.code == CostCap },
 		},
-		// A usage limit or reserve that held the session's models back clears with time.
 		{
 			input: "no_route without a permanent HTTP status", class: Transient, code: NoRoute,
 			matches: func(in providerInput) bool { return in.code == NoRoute },

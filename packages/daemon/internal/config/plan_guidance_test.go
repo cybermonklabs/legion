@@ -73,8 +73,6 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 		t.Fatal(err)
 	}
 	absent := filepath.Join(dir, "absent.md")
-	// The largest file the bound takes, and one byte more: every owner reads the whole guidance at
-	// every launch, and under Kubernetes it travels in the launcher's start frame.
 	largest := filepath.Join(dir, "largest.md")
 	if err := os.WriteFile(largest, []byte(strings.Repeat("g", PlanGuidanceMaxBytes)), 0o644); err != nil {
 		t.Fatal(err)
@@ -83,7 +81,6 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 	if err := os.WriteFile(over, []byte(strings.Repeat("g", PlanGuidanceMaxBytes+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A FIFO is read forever by a plain read with no writer: boot would never finish it.
 	fifo := filepath.Join(dir, "fifo.md")
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)

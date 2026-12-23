@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// paneUserSwitch is a paneuser.Switch that runs nothing: it records the op of each request and
-// answers with no line. A seam that still acted in the daemon's own process would run one of the
-// recording tools below, which no row allows.
 type paneUserSwitch struct {
 	mu  sync.Mutex
 	ops []string
@@ -36,20 +33,14 @@ func (s *paneUserSwitch) Host(_ context.Context, op string, _ any, _ func(line [
 	return nil
 }
 
-// took is the ops the daemon sent, in order.
 func (s *paneUserSwitch) took() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.ops...)
 }
 
-// rigPaneUser is the account the rows of the inventory stand in for the operator's pane user.
-// No act a row makes gives a file to its group: every one goes through the switch.
 var rigPaneUser = paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/home/legion-pane"}
 
-// paneUserOf is the pane user of a deployment whose panes run as account, built whole as readTmux
-// builds it (paneuser.NewDeployment): host stands in for the helper every act runs through, and
-// the sudo is one an operator's rule admits, which nothing a row runs reaches.
 func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch) *paneuser.Deployment {
 	t.Helper()
 	pane, err := paneuser.NewDeployment(account, host, "/usr/bin/sudo")
@@ -59,27 +50,20 @@ func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch) *p
 	return pane
 }
 
-// paneUserRig is what one row of the inventory drives: a state directory with a shared clone and
-// an issue's workspace in it, standing as earlier provisions left them (an act leaves a layout
-// directory that stands as it is, ensureLayout); the recording git, jj and Oh My Pi the daemon
-// would run itself; and the switch every act must go through instead.
 type paneUserRig struct {
 	host      *paneUserSwitch
 	pane      *paneuser.Deployment
 	acts      paneActs
 	stateDir  string
 	tools     map[string]string
-	ran       string // the file a recording tool writes its own name into
+	ran       string
 	workspace workspace.Workspace
 	image     capabilities.Image
 	overlay   string
 }
 
-// acmeWidgets is the repository every row's workspace belongs to.
 var acmeWidgets = ghrepo.MustParse("acme/widgets")
 
-// newPaneUserRig builds the rig. Every tool the daemon would run is a script that records that it
-// ran: a row reads the recording file to say whether the act happened in this process.
 func newPaneUserRig(t *testing.T) *paneUserRig {
 	t.Helper()
 	stateDir, bin := t.TempDir(), t.TempDir()
@@ -112,9 +96,6 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 	return rig
 }
 
-// outbox is the outbox of a daemon under a pane user, holding the acts newOutbox is given, and
-// outboxOf the same one of a daemon whose acts are the ones given: a deployment with no pane
-// user hands newPaneActs no pane user, and every act of it runs in this process.
 func (r *paneUserRig) outbox(t *testing.T) *outbox {
 	t.Helper()
 	return r.outboxOf(t, r.acts)
@@ -125,14 +106,10 @@ func (r *paneUserRig) outboxOf(t *testing.T, acts paneActs) *outbox {
 	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
 }
 
-// review is the review preparation of the rig's issue, as the outbox asks for one
-// (ensureReviewObjects): two commits prepared in the rig's shared clone through the recording
-// git, under a store lock of the row's own.
 func (r *paneUserRig) review() reviewObjects {
 	return reviewObjects{located: r.workspace, git: r.tools["git"], base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{}}
 }
 
-// held fails t unless the switch took exactly ops and no tool ran in this process.
 func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	t.Helper()
 	if took := r.host.took(); !slices.Equal(took, ops) {
@@ -172,8 +149,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		_ = rig.outbox(t).acts.PrepareReview(ctx, rig.stateDir, rig.review(), reviewOrigin{}, paneuser.Lines{})
 		rig.held(t, "workspace")
 
-		// The same act of a deployment that names no pane user runs in this process, where it
-		// always has: the git it prepares the commits with is the one this rig records.
 		here := newPaneUserRig(t)
 		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.PrepareReview(ctx, here.stateDir, here.review(), reviewOrigin{}, paneuser.Lines{})
 		if ran, err := os.ReadFile(here.ran); err != nil || !strings.Contains(string(ran), "git") {
@@ -187,10 +162,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the outbox warms the workspace's codegraph index", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		// outbox.provisionIn makes this call once the provision above has answered.
-		// The in-process warm-up runs in a goroutine, so the index directory it would make is
-		// read again at the row's end, by when any goroutine this call started has had the row's
-		// whole span to make it.
 		_ = rig.acts.WarmCodegraphIndex(ctx, rig.stateDir, rig.workspace.Dir)
 		index := filepath.Join(rig.workspace.Dir, ".codegraph")
 		t.Cleanup(func() {
@@ -246,9 +217,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig := newPaneUserRig(t)
 		cfg := config.Config{StateDir: rig.stateDir, RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {rig.overlay}}}
 		_ = checkPaneRoleOverlays(ctx, cfg, rig.image, quietLogger())
-		// Two runs, as a read of one role's one overlay makes in this process: the file alone,
-		// then the whole PI_CONFIG_FILES value it stands in (capabilities.CheckOverlays). No
-		// other role names an overlay, and a role with none is read not at all.
 		rig.held(t, "run", "run")
 	})
 
@@ -274,8 +242,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	})
 }
 
-// recordingWorkspaceSwitch records each workspace request the daemon would send to the pane
-// user's helper, then ends the act before anything runs.
 type recordingWorkspaceSwitch struct {
 	mu    sync.Mutex
 	asked []paneuser.WorkspaceRequest

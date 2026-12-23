@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// wantHandshake holds the handshake the machine keeps and the one the store holds to want, so a
-// handshake memory holds and the claims row does not reads as the failure it is: a restart would
-// lose it.
 func (h *harness) wantHandshake(when string, want EntryHandshake) {
 	h.t.Helper()
 	if got := h.claim().Handshake; !sameHandshake(got, want) {
@@ -23,8 +20,6 @@ func (h *harness) wantHandshake(when string, want EntryHandshake) {
 	}
 }
 
-// sameHandshake compares two handshakes by their moments rather than by the time values' own
-// fields, which a monotonic reading or a location can tell apart for one instant.
 func sameHandshake(a, b EntryHandshake) bool {
 	return a.Entry == b.Entry && a.Generation == b.Generation &&
 		a.QueuedAt.Equal(b.QueuedAt) && a.ConfirmedAt.Equal(b.ConfirmedAt)
@@ -66,15 +61,12 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.restart()
 	h.wantHandshake("after a restart read the claim back,", taken)
 
-	// A task of no entry — a wake's, a resume's — is queued and confirmed, and leaves the
-	// handshake of entry 1 as it was.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "a person answered your ask", ID: "outbox:41", Row: 41, Generation: 7})
 	h.must(StreamTurnStart{Claim: testToken, DeliveryID: "outbox:41"})
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantHandshake("after a task of no entry was confirmed,", taken)
 
-	// Entry 2's task replaces it, at its own queued moment and with no confirmation.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:42", Row: 42,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
@@ -82,8 +74,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	later := EntryHandshake{Entry: 2, Generation: 7, QueuedAt: secondQueued}
 	h.wantHandshake("once entry 2's task is queued,", later)
 
-	// The daemon suspends the claim before a turn takes it, which retires the task unconfirmed and
-	// puts the given entry back, so the entry is owed again. The handshake stays.
 	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
 	if c := h.claim(); c.Pending != nil || c.GivenEntry != 1 {
 		t.Fatalf("after the suspension the claim holds %+v and was given entry %d, want no task and entry 1: the sweep sends entry 2 again only where it is owed",
@@ -91,7 +81,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	}
 	h.wantHandshake("after entry 2's task was retired unconfirmed,", later)
 
-	// The sweep's second task of entry 2 keeps the moment the first was queued.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:43", Row: 43,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
@@ -120,8 +109,6 @@ func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 		EntryHandshake{Entry: 4, Generation: 3, QueuedAt: epoch.Add(-time.Minute), ConfirmedAt: epoch})
 }
 
-// confirmedEntryOne brings the claim to a turn that confirmed its task of entry 1, run 7, a second
-// after that task was queued, and answers when the task was queued and when it was confirmed.
 func confirmedEntryOne(h *harness) (queued, confirmed time.Time) {
 	h.t.Helper()
 	h.reach(StateReady)
@@ -163,8 +150,6 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 		h := newHarness(t)
 		queued, first := confirmedEntryOne(h)
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: h.claim().Pending.ID, Error: "Agent is already processing a prompt"})
-		// The agent's own turn ends with no result of this prompt behind it, and its end sends
-		// the task again.
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		h.wantPrompts(2)
 
@@ -191,8 +176,6 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 // handshake keeps it across the relaunch.
 func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing.T) {
 	t.Parallel()
-	// tookBack holds the claim to the death's take-back: the task waits for the relaunch,
-	// interrupted and unconfirmed, whatever the handshake keeps.
 	tookBack := func(t *testing.T, h *harness) {
 		t.Helper()
 		if p := h.claim().Pending; p == nil || !p.Interrupted || !p.ConfirmedAt.IsZero() {
@@ -205,7 +188,6 @@ func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing
 		h.reach(StateReady)
 		gated := newGatedConn()
 		h.conns.Register(testToken, gated)
-		// Handle, not must: must waits for the send, which the gate is holding.
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
 			t.Fatal(err)
@@ -270,16 +252,11 @@ func TestADeathTakesTheHandshakesConfirmationBackOnlyWhileItIsInDoubt(t *testing
 			EntryHandshake{Entry: 1, Generation: 7, QueuedAt: queued, ConfirmedAt: confirmed})
 	})
 
-	// The result can be read before the outcome of the prompt's send, which reaches the machine
-	// on the send's own goroutine. The send is still in flight then, and its answer has come all
-	// the same (sendUnanswered): the result says a turn ran the prompt, so the death takes nothing
-	// of the confirmation back.
 	t.Run("once the prompt's result came, its send still in flight", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		gated := newGatedConn()
 		h.conns.Register(testToken, gated)
-		// Handle, not must: must waits for the send, which the gate is holding.
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
 			t.Fatal(err)

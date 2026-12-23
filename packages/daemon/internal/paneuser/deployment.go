@@ -46,8 +46,6 @@ func (d *Deployment) Whole() bool {
 	return d != nil && d.refusal() == nil
 }
 
-// refusal is NewDeployment's rule over d's parts: the zero Account, a nil switch and a sudo that
-// is no absolute path are each refused, and nil is the answer for a whole pane user.
 func (d *Deployment) refusal() error {
 	switch {
 	case d.account == (Account{}):

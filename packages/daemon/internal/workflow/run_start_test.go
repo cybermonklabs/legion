@@ -125,8 +125,6 @@ func TestARunsFirstStartWrittenAtItsRetroKeepsTheMergesItCounted(t *testing.T) {
 
 			retro := retroOpened.Add(time.Hour)
 			r.at(time.Hour)
-			// The walk from reviewing, where the record of the release before stands, to merging: the
-			// review's approval, the owner's sign-off, which starts the retro's step, and the retro.
 			step := func(trigger TriggerKind, to phase.Phase) {
 				move(t, r.pool, r.engine, child, trigger, record.TaskPlace{}, record.PhaseRow{})
 				issueStandsIn(t, r.pool, child, to)

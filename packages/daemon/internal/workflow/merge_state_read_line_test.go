@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// mainCommit is the base commit GitHub's answers in these tests name for main, spelled as GitHub
-// spells a commit.
 const mainCommit = "4444444444444444444444444444444444444444"
 
-// mergeStateReads is every line of logged that records a read of a pull request's merge state
-// (MergeStateReadLine), in the order written.
 func mergeStateReads(logged *bytes.Buffer) []map[string]any {
 	var reads []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {

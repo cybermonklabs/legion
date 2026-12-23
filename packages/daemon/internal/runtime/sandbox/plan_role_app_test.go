@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// planOfTheRigsIssue is the plan in force of the rig's issue alone: coder, of the type
-// implementation, and prober, of the type testing. Every other issue's plan defines no role.
 func planOfTheRigsIssue(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
 	if issue != testTree {
 		return appauth.Planned{}, nil

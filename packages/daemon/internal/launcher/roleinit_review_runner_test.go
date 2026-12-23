@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewRunnerEnv carries TestReviewRunnerHelper's plan. reviewProbeRecord is the file beside a
-// copy of this test binary named git that makes the copy the probe (reviewProbe): the preparation
-// starts its git with an environment of its own, so no variable can mark the copy, and the file it
-// records to is the marker.
 const (
 	reviewRunnerEnv   = "LEGION_LAUNCHER_TEST_REVIEW_RUNNER"
 	reviewProbeRecord = "review-probe-record"
@@ -40,15 +36,11 @@ func init() {
 	}
 }
 
-// fileExists is whether a regular file is at path.
 func fileExists(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 
-// reviewProbe is the copy that stands for git: it appends to record the user map and the
-// effective capabilities it runs with, one line per run, and fails, so the preparation that
-// started it stops at its first git.
 func reviewProbe(record string) {
 	uidMap, _ := os.ReadFile("/proc/self/uid_map")
 	status, _ := os.ReadFile("/proc/self/status")
@@ -66,20 +58,11 @@ func reviewProbe(record string) {
 	os.Exit(1)
 }
 
-// reviewRunnerPlan is the helper's input: the issue workspace whose shared object store the
-// reviewer's preparation reads, the directory that holds the probe as git, and whether the helper
-// runs the probe again under a runner with no namespace (Plain). A TempDir that is not empty is
-// the TMPDIR the helper's role-init is told, in place of the test's own.
 type reviewRunnerPlan struct {
 	Workspace, Bin, TempDir string
 	Plain                   bool
 }
 
-// runReviewRunner runs TestReviewRunnerHelper over a plan of the row's own and returns the plan,
-// the probe's record and the helper's output: a copy of this test binary as git under the row's
-// directory, and the issue workspace of ACME-1 and its shared clone in a state directory there, as
-// the layout names them. shape sets the rest of the plan from the state directory. The helper runs
-// in user and mount namespaces of its own where it is uid 0, as role-init is.
 func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPlan)) (reviewRunnerPlan, string, []byte) {
 	t.Helper()
 	requireRoleNamespaces(t)
@@ -103,8 +86,6 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 	if err := os.WriteFile(record, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The issue workspace and its shared clone, as the layout names them: an object store the
-	// preparation opens, and nothing a real git would need, since the probe stands for every git.
 	state := filepath.Join(root, "state")
 	located, err := workspace.Location(state, ghrepo.MustParse("acme/widgets"), "ACME-1")
 	if err != nil {
@@ -121,9 +102,6 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The helper's own -test.timeout ends it (reentry), and once it has exited its output is read
-	// for a second more at most: it is in no PID namespace of its own, so a git it left that still
-	// held the pipe would otherwise hold this wait.
 	helper := exec.Command(self, reentry(t, "TestReviewRunnerHelper")...)
 	helper.WaitDelay = time.Second
 	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
@@ -157,7 +135,6 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T) {
 	t.Parallel()
 	_, recorded, output := runReviewRunner(t, func(_ string, plan *reviewRunnerPlan) { plan.Plain = true })
-	// One line for the preparation's first git, which stops it, then one for the control.
 	lines := strings.Split(strings.TrimSuffix(recorded, "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("the probe recorded %q, want one run under the reviewer's role-init and one under the plain runner:\n%s", lines, output)
@@ -216,13 +193,10 @@ func TestReviewRunnerHelper(t *testing.T) {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
 	}
-	// The cover role-init puts over the reviews directory stays in this namespace.
 	if err := privateMounts(); err != nil {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
 	}
-	// The host's root is unmapped in this helper. Give the private mount namespace
-	// a /tmp owned by its mapped root, as role-init has in the worker.
 	if err := mountTmpfs("/tmp", "size=1m,mode=0700"); err != nil {
 		t.Fatalf("mount the helper's /tmp: %v", err)
 	}
@@ -231,8 +205,6 @@ func TestReviewRunnerHelper(t *testing.T) {
 		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40),
 	}
 	if plan.TempDir != "" {
-		// The helper is told the plan's scratch and none of this process's own, which are the
-		// machine's.
 		for _, name := range podsafety.ScratchVariables {
 			if err := os.Unsetenv(name); err != nil {
 				fmt.Println("helper error:", err)

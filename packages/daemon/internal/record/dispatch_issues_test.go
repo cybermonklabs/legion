@@ -11,15 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// copied is one value of a row of the copy and the sequence of the reading that wrote it.
 type copied struct {
 	value any
 	seq   int64
 }
 
-// copiedValue is value's column of key's row and the sequence of the reading that wrote it
-// (<value>_seq), read by SQL: a list as a []string, empty when it holds none, and a text as a
-// string, a parent of none (null) as "".
 func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	t.Helper()
 	query := fmt.Sprintf(`select %[1]s, %[1]s_seq from dispatch_issues where key = $1`, value)
@@ -43,7 +39,6 @@ func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	}
 }
 
-// holdsValues fails t unless key's row holds each value of want, by column, at its sequence.
 func holdsValues(t *testing.T, tx pgx.Tx, key, after string, want map[string]copied) {
 	t.Helper()
 	for _, value := range slices.Sorted(maps.Keys(want)) {
@@ -63,8 +58,7 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	for i, tc := range []struct {
-		value string
-		// carry makes reading carry v as the row's value, v being the value as the copy reads it.
+		value        string
 		carry        func(reading *DispatchReading, v any)
 		v1, v2, none any
 	}{
@@ -155,7 +149,6 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
-	// parent is LEGION-900's parent as the copy holds it, "null" for none, and its sequence.
 	parent := func(tx pgx.Tx) (string, int64) {
 		t.Helper()
 		var parent string
@@ -424,16 +417,13 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 			t.Fatalf("first observation = %#v, want %#v", got, want)
 		}
 
-		// A claim event at 9: the claim moves, the status stays.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "session:architect", 9))
-		// An issue event at 7 showing an older claim: the status moves, the claim stays.
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 7,
 			Status: Carry("in_progress"), Parent: Carry(""), Blockers: Carry[[]string](nil), ClaimedBy: "user:alice", ClaimSeq: 7}))
 		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 7, ClaimedBy: "session:architect", ClaimSeq: 9, Labels: []string{}}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after a newer claim and an older issue event = %#v, want %#v", got, want)
 		}
 
-		// A release older than the claim held, and an issue event that does not show the claim.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 8))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 10,
 			Status: Carry("testing"), Parent: Carry(""), Blockers: Carry[[]string](nil)}))
@@ -441,7 +431,6 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 			t.Fatalf("after an older release and a view without the claim = %#v, want the claim kept and the status moved", got)
 		}
 
-		// A newer release clears it, and a newer view showing nobody keeps it cleared.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 11))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 12,
 			Status: Carry("testing"), Parent: Carry(""), Blockers: Carry[[]string](nil), ClaimSeq: 12}))
@@ -546,8 +535,6 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 func TestTheCopyIndexesItsParentColumn(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
-		// Each index of the table, with whether its first key column is parent (pg_index.indkey[0];
-		// an expression has no column there).
 		type index struct {
 			Definition string
 			OnParent   bool

@@ -46,7 +46,6 @@ func TestAMergedChildClosesWhenTheIssueBeneathItLeaves(t *testing.T) {
 		t.Fatalf("%s stands at %s after its merge, want verifying while %s is still in the workflow", child, at, grandchild)
 	}
 
-	// The grandchild leaves, as a person's move of it to done does.
 	apply("grandchild-done", intake.DispatchIssue{Key: grandchild, ResolvedRepo: "sjawhar/legion", Seq: 2,
 		Type: "issue.closed", Status: "done", Title: "grandchild", Parent: child, Rank: "V2"})
 	if at := issueAt(t, pool, grandchild); at != phase.Done {

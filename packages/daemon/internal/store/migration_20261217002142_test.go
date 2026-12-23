@@ -74,7 +74,6 @@ func TestTheTaskHeadsReadAgainMigrationDropsEachUnfinishedTasksMarker(t *testing
 		}
 	}
 
-	// This release's reads write read:<task> beside their answers, on tasks done and not.
 	exec(`update plan_tasks set joined_inputs = joined_inputs || jsonb_build_object('read:' || task, 'digest-' || task) where issue = 'LEGION-2'`)
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {

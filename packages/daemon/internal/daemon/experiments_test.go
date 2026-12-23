@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// twoExperiments are two experiments declared under the `experiments` key, each with one arm that
-// names an overlay and one control arm that names none.
 func twoExperiments(alpha, beta string) []config.Experiment {
 	return []config.Experiment{
 		{Name: "alpha", Mode: config.ExperimentRandom, Unit: config.ExperimentTree, Variants: []config.Variant{
@@ -41,8 +39,6 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	// The stub refuses two shapes: any value naming both arms' overlays, which no pane is ever
-	// given, and the beta arm's overlay beside the tester's own file.
 	script := "#!/bin/sh\ncase \"$PI_CONFIG_FILES\" in *alpha.yml*beta.yml*)\n" +
 		"  echo \"error: two arms in one value: $PI_CONFIG_FILES\" >&2; exit 1;; esac\n" +
 		"case \"$PI_CONFIG_FILES\" in *tester.yml*beta.yml*)\n" +
@@ -65,13 +61,10 @@ func TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm(t *testing.T) {
 			Experiments: twoExperiments(alpha, beta),
 		}},
 	}
-	// Each arm alone passes, and the union the stub refuses is never composed.
 	if err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger()); err != nil {
 		t.Fatalf("checkPaneRoleOverlays = %v, want nil: each arm is read on its own, never two in one value", err)
 	}
 
-	// The beta arm beside the tester's own file, which the stub refuses: the refusal names both
-	// keys, the arm's by its own spelling under the `experiments` key.
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {tester}}
 	err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger())
 	want := "boot gate: role_config_files.tester with projects.test.experiments.beta.variants.on.config_files: the tester's Oh My Pi would not start: "

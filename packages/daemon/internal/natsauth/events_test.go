@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// signalled is the option, after natsauth.LogEvents, that sends on each channel once the handler
-// LogEvents installed has run: the test waits on what it saw logged.
 func signalled(asyncErr, disconnected, reconnected, closed chan<- struct{}) nats.Option {
 	return func(o *nats.Options) error {
 		logErr, logDisconnect, logReconnect, logClose := o.AsyncErrorCB, o.DisconnectedErrCB, o.ReconnectedCB, o.ClosedCB
@@ -46,8 +44,6 @@ func signalled(asyncErr, disconnected, reconnected, closed chan<- struct{}) nats
 	}
 }
 
-// notify sends on ch unless it already holds a signal, so a repeated event never blocks nats.go's
-// callback goroutine.
 func notify(ch chan<- struct{}) {
 	select {
 	case ch <- struct{}{}:
@@ -55,10 +51,8 @@ func notify(ch chan<- struct{}) {
 	}
 }
 
-// lockedBuffer is a log destination the connection's callback goroutine writes while the test reads.
 type lockedBuffer = testlog.Buffer
 
-// wait fails t unless ch receives within 10s.
 func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 	t.Helper()
 	select {
@@ -113,15 +107,11 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	}
 }
 
-// fakeServer starts a NATS server that admits one client, answers its first PING, and then writes
-// the raw protocol lines in then to it; it returns the server's URL.
 func fakeServer(t *testing.T, then string) string {
 	t.Helper()
 	return fakeServerAnswering(t, "PONG\r\n"+then)
 }
 
-// fakeServerAnswering starts a NATS server that admits one client and writes answer, raw protocol
-// lines, in reply to its first PING; it returns the server's URL.
 func fakeServerAnswering(t *testing.T, answer string) string {
 	t.Helper()
 	ln, err := testport.ListenLoopback()
@@ -197,7 +187,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, bytes string
-		reconnects  bool // a connection that reconnects reports the error as the disconnect's cause
+		reconnects  bool
 	}{
 		{"a protocol operation the parser does not know", "XYZ " + secret + "\r\n", true},
 		{"a MSG line processMsgArgs cannot read", "MSG legion.x " + secret + "\r\n", true},
@@ -294,7 +284,6 @@ func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 		t.Errorf("WithLastError on the live connection = %q, want %q alone", got, stopped)
 	}
 	conn.Close()
-	// A close callback, when there is one, is dispatched at once; a second is ample.
 	select {
 	case <-closed:
 	case <-time.After(time.Second):

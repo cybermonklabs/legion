@@ -40,8 +40,6 @@ func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testi
 	now := time.Now().UTC()
 	issue := func(i int) string { return fmt.Sprintf("LEGION-%d", 1+i*37) }
 	inTx(t, st, func(tx pgx.Tx) {
-		// A clone plans generically from the first run (testdb.GenericPlans), and what this test
-		// reads is the choice Postgres makes itself, so its lists run under that choice, auto.
 		if _, err := tx.Exec(ctx, "set local plan_cache_mode = auto"); err != nil {
 			t.Fatalf("leave the choice of plan to Postgres: %v", err)
 		}
@@ -113,8 +111,6 @@ func TestTheStateLanesListReadsOnlyItsHeadOverABacklog(t *testing.T) {
 	})
 	backlog := stateRowOf(t, project, OutboxKindStateChange, queued)
 	for range backlogTransactions {
-		// Each statement commits on its own, so the commit trigger gives its rows the sequences
-		// after the previous transaction's, and one transaction id.
 		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			select $1::text, $2::text, $3::jsonb, 0, $4::timestamptz, '' from generate_series(1, $5::int)`,
 			string(backlog.Kind), backlog.Issue, string(backlog.Payload), backlog.NextAt, perTransaction); err != nil {

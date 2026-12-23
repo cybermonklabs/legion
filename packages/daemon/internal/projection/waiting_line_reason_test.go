@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// lineEntry is one entry of this test's line: the part it stands in, the kind that put it
-// there, its place within that part, whether it holds a slot and the issue it is of, which is
-// the record every clause that names a key reads (record.LineEntry). The sentence is rendered
-// from the entry, the length of its part and that of its band's returned part and from nothing
-// else (waitingLineReason), so the entries are built here and no database is read.
 func lineEntry(part record.LinePart, kind record.LineKind, place int, holds bool, tree string) record.LineEntry {
 	return record.LineEntry{Issue: record.Issue{Key: "LEGION-1", Tree: tree, Rank: "N", Priority: record.P1},
 		Kind: kind, Band: "P1", Priority: record.P1, Part: part, PartPlace: place, Holds: holds}
@@ -76,8 +71,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank, " +
 				"and 7 issues at P1 whose work came back stand ahead of all of them.",
 		},
-		// A member that gave its slot back to wait on another issue is passed over while it
-		// waits, so it is told when it takes a slot again rather than that it takes them first.
 		{
 			name: "a started issue waiting on another issue in the returned part",
 			entry: func() record.LineEntry {
@@ -91,8 +84,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 				"It waits at P1, its own priority. It is 2nd of 3 issues at P1 whose work came back. The promotion passes over it while that wait lasts, " +
 				"and after the wait it takes a free slot again by itself.",
 		},
-		// The same kind with no wait left: its blockers closed while the cap was full, so it is
-		// told the wait has ended and that it takes the free slots first.
 		{
 			name:           "a started issue whose wait on another issue has ended",
 			entry:          since(lineEntry(record.PartReturned, record.LineWaitingOnIssue, 1, false, "LEGION-10"), cameBack),
@@ -101,9 +92,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			want: "It gave its admission slot back to wait on another issue at 2026-11-10T15:11:32Z, and that wait has ended. " +
 				"It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.",
 		},
-		// A holder takes no free slot and waits for none, so the clause about the free slots is
-		// replaced by that truth — read from the entry's Holds and never from the kind, since
-		// every kind can hold a slot and every kind can stand in the line without one.
 		{
 			name:           "an answered holder of the returned part",
 			entry:          since(lineEntry(record.PartReturned, record.LineAnswered, 1, true, "LEGION-10"), answeredAt),
@@ -121,8 +109,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			want: "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank. " +
 				"It already holds its admission slot, so it resumes at the next pass whatever the cap says.",
 		},
-		// 11 and 12 take `th`, where 1 and 2 take `st` and `nd`: the teens are the rule the
-		// last digit alone gets wrong.
 		{
 			name:           "the eleventh of its part",
 			entry:          since(lineEntry(record.PartReturned, record.LineReturning, 11, false, "LEGION-10"), cameBack),
@@ -139,8 +125,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			want: "It has not started. It waits at P1, its own priority. It is 12th of 21 issues at P1 that have not started, in Dispatch's delivery rank, " +
 				"and 2 issues at P1 whose work came back stand ahead of all of them.",
 		},
-		// A count of 1 reads `1 issue` with its verb in the singular, in the part the member
-		// stands in and in the part it waits behind alike.
 		{
 			name:           "the one issue of the returned part",
 			entry:          since(lineEntry(record.PartReturned, record.LineReturning, 1, false, "LEGION-10"), cameBack),
@@ -157,8 +141,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			want: "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, " +
 				"and 1 issue at P1 whose work came back stands ahead of all of them.",
 		},
-		// Nothing has come back, so the sentence ends after the rank clause: there is no other
-		// part to stand ahead of this one.
 		{
 			name:           "a starting member with the returned part empty",
 			entry:          lineEntry(record.PartStarting, record.LineQueuedRoot, 4, false, "LEGION-20"),
@@ -166,9 +148,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			returnedLength: 0,
 			want:           "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank.",
 		},
-		// A member of the returned part whose record knows no moment names none: the clause ends
-		// at its verb (record.TreeGate.OpenedAt, which a gate registered from no event leaves
-		// unset).
 		{
 			name:           "an owed start with no moment",
 			entry:          lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"),
@@ -224,8 +203,6 @@ func TestWaitingLineReasonCountsNothingBeyondItsOwnEntry(t *testing.T) {
 		"in Dispatch's delivery rank, and 3 issues at P1 whose work came back stand ahead of all of them."; got != want {
 		t.Fatalf("the starting member's reason = %q, want %q", got, want)
 	}
-	// The same two members with every number moved: the sentence moves with them and with
-	// nothing else.
 	moved := returned
 	moved.PartPlace = 3
 	if got := waitingLineReason(moved, 4, 2); !strings.Contains(got, "It waits at P1, its own priority. It is 3rd of 4 issues at P1 whose work came back") {

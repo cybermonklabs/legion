@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// basisOf is the approved basis of ancestor's document at version, registered at registered: what
-// a root's architect registers when the ancestor holds a person's approval of that version.
 func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 	return GateBasis{
 		Issue: ancestor, ArtifactID: "artifact-" + ancestor, Version: version,
@@ -49,7 +47,6 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 		t.Fatalf("the tree's moment = %v, want the daemon's time of the registration %v, never zero", got, registered)
 	}
 
-	// PutGate lights EverOpened from GateOpen; read here as the store reads it.
 	opened.EverOpened = GateOpen(opened)
 	criteria := DesignGate{Issue: "LEGION-208", Step: DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 2,
 		ApprovedVersion: new(2), ApprovedMark: EventMark{Seq: 12, At: approvedAt}, EverOpened: true}
@@ -62,8 +59,6 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 		t.Fatalf("the two-step tree's moment = %v, want the later of the person's approval %v and the registration %v", got, approvedAt, registered)
 	}
 
-	// A new version of the root's own document ends the basis: the step reads closed, gives the
-	// line no moment, and still reads as having opened once in this generation.
 	newer := CloseBasis(opened)
 	newer.LatestVersion = 5
 	closedTree := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: newer}}
@@ -95,10 +90,6 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 	if !slices.Equal(opened.RestsOn, []string{"LEGION-100"}) || !opened.RestsOnIssue("LEGION-100") || opened.RestsOnIssue("LEGION-101") {
 		t.Fatalf("the open step rests on %q, want LEGION-100 alone", opened.RestsOn)
 	}
-	// OpenOnBasis takes the gate by value, so only what it shares with the gate it was given could
-	// be written through: the approved version, through its pointer, and the rests, through the
-	// slice's backing array. A gate whose rests have room to grow, opened once on each of two other
-	// ancestors, shows the second: the first opening still rests on its own ancestor, not the second's.
 	if *earlier.ApprovedVersion != 2 {
 		t.Fatalf("the transition wrote through the approved version of the gate it was given: %#v", earlier)
 	}
@@ -125,15 +116,12 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 		t.Fatalf("a step with no person's approval falls back to %#v, want none, never the version the basis opened", never)
 	}
 
-	// A second basis on another ancestor keeps the approval the first kept, and the step rests on
-	// both ancestors.
 	again := OpenOnBasis(opened, basisOf("LEGION-101", 5, registered.Add(time.Minute)))
 	if again.KeptPerson == nil || again.KeptPerson.Version != 2 || !slices.Equal(again.RestsOn, []string{"LEGION-100", "LEGION-101"}) ||
 		!again.RestsOnIssue("LEGION-101") || !again.RestsOnIssue("LEGION-100") {
 		t.Fatalf("the step opened again on another ancestor = %#v, want the kept approval of version 2 and both rests", again)
 	}
 
-	// A person's approval at the latest version outranks any basis.
 	personOpen := DesignGate{Issue: "LEGION-210", ArtifactID: "artifact-210", LatestVersion: 4, ApprovedVersion: new(4), ApprovedMark: personal}
 	if got := OpenOnBasis(personOpen, basisOf("LEGION-100", 3, registered)); !reflect.DeepEqual(got, personOpen) {
 		t.Fatalf("a basis over a step a person opened = %#v, want the step left on the person's approval", got)
@@ -142,8 +130,6 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 		t.Fatalf("a pending basis over a step a person opened = %#v, want the step left on the person's approval", got)
 	}
 
-	// A pending step stays closed on the person's approval it holds, rests on its ancestor while
-	// it waits, and leaves no rest when the wait ends without opening.
 	pending := PendOnBasis(earlier, basisOf("LEGION-102", 3, registered), "ask-1")
 	if !pending.PendingOnBasis() || pending.OnBasis() || GateOpen(pending) || pending.Basis.Pending.Ask != "ask-1" ||
 		pending.Basis.Approval != (EventMark{}) || pending.Basis.Approver != "" || pending.KeptPerson != nil {
@@ -253,7 +239,6 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 			must(t, records.PutGate(ctx, tx, gate))
 		}
 	})
-	// Each row reads back with its basis counted once, the one a new row carries.
 	openBack, pendingBack, elsewhereBack := open, pending, elsewhere
 	openBack.EverOpened = true
 	openBack.BasisMoves, pendingBack.BasisMoves, elsewhereBack.BasisMoves = 1, 1, 1
@@ -291,14 +276,11 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 		}
 	})
 
-	// The open step's basis closes and the pending step's wait ends: the one still rests on
-	// LEGION-100, the other no longer does, and neither is found by the ancestor's document.
 	inTx(t, st, func(tx pgx.Tx) {
 		closed := CloseBasis(read(tx, "LEGION-208"))
 		closed.LatestVersion = 5
 		must(t, records.PutGate(ctx, tx, closed))
 		must(t, records.PutGate(ctx, tx, EndPendingBasis(read(tx, "LEGION-209"))))
-		// A write that carries no rest, as a stale copy would, keeps it.
 		carriesNone := read(tx, "LEGION-208")
 		carriesNone.RestsOn = nil
 		must(t, records.PutGate(ctx, tx, carriesNone))
@@ -500,15 +482,11 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 			if got := SpecGate(gates); !reflect.DeepEqual(got, &want) {
 				t.Fatalf("the pending step a person's approval opened reads back as %#v, want %#v", got, want)
 			}
-			// Its basis_issue still names LEGION-100, which the store's condition selects on, but
-			// the step as read rests on nothing.
 			resting, err := records.GatesRestingOn(ctx, tx, "LEGION-100")
 			must(t, err)
 			if len(resting) != 0 {
 				t.Fatalf("the gates resting on LEGION-100 = %#v, want none: the step's wait ended", resting)
 			}
-			// Its basis_artifact_id still names LEGION-100's document, but the step as read is no
-			// step on that document, standing or pending.
 			byDocument, err := records.GatesForBasisArtifact(ctx, tx, "artifact-LEGION-100")
 			must(t, err)
 			if len(byDocument) != 0 {

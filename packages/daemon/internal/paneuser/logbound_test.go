@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// paneLeftMark is in the name of every entry these rows leave as a pane would, so a row picks out
-// the boot's lines that name one.
 const paneLeftMark = "pane-left-entry-"
 
-// jsonRecords is every record of logs, a JSON handler's output, that holds text, decoded.
 func jsonRecords(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -36,8 +33,6 @@ func jsonRecords(t *testing.T, logs, text string) []map[string]any {
 	return records
 }
 
-// oneCount fails t unless logs holds exactly one record that counts entries it named no line
-// for, and that count is want.
 func oneCount(t *testing.T, logs string, want int) {
 	t.Helper()
 	counted := jsonRecords(t, logs, `"`+UnnamedEntriesKey+`"`)
@@ -217,21 +212,15 @@ func TestAListAPaneChoseIsNamedWithinTheBound(t *testing.T) {
 // counting every byte left out.
 func TestAnErrorAPaneWroteKeepsBothEndsAndNamesTheBytesCut(t *testing.T) {
 	t.Parallel()
-	// Every text past the bound below is 4,097 to 9,999 bytes long, so the mark the cut keeps
-	// room for is as long for each, and so is the half of what is left that the start gets.
 	half := (LineKept - len(redact.EndsMark(LineKept+1))) / 2
 	for _, tc := range []struct {
 		name, text string
-		// head and tail are the two ends the cut keeps, and cut the bytes it leaves out between
-		// them: none for a text within the bound, which is kept whole.
 		head, tail string
 		cut        int
 	}{
 		{name: "within the bound", text: strings.Repeat("x", LineKept), head: strings.Repeat("x", LineKept)},
 		{name: "past the bound", text: strings.Repeat("a", LineKept) + strings.Repeat("z", LineKept),
 			head: strings.Repeat("a", half), tail: strings.Repeat("z", half), cut: 2*LineKept - 2*half},
-		// é is two bytes and € three, and a cut falls inside each: the start ends before é and
-		// the end begins after €, and both are counted with the bytes cut.
 		{name: "past the bound with a character across each cut", text: strings.Repeat("a", half-1) + "é" + strings.Repeat("m", 100) + "€" + strings.Repeat("z", half-1),
 			head: strings.Repeat("a", half-1), tail: strings.Repeat("z", half-1), cut: 2 + 100 + 3},
 	} {

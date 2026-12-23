@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// planAddedVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const planAddedVersion = 20261204223521
 
 // 20261204223521 adds issue_plans.added: each version a database of the release before holds,

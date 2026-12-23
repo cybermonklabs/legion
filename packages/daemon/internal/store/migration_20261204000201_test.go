@@ -7,21 +7,12 @@ import (
 	"testing"
 )
 
-// waitedStartsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const waitedStartsVersion = 20261204000201
 
-// waitedStartsRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const waitedStartsRelease = "the release whose start after a wait for its agent is told what the start that waited would have been"
 
-// waitedStartColumns are the columns of plan_tasks 20261204000201 adds.
 var waitedStartColumns = []string{"step_wait_from", "start_report", "start_task", "start_moved_back"}
 
-// waitedStartsTaskBelow is the write of task $1 of LEGION-208's plan at generation 1 in the columns
-// of plan_tasks below this migration: an insert in the columns the release before's PutPlan names
-// and no other, then the wait of the task's step for its agent (record's SetStepWait), which
-// 20261204000200_step_wait adds in this migration's own release.
 var waitedStartsTaskBelow = []string{
 	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref,
 	owner_role, merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
@@ -29,14 +20,9 @@ var waitedStartsTaskBelow = []string{
 	`update plan_tasks set step_wait = 'agent', step_wait_since = '2026-11-30 07:00:00+00' where issue = 'LEGION-208' and generation = 1 and task = $1`,
 }
 
-// waitedStartsStands is where each task of LEGION-208 stands, as text in task id order, by the
-// columns below this migration: its state, its place, its pass, its step's wait and the reason its
-// start kept.
 const waitedStartsStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', waits for ' || quote_literal(step_wait) || ', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// waitedStartsKept is what the start of each step of LEGION-208 kept for after its wait, as text in
-// task id order: the phase its move left, its report, its task as written and whether it moved back.
 const waitedStartsKept = `select task || ' from ' || quote_literal(step_wait_from) || ', report ' || quote_literal(start_report) ||
 	', task ' || quote_literal(start_task) || ', moved back ' || start_moved_back::text from plan_tasks where issue = 'LEGION-208' order by task`
 
@@ -109,8 +95,6 @@ func TestMigrationWaitedStarts(t *testing.T) {
 	}
 	standsBefore := rowsAsText(t, st, waitedStartsStands)
 
-	// The migrate stops before 20261207052831_step_runs, which drops the columns of the task tree
-	// the write of a task below this migration names (waitedStartsTaskBelow).
 	migrateThrough(t, st, stepRunsVersion-1)
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
@@ -159,8 +143,6 @@ func TestMigrationWaitedStarts(t *testing.T) {
 		t.Fatalf("the starts after the roll forward kept %v, want %v: the way back drops what the release before neither writes nor clears", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the columns again: %v", err)
 	}

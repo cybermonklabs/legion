@@ -15,23 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// slotsReadingVersion is the version of the migration this file tests.
 const slotsReadingVersion = 20261121103000
 
-// slotsReadingRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const slotsReadingRelease = "the release that reads the slots"
 
-// slotsReadingIssue is the slot holder every check of this file records: a root of its own tree,
-// held from implementing (recordtest.SeedAt at its Phase).
 func slotsReadingIssue() record.Issue {
 	return record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: phase.Held,
 		Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "a", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// recordSlotsReadingHolder records slotsReadingIssue holding a slot taken at admitted: the slots
-// reading's own read (record.Store.HolderClaims) reads the claims of slot holders alone.
 func recordSlotsReadingHolder(t *testing.T, st *Store, admitted time.Time) {
 	t.Helper()
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -45,10 +38,6 @@ func recordSlotsReadingHolder(t *testing.T, st *Store, admitted time.Time) {
 	}
 }
 
-// putSlotsReadingClaim writes the claim of role on slotsReadingIssue in state, shaped by shape
-// where it is not nil, as a machine writes it, in a transaction of its own, and answers the claim
-// as the slots reading's own read reads it back (record.Store.HolderClaims) and the moment of the
-// write: the claim's updated_at, which the same statement stamps with Postgres's now().
 func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState, shape func(*supervise.Claim)) (read record.HolderClaim, written time.Time) {
 	t.Helper()
 	token, err := claim.NewToken("acme", "ACME-1", role)
@@ -158,8 +147,6 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	if got, want := rowsAsText(t, st, gone), []string{"0", "0", "0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables, the column and the version row after the way back count %v, want %v", got, want)
 	}
-	// What the release before reads stands: the issue, its slot and the claim, by the columns it
-	// names.
 	if got, want := rowsAsText(t, st, `select key || ' ' || phase || ' ' || held_from from issues
 		union all select issue from slots union all select token || ' ' || state from claims`),
 		[]string{"ACME-1 held implementing", "ACME-1", string(token) + " suspended"}; !reflect.DeepEqual(got, want) {
@@ -223,8 +210,6 @@ func TestAClaimsStopIsStampedWhenItStops(t *testing.T) {
 		})
 		return read.StoppedAt, written
 	}
-	// stop is the time of the write that last stopped the claim from a state that is neither
-	// suspended nor retired.
 	var stop time.Time
 	for i, step := range []struct {
 		state supervise.ClaimState

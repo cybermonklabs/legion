@@ -1,13 +1,5 @@
 package daemon
 
-// A corrected repository and the pod the issue runs in: Dispatch moved the issue to another
-// repository, the daemon's record followed it (record.Store.CorrectIssueRepository), and the pod
-// still holds the clone, the branch and the gh owner directories of the repository the issue has
-// left. These tests drive the same supervision the rest of the update-round tests drive
-// (podupdate_test.go's rig), with the runtime answering what the pod was built from
-// (runtime.Runtime.PodRepository), and read what the sweep then did: the round it opened, the
-// replacement it made, the launches that followed it, and what the issue was told.
-
 import (
 	"context"
 	"errors"
@@ -34,22 +26,11 @@ import (
 )
 
 const (
-	// podUpdateCorrectedRepo is the repository Dispatch moved the issue to, and
-	// podUpdateCorrectedBranch that repository's default branch, which the next launch provisions
-	// the issue's workspace from.
-	podUpdateCorrectedRepo   = "zeta/tools"
-	podUpdateCorrectedBranch = "release/v9"
-	// podUpdateRepositoryReason is the one reason a corrected repository adds to a round: the
-	// repository the pod was built from, then the repository the record holds now, behind the mark
-	// of a drift that breaks the pod (repositoryReason, runtime.BreakingDrift).
+	podUpdateCorrectedRepo    = "zeta/tools"
+	podUpdateCorrectedBranch  = "release/v9"
 	podUpdateRepositoryReason = runtime.BreakingDrift + "repository " + podUpdateRepo + ", now " + podUpdateCorrectedRepo
 )
 
-// recordSpecs is the rig's launch spec: the repository the issue's record names now and that
-// repository's default branch, which is what the daemon's own specs carries into every launch
-// (specs.workerSpawnSpec, over workflowRuntime.issueRepository) and what a pod is built from —
-// the clone, the branch it checks out and the gh owner directories of that repository's owner.
-// Everything else a launch carries is another test's business, so nothing else is built here.
 type recordSpecs struct {
 	read func(ctx context.Context, key string) (*record.Issue, error)
 }
@@ -69,15 +50,11 @@ func (s recordSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	return runtime.SpawnSpec{Repository: repo, DefaultBranch: recorded.DefaultBranch}, nil
 }
 
-// corrects moves the issue's record onto repo at branch, as the workflow's own pass does when
-// Dispatch names another repository for the issue (workflow.(*Engine).ApplyRepositoryChange).
 func (r *podUpdateRig) corrects(repo, branch string) {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, podUpdateIssue, repo, branch, r.clock.Now())
 }
 
-// podRepository scripts what every claim's pod was built from, which is one repository for the
-// whole group: every role of an issue runs in that issue's one pod.
 func (r *podUpdateRig) podRepository(repo string) {
 	for _, token := range r.tokens {
 		r.rt.ScriptPodRepository(token, repo)
@@ -101,9 +78,6 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 			t.Errorf("%s UpdateReasons = %q, want %q", role, c.UpdateReasons, podUpdateRepositoryReason)
 		}
 	}
-	// The round asks each role over Envoy, at the sweep after its post lands on the claims
-	// (unaskedClaims), and queues no task: the ask is what tells a role the round's reasons, so it
-	// is what has to name both repositories.
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitAsked(role, podUpdateRound)
 	}
@@ -153,8 +127,6 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 		t.Fatalf("ReplacePod called with %+v, want a process of pod %s", calls[0].Pod, podUpdatePod)
 	}
 
-	// The pod the replacement leaves in its stead is built from the record, which is what the
-	// runtime answers for it from here on.
 	rig.podRepository(podUpdateCorrectedRepo)
 	for _, role := range roles {
 		rig.displacedInto(role, podUpdateReplacementPod)
@@ -179,7 +151,6 @@ func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t 
 		t.Errorf("the replacement started %d fresh agents, want none: every role keeps its session", len(rig.rt.CallsOf("Spawn")))
 	}
 
-	// The pod and the record agree again, so the sweep after the replacement opens nothing.
 	rig.tick()
 	for _, role := range roles {
 		if c := rig.claimOf(role); c.UpdateRound != "" {
@@ -346,7 +317,6 @@ func TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder(t *testing.T) {
 	rt.ScriptPodRepository(reviewer, podUpdateCorrectedRepo)
 	claims := []supervise.Claim{
 		{Token: reviewer, Issue: podUpdateIssue, Locator: podUpdateLocator(reviewer, podUpdateIssue, "pod-1")},
-		// The lowest token of the three, and no process: a suspended claim answers for no pod.
 		{Token: architect, Issue: podUpdateIssue},
 		{Token: implementer, Issue: podUpdateIssue, Locator: podUpdateLocator(implementer, podUpdateIssue, "pod-1")},
 	}
@@ -406,9 +376,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 	t.Parallel()
 	const third = "zeta/gadgets"
 	for _, tc := range []struct {
-		name string
-		// again and branch are the repository the second correction moves the record onto and
-		// that repository's default branch.
+		name          string
 		again, branch string
 		disk, pushed  string
 	}{
@@ -449,8 +417,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// created is when the issue's kept Sandbox was made, zero for an ephemeral volume.
+		name    string
 		created time.Time
 		disk    string
 	}{
@@ -538,28 +505,17 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 	t.Parallel()
 	madeBefore := podUpdateStart.Add(-time.Hour)
 	const (
-		// atOrigin and ofThePods are the words the notice names the work that no branch holds
-		// with, on an issue that never moved and on one that moved off the pod's repository, and
-		// heldAtOrigin and heldOfThePods the words it names the work the read was for with.
 		atOrigin      = "Work that is not on a branch at origin"
 		ofThePods     = "Work that is not on a branch of the repository `" + podUpdateRepo + "`"
 		heldAtOrigin  = "no branch or tag at origin holds"
 		heldOfThePods = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-		// lost and kept are what the notice says of the pod and its disk.
-		lost = "The pod and its disk are gone."
-		kept = "The pod is gone. Its disk is a kept volume, and the volume is still there."
+		lost          = "The pod and its disk are gone."
+		kept          = "The pod is gone. Its disk is a kept volume, and the volume is still there."
 	)
 	for _, tc := range []struct {
-		name string
-		// keptVolumeAt is when the issue's Sandbox made the kept volume that is the pod's disk,
-		// nil for an ephemeral disk, corrected is whether Dispatch moves the issue to
-		// podUpdateCorrectedRepo while the round runs, and fails is whether the read fails with
-		// errPassedOverRead rather than find the one commit.
-		keptVolumeAt     *time.Time
-		corrected, fails bool
-		// gone, held, work and pushed are what the notice says of the pod and its disk, the
-		// words it names the work the read was for with, what it says of the work that no
-		// branch holds, and of the work each role pushed.
+		name                     string
+		keptVolumeAt             *time.Time
+		corrected, fails         bool
 		gone, held, work, pushed string
 	}{
 		{"an ephemeral disk of an issue that never moved", nil, false, false, lost, heldAtOrigin,
@@ -617,10 +573,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 	}
 }
 
-// podUpdatePushedUnread is the last sentence of the message on a gone pod whose read of the
-// issue's record failed, and podUpdateKeptVolumeUnread what that message says of a kept volume that
-// is still there: each names the repository the round's pod was built from, podUpdateRepo, and
-// never origin.
 const (
 	podUpdatePushedUnread = "Work that each role pushed before the pod went " +
 		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
@@ -647,8 +599,7 @@ const (
 func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// created is when the issue's kept Sandbox was made, zero for an ephemeral volume.
+		name    string
 		created time.Time
 		disk    string
 	}{
@@ -738,12 +689,9 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
 	for _, tc := range []struct {
-		name string
-		// corrected is whether Dispatch moved the issue to podUpdateCorrectedRepo, which opens the
-		// round; otherwise the project's controller asks for the round. work is what the read finds.
-		corrected bool
-		work      runtime.WorkspaceWork
-		// replaced and told are whether the pod is replaced and whether the architect is told.
+		name           string
+		corrected      bool
+		work           runtime.WorkspaceWork
 		replaced, told bool
 	}{
 		{"a correction over a read that finds work", true, roundUnpushed, true, true},
@@ -862,7 +810,6 @@ func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedR
 	}
 }
 
-// tokensOf is each claim's token, in the claims' order.
 func tokensOf(claims []supervise.Claim) []claim.Token {
 	tokens := make([]claim.Token, 0, len(claims))
 	for _, c := range claims {

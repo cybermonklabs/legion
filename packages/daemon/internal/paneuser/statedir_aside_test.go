@@ -10,17 +10,8 @@ import (
 	"testing"
 )
 
-// paneWritableRows are the directories of the boot's layout that stand inside a directory
-// the pane user writes: `<state_dir>/panes` and `<state_dir>/repos` are 02770 of that user's
-// group with no sticky bit (Modes.SharedDir), so that user may rename away the name the daemon
-// made under one of them and put an entry of its own there. Every other row stands directly in
-// `<state_dir>`, which is 0710 and nobody's to write but the daemon.
 var paneWritableRows = []string{filepath.Join("panes", "credentials"), filepath.Join("repos", "github.com")}
 
-// testLayout is the part of the boot's layout (internal/runtime/tmux's StateDirLayout) the rows
-// of this package read: the two directories the pane user writes in and the two the daemon
-// makes in them. This package is a leaf and imports none of the packages that own the names, so
-// they are written here.
 func testLayout(stateDir string) []LayoutDir {
 	return []LayoutDir{
 		{Path: PaneStateDir(stateDir), PaneWrites: true},
@@ -30,10 +21,8 @@ func testLayout(stateDir string) []LayoutDir {
 	}
 }
 
-// quietBoot is a boot's logger that keeps nothing, for a row that reads no line of it.
 func quietBoot() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// asideName is the shape of the name a boot renames a pane's entry to: `<name>.pane-<UTC time>`.
 var asideName = regexp.MustCompile(`\.pane-[0-9]{8}T[0-9]{6}Z$`)
 
 // A pane cannot stop a boot with a symlink of its own. The pane user writes `<state_dir>/panes`
@@ -48,16 +37,12 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 	t.Parallel()
 	for _, below := range paneWritableRows {
 		t.Run(below, func(t *testing.T) {
-			// The pane user's group is this process's own: a process may give a path only to a
-			// group it is in, and this pod has one user.
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
 			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 				t.Fatalf("the first boot's PrepareStateDir: %v", err)
 			}
-			// A directory of the daemon's own, outside the state directory, as the daemon's home
-			// or the directory its legion.yaml stands in is: the daemon's alone.
 			daemons := filepath.Join(root, "daemons-own")
 			if err := os.Mkdir(daemons, 0o700); err != nil {
 				t.Fatal(err)
@@ -65,8 +50,6 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 			if err := os.Chmod(daemons, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// What the pane user does between two boots: the name the daemon made, gone, and a
-			// symlink of its own there in its place.
 			swapped := filepath.Join(stateDir, below)
 			if err := os.Remove(swapped); err != nil {
 				t.Fatalf("remove %s as the pane user may: %v", swapped, err)
@@ -117,8 +100,6 @@ func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
 			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 				t.Fatalf("the first boot's PrepareStateDir: %v", err)
 			}
-			// What the pane user does between two boots: the name the daemon made, gone, and a
-			// directory of its own there, with a file of its own in it.
 			swapped := filepath.Join(stateDir, below)
 			if err := os.Remove(swapped); err != nil {
 				t.Fatalf("remove %s as the pane user may: %v", swapped, err)
@@ -151,15 +132,10 @@ func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
 	}
 }
 
-// bootLogger is the boot's logger as a test reads it back: the handler the daemon's own log uses,
-// writing into logs, and the warnings alone, which is what the boot's one line for a renamed
-// entry is.
 func bootLogger(logs *bytes.Buffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
-// asideBeside is the one name beside path that a boot renamed a pane's entry to, and a failure
-// where the boot renamed nothing aside or left two such names.
 func asideBeside(t *testing.T, path string) string {
 	t.Helper()
 	asides := asidesBeside(t, path)
@@ -184,8 +160,6 @@ func asideBeside(t *testing.T, path string) string {
 	return asides[0]
 }
 
-// standsAsTheDaemons is what the boot made at path: a directory of the daemon's own, no symlink,
-// with the mode and the group of a directory the pane user writes in (Modes.SharedDir).
 func standsAsTheDaemons(t *testing.T, path string, modes Modes) {
 	t.Helper()
 	info, err := os.Lstat(path)
@@ -201,9 +175,6 @@ func standsAsTheDaemons(t *testing.T, path string, modes Modes) {
 	}
 }
 
-// oneLineNames is the boot's one line for what it renamed aside: the only line of logs that
-// names the aside path, holding the path the daemon made beside it and what the pane had left
-// there.
 func oneLineNames(t *testing.T, logs, path, aside, stood string) {
 	t.Helper()
 	named := []string{}

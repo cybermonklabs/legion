@@ -14,8 +14,6 @@ import (
 
 const ttl = 60 * time.Second
 
-// expiredRetention is how long an expired grant's record is kept, so a command that outran its
-// grant still learns it expired; after it, Mint prunes the record and the id is unavailable.
 const expiredRetention = time.Hour
 
 var (
@@ -56,19 +54,15 @@ type Grant struct {
 	Session    string
 
 	capabilityHash []byte
-	// generation is the controller capability a controller grant is recorded under
-	// (MintController), which RevokeControllersBelow compares.
-	generation uint64
+	generation     uint64
 }
 
 // Grants holds process-local grants. A daemon restart invalidates them by design.
 type Grants struct {
 	now func() time.Time
 
-	mu     sync.Mutex
-	issued map[string]Grant
-	// confirmed is the highest controller generation a confirmed mint has named
-	// (RevokeControllersBelow).
+	mu        sync.Mutex
+	issued    map[string]Grant
 	confirmed uint64
 }
 
@@ -128,9 +122,6 @@ func (g *Grants) MintOperatorController(generation uint64) (Grant, error) {
 	return g.mintController(Grant{Operator: true}, generation)
 }
 
-// mintController records grant, which names who minted it, as a controller grant under generation.
-// A session's grant of a generation below the confirmed one is refused (MintController); the
-// operator's is raised to it (MintOperatorController).
 func (g *Grants) mintController(grant Grant, generation uint64) (Grant, error) {
 	id, err := grantID()
 	if err != nil {
@@ -163,15 +154,12 @@ func (g *Grants) RevokeControllersBelow(generation uint64) {
 	}
 }
 
-// record stores a freshly minted grant and prunes every record past its retention, so the
-// process-local map holds only the last hour's grants however many commands never redeem theirs.
 func (g *Grants) record(grant Grant) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.recordLocked(grant)
 }
 
-// recordLocked is record for a caller that holds mu.
 func (g *Grants) recordLocked(grant Grant) {
 	cutoff := g.now().Add(-expiredRetention)
 	for id, held := range g.issued {

@@ -1,12 +1,5 @@
 package sandbox
 
-// What the daemon reads about the cause of a pod's end (runtime.Observation.EndReading): the
-// reading is captured where the informer delivers the end (captureEndReading), because neither fact
-// it rests on survives the object leaving the store, and every claim of that pod carries it from
-// there. An end something outside the pod made is continued uncharged by the supervisor (its
-// judge), however often it comes; an end the daemon's own record names, and one of neither reading,
-// are charged as they always were.
-
 import (
 	"context"
 	"errors"
@@ -26,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// runningIssuePod is a rig holding one Running issue Sandbox and the tester's pod in it, with no
-// controller stand-in: what happens to that pod is what the test writes and nothing else.
 func runningIssuePod(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	labels := claimLabels(claim.RoleTester)
@@ -38,10 +29,6 @@ func runningIssuePod(t *testing.T, options ...rigOption) *rig {
 	}, append([]rigOption{withoutController()}, options...)...)
 }
 
-// unseenIssuePod is runningIssuePod with the tester's pod in the API alone: the pod is made once
-// the informers have synced, and its add, with every pod event behind it, is kept from the
-// runtime's pod store until release is closed (withHeldPodEvents), as an informer that has not yet
-// delivered a pod the Agent Sandbox controller made a moment ago keeps it.
 func unseenIssuePod(t *testing.T, release <-chan struct{}, options ...rigOption) *rig {
 	t.Helper()
 	labels := claimLabels(claim.RoleTester)
@@ -57,8 +44,6 @@ func unseenIssuePod(t *testing.T, release <-chan struct{}, options ...rigOption)
 	return g
 }
 
-// endedPodStatus is a pod the kubelet has failed, its one container ended, carrying reason as the
-// pod's own status reason ("" for none) and conditions as the cluster left them on it.
 func endedPodStatus(reason string, conditions ...corev1.PodCondition) corev1.PodStatus {
 	return corev1.PodStatus{
 		Phase: corev1.PodFailed, Reason: reason, Conditions: conditions,
@@ -68,14 +53,10 @@ func endedPodStatus(reason string, conditions ...corev1.PodCondition) corev1.Pod
 	}
 }
 
-// disruptionTarget is the condition the control plane and the kubelet set on a pod they are
-// ending for a reason of the cluster's: an eviction, a preemption, a node going down or draining.
 func disruptionTarget(reason string) corev1.PodCondition {
 	return corev1.PodCondition{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: reason}
 }
 
-// awaitEndReading is what the runtime has read about the end of the pod uid, waiting for the
-// informer event carrying that end to be handled.
 func (g *rig) awaitEndReading(uid string) endReading {
 	g.t.Helper()
 	var end endReading
@@ -87,10 +68,6 @@ func (g *rig) awaitEndReading(uid string) endReading {
 	return end
 }
 
-// awaitEndReadingRecord is the record the runtime keeps for the pod uid, whatever reading it holds,
-// waiting for the informer event that makes it to be handled. It reads the map rather than
-// endReadingOf because an end read neither way is kept with an empty reading and answered to no
-// caller: that record is what each later event of the pod is read against.
 func (g *rig) awaitEndReadingRecord(uid string) endReading {
 	g.t.Helper()
 	var end endReading
@@ -104,14 +81,12 @@ func (g *rig) awaitEndReadingRecord(uid string) endReading {
 	return end
 }
 
-// intendedEnds is how many records of an end the daemon means to make the runtime holds now.
 func (g *rig) intendedEnds() int {
 	g.r.mu.Lock()
 	defer g.r.mu.Unlock()
 	return len(g.r.intendedEnds)
 }
 
-// observed is one observation of loc from the stores, as the supervisor's sweep reads it.
 func (g *rig) observed(loc runtime.Locator) runtime.Observation {
 	g.t.Helper()
 	obs, err := g.r.Probe(g.ctx, loc)
@@ -149,12 +124,8 @@ func TestAPodDeletedByNoActOfTheDaemonsIsObservedAsAnEndFromOutsideIt(t *testing
 	}
 }
 
-// taintEviction is the reason of the DisruptionTarget condition the taint manager sets on a pod of
-// a node that stopped answering, before it deletes that pod.
 const taintEviction = "DeletionByTaintManager"
 
-// awaitEndReadingGone waits for the runtime to hear that the pod uid left the informer's store, the
-// moment its reading's endReadingRecordLife is counted from.
 func (g *rig) awaitEndReadingGone(uid string) {
 	g.t.Helper()
 	g.eventually("the runtime to hear pod "+uid+" leave the store", func() bool {
@@ -225,7 +196,6 @@ func TestAnOutsideEndOfAPodStillInTheStoreOutlivesTheTenMinutes(t *testing.T) {
 // timed from the first prune that finds the store holding another uid.
 func TestAnOutsideEndsReadingIsDroppedTenMinutesAfterItsPodLeavesTheStore(t *testing.T) {
 	t.Parallel()
-	// act is a record the runtime writes for another pod, which prunes the records it holds.
 	const act = "a launch replaced the pod"
 	for _, tc := range []struct {
 		name  string
@@ -360,8 +330,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 			t.Fatalf("suspend the sandbox: %v", err)
 		}
-		// The Agent Sandbox controller answers the patch by deleting the pod, which is how every
-		// end of the daemon's reaches it: a deletion timestamp the daemon did not write.
 		deleted := metav1.NewTime(rigNow)
 		g.update(g.pod(name), func(p *corev1.Pod) { p.DeletionTimestamp = &deleted })
 
@@ -400,8 +368,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 	t.Run("a relaunch replacing the pod", func(t *testing.T) {
 		g := newRig(t, nil)
 		tester := g.spawn(workerSpec(t))
-		// The merger's Secret, one of the bindings a start reads, names another pod, so the
-		// reviewer's start finds the pod unbound and replaces it (launcherBound, relaunch).
 		editSecret(g, roleSecretName(tester.Sandbox.Name, claim.RoleMerger), func(s *corev1.Secret) {
 			s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 		})
@@ -428,8 +394,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		name := SandboxName(orphan)
 		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
-		// No claim of another tree runs in the Sandbox, so the orphan root's launch relabels it and
-		// suspends it in the same patch, ending the old tree's pod.
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
 		old := string(g.pod(name).UID)
@@ -452,8 +416,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		name := SandboxName(orphan)
 		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
 		release := make(chan struct{})
-		// The controller stand-in makes the old tree's pod once the informers have synced, and the
-		// runtime's pod store hears nothing of it until release is closed.
 		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
 			withHeldPodEvents(release, heldPodAdd(name)))
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
@@ -469,7 +431,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 			t.Fatal("the pod store holds the old tree's pod; this case is about a relabel the store lags")
 		}
 
-		// The launch's own step that relabels the Sandbox and suspends it in the same patch.
 		if _, err := g.r.ensureSandbox(g.ctx, l); err != nil {
 			t.Fatalf("relabel the sandbox: %v", err)
 		}
@@ -506,8 +467,6 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 			if err := tc.end(g, g.sandbox(name)); err != nil {
 				t.Fatalf("end the sandbox's pod: %v", err)
 			}
-			// The Agent Sandbox controller, or the garbage collector for a delete, answers the act
-			// by deleting the pod, and the informer then delivers the pod and its end together.
 			deleted := metav1.NewTime(rigNow)
 			g.update(g.pod(name), func(p *corev1.Pod) { p.DeletionTimestamp = &deleted })
 			close(release)
@@ -568,9 +527,6 @@ func TestAnActThatCannotReadItsUnseenPodRecordsNothingAndWarns(t *testing.T) {
 	}
 }
 
-// spentContexts lets every request through at once and refuses one whose context has ended, as
-// client-go's wait on its rate limiter does before it sends a request (limited): the fakes answer
-// any request whatever its context, and a request a real client sends on a spent context fails.
 type spentContexts struct{}
 
 func (spentContexts) Wait(ctx context.Context) error { return ctx.Err() }
@@ -603,7 +559,6 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 		t.Fatal(err)
 	}
 	g.eventually("the pod of the Suspended Sandbox to go", func() bool { return g.pod(name) == nil && g.r.storedPod(name) == nil })
-	// From here the controller stand-in makes no pod, so the store holds none when the launch fails.
 	g.setHold(true)
 	apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 	var lost atomic.Bool
@@ -649,11 +604,9 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 func TestATerminalPodIsObservedFromItsStatusAloneWhateverDeletionTimestampItCarries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		status  corev1.PodStatus
-		reading runtime.PodEndReading
-		// words are the words the end must be read from, where a case names them; reason is the
-		// reason it must carry, which is the cluster's own where the cluster gave one.
+		name          string
+		status        corev1.PodStatus
+		reading       runtime.PodEndReading
 		words, reason string
 	}{
 		{name: "Evicted over a limit of its own, no disruption target", status: endedPodStatus(evictedReason),

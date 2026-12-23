@@ -25,24 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// theTag is the pin these tests install, spelled as the worker image spells one.
 const theTag = "leak-check-v15"
 
-// The members the test's own tarball carries under its leak-check directory. They are the shape
-// the real one has at leak-check-v15, which this package measured: the launcher, the python file
-// it runs from beside itself, a fixture its self-test reads, and a nested directory. A file
-// outside that directory is in the tarball too, to show that the rest of the repository is left
-// where it is.
 const (
 	theNeighbour = leakguardtest.ProgramName
 	theFixture   = "must-pass-lines.txt"
 	theNested    = "revert-gate/run.py"
 )
 
-// answersItsHelp is a stand-in launcher that answers as the real one does: it finds its python
-// file beside itself, prints the usage header naming the two shapes this package calls, and exits
-// 1, which is what `public-leak-check.sh --help` exits with at leak-check-v15. A caller that read
-// the status rather than the answer would call this a failure.
 const answersItsHelp = `#!/bin/sh
 beside="$(dirname "$0")/` + theNeighbour + `"
 if [ ! -f "$beside" ]; then
@@ -53,16 +43,11 @@ echo '# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard
 exit 1
 `
 
-// answersNothing is a stand-in launcher that cannot start: the shape the real launcher takes when
-// /usr/bin/python3 is missing or the python file did not land beside it.
 const answersNothing = `#!/bin/sh
 echo "LEAK CHECK ERROR: /usr/bin/python3 is missing or not executable, so the check could not start" >&2
 exit 2
 `
 
-// theCheck is the members of a check that runs: the launcher, its python file, its README, its
-// fixture and a nested directory — every file of its manifest (ManifestFiles) and two it does not
-// cover.
 func theCheck(launcher string) map[string]leakguardtest.Member {
 	return map[string]leakguardtest.Member{
 		checkName:                {Body: launcher, Mode: 0o755},
@@ -73,14 +58,11 @@ func theCheck(launcher string) map[string]leakguardtest.Member {
 	}
 }
 
-// wholeCheck is a tarball of a check that runs.
 func wholeCheck(t *testing.T, launcher string) []byte {
 	t.Helper()
 	return leakguardtest.GitHubTarball(t, theCheck(launcher))
 }
 
-// served is what the daemon serves of a tarball: its leak-check directory, packed. The manifest
-// digest the pack answers beside it is the source's to read (TestTheServedBodyIsTheDirectoryAloneWithItsDigest).
 func served(t *testing.T, raw []byte) []byte {
 	t.Helper()
 	body, _, err := PackTarballManifest(bytes.NewReader(raw))
@@ -90,13 +72,10 @@ func served(t *testing.T, raw []byte) []byte {
 	return body
 }
 
-// marked is answersItsHelp printing tag in its usage header, so a test reads which of two installs
-// is in place from the installed check itself.
 func marked(tag string) string {
 	return strings.Replace(answersItsHelp, "# Usage:", "# "+tag+" Usage:", 1)
 }
 
-// helpOf is what the check at dir prints for `--help`, which exits 1 as the real one does.
 func helpOf(t *testing.T, dir string) string {
 	t.Helper()
 	printed, err := exec.Command(filepath.Join(dir, checkName), "--help").Output()
@@ -106,7 +85,6 @@ func helpOf(t *testing.T, dir string) string {
 	return string(printed)
 }
 
-// recordedTag is the tag file of the install at dir.
 func recordedTag(t *testing.T, dir string) string {
 	t.Helper()
 	recorded, err := os.ReadFile(filepath.Join(dir, tagFile))
@@ -116,8 +94,6 @@ func recordedTag(t *testing.T, dir string) string {
 	return string(recorded)
 }
 
-// leftovers is every entry beside the install directory: an install leaves none, since the
-// directory is unpacked under a name of its own, renamed into place, and what it replaced removed.
 func leftovers(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(dir))
@@ -133,7 +109,6 @@ func leftovers(t *testing.T, dir string) []string {
 	return left
 }
 
-// entriesOf is the names directly under dir.
 func entriesOf(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -147,8 +122,6 @@ func entriesOf(t *testing.T, dir string) []string {
 	return names
 }
 
-// install is InstallServed of body at tag into dir, with every line it logs collected, building
-// under a directory of its own that the install must leave empty whether it lands or is refused.
 func install(t *testing.T, dir, tag string, body []byte) ([]string, error) {
 	t.Helper()
 	var logged []string
@@ -162,7 +135,6 @@ func install(t *testing.T, dir, tag string, body []byte) ([]string, error) {
 	return logged, err
 }
 
-// packedMember is one member of a packed body, as read back.
 type packedMember struct {
 	typeflag byte
 	mode     int64
@@ -291,8 +263,6 @@ func TestThePackRefusesWhatIsNotTheCheck(t *testing.T) {
 		{
 			name: "a manifest file held twice",
 			raw: func(t *testing.T) []byte {
-				// A raw tar, since GitHubTarball's map holds each name once: every file of the
-				// check under its directory, then a second README.md of other bytes.
 				var raw bytes.Buffer
 				zipped := gzip.NewWriter(&raw)
 				archive := tar.NewWriter(zipped)
@@ -483,13 +453,6 @@ func TestAServedCheckThatDoesNotAnswerLeavesTheDirectoryAsItWas(t *testing.T) {
 	}
 }
 
-// refusedInstallLeavesTheDirectoryAsItWas installs body, which the install must refuse, in two
-// subtests named after name: into an empty place, and over an install of theTag that prints its
-// tag in its help (marked). Each install must answer no pair and an error whose words match holds
-// to want (equality, or strings.Contains where the words are the test's only in part). The empty
-// place is still absent, the install that was there is still in place, its check printing theTag
-// and its tag file recording it, and neither install leaves anything beside the install path or
-// under its build directory.
 func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []byte, want string, match func(said, want string) bool) {
 	t.Helper()
 	refused := func(t *testing.T, dir, tag string) {
@@ -594,7 +557,6 @@ func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
 		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
 		seen[name] = value
 	}
-	// The shell the stand-in is sets these of its own: dash PWD, bash SHLVL and _ too.
 	for _, own := range []string{"PWD", "OLDPWD", "SHLVL", "_"} {
 		delete(seen, own)
 	}
@@ -781,8 +743,6 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			want:  []string{TagVariable + "=" + theTag, "cannot be read to compare with " + CheckerVar, theFixture},
 		},
 		{
-			// A role swaps the shared install's launcher for a link to a pass.sh it wrote beside
-			// copies of the four real files: the file that runs is not the one the manifest holds.
 			name: "a launcher linked out beside copies",
 			spoil: func(t *testing.T, dir string) {
 				copies := t.TempDir()
@@ -807,7 +767,6 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			want: []string{TagVariable + "=" + theTag, "cannot be read to compare with " + CheckerVar, "which is not the " + checkName + " its manifest covers"},
 		},
 		{
-			// A file the manifest covers that is a link is not followed, even to the real bytes.
 			name: "a program that is a link to the real one",
 			spoil: func(t *testing.T, dir string) {
 				real := filepath.Join(t.TempDir(), theNeighbour)
@@ -826,7 +785,6 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			want: []string{TagVariable + "=" + theTag, "cannot be read to compare with " + CheckerVar, "is a symlink"},
 		},
 		{
-			// A fifo nobody writes, where a plain read would wait for ever, holding the role's start.
 			name: "a README that is a fifo",
 			spoil: func(t *testing.T, dir string) {
 				remove(t, filepath.Join(dir, leakguardtest.ReadmeName))
@@ -844,7 +802,6 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			var check string
 			var err error
 			go func() { check, err = Installed(pinned, dir); close(done) }()
-			// A read that waits on the fifo fails by name before the test binary's deadline.
 			testwait.Receive(t, "Installed of "+dir, done)
 			failed := setupFailure(t, err)
 			for _, want := range tc.want {
@@ -869,8 +826,6 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 // ever, and fails the row by name before the test binary's deadline (testwait.Receive).
 func TestTheInstalledTagIsReadWithoutFollowingASymlinkOrWaitingOnAFifo(t *testing.T) {
 	t.Parallel()
-	// A role of a deployment that runs a shared leak check, which is told a manifest digest; the
-	// tag file's refusal comes before any digest is compared, so any digest serves.
 	pinned := []string{"PATH=/usr/bin:/bin", TagVariable + "=" + theTag, CheckerVar + "=" + strings.Repeat("5e", 32)}
 	for _, tc := range []struct {
 		name    string
@@ -1104,10 +1059,6 @@ func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A help that names --build-bytecode (from leak-check-v39 on) has the install run it next
-			// (buildServedBytecode); this stand-in answers it as the check does under an
-			// interpreter that builds no pair, exit 0 with nothing written, so the row reads the
-			// help alone.
 			launcher := "#!/bin/sh\nif [ \"$1\" = --build-bytecode ]; then exit 0; fi\nprintf '%s' " + shQuote(string(usage)) + "\n" + diagnostics + "exit 1\n"
 			dir := filepath.Join(t.TempDir(), "leak-check")
 			if _, err := install(t, dir, tag, served(t, wholeCheck(t, launcher))); err != nil {

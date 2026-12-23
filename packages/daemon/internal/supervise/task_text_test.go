@@ -11,15 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The task an implementer's step start queued, composed with the text of version 1 of its task's
-// block, and the same task once version 2 changed that text alone.
 const (
 	textOneTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText one\n```\n"
 	textTwoTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText two\n```\n"
 )
 
-// taskTextAnswer is a Deps.TaskText that answers task for every delivery, and records each
-// delivery it was asked about, in order.
 type taskTextAnswer struct {
 	task  string
 	asked []Delivery
@@ -30,7 +26,6 @@ func (a *taskTextAnswer) answer(_ context.Context, _ Claim, d Delivery) (string,
 	return a.task, d.News, nil
 }
 
-// taskTextHarness is a machine over the queued implementer claim whose Deps.TaskText is answer.
 func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -43,8 +38,6 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	return h
 }
 
-// stepStart is the implementer's step start of task a of run 7, queued from outbox row 41 with the
-// text of version 1 of its task.
 func stepStart() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: textOneTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7, Entry: 1,
 		PlanTask: "a"}
@@ -118,18 +111,12 @@ func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T
 	}
 }
 
-// The task the implementer's claim holds of plan task t-pr-b, its owner having stopped t-pr-b: the
-// resume task a ready gave the worker of t-pr-b's step, of no entry, composed with t-pr-b's text.
-// And the start of the step of t-mechanism, the task a later version gave in t-pr-b's place, at the
-// entry the restart of the task raised on the implementer's phases row.
 const (
 	removedTask   = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-pr-b.\n```\nOpen pull request B.\n```\n"
 	replacingTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-mechanism. " +
 		"Reason: the owner gave version 2 of the plan while task t-pr-b was stopped.\n```\nBuild the mechanism.\n```\n"
 )
 
-// removedTaskResume is the delivery of removedTask from outbox row 41 of run 7, and
-// replacingStart that of replacingTask from row 52 of the same run, at entry 2.
 func removedTaskResume() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: removedTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7,
 		PlanTask: "t-pr-b"}

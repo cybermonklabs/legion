@@ -53,9 +53,6 @@ func TestEverySuspendSourceThatHoldsHasOneHoldWordsRow(t *testing.T) {
 	}
 }
 
-// declaredSuspendSources is the value of every SuspendSource constant supervise's own source
-// declares: a constant typed SuspendSource, or one whose value converts a string to it. A value of
-// any other shape fails the test, so no source is skipped for how it is spelled.
 func declaredSuspendSources(t *testing.T) []supervise.SuspendSource {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "supervise", "*.go"))
@@ -106,7 +103,6 @@ func declaredSuspendSources(t *testing.T) []supervise.SuspendSource {
 	return sources
 }
 
-// isSuspendSource is whether expr names the type SuspendSource.
 func isSuspendSource(expr ast.Expr) bool {
 	ident, ok := expr.(*ast.Ident)
 	return ok && ident.Name == "SuspendSource"

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// lastWake is the newest check_wake row of issue: when it is due, and the wake it carries.
 func lastWake(t *testing.T, rig checkRig, issue string) (time.Time, record.CheckWakeDue) {
 	t.Helper()
 	rows := checkWakeRows(t, rig.pool, issue)
@@ -23,8 +22,6 @@ func lastWake(t *testing.T, rig checkRig, issue string) (time.Time, record.Check
 	return row.nextAt, decodeWake(t, row)
 }
 
-// startLookAt applies the check_wake row of wake at its time, as the outbox does when the row comes
-// due, and fails the test unless the look after it is then open.
 func startLookAt(t *testing.T, rig checkRig, issue string, at time.Time, wake record.CheckWakeDue) {
 	t.Helper()
 	rig.clock.now = at
@@ -34,8 +31,6 @@ func startLookAt(t *testing.T, rig checkRig, issue string, at time.Time, wake re
 	}
 }
 
-// failLook fails the checking role's claim at at, inside the look the check holds open, and
-// answers when the next look is due and its wake.
 func failLook(t *testing.T, rig checkRig, issue string, at time.Time) (time.Time, record.CheckWakeDue) {
 	t.Helper()
 	rig.clock.now = at

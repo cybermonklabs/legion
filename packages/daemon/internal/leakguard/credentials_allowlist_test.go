@@ -14,8 +14,6 @@ import (
 	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
-// hashRun is 16 URL-safe base64 characters of a hash of seed: a run of the shape gitleaks' rule
-// generic-api-key takes as a secret after a key's name, of the key of nothing.
 func hashRun(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
@@ -64,8 +62,6 @@ func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNu
 		"auth_required = false",
 		"api_key: null",
 		`PGPASSWORD="$PGPASSWORD" psql -h db.example`,
-		// The flag and its word are split, so no line of this file gives curl a credential
-		// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 		"curl -u" + ` "$DEPLOY_USER:$DEPLOY_TOKEN" https://api.example/v1`,
 		"password: ${{ secrets.DB_PASSWORD }}",
 		"api_key: {{ .Values.apiKey }}",
@@ -141,8 +137,6 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *tes
 	password := "$3cr3t" + hashRun("a curl password that starts like a variable")
 	for _, form := range []string{"admin:" + password, "'admin:" + password + "'", `"admin:$31415926535"`} {
 		t.Run(form[:min(len(form), 10)], func(t *testing.T) {
-			// The flag and its word are split, so no line of this file gives curl a credential
-			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 			text := "curl -u" + " " + form + " https://api.example/v1\n"
 			alone, err := defaults.Credentials(bound(t), text)
 			if err != nil {
@@ -176,8 +170,6 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	secret := hashRun("a secret after a placeholder pair")
 	for _, tc := range []struct {
-		// whole is the pair alone, which passes; start is the pair a secret follows, a password
-		// generic-api-key does not read, so the row reaches the placeholder allowlist.
 		whole, start string
 	}{
 		{"<user>:<password>", "<user>:<pw>"},
@@ -186,8 +178,6 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 		{"$(cat /run/user):$(cat /run/pass)", "$(cat /run/user):$(cat /run/pass)"},
 		{"{{user}}:{{password}}", "{{user}}:{{password}}"},
 	} {
-		// The flag and its word are split, so no line of this file gives curl a credential
-		// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 		whole := "curl -u" + ` "` + tc.whole + `" https://api.example/v1` + "\n"
 		if err := CheckCredentials(bound(t), "the rebuilt case", whole); err != nil {
 			t.Errorf("CheckCredentials of the whole pair %s = %v, want it cleared", tc.whole, err)
@@ -221,8 +211,6 @@ func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
 	sum := sha256.Sum256([]byte("a token as the curl user"))
 	for _, user := range []string{hex.EncodeToString(sum[:20]), "ghp_" + hex.EncodeToString(sum[:18])} {
 		for _, form := range []string{user + ":x", user + ":changeme", user + ":$PASS", `"` + user + `:[password]"`} {
-			// The flag and its word are split, so no line of this file gives curl a credential
-			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 			if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err == nil {
 				t.Errorf("CheckCredentials cleared curl -u %s…, want a token as the user refused", form[:12])
 			}
@@ -401,7 +389,6 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		// id is the rule changed, "" for the global allowlists.
 		name, id string
 		change   func(cfg *config.Config)
 	}{

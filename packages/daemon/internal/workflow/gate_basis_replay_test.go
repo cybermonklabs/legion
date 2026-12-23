@@ -12,25 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The events of an ancestor's document, request and issue can reach a step that waits on the
-// ancestor's approval request late: main's #4590 replays a record the intake gave up on through
-// the handling a live delivery takes, after later events applied (dispatch://INFRA-4728). Such an
-// event opens and ends nothing itself: it queues the step's pending-basis seed, and only the
-// seed's read of Dispatch as it stands now (intake.PendingBasisRead) opens or ends the wait. An
-// event of the ancestor's issue delivered late finds the copy of Dispatch holding the later
-// reading, so it ends nothing itself either (endPendingOnLeave): these cases apply each event to
-// the engine with no copy before it (cueThenRead), which reads the same and tests the seed's path
-// alone. Each case here applies, after the pending registration, an event a later act undid,
-// which queues one seed and moves nothing (cueThenRead), and then that seed's read. The first
-// three cases' reads show the request still open, and the step must stay pending; the fourth's
-// shows the changes request that superseded the approval, so the step's wait ends on it, and that
-// changes request, applied after, adds nothing. Each control applies an event and the read that
-// shows its act, and the step must move. So the cases fail where the engine acts on the event, and
-// the controls where it acts on nothing.
-
-// stillPending fails t unless LEGION-208's spec step still waits on ask-100 at version 4 after
-// what, with nothing opened or ended, nobody told, and one pending-basis seed queued beside the
-// registration's: the late event's.
 func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" ||
@@ -50,8 +31,6 @@ func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 	}
 }
 
-// ended fails t unless LEGION-208's spec step no longer waits and stands closed on its own
-// document with no basis, after one basis-ended notice naming act, and nothing opened.
 func ended(t *testing.T, pool *pgxpool.Pool, act string) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.ArtifactID != gateDoc {
@@ -200,14 +179,10 @@ func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 		return intake.DispatchIssue{Key: basisAncestor, Seq: seq, Type: "issue.updated", Status: status, Title: "ancestor", Rank: "T", HandedOver: true}
 	}
 	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-		// newer is the seq of a reading of the ancestor at work the copy holds before the event, 0
-		// for none.
+		name  string
+		fact  intake.Fact
 		newer int64
-		// ends is the act the event's own end names, "" where the event must queue the seed and
-		// change nothing.
-		ends string
+		ends  string
 	}{
 		{name: "the person's approval", fact: ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
 		{name: "a session's close of the request", fact: intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,

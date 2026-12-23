@@ -8,14 +8,6 @@ import (
 	"time"
 )
 
-// The P0 start's rows of this package's test tables (entryTestRows): the bodies of the
-// controller's two P0 bound routes, which the `legion` tool sends, and the fixture of the answer
-// both routes give, AnswerP0Bound. The operator's two routes are the `legion` command's
-// (routesWithNoPluginBody). The entry adds no state body (states) and carries nothing into
-// narrowingState (carry): the keys it adds to the state are in the state golden itself
-// (populatedState), because state.json, which the TypeScript mirror's tests and pi-legion's
-// read_state rows parse, is written from that state alone, and narrowingState is built on it, so
-// both of the entry's bands find their keys there and write their lines.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: p0BoundContract,
@@ -27,9 +19,6 @@ func init() {
 	})
 }
 
-// p0BoundAnswerFixtures is the fixture of AnswerP0Bound: a set of the P0 bound by the controller,
-// with the bound in force, legion.yaml's and the live value with who set it, when and why, every
-// key the answer can carry. A clear answers no live value, and a set of none a null bound.
 func p0BoundAnswerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	t.Helper()
 	return map[AnswerID]answerFixture{

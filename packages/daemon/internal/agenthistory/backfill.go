@@ -72,7 +72,6 @@ import (
 // of the role whose claim it copied, which store.Store.RoleConversations ranks below every
 // registered conversation of that role.
 type Backfill struct {
-	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
 	Store   Store
 	Now     func() time.Time
@@ -119,7 +118,7 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 			b.skip(session.Path, "the session table no longer holds it")
 			continue
 		}
-		source, _ := seanceSource(bytes.NewReader(content)) // A bytes.Reader fails never.
+		source, _ := seanceSource(bytes.NewReader(content))
 		if source != "" {
 			b.skip(session.Path, seanceConsult(source))
 			continue
@@ -201,25 +200,18 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 	return nil
 }
 
-// enclosingSession is the session file in whose directory a session at path lies, if that file
-// exists: path's directory plus `.jsonl`, Oh My Pi's layout for a subagent's session (Backfill).
 func enclosingSession(path string) string { return filepath.Dir(path) + ".jsonl" }
 
-// subagentSession is why a session lying in the directory of the session parent is skipped.
 func subagentSession(parent string) string {
 	return "it is a subagent's session: it lies in the directory of the session " + parent
 }
 
-// seanceConsult is why a session whose header names the seance source source is skipped.
 func seanceConsult(source string) string {
 	return "it is a subagent's session: its header names the seance source " + source
 }
 
-// headerBytes bounds what seanceSource reads of a session for its header, which is far smaller:
-// Oh My Pi's title slot is 256 bytes and its header one short record.
 const headerBytes = 1 << 20
 
-// fileSeanceSource is the seanceSource of the header of the session file at path (seanceSource).
 func fileSeanceSource(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -229,13 +221,6 @@ func fileSeanceSource(path string) (string, error) {
 	return seanceSource(file)
 }
 
-// seanceSource is the seanceSource an Oh My Pi session's header names: the path of the session it
-// is a seance consult of, which Oh My Pi's forkFrom sets only on a seance fork (Backfill). It reads
-// r's lines, headerBytes of r at most, and passes over each blank line, each line that is not JSON
-// and each title slot (a record of type title, which Oh My Pi may keep before the header). The
-// first other line decides: a session header answers its seanceSource ("" when it names none), and
-// any other record "". It answers "" too when r ends, or the bound cuts r's line short, before
-// such a line; its error is r's.
 func seanceSource(r io.Reader) (string, error) {
 	limited := &io.LimitedReader{R: r, N: headerBytes}
 	lines := bufio.NewReader(limited)
@@ -246,7 +231,6 @@ func seanceSource(r io.Reader) (string, error) {
 		case err != nil && !ended:
 			return "", err
 		case ended && limited.N == 0:
-			// The bound cut r short, so its last line is no whole record.
 			return "", nil
 		}
 		var record struct {
@@ -256,7 +240,6 @@ func seanceSource(r io.Reader) (string, error) {
 		var syntax *json.SyntaxError
 		switch err := json.Unmarshal(line, &record); {
 		case errors.As(err, &syntax), err == nil && record.Type == "title":
-			// A blank line, a line that is not JSON, or the title slot: the header is further on.
 		case err == nil && record.Type == "session":
 			return record.SeanceSource, nil
 		default:
@@ -268,8 +251,6 @@ func seanceSource(r io.Reader) (string, error) {
 	}
 }
 
-// qualify is what an Oh My Pi session's title and header say before its role claim is read: the
-// role and issue its title names, or why it is skipped.
 func (b Backfill) qualify(d ompsessions.Description) (role claim.Role, issue, why string) {
 	role, issue, why = parseTitle(d.Title)
 	switch {
@@ -280,8 +261,6 @@ func (b Backfill) qualify(d ompsessions.Description) (role claim.Role, issue, wh
 	return role, issue, why
 }
 
-// recordOMP records the qualified Oh My Pi session at path, whose whole content d describes, once
-// its role claim names an agent of the role and issue its title names, on this project.
 func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Description, role claim.Role, issue string) error {
 	if !agentTokenOfRole(claim.Token(d.RoleClaim), b.Project, issue, role) {
 		claimed := "no role"
@@ -318,8 +297,6 @@ func (b Backfill) skip(path, why string) {
 	b.Log.Info("legion daemon's conversation backfill skipped a session: "+why, "path", path)
 }
 
-// parseTitle is the issue role and issue a Legion agent's title names (Title), or why the title
-// names none: an untitled session, a title of no Legion agent, and the controller's own.
 func parseTitle(title string) (role claim.Role, issue, why string) {
 	if title == "" {
 		return "", "", "it has no title"

@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// namedWrite is one write a test makes through one entry point of guard.
 type namedWrite struct {
 	name  string
 	write func(ctx context.Context, guard *Guard) error
 }
 
-// writesNamingTheHost are the three writes to a public destination that name the fixture's host,
-// one through each entry point that runs the shared check: a push whose ref name names it, from
-// the local commit local; a gh call whose title names it; and a text whose body names it.
 func writesNamingTheHost(t *testing.T, local string) []namedWrite {
 	t.Helper()
 	dir := t.TempDir()
@@ -134,13 +130,10 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// content is the file's text; a case with none writes no file at all.
+		name    string
 		content string
-		// says is what the failure must say of why.
-		says string
-		// unread is whether ReadRulesContent itself refuses the file, its error then exactly says.
-		unread bool
+		says    string
+		unread  bool
 	}{
 		{name: "a missing file", says: "could not be opened: no such file or directory", unread: true},
 		{

@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// capPromptVersion is the version of the migration this file tests, which inserts the outbox kind
-// cap_prompt into outbox_kinds.
 const capPromptVersion = 20261204085751
 
-// capPromptRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const capPromptRelease = "the release that keeps the cap's prompt for its agent"
 
 // 20261204085751 inserts the outbox kind cap_prompt into outbox_kinds, so the outbox takes a row of

@@ -10,18 +10,12 @@ import (
 )
 
 const (
-	// rate is the operator's eight wakes a minute, the pace the plan's worked example uses.
-	rate = 8
-	// interval is what one wake costs at that rate.
+	rate     = 8
 	interval = time.Minute / rate
 )
 
-// origin is the one instant the tests reserve from, so that every release reads as an offset from
-// it and no test needs a clock.
 var origin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-// reserveAll makes n reserves, every one of them at now, and returns their releases in the order
-// they were made.
 func reserveAll(l *Limiter, now time.Time, n int) []time.Time {
 	releases := make([]time.Time, n)
 	for i := range releases {
@@ -30,8 +24,6 @@ func reserveAll(l *Limiter, now time.Time, n int) []time.Time {
 	return releases
 }
 
-// jitterCycle draws the given parts in turn, whatever interval it is handed, which is how a test
-// reads an exact schedule out of a jittered limiter. It is for one goroutine only.
 func jitterCycle(parts ...time.Duration) func(time.Duration) time.Duration {
 	next := 0
 	return func(time.Duration) time.Duration {
@@ -41,8 +33,6 @@ func jitterCycle(parts ...time.Duration) func(time.Duration) time.Duration {
 	}
 }
 
-// mostInAnyMinute is the largest number of the releases that fall within one minute of each other,
-// counting both ends of the window. The releases must be sorted.
 func mostInAnyMinute(releases []time.Time) int {
 	most := 0
 	for i, start := range releases {
@@ -162,9 +152,6 @@ func TestJitterAtABurstOfTwoKeepsEveryGapBetweenOneIntervalAndTwo(t *testing.T) 
 	parts := []time.Duration{0, interval / 4, interval / 2, 3 * interval / 4, interval - time.Nanosecond}
 	releases := reserveAll(New(rate, burst, jitterCycle(parts...)), origin, 40)
 
-	// The burst goes out at once and draws no jitter; every release after it is one interval
-	// after the one before it plus the part that release drew, which is the schedule a burst of
-	// one keeps too.
 	want, drawn := origin, 0
 	for i, release := range releases {
 		if i >= burst {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkpointed is what CheckpointTaskBranch answered.
 type checkpointed struct {
 	held, kept bool
 	err        error

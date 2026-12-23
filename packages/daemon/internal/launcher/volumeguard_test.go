@@ -23,17 +23,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The guards' cases. The file builds only under Linux, as roleinit_test.go does: the last case
-// runs real processes in the namespaces a role runs in, with roleNamespaceAttr's own clone flags
-// and uid mapping, and reads them through the container's own /proc — the pod this trimmer was
-// written for, and the one thing a fixture /proc cannot prove. The fixture cases keep company
-// with it because they are the same guards read a cheaper way.
-
-// The two re-entrant helpers the pod case runs as processes of its own: the child cloned into
-// the role's namespaces, and each of the four processes it starts inside them. Each is the test
-// binary re-executed with its own LEGION_ marker, which fixtureenv.Guard would take out, so
-// TestMain runs no Guard in such a child (helperChildVariables, main_test.go); this file is
-// Linux-only, so it registers its markers itself rather than leaving them in that list.
 const (
 	volumeGuardNamespaceEnv = "LEGION_LAUNCHER_VOLUME_GUARD_NAMESPACE"
 	volumeGuardProcessEnv   = "LEGION_LAUNCHER_VOLUME_GUARD_PROCESS"
@@ -43,30 +32,19 @@ func init() {
 	helperChildVariables = append(helperChildVariables, volumeGuardNamespaceEnv, volumeGuardProcessEnv)
 }
 
-// fixtureProcess is one process of a /proc a case builds: only the entries that case needs, so a
-// reader that found the path through another entry fails the case that asked for this one.
 type fixtureProcess struct {
-	pid     int
-	cwd     string
-	exe     string
-	root    string
-	fds     []string
-	maps    []string
-	threads map[int]string
-	// fdRefused stages a refusal: the fd directory is made unreadable (mode 000), which refuses
-	// only a reader that is not root. fdIsFile stages the same branch for any reader, with a
-	// regular file where the fd directory belongs.
+	pid       int
+	cwd       string
+	exe       string
+	root      string
+	fds       []string
+	maps      []string
+	threads   map[int]string
 	fdRefused bool
 	fdIsFile  bool
-	// reader places the process at the test binary's own pid, os.Getpid(), and pid is then not
-	// read: it is the process readUsedPaths is told is its own and must leave out. Every other
-	// process is moved off that pid (writeFakeProcess).
-	reader bool
+	reader    bool
 }
 
-// writeProcFixture builds a /proc of the test's own and answers its path and the pid each
-// process was given, in the order given, which a case reads back rather than the pid it asked
-// for (writeFakeProcess).
 func writeProcFixture(t *testing.T, processes ...fixtureProcess) (string, []int) {
 	t.Helper()
 	root := t.TempDir()
@@ -77,13 +55,6 @@ func writeProcFixture(t *testing.T, processes ...fixtureProcess) (string, []int)
 	return root, pids
 }
 
-// writeFakeProcess writes one process into the fixture /proc at root and answers the pid it
-// used. The used-path reader passes over its own process (readUsedPaths, pid == self), and self
-// is this test binary's real pid, so a fake process given that number would be read as the
-// reader itself and skipped. A pod that has run for a while hands the test binary pids in the
-// very ranges these cases stage, which made the two-hundred-process case count 199 about once a
-// run on 2026-11-13. So a process asking for os.Getpid() is moved to a pid no case stages, and a
-// case that means the reader's own process says so with reader.
 func writeFakeProcess(t *testing.T, root string, process fixtureProcess) int {
 	t.Helper()
 	pid := process.pid
@@ -99,9 +70,6 @@ func writeFakeProcess(t *testing.T, root string, process fixtureProcess) int {
 		if target == "" {
 			continue
 		}
-		// The target need not exist: /proc's entries are the kernel's answer about a path, and a
-		// fixture that made each one would be making the very directories it asks the guard
-		// about.
 		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -130,11 +98,8 @@ func writeFakeProcess(t *testing.T, root string, process fixtureProcess) int {
 	if len(process.maps) > 0 {
 		var body strings.Builder
 		for _, mapped := range process.maps {
-			// One mapping as /proc writes it: the address range, the permissions, the offset,
-			// the device and the inode, then the path.
 			fmt.Fprintf(&body, "7f0b2c000000-7f0b2c021000 r-xp 00000000 fd:01 131074 %s\n", mapped)
 		}
-		// The two kinds of line that name no file, which every real maps file carries.
 		body.WriteString("7f0b2c021000-7f0b2c022000 rw-p 00000000 00:00 0 \n")
 		body.WriteString("7ffd4c3f0000-7ffd4c411000 rw-p 00000000 00:00 0                          [stack]\n")
 		if err := os.WriteFile(filepath.Join(dir, "maps"), []byte(body.String()), 0o644); err != nil {
@@ -158,9 +123,6 @@ func mkdirFixture(t *testing.T, dir string) {
 	}
 }
 
-// reclaimableRootPaths is the pod's reclaimable roots as the used-path read is given them: the
-// paths whose own use, or a use under which, the sweep asks about (readUsedPaths). The fixture
-// cases name paths of the pod's own layout, so they read through the pod's own roots.
 func reclaimableRootPaths() []string {
 	paths := make([]string, 0, len(ReclaimableRoots))
 	for _, root := range ReclaimableRoots {
@@ -278,7 +240,6 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 	}
 	for _, staging := range stagings {
 		t.Run(staging.name, func(t *testing.T) {
-			// The third process has no readable entries and adds neither paths nor refusals.
 			proc, pids := writeProcFixture(t, staging.process, fixtureProcess{pid: 400, fds: []string{gone}}, fixtureProcess{pid: 500})
 			used := readUsedPaths(proc, reclaimableRootPaths(), os.Getpid())
 			if len(used.Refused) != 1 {
@@ -334,7 +295,6 @@ func TestADeadProcessIsNoRefusal(t *testing.T) {
 				}
 			}
 			write("cwd", "")
-			// A second refused link must not add a second refusal for this process.
 			write("exe", "")
 			name := "volume-guard ) child"
 			if tc.forged {
@@ -463,8 +423,6 @@ func TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour)
 	fresh := time.Now().Add(-time.Minute)
 	dir := t.TempDir()
-	// The guards read a name in a directory the sweep holds open, never a path of their own, so
-	// the case opens the tree it built and asks about the names in it (sweepDir, volumetrim.go).
 	held, err := openVolumeDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -476,8 +434,6 @@ func TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry(t *testing.T) {
 	mkdirFixture(t, deep)
 	inside := filepath.Join(deep, "out")
 	writeAged(t, inside, fresh)
-	// The directories are aged after the file is written, since writing it set each parent's own
-	// time to now.
 	for _, aged := range []string{deep, filepath.Join(tree, "ab"), tree} {
 		if err := os.Chtimes(aged, old, old); err != nil {
 			t.Fatal(err)
@@ -499,18 +455,12 @@ func TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry(t *testing.T) {
 			tree, newest, fresh, own.ModTime())
 	}
 
-	// A file is its own time.
 	file := filepath.Join(dir, "lone")
 	writeAged(t, file, fresh)
 	if newest, err := newestModTime(held, "lone", nil); err != nil || newest.Sub(fresh).Abs() > time.Second {
 		t.Errorf("newestModTime(%s) = %s, %v, want the file's own time %s", file, newest, err, fresh)
 	}
 
-	// newerThan stops at the first file newer than the cutoff. The tree below holds a fresh file
-	// under the first name the walk reads and a directory the walk may not read under a later
-	// one, so a full walk of it fails where the early stop never reaches it. A root reader is
-	// refused by nothing, which is the one case this cannot stage (claims_test.go skips the same
-	// way).
 	stop := filepath.Join(dir, "go-build1999")
 	late := filepath.Join(stop, "9-late")
 	mkdirFixture(t, late)
@@ -537,13 +487,11 @@ func TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry(t *testing.T) {
 		t.Errorf("newerThan(%s, %s) = false, want the fresh file under its first name to stop the walk", stop, cutoff)
 	}
 
-	// Nothing newer than the cutoff is the answer that lets a sweep delete.
 	if newer, err := newerThan(held, "go-build2026", time.Now(), nil); err != nil || newer {
 		t.Errorf("newerThan(%s, now) = %v, %v, want false: nothing in it was written in this second", tree, newer, err)
 	}
 }
 
-// writeAged writes an empty file and gives it the time this case wants it to have.
 func writeAged(t *testing.T, path string, at time.Time) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
@@ -587,17 +535,11 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 	}
 	t.Cleanup(func() { _ = held.Close() })
 
-	// The bait: a tree outside the entry whose one file was written far more recently than
-	// anything in it, so a walk that read it carries a time the entry does not have — and the
-	// file is a role's own, which the age of a cache is no reason for this trimmer to read.
 	bait := t.TempDir()
 	baitFile := filepath.Join(bait, "sh", "TOKEN")
 	mkdirFixture(t, filepath.Dir(baitFile))
 	writeAged(t, baitFile, fresh)
 
-	// The entry as the listing reads it: a `go-build` tree of a cache root, every time in it
-	// old, with a directory the swap will take the place of and the absolute link that swap
-	// crosses standing beside it.
 	tree := filepath.Join(dir, "go-build2026")
 	swapped := filepath.Join(tree, "scratch")
 	mkdirFixture(t, filepath.Join(tree, "aa"))
@@ -613,9 +555,6 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 		}
 	}
 
-	// What the case rests on, read before the walk runs: the bait is there to be read and is
-	// newer than everything the entry holds, so a walk that reached it answers with its time
-	// rather than with the entry's.
 	switch info, err := os.Lstat(baitFile); {
 	case err != nil:
 		t.Fatalf("the bait %s: %v — the case would read a behaviour nothing staged", baitFile, err)
@@ -623,9 +562,6 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 		t.Fatalf("the bait %s reads %s old, want it newer than the %s of the entry: the case could not tell a walk that read it from one that did not", baitFile, info.ModTime(), old)
 	}
 
-	// The swap is made from the visit of `aa`, which the walk reads before `scratch` — the
-	// names come back in the order they sort — and so after the listing of the entry that
-	// recorded `scratch` as the directory it then was.
 	swaps := 0
 	newest := time.Time{}
 	var visited []string
@@ -650,8 +586,6 @@ func TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnA
 	if swaps != 1 {
 		t.Fatalf("the swap was made %d times, want the one the visit of the entry's first child makes: the case staged nothing; the walk read %v", swaps, visited)
 	}
-	// The error names the swapped child from the entry, by the entry's name and its own
-	// (walkEntries), as the deleter names what it failed on.
 	if walked == nil {
 		t.Errorf("the walk read the whole of %s with a child of it swapped for a link: a level it may not open is the error the guard answers with", tree)
 	} else if want := strconv.Quote(filepath.Base(tree) + "/" + filepath.Base(swapped)); !strings.Contains(walked.Error(), want) {
@@ -793,8 +727,6 @@ func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
 	if err := unix.Mkfifo(entries["a-pipe"], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The guard reads a name in a directory the sweep holds open (sweepDir, volumetrim.go), so
-	// the case asks it about the names of the tree it built.
 	held, err := openVolumeDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -833,31 +765,25 @@ func TestTheKindGuardReadsEveryEntryWithLstat(t *testing.T) {
 			}
 		}
 	}
-	// The link was read and not followed: what it points at is still there, and the guard called
-	// it a link although its target is a directory.
 	if _, err := os.Stat(workspace); err != nil {
 		t.Errorf("the workspace the link points into: %v", err)
 	}
-	// An entry that is not there at all is the caller's error to carry, not a reason.
 	if ok, why, err := entryKindOK(held, "absent", ImmediateChildren); err == nil || ok || why != "" {
 		t.Errorf("entryKindOK over an absent entry = %t, %q, %v, want the read's own error", ok, why, err)
 	}
 }
 
-// guardTree is the layout the pod case builds and the paths its processes use, one path per
-// /proc entry, with one more no process touches.
 type guardTree struct {
-	Self   string // the test binary, which the namespace child re-enters for its processes
-	Copy   string // that binary copied into the tree: the one process's exe and mapping
+	Self   string
+	Copy   string
 	Open   string
-	Mapped string // the file one process maps and holds no descriptor on
+	Mapped string
 	Cwd    string
-	Root   string // the directory one process chroots into
-	Unused string // the negative control: a path of the tree no process of it uses
-	Ready  string // where each process writes its marker once it is holding what it holds
+	Root   string
+	Unused string
+	Ready  string
 }
 
-// volumeGuardProcess is one process of that tree: what it does before it reports itself ready.
 type volumeGuardProcess struct {
 	Kind   string
 	Open   string
@@ -867,14 +793,8 @@ type volumeGuardProcess struct {
 	Marker string
 }
 
-// guardHold is how long a process of the tree stays alive unasked. The case kills the namespace
-// child, and the kernel ends its PID namespace with it, so the hold matters only to a run that
-// died without its cleanup: it is a bound on what such a run leaks, never a wait the case takes.
 const guardHold = 5 * time.Minute
 
-// guardHeldFile is the file the opener holds open for as long as it runs. It is a package
-// variable because a local one is unreachable while the process sleeps, and a finaliser closing
-// it would take the descriptor this case is about out of /proc.
 var guardHeldFile *os.File
 
 // A pod's processes are visible to the trimmer through every /proc entry it reads. The case
@@ -948,8 +868,6 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 		<-ended
 	})
 
-	// Each process reports itself ready by a marker of its own; the chrooted one writes its
-	// marker inside the root it took, which is that same directory from here.
 	markers := []string{filepath.Join(tree.Ready, "opener"), filepath.Join(tree.Ready, "runner"), filepath.Join(tree.Ready, "mapper"), filepath.Join(tree.Root, "chrooted")}
 	deadline := time.Now().Add(waitBound(t))
 	for ready := false; !ready; {
@@ -992,10 +910,6 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 			t.Errorf("Covers(%s) = false, want this container's own /proc to name it through %s; refused %v", tc.path, tc.entries, used.Refused)
 		}
 	}
-	// The thread entry is a source of its own in this pod and not a fiction of the fixtures
-	// above: a task/<tid>/cwd link of this container's /proc names the directory the opener works
-	// in. Go's threads share one working directory, so no process here can hold a thread cwd its
-	// own cwd does not name; what this holds is that the entry exists and the kernel answers it.
 	if !threadCwdNames(t, tree.Cwd) {
 		t.Errorf("no task/<tid>/cwd of this container's /proc names %s, so the reader's thread entry read nothing here", tree.Cwd)
 	}
@@ -1004,8 +918,6 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	}
 }
 
-// threadCwdNames is whether any thread of any process of this container has cwd as its working
-// directory, read straight from /proc rather than through the guard.
 func threadCwdNames(t *testing.T, cwd string) bool {
 	t.Helper()
 	processes, err := os.ReadDir("/proc")
@@ -1047,8 +959,6 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		{Kind: "opener", Open: tree.Open, Cwd: tree.Cwd, Marker: filepath.Join(tree.Ready, "opener")},
 		{Kind: "runner", Marker: filepath.Join(tree.Ready, "runner")},
 		{Kind: "mapper", Mapped: tree.Mapped, Marker: filepath.Join(tree.Ready, "mapper")},
-		// The marker is written after the chroot, so its path is the one the process sees: the
-		// root it took is the case's directory from outside.
 		{Kind: "chrooter", Root: tree.Root, Marker: "/chrooted"},
 	} {
 		plan, err := json.Marshal(process)
@@ -1056,8 +966,6 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "volume-guard namespace child:", err)
 			os.Exit(2)
 		}
-		// The runner is the binary copied into the tree, so its exe and its mappings name a path
-		// of the tree; the other three are the test binary where it already is.
 		argv0 := tree.Self
 		if process.Kind == "runner" {
 			argv0 = tree.Copy
@@ -1104,14 +1012,7 @@ func TestVolumeGuardProcessHelper(t *testing.T) {
 		}
 		guardHeldFile = file
 	case "runner":
-		// Being this process is the whole of it: this binary is the copy under the tree, so the
-		// kernel's exe link and its file mappings name a path of the tree, and it holds no
-		// descriptor on that path at all — the Chromium case.
 	case "mapper":
-		// A file of the tree mapped and its descriptor closed, as a program holds a library it
-		// loaded: the mapping outlives the descriptor, so `maps` names the file and no other
-		// entry of this process does. The mapping is never unmapped, and unix.Mmap keeps the
-		// slice it answers reachable until it is, so nothing here need hold it.
 		file, err := os.Open(plan.Mapped)
 		if err != nil {
 			fail(err)
@@ -1127,8 +1028,6 @@ func TestVolumeGuardProcessHelper(t *testing.T) {
 			fail(err)
 		}
 	case "chrooter":
-		// The namespaces are the role's, and this process is root in their user namespace, which
-		// is what lets it chroot at all.
 		if err := unix.Chroot(plan.Root); err != nil {
 			fail(err)
 		}

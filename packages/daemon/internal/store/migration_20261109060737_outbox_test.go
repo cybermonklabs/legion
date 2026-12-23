@@ -37,10 +37,7 @@ func TestTheQueuedWaitingForSlotNoticeIsGoneAfter20261109060737(t *testing.T) {
 			t.Fatalf("queue the notice of %s as the previous release wrote it: %v", issue, err)
 		}
 	}
-	// The row the previous release wrote: admit's tellWaitingForSlot, through
-	// record.NewOutboxRow, with the wait it names (record.WaitingForSlot).
 	queue("LEGION-208", `{"kind":"waiting-for-slot","reason":"a person answered the question of LEGION-208; it stands 2nd of 5 in the admission line","waiting_for_slot":{"answered_at":"2026-11-08T12:00:00Z"}}`)
-	// The negative control: a notice of a kind this release still decodes.
 	queue("LEGION-209", `{"kind":"children-first","reason":"LEGION-209 waits for the children open under it"}`)
 
 	if _, err := store.Migrate(ctx); err != nil {

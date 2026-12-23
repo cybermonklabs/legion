@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// errHoldUnanswered is a hold the store did not answer (holdRecorded): it says nothing about the
-// claim or its session, so it refuses nothing and is charged to no budget.
 var errHoldUnanswered = errors.New("the store did not answer the session's hold")
 
 // MaxHeldNamesPerClaim is the most names of sessions one claim may hold (holdRecorded). Every
@@ -42,10 +40,6 @@ const MaxHeldNamesPerClaim = 2048
 // keeps every name it holds.
 var ErrHeldNamesCap = errors.New("the claim would hold more session names than one claim may")
 
-// heldNamesCapLine is the Warn line of a registration refused at MaxHeldNamesPerClaim. Its
-// `release` field is the operator's command that frees the names of the claim's other sessions
-// (ReleaseNamesCommand, Machine.ReleaseNames); an operator reads the line whole, so it is pinned
-// here.
 const heldNamesCapLine = "supervise: refused a session whose names would take the claim past the most one claim may hold; a session it records still resumes, and the release command frees the names of its other sessions for a new one once the secrets broker carries nothing of them"
 
 // ReleaseNamesCommand is the operator's command that runs token's claim's release
@@ -58,10 +52,7 @@ func ReleaseNamesCommand(token claim.Token) string {
 // no grant follows one of them, and the session the claim last abandoned whose names it freed,
 // which the claim's record now marks released.
 type ReleasedNames struct {
-	Freed []Hold
-	// Checked is CheckedByBroker when the secrets broker answered that it carries nothing of the
-	// names, CheckedNoBroker when this daemon has no broker configured to ask, and CheckedNothing
-	// when the release had no name to free and asked nobody.
+	Freed     []Hold
 	Checked   string
 	Abandoned string
 }
@@ -108,9 +99,6 @@ var ErrReleaseRefused = errors.New("the secrets broker refused to release the cl
 // refusal for good.
 type RouteUnservedError interface{ RouteUnserved() bool }
 
-// releaseAttempts is how many times a release asks the secrets broker to release the claim's
-// session names (releaseSessions) before it refuses: the second a second after the first, the
-// third two after the second, all inside the release's RPC bound.
 const releaseAttempts = 3
 
 // UnlistedCarryError is an answer of the secrets broker's too long for the daemon to read whole
@@ -239,8 +227,6 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	if err := m.rereadWait(); err != nil {
 		return ReleasedNames{}, err
 	}
-	// The read is bounded as a claim write is (bounded), as HoldsItsSession bounds its own, so a
-	// database that has stopped answering does not hold the machine's lock for the outage.
 	reading, cancel := m.bounded(ctx)
 	holds, err := m.deps.Store.ClaimHolds(reading, m.claim.Project, m.claim.Token)
 	cancel()
@@ -248,17 +234,10 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		return ReleasedNames{}, err
 	}
 	free := releasable(holds, m.claim.Session, m.claim.SessionFile)
-	// The session the claim's live pod-session registration names is current too: before its
-	// agent registers, a launch's chosen session id is held and registered for the pod to trade
-	// under (ensureRegistered) while the claim records no session yet (review of #4355).
 	if r := m.registration; r != nil && r.session != m.claim.Session {
 		free = releasable(free, r.session, "")
 	}
 	a := m.claim.Abandoned
-	// An abandoned record of the session the claim records again (a relaunch that found no file
-	// abandoned it, then its agent registered it again), or of the one its live registration
-	// names, is a current session: none of its names is freed, so the release neither reports it
-	// nor marks it released (acceptance of #4220).
 	current := a.Session == m.claim.Session || m.registration != nil && a.Session == m.registration.session
 	mark := a.Session != "" && !current && a.Released.IsZero()
 	released := ReleasedNames{Checked: CheckedNothing}
@@ -298,8 +277,6 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 			return ReleasedNames{}, err
 		}
 	}
-	// The release writes the claim row alone, so a take-back the claim must carry goes first
-	// (carryPending, writeCarried).
 	if err := m.writeCarried(ctx); err != nil {
 		return ReleasedNames{}, err
 	}
@@ -307,17 +284,11 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	if mark {
 		c.Abandoned.Released, released.Abandoned = m.deps.Clock.Now(), a.Session
 	}
-	// The exception to write's retry (Machine.write): made once under its bound, since a second try
-	// after a cut whose first try freed the names would free none and answer an empty Freed as a
-	// success, losing the names the first try freed. A refusal this section met stands for it
-	// too, and so does the window after a refused write's read, and the release reaches no store
-	// (withheld).
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(ctx)
 		released.Freed, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
 	}
-	// The names leave the cache whatever the write answered (the doc above).
 	for _, h := range free {
 		delete(m.heldNames, h)
 	}
@@ -326,9 +297,6 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		return ReleasedNames{}, m.writeFailed("ReleaseHolds", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	// The write was the claim as memory holds it, the mark aside, so it is also any claim write
-	// the machine owed (settleOwedWrite) — but for a pause's stop the mark holds, which only its
-	// own transaction records (putStops), so the mark stays for the repair to make.
 	m.rowState = c.State
 	m.claim.Abandoned.Released = c.Abandoned.Released
 	if len(m.owedStops()) == 0 {
@@ -340,23 +308,12 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	return released, nil
 }
 
-// refuseCarried is a release refused because the secrets broker still carries something for some
-// of the names it would free, names of them: logged at Warn, and answered as a RefusedError, which
-// the operator's route answers 409 (operationFailure).
 func (m *Machine) refuseCarried(refusal *NamesCarriedError, names int) error {
 	m.log.Warn("supervise: refused a release of a claim's names: the secrets broker still carries some of them",
 		"names", names, "carried", len(refusal.Carried), "error", refusal.Error())
 	return &RefusedError{State: m.claim.State, Request: "release-names", Err: refusal}
 }
 
-// releaseSessions has the secrets broker release the session names among free
-// (Registrar.ReleasePodSessions) before the release frees any name (ReleaseNames): names of kind
-// HoldSessionID alone, the one kind a pod-session registration names, and none when free holds
-// none. A broker that releases every name answers nil. The call is tried releaseAttempts times, a
-// second and then two apart, all inside one RPC bound, and each failure is logged at Warn with the
-// claim, the names' count, the attempt and the broker's reason. After the last failure it answers
-// ErrReleaseRefused for a refusal a retry cannot change (a PermanentError that is no
-// RouteUnservedError) and ErrReleaseUnanswered for any other, each wrapping that failure.
 func (m *Machine) releaseSessions(ctx context.Context, free []Hold) error {
 	var names []string
 	for _, h := range free {
@@ -388,9 +345,6 @@ func (m *Machine) releaseSessions(ctx context.Context, free []Hold) error {
 	return fmt.Errorf("release the names of %s: %w: %w", m.claim.Token, ErrReleaseUnanswered, err)
 }
 
-// releasable is every one of holds that is not a name of the session a claim records, session and
-// sessionFile (ReleaseNames): its id, a name containing the id, or a part of the file's path. In
-// holds' order.
 func releasable(holds []Hold, session, sessionFile string) []Hold {
 	var free []Hold
 	for _, h := range holds {
@@ -502,16 +456,6 @@ func ompSessionFileID(stem string) string {
 	return id
 }
 
-// byIDHolds is every name a resume of session by its id alone runs under (Machine.start, for a
-// claim that records a session and no file): the session id, and the id an Oh My Pi file
-// `<timestamp>_<id>.jsonl` gives (HoldFileID), since that resume continues the file whose name
-// ends in `_<id>.jsonl` — the newest such row of the launcher's session table, the newest such
-// file one folder below the tmux pane's sessions directory, or the file Oh My Pi's own
-// `--resume=<id>` finds. The file's base name is not known before the agent registers it, and
-// that registration holds it with the rest (register, RecordedHolds). RecordedHolds(session, "")
-// gives the session id alone, which is all its callers need: each acts on a registered process or
-// its session, and a claim with no file has no registered process. An empty session, or one past
-// claim.MaxSessionNameBytes, names nothing, as in RecordedHolds.
 func byIDHolds(session string) []Hold {
 	if session == "" || len(session) > claim.MaxSessionNameBytes {
 		return nil
@@ -519,21 +463,12 @@ func byIDHolds(session string) []Hold {
 	return []Hold{{Kind: HoldSessionID, Name: session}, {Kind: HoldFileID, Name: session}}
 }
 
-// invalidName is one name of a session that no hold can cover, with what makes it one (why, as a
-// refusal's error and log line say it) and the refusal a registration of it answers.
 type invalidName struct {
 	hold    Hold
 	why     string
 	refusal claim.Refusal
 }
 
-// invalidSessionNames is the one rule for a session name no hold can cover, in the order a
-// registration is refused by them: a session id longer than claim.MaxSessionNameBytes; a session
-// file that is not the clean path it names, since a last part of `.` or `..` gives a base name that
-// is not the file's, so the file-name hold would hold another name, and a doubled or trailing `/` is
-// refused too, so that one file has one recorded spelling; and a file whose base name is longer than
-// the bound. A registration is refused by the first (checkSessionNames); a claim a daemon from before
-// the hold recorded under any of them takes nothing under it (UnholdableNames).
 func invalidSessionNames(session, sessionFile string) []invalidName {
 	var invalid []invalidName
 	if len(session) > claim.MaxSessionNameBytes {
@@ -551,17 +486,10 @@ func invalidSessionNames(session, sessionFile string) []invalidName {
 	return invalid
 }
 
-// pastTheBound is why a name of n bytes is one no hold can cover, as invalidName says it.
 func pastTheBound(n int) string {
 	return fmt.Sprintf("of %d bytes, past the bound of %d", n, claim.MaxSessionNameBytes)
 }
 
-// paneDataDirs is where this claim's own agent keeps the data of the harness it runs, as the
-// runtime that launched it names them (Deps.PaneDataDirs): the directories a registration of
-// this claim may name its session file under (checkSessionNames). It is empty for a deployment
-// that asks nothing here — one whose agents run as the daemon's own user, or in pods of their
-// own — and reads the claim as the machine holds it now, since the Claude Code directory it may
-// name is that claim's own.
 func (m *Machine) paneDataDirs() []string {
 	if m.deps.PaneDataDirs == nil {
 		return nil
@@ -569,21 +497,6 @@ func (m *Machine) paneDataDirs() []string {
 	return m.deps.PaneDataDirs(m.claim)
 }
 
-// checkSessionNames refuses a registration of a session name no hold can cover, with the first
-// refusal invalidSessionNames gives: no real session has one. paneData is where the claim's own
-// agent keeps the data of its harness, under a deployment that runs its agents as a Unix user
-// of their own (Deps.PaneDataDirs), and empty under one that runs them as the daemon's own user
-// or in pods, which refuses nothing here.
-//
-// Under such a user a registration names only that pane's own data: one whose session file
-// stands under none of those directories, and one that names no session file at all, is refused
-// (claim.SessionFileOutsideThePanesData, claim.SessionFileUnnamed). The file a claim records is
-// the path its own agent registered, and under a pane user that agent is the pane user, so a
-// file anywhere else is one the pane named and did not write — and what a claim records of a
-// file outside those directories then dates from before the deployment named that user, which
-// is what the launch's carry rests on. The name rules come first: a file that is no clean path
-// is refused as that, whatever it stands under, and "under" is read of the clean absolute path
-// alone (runtime.UnderPaneData).
 func checkSessionNames(session, sessionFile string, paneData []string) error {
 	if invalid := invalidSessionNames(session, sessionFile); len(invalid) > 0 {
 		return invalid[0].refusal
@@ -613,52 +526,14 @@ func UnholdableNames(session, sessionFile string) []Hold {
 	return names
 }
 
-// holdRecorded holds every name a claim's record gives its session (RecordedHolds) to the claim,
-// whatever the claim holding one became since: queued, working, idle, suspended, failed or retired
-// (plan E's t-e-54). The daemon enrolls the session a claim's agent reports
-// with the secrets broker, whose enrollment takes over the grants and pending requests of every
-// other enrollment of the same pod account and session, and a relaunch resumes the session the
-// record names, its transcript read and written; every pod of a project enrolls under the
-// project's one account. So the names are held before anything records, resumes or enrolls them:
-// a claim may take only a name it recorded before or one no claim has recorded, and the store
-// keeps which claim recorded each first (Store.HoldSessions), all of one record's names or none.
-// Any other is refused with claim.SessionHeldRefusal, which names no other claim; the log names
-// the holder. A name held for no claim (two claims recorded it before the hold) is refused to
-// every claim, and so is a name no row can hold (UnholdableNames, claim.SessionNameUnheldRefusal),
-// which only a daemon from before the hold recorded: skipped, it would be enrolled and resumed
-// with no hold at all (review round 11 of #4220).
-//
-// A name of the current session the store answered as this claim's is kept and not asked again
-// while the claim records that session: the enrollment that follows a registration asks nothing
-// more, forgetMemory empties the cache (Machine.heldNames), and an operator's release takes out
-// of it every name it frees (ReleaseNames). A refusal is asked again every time, because an
-// operator settles a name held for no claim by recording its rightful holder, and that claim's
-// next decision on this same machine must see it. A hold that would take the claim past
-// MaxHeldNamesPerClaim is refused with claim.HeldNamesCapRefusal and records nothing; one of names
-// the claim holds already adds none, so a claim that records a session still resumes it, while
-// one that needs a new session starts none until an operator runs the command the line gives
-// (ReleaseNamesCommand). A store that does not answer refuses nothing: its error wraps
-// errHoldUnanswered, which a launch tries again at the probe interval charging nothing
-// (launchTries), and any other decision is asked again by the next one.
 func (m *Machine) holdRecorded(ctx context.Context, session, sessionFile string) error {
 	return m.holdNames(ctx, session, sessionFile, RecordedHolds(session, sessionFile))
 }
 
-// holdByID is holdRecorded for a resume of session by its id alone, under the same rule: it holds
-// the names that resume runs under (byIDHolds), the file-id name beside the session id. start asks
-// it before such a resume, which only an Oh My Pi claim makes: start sends a Claude Code claim with
-// a session and no file straight to the forget (startFresh) and asks no hold. resumeRefusal asks it
-// of every claim that records a session and no file, a Claude Code claim's included, which is
-// stricter than that claim's launch: an operator's resume of such a claim whose by-id names another
-// claim holds is refused, though its launch would forget the session rather than resume it.
 func (m *Machine) holdByID(ctx context.Context, session string) error {
 	return m.holdNames(ctx, session, "", byIDHolds(session))
 }
 
-// holdNames is the hold holdRecorded and holdByID make: names are the names of session and
-// sessionFile that the caller's resume or record runs under, and each is held to the claim, or the
-// call is refused, by the rule holdRecorded gives. The session and file it admits are the ones
-// HoldsItsSession and Admits read (Machine.admitted).
 func (m *Machine) holdNames(ctx context.Context, session, sessionFile string, names []Hold) error {
 	if invalid := invalidSessionNames(session, sessionFile); len(invalid) > 0 {
 		n := invalid[0]
@@ -717,9 +592,6 @@ func (m *Machine) holdNames(ctx context.Context, session, sessionFile string, na
 	return nil
 }
 
-// firstHeldElsewhere is the first of holds, whose holders the store answered in order
-// (Store.HoldSessions), that is held for another claim than token or for none, with its holder;
-// refused is false when every one is token's.
 func firstHeldElsewhere(holds []Hold, holders []claim.Token, token claim.Token) (h Hold, holder claim.Token, refused bool) {
 	for i, h := range holds {
 		if holders[i] != token {
@@ -729,10 +601,6 @@ func firstHeldElsewhere(holds []Hold, holders []claim.Token, token claim.Token) 
 	return Hold{}, "", false
 }
 
-// heldElsewhereError is holdRecorded's refusal of a name held for another claim, or for none
-// (holder empty), carrying that name and its holder for a caller that names the holder to an
-// operator (mayForget). Its text and the claim.Refusal it wraps are the refusal's own, so a
-// registration answers exactly what it answered before.
 type heldElsewhereError struct {
 	hold   Hold
 	holder claim.Token
@@ -755,28 +623,6 @@ func IsSessionHeldElsewhere(err error) bool {
 	return errors.As(err, &held)
 }
 
-// mayForget is nil when the claim may clear the session it records, and otherwise why not. A claim
-// holding its session, or recording none, forgets and asks nothing more.
-//
-// A claim that records a session it does not hold is the one the outbox withholds its role's
-// messages from (HoldsItsSession), and only while it records that session: once the session is
-// cleared, the claim holds what it records, and its role topic opens. The Envoy listener still
-// names the cleared session as the role's holder while its claim stands, and where the name is
-// held for another claim, as after a rollback, that claim's live process keeps the claim
-// standing: the role claim reaper keeps a claim whose holder's key the session bucket still
-// holds. The role's messages would then reach that process (review round 16 of #4220). So before
-// such a claim clears its session, the listener is asked once who holds the claim's role, and the
-// clear is refused while the listener names the cleared session, in any state: a holder it
-// reports unresponsive takes the role's messages again once its heartbeats land, and one it
-// reports gone still holds the claim until the reaper's next pass, so a process registering the
-// session again in between, the rightful holder's resumed or a stalled one, keeps the role
-// (review round 17). The clear goes on only once the listener names no holder, or another
-// session. A listener that does not answer refuses the clear: nothing says the route is closed.
-// The remedy the refusal names is to stop the process under that session first, through the
-// daemon, since a pod or pane stopped by hand is relaunched under the same id (Machine.died).
-//
-// The lookup is one bounded call (Timeouts.RPC) inside the decision, on a claim with no process,
-// so nothing else of this claim waits behind it but whoever asked.
 func (m *Machine) mayForget(ctx context.Context, request string) error {
 	session := m.claim.Session
 	if session == "" {
@@ -797,8 +643,6 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	holder, state, lookupErr := m.deps.RoleHolder(asking, string(m.claim.Token))
 	cancel()
 	if lookupErr != nil {
-		// A lookup the listener refuses the same way however often it is asked is a fault an
-		// operator fixes, not a wait: no stop of any process clears it (notify.RoleLookupRefused).
 		if refusedLookup := (*notify.RoleLookupRefused)(nil); errors.As(lookupErr, &refusedLookup) {
 			return &RefusedError{State: m.claim.State, Request: request, Err: fmt.Errorf(
 				"%s records session %s, which it does not hold (%v), and the Envoy listener refuses the lookup of which session holds its role, as it will each time it is asked, so the session is not cleared until an operator fixes what the listener refuses: %w",
@@ -811,17 +655,11 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	if holder != session {
 		return nil
 	}
-	// The claim to suspend is the one holding the session id the listener names: a refusal of
-	// another name (the file's, or a transcript's id) is held by a claim whose process need not
-	// run under that id, and stopping it would change nothing at the listener.
 	whose := "the process registered under it"
 	stop := "first stop it, through the daemon (a pod or pane stopped by hand is relaunched under the same id)"
 	var held *heldElsewhereError
 	if errors.As(err, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
 		whose = fmt.Sprintf("the claim that holds it, %s", held.holder)
-		// A holder that is suspended, retired or failed runs no process under the session, so
-		// its suspend changes nothing: the process under it may be this claim's own, which only
-		// the wait ends (review round 16 of #4220, #61).
 		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims suspend --claim %s`, or the `suspend` of the controller's `legion` tool; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, retired or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
@@ -829,13 +667,6 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 		m.claim.Token, session, err, session, state, whose, stop, m.claim.Token, roleFreedBound)}}
 }
 
-// roleFreedBound is when the Envoy listener frees a role whose holder's session no process
-// registers any longer, after that session's last registration, as the listener's settings name
-// it: the record reads gone at the earlier of the session bucket's maximum age and the gone
-// horizon, the role claim is kept while its renewal is a live window old, and the role claim
-// reaper frees it at its next pass (review round 16 of #4220, #60). With the defaults (a bucket
-// created with no maximum age keeps records five minutes) that is ten minutes; where the bucket
-// keeps records past the gone horizon, an hour plus the reap interval.
 const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL"
 
 // ErrForgetWaitsForRole is mayForget's refusal of a clear of a session the claim does not hold
@@ -848,8 +679,6 @@ const roleFreedBound = "max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZO
 // refuses for good is no wait but a fault (notify.RoleLookupRefused).
 var ErrForgetWaitsForRole = errors.New("the clear of the session waits for the Envoy listener to free the claim's role")
 
-// forgetWait is a mayForget refusal's sentence, which errors.Is reads as ErrForgetWaitsForRole
-// and as wait.ErrWaiting, while the refusal's text stays the sentence alone.
 type forgetWait struct{ error }
 
 func (forgetWait) Is(target error) bool {
@@ -857,9 +686,6 @@ func (forgetWait) Is(target error) bool {
 }
 func (w forgetWait) Unwrap() error { return w.error }
 
-// admittedSession is a session and file every name of which the store last answered as this
-// claim's (holdRecorded, HoldsItsSession), kept for HoldsItsSession and Admits to read without
-// the lock.
 type admittedSession struct{ session, file string }
 
 // Admits reports whether the store last answered every name of session and sessionFile as this
@@ -931,11 +757,6 @@ func HoldRecordedSession(ctx context.Context, deps *Deps, c *Claim) error {
 	return nil
 }
 
-// warnRefusal writes a refused hold's Warn line unless it is the line this machine wrote last
-// (Machine.refusalLogged). A claim that does not hold its session is asked again at every decision
-// that would send its process anything, sendPending at every sweep among them, and each such line
-// says nothing the first did not (review round 13 of #4220). A hold admitted clears it, so a
-// refusal after an admission is written again.
 func (m *Machine) warnRefusal(msg string, args ...any) {
 	line := fmt.Sprint(append([]any{msg}, args...)...)
 	if line == m.refusalLogged {

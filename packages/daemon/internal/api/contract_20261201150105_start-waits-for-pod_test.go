@@ -27,7 +27,7 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 		name     string
 		remote   string
 		contract int
-		want     any // the exact `startWaitsForPod` served, or nil where the key is absent
+		want     any
 	}{
 		{name: "a caller in no pod stating no contract, served this daemon's own body", remote: "192.0.2.1:41000", want: object},
 		{name: "a caller at startWaitTokenContract", remote: "192.0.2.1:41000", contract: entryNumber(startWaitTokenContract), want: object},

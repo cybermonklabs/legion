@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planNeedsWayBackSQL is the procedure's executable artifact, shared with operators.
 const planNeedsWayBackSQL = "plan_needs_way_back.sql"
 
-// procedureSQL reads the executable procedure and substitutes the project key as an operator does.
 func procedureSQL(t *testing.T, file, project string) string {
 	t.Helper()
 	text, err := os.ReadFile(file)
@@ -28,11 +26,6 @@ func procedureSQL(t *testing.T, file, project string) string {
 	return strings.ReplaceAll(string(text), rollingBackProject, project)
 }
 
-// planRecordBeforeTheNeeds is record.PlanRecord as the release before this one declares it: every
-// field of this release's shape but each task's Needs. It is a copy because that release's type
-// is not in the tree. That release decodes a plan_record row strictly
-// (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a row it
-// fails at every attempt.
 type planRecordBeforeTheNeeds struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
@@ -54,8 +47,6 @@ type planRecordTaskBeforeTheNeeds struct {
 	Steps []string `json:"steps"`
 }
 
-// decodedBeforeTheNeeds is the release before's strict decode of a plan_record payload: the plan
-// it reads, and the error where it refuses the payload.
 func decodedBeforeTheNeeds(payload []byte) (planRecordBeforeTheNeeds, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()

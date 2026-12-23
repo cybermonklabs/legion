@@ -110,15 +110,12 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.returnInput_leaves_place", "Workflow.clause4a", "Workflow.clause3a", "Workflow.ReportRule.valid_placed",
 )
 
-// The lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a task that leaves a place
-// moots each start still owed to it there, and a report read against a superseded run is refused.
 var supersedingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SupersedingRules",
 	"Workflow.supersedingEntry_eq_iff", "Workflow.supersedingEntry_gt_iff", "Workflow.runsStep_iff")
 
 var proofsBase = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase", "Workflow.report_superseded",
 	"Workflow.report_stalePlace")
 
-// Rule 9a: another place's report, which phase alone reads as current, is refused unspent.
 var otherPlaceReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OtherPlaceReport",
 	"Workflow.Faults.OtherPlaceReport.other_place_report_cleared", "Workflow.Faults.OtherPlaceReport.refutes_other_place",
 	"Workflow.Faults.OtherPlaceReport.other_place_control", "Workflow.Faults.OtherPlaceReport.custom_place_report_cleared",
@@ -222,10 +219,6 @@ func TestLean_Faults_OweLeavesPlace_control_current_b(t *testing.T) {
 	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_b")
 }
 
-// The rejoin round: the rejoin clears its entered step's round but for the completion the settle's rejoin reads
-// and a person's approval held on an unreported row, so a person's approval passes a rejoined task only on a
-// report given on the new join, no decision from before the rejoin decides it, and a task waiting on an
-// unreported row is joined again.
 var rejoinRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.RejoinRound",
 	"Workflow.RejoinRound.rowOf_map", "Workflow.RejoinRound.rejoin_clears",
 	"Workflow.RejoinRound.pullRound_unreported_person", "Workflow.RejoinRound.unreported_rejoins",
@@ -288,8 +281,6 @@ func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
 }
 
-// The engine's review handler (Engine.review, workflow/review.go): the route the exclusion WorkNotStanding names, and
-// each case beside it against review.go.
 var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
 	"Workflow.ReviewHandler.handler_leaves_unstood", "Workflow.ReviewHandler.handler_cases")
 

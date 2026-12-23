@@ -11,23 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roundMembership is where one claim stands in the two sets of a pod update round: the claims the
-// round asks, and the claims it waits for before its bound.
 type roundMembership int
 
 const (
-	// inBoth is a claim the round asks, now or once its agent is ready, and waits for until it
-	// answers.
 	inBoth roundMembership = iota + 1
-	// inNeither is a claim the round does not ask and does not wait for.
 	inNeither
-	// answeredIt is a claim the round asks that has answered. It is in the ask set and out of the
-	// wait set. The same claim with its answer cleared is in the wait set.
 	answeredIt
 )
 
-// roundShape is one shape of claim and the membership the round's two sets must give it. holds is
-// what a project's pause did to the issue's pod when the round is read, nil for no pause.
 type roundShape struct {
 	name  string
 	claim supervise.Claim
@@ -73,7 +64,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	t.Parallel()
 	const round = podUpdateRound
 	opened := podUpdateStart
-	// now is the round read a minute after it opened, long before its bound.
 	now := opened.Add(time.Minute)
 	answeredAt := opened.Add(30 * time.Second)
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
@@ -90,8 +80,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	suspendedBy := func(source supervise.SuspendSource) supervise.Claim {
 		return member(supervise.StateSuspended, func(c *supervise.Claim) { c.SuspendedBy = source })
 	}
-	// pauseHold is one hold of the issue's pod by a pause of LEGION, put on it an hour before the
-	// round opened; change ends it.
 	pauseHold := func(change ...func(*store.PausePodHold)) podHolds {
 		hold := store.PausePodHold{ID: 1, Pause: 1, Project: "LEGION", Issue: podUpdateIssue, HeldAt: opened.Add(-time.Hour)}
 		for _, set := range change {
@@ -99,17 +87,12 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		}
 		return podHolds{hold}
 	}
-	// resumed is a hold the resume ended a minute before the round opened.
 	resumed := func(hold *store.PausePodHold) {
 		hold.EndedAt, hold.End = opened.Add(-time.Minute), store.PausePodHoldResumed
 	}
-	// letOutBeforeTheOpening is the latest let-out of a launch that the hold's pause held for a
-	// role of the pod, at the hold's end, which is before the round opened.
 	letOutBeforeTheOpening := func(hold *store.PausePodHold) {
 		hold.LetOut = hold.EndedAt
 	}
-	// owingTheClaim is a hold whose pause still owes the row's claim's role, the implementer, a
-	// launch (store.PausePodHold.Owed).
 	owingTheClaim := func(hold *store.PausePodHold) {
 		hold.Owed = []claim.Role{claim.RoleImplementer}
 	}
@@ -131,22 +114,13 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "suspended by exit", claim: suspendedBy(supervise.SuspendedByExit), want: inNeither},
 		{name: "suspended by released", claim: suspendedBy(supervise.SuspendedByReleased), want: inNeither},
 		{name: "suspended by unknown", claim: suspendedBy(supervise.SuspendedByUnknown), want: inNeither},
-		// The project release's stop is the daemon's own, and the daemon's next boot is what starts
-		// the claim again: the round neither asks it nor waits for it.
 		{name: "suspended by project_release", claim: suspendedBy(supervise.SuspendedByProjectRelease), want: inNeither},
-		// The pause's stop takes a held wake of each role it stops (store.PodRecords.TakePodWake,
-		// pods.WakePause), so while its hold stands the stopped role has an open resume of that
-		// pause, whose clock is the moment of the stop.
 		{name: "suspended by released under a pause hold that stands", claim: suspendedBy(supervise.SuspendedByReleased),
 			holds: pauseHold(owingTheClaim), want: inBoth},
 		{name: "suspended by released under an ended pause hold that still owes its role a launch", claim: suspendedBy(supervise.SuspendedByReleased),
 			holds: pauseHold(resumed, owingTheClaim), want: inBoth},
-		// No clock decides whether the pause keeps the claim: a let-out before the round opened
-		// leaves the claim the pause's while the hold still owes its role a launch.
 		{name: "suspended by released under an ended pause hold that still owes its role a launch let out before the round opened",
 			claim: suspendedBy(supervise.SuspendedByReleased), holds: pauseHold(resumed, letOutBeforeTheOpening, owingTheClaim), want: inBoth},
-		// The store reads that the hold owes the role nothing (store.PausePodHold.Owed): the role
-		// became ready since the pause stopped it, or the pause held no launch of it.
 		{name: "suspended by released under an ended pause hold that owes its role nothing", claim: suspendedBy(supervise.SuspendedByReleased),
 			holds: pauseHold(resumed), want: inNeither},
 		{name: "suspended by released under a pause hold its pod's deletion ended", claim: suspendedBy(supervise.SuspendedByReleased),
@@ -155,9 +129,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 			}, owingTheClaim), want: inNeither},
 		{name: "suspended by daemon under a pause hold that stands", claim: suspendedBy(supervise.SuspendedByDaemon),
 			holds: pauseHold(owingTheClaim), want: inNeither},
-		// A pause's hold keeps a claim the pause stopped, which is suspended released. The project
-		// release takes over such a suspension (supervise's suspensionRank), and the claim is then
-		// the release's: in neither set, as the daemon's own is under a hold.
 		{name: "suspended by project_release under a pause hold that stands", claim: suspendedBy(supervise.SuspendedByProjectRelease),
 			holds: pauseHold(owingTheClaim), want: inNeither},
 		{name: "an operator suspension held over a running turn", claim: member(supervise.StateWorking, func(c *supervise.Claim) {
@@ -179,8 +150,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		}), want: inBoth},
 	}
 
-	// answeredWorker is a worker beside the row's claim: it answered the round and records a
-	// process in the round's pod, so the round has a process to replace the pod through.
 	testerToken := mustClaimToken(t, podUpdateIssue, claim.RoleTester)
 	answeredWorker := supervise.Claim{Token: testerToken, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
 		Role: claim.RoleTester, State: supervise.StateReady, Session: "ses-tester",
@@ -188,8 +157,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		UpdateRound: round, UpdateReasons: podUpdateDrift, UpdateOpenedAt: &opened,
 		UpdateTaskedAt: &opened, UpdateSignalledAt: &answeredAt}
 
-	// waitsFor reads the wait side of c at clock over both group shapes, and fails the test where
-	// the two shapes disagree.
 	waitsFor := func(t *testing.T, c supervise.Claim, clock roundClock) bool {
 		t.Helper()
 		var read []bool
@@ -197,8 +164,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 			named := func(claims []supervise.Claim) bool {
 				return slices.ContainsFunc(claims, func(of supervise.Claim) bool { return of.Token == c.Token })
 			}
-			// The background hold is a wait on the pod's processes, not on an answer, and it never
-			// names a suspended or failed claim (backgroundClaims): the answer side is what R2 sets.
 			unanswered, _, _ := readRoundEnd(group, round, clock).holding()
 			waiting, held, holding := named(waitingClaims(group, round, clock)), named(heldClaims(group, round, clock)), named(unanswered)
 			t.Logf("over %d claims: waitingClaims %t, heldClaims %t, holding %t", len(group), waiting, held, holding)
@@ -252,19 +217,10 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	}
 }
 
-// owedLaunchState is one claim state of the table of
-// TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule, with the answers that the rule
-// gives it written out.
 type owedLaunchState struct {
-	state supervise.ClaimState
-	// by is the source of a suspension, "" for a claim that is not suspended.
-	by supervise.SuspendSource
-	// bare and located are whether the round keeps the pod for the claim that has not answered,
-	// with no locator and with a locator in the round's pod.
-	bare, located bool
-	// sets is whether the claim with a session that has not answered is in both of the round's
-	// sets. Otherwise it is in neither. answeredAsked is whether the ask set holds the claim with a
-	// session once it answered. An answered claim is in no wait.
+	state               supervise.ClaimState
+	by                  supervise.SuspendSource
+	bare, located       bool
 	sets, answeredAsked bool
 }
 
@@ -299,7 +255,6 @@ func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) 
 	t.Parallel()
 	const round = podUpdateRound
 	opened := podUpdateStart
-	// now is the round read a minute after it opened, long before its bound.
 	now := opened.Add(time.Minute)
 	answeredAt := opened.Add(30 * time.Second)
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
@@ -321,25 +276,17 @@ func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) 
 		{state: supervise.StateReady, bare: true, sets: true, answeredAsked: true},
 		{state: supervise.StateWorking, bare: true, sets: true, answeredAsked: true},
 		{state: supervise.StateIdle, bare: true, sets: true, answeredAsked: true},
-		// The pause's own stop. Once the claim answered, the pause owes it nothing, and the round
-		// passes over it as R1 passes over a released claim.
 		{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, bare: true, located: true, sets: true},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByExit},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByUnknown},
-		// The project release's stop keeps nothing for the pause: the claim is not released, and a
-		// suspended claim is gone (supervise.Claim.Gone), so the round passes over it as it passes
-		// over the daemon's own.
 		{state: supervise.StateSuspended, by: supervise.SuspendedByProjectRelease},
-		// A suspension that holds (the operator's or the controller's) holds the pod for its
-		// holder, never for the pause.
 		{state: supervise.StateSuspended, by: supervise.SuspendedByOperator, sets: true, answeredAsked: true},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByController, sets: true, answeredAsked: true},
 		{state: supervise.StateFailed},
 		{state: supervise.StateRetired},
 	}
 
-	// keepsForThePause is whether a reading of the pod keeps it for the claim's owed launch.
 	keepsForThePause := func(ends bool, why string) bool {
 		return !ends && strings.Contains(why, "owes the implementer "+string(token)+" a launch")
 	}

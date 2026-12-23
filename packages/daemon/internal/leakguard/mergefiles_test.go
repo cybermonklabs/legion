@@ -37,7 +37,6 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 			for _, tc := range []struct {
 				name string
 				head string
-				// want is the whole report, and nil where the push passes.
 				want []string
 			}{
 				{
@@ -73,21 +72,6 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 	}
 }
 
-// octopusRepo is the fixture of TestAnOctopusMergeIsReadFromItsFiles. Its base, which the
-// destination holds at main, has one file, shared.md, which is "the shared file". On that base
-// stand the merge's parents, as many as parents counts: parent i adds the line "a line of parent
-// i" to shared.md, except parent min(17, parents), whose line is named. The destination is a bare
-// repository the push is made to by its path (destinationAt). It holds every parent at a branch of
-// its own, so a merge of them is the whole of what a push of it adds. octopusRepo answers the
-// repository, the base, every, the destination's path and octopus. every is shared.md holding every
-// parent's line in the parents' order, which each merge's shared file starts from. octopus writes a
-// merge of every parent, in their order, whose shared.md is shared and which adds the files added,
-// each path to its content, at paths no parent has, a directory a path names made where it is not
-// there. It first removes each file the call before it added, so a merge adds its own call's files
-// alone. It fails the test unless the merge has parents parents and a push of it adds the merge
-// alone, so the test that made the fixture calls it, never a subtest of that test. Each commit but
-// the base is written with commit-tree over the working tree's tree, so each file is the fixture's
-// own and no merge strategy resolves the heads.
 func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, destination string, octopus func(shared string, added map[string]string) string) {
 	t.Helper()
 	home, root := t.TempDir(), t.TempDir()
@@ -104,7 +88,6 @@ func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, de
 			t.Fatal(err)
 		}
 	}
-	// tree is the tree of the working tree as it stands, which a commit-tree is made over.
 	tree := func() string {
 		t.Helper()
 		fixture.Run(repo, "git", "add", "-A")
@@ -128,7 +111,6 @@ func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, de
 		held = append(held, parent+":refs/heads/parent-"+n)
 	}
 	destination = destinationAt(t, fixture, repo, held...)
-	// previous is each path the call of octopus before this one added, which this one removes.
 	var previous []string
 	octopus = func(shared string, added map[string]string) string {
 		t.Helper()
@@ -174,13 +156,10 @@ func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
 	const over = "'s file big.md is 100 bytes, more than the 64 bytes a merge's file is read up to"
 	for _, tc := range []struct {
-		name string
-		// held is written by the base, side by the side branch's commit, and added by the merge.
+		name              string
 		held, side, added map[string]string
-		// failure is the setup failure for the merge, nil where there is none.
-		failure func(merge string) string
-		// want is the report, and nil where the push passes or fails.
-		want []string
+		failure           func(merge string) string
+		want              []string
 	}{
 		{
 			name:    "the merge's own text file above the bound",
@@ -208,7 +187,6 @@ func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
 			want:  []string{"secret.md: " + leakguardtest.RulesHostClass},
 		},
 		{
-			// The merge's file is 57 bytes and the parent's 59, each within the bound.
 			name:  "a parent's file with a zero byte that a diff attribute makes text",
 			held:  map[string]string{".gitattributes": "notes.lock diff\n"},
 			side:  map[string]string{"notes.lock": "\x00side\n" + named},
@@ -237,15 +215,6 @@ func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
 	}
 }
 
-// mergePushOf is a push of a merge of two parents, in the shape of TestAMergesOwnResolutionIsRead.
-// The base writes README.md and the files held. The side branch's one commit, on the base, writes
-// side.md and the files side, and main's one commit, on the base, writes main.md. The merge, head,
-// merges side into main, cleanly, and then writes the files added, each path to its content, which
-// are what the merge adds of its own. The destination holds the base at main and the side commit at
-// side, so a push of head adds main's commit and the merge alone, and a file the side commit writes
-// is read only as a parent's file of the merge. mergePushOf answers the repository, the base, the
-// merge and the destination's path (destinationAt). It fails the test unless the merge has two
-// parents and a push of it adds those two commits alone.
 func mergePushOf(t *testing.T, held, side, added map[string]string) (repo, base, head, destination string) {
 	t.Helper()
 	home, root := t.TempDir(), t.TempDir()
@@ -273,10 +242,6 @@ func mergePushOf(t *testing.T, held, side, added map[string]string) (repo, base,
 	return repo, base, head, destination
 }
 
-// pushAdds is the commits a push of head to destination adds, as git rev-list lists them, a child
-// before its parent: those head reaches and no branch or tag the destination advertises reaches,
-// which are what the guard reads the destination to hold (Guard.destinationTips). ls-remote's
-// answer is read as the guard reads it (advertisedIDs).
 func pushAdds(t *testing.T, fixture fixturegit.Runner, repo, head, destination string) []string {
 	t.Helper()
 	advertised, _ := advertisedIDs(fixture.Run(repo, "git", "ls-remote", "--heads", "--tags", destination))

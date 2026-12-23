@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// bindOwedIdentities copies each actual table Open's identity from its three
-// AskPoint effects before the runner carries the corresponding owed start.
-// A resend opens nothing: its identity is the original matching kept Owed and
-// live table entry, and its generation is read from the live projection.
 func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject string, before, next composed.WorkflowState,
 	effects []composed.WorkflowEffect,
 ) error {

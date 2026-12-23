@@ -6,7 +6,6 @@ Generated from the Lean files' imports and the entry files by
 this file is not what that writes. Do not edit it.
 """
 
-# Each module of Cores, and the modules of Cores it imports.
 MODULES = {
     "Cores.Acceptance.Daemon.AlertUnfaulted": [
         "Cores.Daemon.Faults.RouteDropAlert",
@@ -2012,7 +2011,6 @@ MODULES = {
     ],
 }
 
-# Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
     "close-wait": {
         "archive": "Cores.Close.Link",
@@ -2269,7 +2267,6 @@ ENTRIES = {
     },
 }
 
-# Each model entry's lean.modules.
 MODELS = {
     "close": [
         "Cores.Close",
@@ -2279,7 +2276,6 @@ MODELS = {
     ],
 }
 
-# The harness every copy links: its lean.modules and lean.archive.
 HARNESS = {
     "archive": "Cores.Core.Link",
     "modules": [

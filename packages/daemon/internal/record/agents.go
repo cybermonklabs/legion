@@ -132,18 +132,12 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 	if !slices.IsSortedFunc(named, stepOrder) {
 		inOrder = slices.SortedStableFunc(slices.Values(named), stepOrder)
 	}
-	// keyNames is the name each key holds. Each write of it names a key, so it holds no "" key, and
-	// an agent with no key finds no name in it (pass 2).
 	keyNames := map[string]claim.Agent{}
-	// lastHolder is the key that holds each name a key holds: the key of the latest earlier row of
-	// the name that names a key, else the key the lasting record holds it for, else the key whose
-	// agent's session the name's claim holds.
 	lastHolder := map[claim.Agent]string{}
 	keyHeld := func(name claim.Agent) bool {
 		_, ok := lastHolder[name]
 		return ok
 	}
-	// keepFor names key by name, and name by key, where no earlier source named either.
 	keepFor := func(key string, name claim.Agent) {
 		if _, ok := keyNames[key]; !ok {
 			keyNames[key] = name
@@ -152,8 +146,6 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 			lastHolder[name] = key
 		}
 	}
-	// heldOn is the roles each name was held on, by the earlier rows that hold it and by its stored
-	// claim (pass 4).
 	heldOn := map[claim.Agent]map[string]bool{}
 	holdOn := func(name claim.Agent, role string) {
 		if heldOn[name] == nil {
@@ -161,8 +153,6 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		}
 		heldOn[name][role] = true
 	}
-	// A row of the key owner holds no name (PlanStep.AgentName), so a row that names a key here
-	// names one of the other keys.
 	for _, row := range earlier {
 		name := row.AgentName()
 		if name == "" {
@@ -229,9 +219,6 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		if _, ok := names[agent]; ok {
 			continue
 		}
-		// The role's own name, or else the first numbered one, where no agent of steps and no key
-		// holds it and neither an earlier row nor the name's claim held it on another role: an
-		// earlier row's agent with no key of this role that the version no longer names frees it.
 		name := claim.RoleAgentName(claim.Role(step.Role))
 		for n := claim.FirstAgentNumber; taken[name] || keyHeld(name) ||
 			heldOnAnotherRole(name, step.Role); n++ {
@@ -245,16 +232,10 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 	return named
 }
 
-// stepOrder is the one order of new naming (NameAgents) and of an agent's own role before its claim
-// exists (pods.AgentRoleSQL, which orders by the task id collated "C"): task id byte for byte, then
-// place. A plan stores no document order, so both readers take this one.
 func stepOrder(a, b PlanStep) int {
 	return cmp.Or(strings.Compare(a.Task, b.Task), cmp.Compare(a.Position, b.Position))
 }
 
-// earlierPlaceName is the name of the latest row of earlier at step's task and place, on step's
-// role and with no key: the agent that place had, which a step with no key keeps (pass 3). It is
-// "" where no such row is, or where that row holds no name.
 func earlierPlaceName(earlier []PlanStep, step PlanStep) claim.Agent {
 	for i := len(earlier) - 1; i >= 0; i-- {
 		row := earlier[i]

@@ -44,23 +44,18 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	}
 }
 
-// verifyingWaitX is the copy's wX: x implements and passed at head; its own read of x1 stands.
 func verifyingWaitX(head string) Task {
 	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
 		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
 }
 
-// verifyingWaitXMerged is the copy's wXMerged: x passed at x9, its own pull request merged to main there.
 func verifyingWaitXMerged() Task {
 	x := verifyingWaitX("x9")
 	x.PullState, x.PullHead, x.PullRepo, x.PullNumber = PullRequestMerged, "x9", "o/r", 33
 	return x
 }
 
-// verifyingWaitState is the copy's state: x as given; t reviews x, joined at x1 and passed at t1,
-// with no run of it in the generation; m, which needs t, verifies at its merge, its own pull request
-// merged to main at m1.
 func verifyingWaitState(x Task) State {
 	return State{
 		Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, RunningAgentsKnown: true,
@@ -110,9 +105,6 @@ func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItE
 	}
 }
 
-// verifyingRunningState is verifyingWaitState with r in place of t: r reviews x, joined at x1, runs
-// at its one step and waits for its attestation there, its reviewer's row completed with a failed
-// verdict; m stands in the state given.
 func verifyingRunningState(m TaskState) State {
 	s := verifyingWaitState(verifyingWaitX("x1"))
 	s.Tasks[1] = Task{ID: "r", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
@@ -140,7 +132,7 @@ func TestTheReturnPassRecordsTheVerifyingItHolds(t *testing.T) {
 			c, kindsOf(effects))
 	}
 
-	held.Tasks[2].State = TaskDone // m's verifying ends
+	held.Tasks[2].State = TaskDone
 	after, effects := Step(held, NewSettle(200))
 	c := after.Tasks[1]
 	if c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait == WaitVerifying ||

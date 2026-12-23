@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// releasedForWaitVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const releasedForWaitVersion = 20261111214351
 
 // An issue the daemon has started and that now waits on another issue gives its admission slot

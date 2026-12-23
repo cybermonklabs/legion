@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The type numbers of Cores/Core/Link.lean's roundtrip.
 const (
 	kindInt64 uint32 = iota
 	kindBool
@@ -31,9 +30,6 @@ const (
 	kindMoot
 )
 
-// linked stops a test that runs the Lean copy where no copy is linked. This file builds only with
-// the tag leancopy, so an untagged binary holds no such test; where the run expects the copy
-// (leanlink.Expected) and none is linked, the test fails rather than report a run it never made.
 func linked(t *testing.T) {
 	t.Helper()
 	if leanlink.Available {
@@ -178,8 +174,6 @@ func TestLeanRefusesInvalidUTF8(t *testing.T) {
 	}
 }
 
-// residentBytes is this process's resident set, from /proc/self/statm, after Go has returned the
-// memory it holds no more.
 func residentBytes(t *testing.T) int64 {
 	t.Helper()
 	debug.FreeOSMemory()
@@ -217,7 +211,7 @@ func TestLeanEncodeFreesStrings(t *testing.T) {
 			}
 		}
 	}
-	roundTrips(256) // Lean's and Go's heaps reach their working set
+	roundTrips(256)
 	before := residentBytes(t)
 	start := time.Now()
 	roundTrips(calls)

@@ -72,8 +72,6 @@ func (c *SessionStoreConn) Reopen(ctx context.Context) error {
 		return errSessionStillOpen
 	}
 	config := c.Config()
-	// pgx put the closed connection's own notification buffer here when it opened it, which would
-	// keep that connection, and each one before it, reachable from the new one.
 	config.OnNotification = nil
 	next, err := Dial(ctx, config, ClassSessions, c.counts)
 	if err != nil {

@@ -116,8 +116,6 @@ func TestAMergeReadHasOneDatabaseWideSlot(t *testing.T) {
 	after.Release(ctx)
 }
 
-// takeWhenFree takes reader's merge read slot, trying again at testwait.Poll's pace while another
-// reader holds it, for at most ten seconds or what is left of the test binary's deadline.
 func takeWhenFree(t *testing.T, ctx context.Context, reader *Pool) (*MergeReadSlot, error) {
 	t.Helper()
 	var slot *MergeReadSlot
@@ -146,15 +144,11 @@ func TestMergeReadSlotMarksItsCallerAndReturnsItsConnection(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("the take of the free slot = %t, %v; want it taken", ok, err)
 	}
-	// A backstop so a failing assertion below does not leak the connection and block the pool's
-	// close.
 	defer slot.Release(held)
-	// While the slot is held, its caller is refused a second pooled connection.
 	if _, err := pool.Exec(held, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second connection while the slot is held = %v, want ErrNestedAcquire", err)
 	}
 
-	// A busy take answers false and clears its own caller's mark.
 	busy := poolguard.WithTransactionTracking(ctx)
 	if other, ok, err := pool.TakeMergeReadSlot(busy); err != nil || ok {
 		if ok {
@@ -166,13 +160,11 @@ func TestMergeReadSlotMarksItsCallerAndReturnsItsConnection(t *testing.T) {
 		t.Fatalf("a connection after a busy take = %v, want it served: the busy take left the mark", err)
 	}
 
-	// Release clears the holder's mark.
 	slot.Release(held)
 	if _, err := pool.Exec(held, "select 1"); err != nil {
 		t.Fatalf("a connection after Release = %v, want it served: Release left the mark", err)
 	}
 
-	// The plain Release gives the connection back to the pool and does not close it.
 	before := pool.pg.Stat()
 	kept := poolguard.WithTransactionTracking(ctx)
 	slot, ok, err = pool.TakeMergeReadSlot(kept)
@@ -198,7 +190,6 @@ func TestMergeReadSlotReleasesTwiceWithoutPanic(t *testing.T) {
 	ctx := context.Background()
 	pool := emptyStore(t).Pool()
 
-	// The unlock path, released twice.
 	plain, ok, err := pool.TakeMergeReadSlot(poolguard.WithTransactionTracking(ctx))
 	if err != nil || !ok {
 		t.Fatalf("the take of the free slot = %t, %v; want it taken", ok, err)
@@ -206,7 +197,6 @@ func TestMergeReadSlotReleasesTwiceWithoutPanic(t *testing.T) {
 	plain.Release(ctx)
 	plain.Release(ctx)
 
-	// The close path, released twice.
 	cancelled, cancel := context.WithCancel(ctx)
 	closed, ok, err := pool.TakeMergeReadSlot(poolguard.WithTransactionTracking(cancelled))
 	if err != nil || !ok {
@@ -216,7 +206,6 @@ func TestMergeReadSlotReleasesTwiceWithoutPanic(t *testing.T) {
 	closed.Release(cancelled)
 	closed.Release(cancelled)
 
-	// Both paths gave the slot back, so it is free again.
 	free, err := takeWhenFree(t, ctx, pool)
 	if err != nil {
 		t.Fatalf("the take of the slot after two double releases: %v", err)

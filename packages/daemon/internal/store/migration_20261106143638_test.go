@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// catchUpGatesVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it.
 const catchUpGatesVersion = 20261106143638
 
 // A database can hold catch-up notices the previous release queued with a `gate` key when this
@@ -92,7 +90,6 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 	}
 }
 
-// decodeNotice decodes the notice row id holds, as the outbox runner does.
 func decodeNotice(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
 	var payload []byte

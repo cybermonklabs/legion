@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// planOf is the plan FromBlocks reads from blocks, which the test fails on when it cannot.
 func planOf(t *testing.T, version int, blocks ...Block) Plan {
 	t.Helper()
 	p, err := FromBlocks("plan-md", planDocument, version, blocks)
@@ -113,8 +112,7 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	underR1 := planOf(t, 1, task(attributes("parent", r1), "Text one."))
 
 	for _, tc := range []struct {
-		name string
-		// held is the version in force, the plan held above where it holds no task.
+		name    string
 		held    Plan
 		next    Plan
 		refused bool

@@ -46,11 +46,8 @@ const (
 // failures' ways, then the stand-in serves them. It serves Remote, the bare repository it was
 // made with, as acme/widgets.
 type GitHubStandIn struct {
-	// Remote is the bare repository the stand-in serves as acme/widgets.
 	Remote string
-	// Env is what a git's environment needs to reach the stand-in as github.com: the stand-in's
-	// CA as GIT_SSL_CAINFO, and the proxy as https_proxy, with no host left out of it.
-	Env []string
+	Env    []string
 
 	mu        sync.Mutex
 	tokens    []string
@@ -120,7 +117,6 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 	return s
 }
 
-// packRequest is whether r, whose body is body, is a protocol v2 pack request.
 func packRequest(tb testing.TB, r *http.Request, body []byte) bool {
 	tb.Helper()
 	if r.Header.Get("Content-Encoding") == "gzip" {
@@ -137,7 +133,6 @@ func packRequest(tb testing.TB, r *http.Request, body []byte) bool {
 	return bytes.Contains(body, []byte("command=fetch"))
 }
 
-// failPack answers r, a pack request, as failure says.
 func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend http.Handler, failure PackFailure) {
 	if failure > 0 {
 		http.Error(w, "flaky", int(failure))
@@ -164,10 +159,6 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	_ = conn.Close()
 }
 
-// startBehindProxy starts server over TLS with a certificate for host, which a CA of its own
-// signed, stops it when the test ends, and answers what a git's environment needs to reach it as
-// host: that CA as GIT_SSL_CAINFO, and a CONNECT proxy to it (connectProxy) as https_proxy, with
-// no host left out of it.
 func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []string {
 	tb.Helper()
 	ca, leaf := hostCertificate(tb, host)
@@ -181,7 +172,6 @@ func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []str
 	return []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(tb, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
 }
 
-// hostCertificate is a CA's certificate, DER, and a certificate for host it signed.
 func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	tb.Helper()
 	key := func() *ecdsa.PrivateKey {
@@ -208,8 +198,6 @@ func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	return ca, tls.Certificate{Certificate: [][]byte{leaf}, PrivateKey: leafKey}
 }
 
-// connectProxy answers each CONNECT, whatever host it names, with a tunnel to target, and returns
-// its address.
 func connectProxy(tb testing.TB, target string) string {
 	tb.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

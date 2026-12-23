@@ -57,7 +57,6 @@ func TestTheSuperviseMigrationStripsTheQuiesceKeyFromQueuedRows(t *testing.T) {
 	}
 }
 
-// decodeRow decodes the supervise row id holds, as the outbox runner does.
 func decodeRow(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
 	var payload []byte

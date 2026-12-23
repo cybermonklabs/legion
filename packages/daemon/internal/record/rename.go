@@ -11,43 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The writer of this release's one-time rename pass: the daemon writes
-// each configured rename's new name (`repository_renames`' `to`) over its old one (`from`) on every
-// stored column that holds a repository name, once GitHub shows the repository's transfer, at its
-// boot and at the end of an issue's pod (internal/daemon's renamePass).
-// PutStanding never moves a
-// recorded issue's repository, and the one writer that moves an issue onto another repository,
-// CorrectIssueRepository, records a correction: the repository the issue left and its moment,
-// which its next task names. A rename is no such move, since a pair's two names are one
-// repository (ghrepo.Renames.Same), so the pass writes beside that writer, through
-// RenameIssueRepository: it matches the old name it replaces rather than writing a copy read
-// earlier, so it writes no stale repository back, and a correction that reads Dispatch's old name
-// after it reads the pair as one repository and writes nothing (workflow's sameRepository).
-//
-// The columns are every one the migrations give the repository an issue or its work is on now:
-// issues.repo and issues.github_repo (0047, 0048), pull_requests.repo (0004),
-// cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
-// repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
-// repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
-// and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
-// The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
-// The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
-// processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as
-// they are: issues.repo_before, the repository a correction moved the issue off, which is that
-// correction's history and decides nothing that compares it with a pair;
-// issues.repo_change_pending, Dispatch's own name for a change still to be made, which the issue's
-// next event writes again from Dispatch; claims.update_repository and claims.working_repository,
-// the repository an update round's pod and a claim's running process were built from, each read
-// only for the round or incarnation it was recorded with; and pull_requests.forward_read.
-// pull_requests.forward_read and queued forward_merge_read payloads keep their original repository.
-// forwardMergeReadAt (workflow) rejects stale reads and answers after a rename without rewriting or
-// retrying them. Every comparison is made without case (`lower(col) = lower(from)`), as every read
-// of a repository name in the record is, so a row in any spelling of the old name is written; the
-// new name is written as the caller hands it, on every column alike, which the pass hands in
-// GitHub's spelling of the pair's `to` (Issue.GitHubRepo is the spelling GitHub intake's subjects
-// are built from). A pair never renames a repository to itself in another case (ghrepo.NewRenames),
-// so a row on the new name never matches the old one, and a second run writes nothing.
-
 // RenameTable is a table whose columns hold a repository name, as a count by table names it
 // (RenameCandidate.Rows, RenameWrite.Rows).
 type RenameTable string
@@ -81,9 +44,6 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
 	RenameTableCloseComments}
 
-// renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
-// (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
-// name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
@@ -126,9 +86,6 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableRepoNotes, `select n.issue, n.resolved_repo, ''::text from repo_notes n
 			where lower(n.resolved_repo) = lower($2) and ($3::text[] is null or n.issue = any($3))
 			and (starts_with(n.issue, $1 || '-') or n.issue in (select key from issues where project = $1))`},
-		// A merge snapshot's repository, and the repository of the merge a next change follows,
-		// which is a snapshot's, are the merge fact's spelling, which names no workspace
-		// directory, so they add no spelling.
 		{RenameTableMergeSnapshot, `select key, ''::text, ''::text from issues
 			where project = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))
 			and ($3::text[] is null or key = any($3))`},
@@ -259,9 +216,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	if len(collisions) > 0 {
 		records := NewStore()
 		for _, collision := range collisions {
-			// The clear keeps the deleted row's merge as its issue's snapshot and its clock, at the
-			// moment of this transaction, as every clear does (clearPullRequests). It deletes one
-			// row of the issue, so it has no merge to choose and names no generation.
 			describe := fmt.Sprintf("delete pull request #%d of %s, which %s holds on %s", collision.Number, issue, collision.Holder, to)
 			if err := records.clearPullRequests(ctx, tx, "issue = $1 and lower(repo) = lower($2) and number = $3", describe, "", 0,
 				issue, from, collision.Number); err != nil {
@@ -280,15 +234,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
-	// run keeps follows the row it names onto the new name. A run naming a row the clear above
-	// deleted, whose number another issue holds on the new name, keeps the old name: the new one
-	// names that other issue's pull request.
 	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
 		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
 	}
-	// A saved selection follows its pull request only if that row survived the rename.
 	if _, err := tx.Exec(ctx, `update step_starts s set given_pull_repo = $3 where s.issue = $1 and s.given_pull_known and lower(s.given_pull_repo) = lower($2)
 		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.given_pull_number)`, issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the saved pull requests of the runs of %s: %w", to, from, issue, err)

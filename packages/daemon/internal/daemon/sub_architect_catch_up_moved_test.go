@@ -26,8 +26,6 @@ import (
 // a fresh catch-up, so the row finishes without a publish.
 func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.T) {
 	t.Parallel()
-	// The record state is reachable: a park, then a person's in_progress, leaves the child done at
-	// its generation, under a status no out-of-workflow check names.
 	rig := newChildArchitectRig(t)
 	rig.written("release", childAt("todo", 2))
 	rig.apply("child-parked", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
@@ -40,7 +38,6 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 			moved.Phase, moved.Status, moved.Generation)
 	}
 
-	// Its catch-up, unpublished when the park came, with its architect suspended by the park.
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)

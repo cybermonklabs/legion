@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# Harness for step-models-chain-run.sh, the runner of daemon_step_models_chain_test, over a
-# stand-in inner test:
-#   passed            the inner writes a nonempty passed.txt: the target passes; the inner ran with
-#                     its arguments, LEGION_E2E_STEP_MODELS_EVIDENCE naming a new, empty directory
-#                     step-models-evidence of the undeclared outputs, and LEGION_E2E_DAEMON_LOG
-#                     daemon.log in it, where the pass file stays;
-#                     and it gets the declared checkout and legion runfile and a private HOME;
-#   missing legion    a missing declared binary fails before the inner can build or run anything;
-#   missing           the inner passes and writes no passed.txt: the target fails, naming the file;
-#   empty             the inner passes and writes an empty passed.txt: the target fails, naming the
-#                     file;
-#   inherited         an evidence directory the caller names, with a nonempty passed.txt, does not
-#                     count: the inner gets the runner's own, and the target fails;
-#   inner fails       the target fails with the inner's status, and passed.txt is never checked;
-#   earlier evidence  the outputs already hold step-models-evidence with a passed.txt: the target
-#                     fails, and the inner never runs;
-#   usage             no inner is refused, and no undeclared outputs too.
-#
-# Run from anywhere: bash packages/daemon/internal/daemon/step-models-chain-run.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,8 +31,6 @@ export TEST_SRCDIR=$work/runfiles TEST_TMPDIR=$work/tmp LEGION_TEST_CHECKOUT=$wo
 export LEGION_TEST_BUILD_LEGION=_main/legion
 ln -s /bin/true "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION"
 
-# The stand-in inner test prints its arguments and records its inputs and evidence directory in
-# $work/inner.env. PASS_FILE chooses what it writes to passed.txt; INNER_STATUS sets its exit code.
 cat > "$work/inner" <<SH
 #!/usr/bin/env bash
 printf 'arg: %s\n' "\$@"
@@ -72,9 +51,6 @@ exit "\${INNER_STATUS:-0}"
 SH
 chmod +x "$work/inner"
 
-# run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
-# its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
-# $work/<name>.status.
 run() {
   local name=$1 status=0
   shift

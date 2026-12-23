@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerRuns is each run of the tester in s.
 func testerRuns(s workflow.State) []workflow.Run {
 	var runs []workflow.Run
 	for _, run := range s.Runs {

@@ -17,17 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// loopHook is a second hook firing on the move back firedHook fired on, as two hooks of the
-// deployment firing on one move back queue two prompts for one role.
 var loopHook = record.HookPrompt{Hook: "review-loop", Role: claim.RoleImplementer,
 	From: phase.Reviewing, To: phase.Implementing, Count: 3,
 	Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1},
 	Prompt: "Say what the reviewer asked for last time and what you did about it."}
 
-// unheldHookRunner is hookRunner against a listener that keeps nothing for a role no live session
-// holds, as the listener answers a publish that names no source session: every publish to the
-// implementer's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic).
 func unheldHookRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -37,7 +31,6 @@ func unheldHookRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderP
 	return runner, sup, pool, publisher, topic
 }
 
-// hookRowMadeAt enqueues payload's hook-prompt row for LEGION-208 as made at made, due now.
 func hookRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, payload record.HookPrompt, made time.Time) {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
@@ -45,7 +38,6 @@ func hookRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, payload recor
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-// rowsOf is how many rows of kind the outbox holds for LEGION-208.
 func rowsOf(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
 	t.Helper()
 	var rows int
@@ -55,7 +47,6 @@ func rowsOf(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
 	return rows
 }
 
-// issueMessages is the body of every Dispatch message the outbox holds for LEGION-208, in order.
 func issueMessages(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var bodies []string
@@ -73,14 +64,11 @@ func issueMessages(t *testing.T, pool *store.Pool) []string {
 	return bodies
 }
 
-// issueMessageRow is one Dispatch message row the outbox holds for LEGION-208: its body and when it
-// is due to post.
 type issueMessageRow struct {
 	body string
 	due  time.Time
 }
 
-// heldMessages is every Dispatch message row the outbox holds for LEGION-208, in order.
 func heldMessages(t *testing.T, pool *store.Pool) []issueMessageRow {
 	t.Helper()
 	var held []issueMessageRow
@@ -102,7 +90,6 @@ func heldMessages(t *testing.T, pool *store.Pool) []issueMessageRow {
 	return held
 }
 
-// requireDueAt fails unless message is due at want, to the database's microsecond.
 func requireDueAt(t *testing.T, message issueMessageRow, want time.Time, what string) {
 	t.Helper()
 	if gap := message.due.Sub(want); gap > time.Millisecond || gap < -time.Millisecond {
@@ -110,9 +97,6 @@ func requireDueAt(t *testing.T, message issueMessageRow, want time.Time, what st
 	}
 }
 
-// restartedHookRunner is a runner over pool as a daemon that restarted reads it: a new outbox and a
-// new supervisor with no claim, publishing to publisher and posting to posted, at the wall clock.
-// Nothing of an earlier runner carries over but what the database holds.
 func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, posted *outboxDispatch) (*outbox, *supervisor) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -125,8 +109,6 @@ func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices
 	return runner, sup
 }
 
-// failedClaim creates role's claim on LEGION-208 in sup as failed, so no session of it will hold
-// the role again.
 func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
@@ -136,7 +118,6 @@ func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	}
 }
 
-// requireSays fails unless body holds every one of words.
 func requireSays(t *testing.T, body string, words ...string) {
 	t.Helper()
 	for _, word := range words {
@@ -277,8 +258,6 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	againHook := firedHook
 	againHook.Hook, againHook.Prompt = "back-again", "Start from the failing test."
 
-	// 1. The first prompt to the implementer ends at the end of its own hour, and the message
-	//    that names it is held for an hour from then.
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Hour-time.Minute))
 	opened := drainAt(t, runner, 0, "the first prompt's end")
 	held := heldMessages(t, pool)
@@ -287,8 +266,6 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message")
 
-	// 2. The daemon restarts, and the implementer's and the tester's claims fail. Two prompts
-	//    fired after the first one ended, one to each role, end 20 minutes after it.
 	restarted, sup := restartedHookRunner(t, pool, publisher, posted)
 	failedClaim(t, sup, claim.RoleImplementer)
 	failedClaim(t, sup, claim.RoleTester)
@@ -315,8 +292,6 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	requireDueAt(t, held[1], later.Add(time.Hour), "the tester's message")
 
-	// 3. The implementer's hour ends: its one message posts, naming both of its prompts, and the
-	//    tester's waits for its own hour.
 	drainAt(t, restarted, 61*time.Minute, "the end of the implementer's hour")
 	if len(posted.messages) != 1 {
 		t.Fatalf("Dispatch was posted %d messages at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
@@ -328,7 +303,6 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 		t.Fatalf("after the implementer's message posted the outbox holds %+v, want the tester's alone", held)
 	}
 
-	// 4. A prompt to the implementer that ends after its hour opens a message of its own.
 	hookRowMadeAt(t, restarted, pool, againHook, time.Now())
 	third := drainAt(t, restarted, 70*time.Minute, "a prompt that ends after the implementer's hour")
 	if len(posted.messages) != 1 {
@@ -364,7 +338,6 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if held := machine.Claim(); held.Released() {
 		t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
 	}
-	// Two attempts, each past the row's backoff, while the woken session has claimed nothing.
 	for step := 1; step <= 2; step++ {
 		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
 		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
@@ -374,7 +347,6 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
 		}
 	}
-	// The woken session holds the role now.
 	publisher.setAbsent()
 	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
 
@@ -393,9 +365,6 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	}
 }
 
-// undeliveredNotices is the reason of every hook-prompt-undelivered notice for LEGION-208's
-// architect, in order: a notice the drain that wrote it has already published is in the
-// listener's record (publisher), and one it has not published is still an outbox row.
 func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublisher) []string {
 	t.Helper()
 	reasons := noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice))
@@ -454,25 +423,17 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 
 	hookRowMadeAt(t, runner, pool, againHook, time.Now())
 	drainAt(t, runner, 70*time.Minute, "a prompt to the implementer that ends after its message's hour")
-	// A notice the drain published is in the listener's record and one it has not is still a row,
-	// so the three are not read in the order they were written.
 	told = undeliveredNotices(t, pool, publisher)
 	if len(told) != 3 || !strings.Contains(strings.Join(told, "\n"), againHook.Hook) {
 		t.Fatalf("the architect's notices = %q, want a third, for the implementer's new message, naming %s", told, againHook.Hook)
 	}
 }
 
-// restartRow is one row of TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour.
 type restartRow struct {
-	name string
-	// after drives the restarted daemon (runner) over its database (pool) and answers why the row
-	// failed, or "" for a row that passed.
+	name  string
 	after func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string
 }
 
-// restartRows are the three rows c-r18-daemon names for a daemon that restarts while a refused
-// work-back waits inside its hour. The work-back was made ten minutes before the restart, so its
-// hour ends fifty minutes after it.
 var restartRows = []restartRow{
 	{name: "a session holds the role after the restart", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
 		publisher.setAbsent()
@@ -502,7 +463,6 @@ var restartRows = []restartRow{
 	}},
 }
 
-// deliveriesTo is how many publishes publisher delivered to topic.
 func deliveriesTo(publisher *holderPublisher, topic string) int {
 	_, delivered := publisher.snapshot()
 	reached := 0
@@ -514,8 +474,6 @@ func deliveriesTo(publisher *holderPublisher, topic string) int {
 	return reached
 }
 
-// endedWithTheMessage is why a work-back's row did not end undelivered with the message on the
-// issue that names it, or "" when it did.
 func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublisher, topic string) string {
 	t.Helper()
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
@@ -557,8 +515,6 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 					t.Fatalf("before the restart %d hook-prompt rows wait and %d deliveries were made, want the one refused work-back waiting: a daemon that ends the row at the listener's refusal leaves the restart nothing to keep",
 						left, deliveriesTo(publisher, topic))
 				}
-				// The restart: a new outbox and a new supervisor with no claim, and only the
-				// database carried over, or, for the control, a new database.
 				restartedPool := pool
 				if empty {
 					_, _, restartedPool = hookRunner(t, publisher)

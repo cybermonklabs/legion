@@ -83,7 +83,6 @@ func TestARetroHoldToldAgainKeepsTheMoveThatHeldIt(t *testing.T) {
 	}
 }
 
-// retroHeldNoticeWords is the words of each retro-held notice of effects.
 func retroHeldNoticeWords(effects []Effect) []string {
 	var words []string
 	for _, e := range effects {

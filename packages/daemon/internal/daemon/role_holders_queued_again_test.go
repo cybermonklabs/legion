@@ -18,18 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldPublishWait bounds each wait of these tests on the board lane: a lane that has not sent, or
-// not drained, by then is hung, and the test fails naming the step rather than running to the
-// package's timeout.
 const heldPublishWait = 2 * time.Minute
 
-// heldRoleHoldersPublish is a real Dispatch client whose first role-holder publication is held
-// inside its PUT: the call sends the set it carries on entered, and goes on to Dispatch once
-// release is closed; when its context ends first, it returns that context's error. Every later
-// publication goes straight through. So a test changes a claim while a worker of the board lane is
-// inside that PUT with the set it read before the change, the moment a claim that readies
-// mid-publication meets in production, and races for nothing. The lane's context is drain's, whose
-// cleanup ends it, so a test that fails while the PUT is held leaves no lane blocked behind it.
 type heldRoleHoldersPublish struct {
 	dispatch.Client
 	entered chan []dispatch.RoleHolder
@@ -59,7 +49,6 @@ func (d *heldRoleHoldersPublish) IssueEvent(ctx context.Context, key string, id 
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-// inFlight waits until the held publication is inside its PUT and answers the set it carries.
 func (d *heldRoleHoldersPublish) inFlight(t *testing.T) []dispatch.RoleHolder {
 	t.Helper()
 	select {
@@ -71,11 +60,6 @@ func (d *heldRoleHoldersPublish) inFlight(t *testing.T) []dispatch.RoleHolder {
 	}
 }
 
-// drain runs r's board lane over issue's role-holder publications on a goroutine of its own, as
-// the daemon's lane runs them, and answers end, which lets the held PUT go and waits for the lane
-// to drain. A test that fails before it calls end leaves nothing running: the cleanup ends the
-// lane's context, which ends the held PUT, and waits for the lane to return before the rig's
-// database is dropped.
 func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue string) (end func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -125,16 +109,12 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)))
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
 
-	// The boot's publication of the issue, before any claim holds a role of it: the board lane
-	// reads the empty set and is inside its PUT.
 	r.enqueueAt(issue, clock.Now())
 	end := held.drain(t, r, issue)
 	if sent := held.inFlight(t); len(sent) != 0 {
 		t.Fatalf("the boot's publication of %s carries %+v, want the empty set: no claim holds a role yet", issue, sent)
 	}
 
-	// The architect's claim readies, and the ready route queues the publication of its issue
-	// (roleHoldersChanged) while that worker is still inside the PUT of the empty set.
 	const session = "ses-architect"
 	architectClaim := r.seedClaim(issue, claim.RoleArchitect, session, supervise.StateReady, 0)
 	w := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: gatePublishProject, log: quietLogger()}
@@ -176,8 +156,6 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 	r.seedClaim(issue, claim.RoleArchitect, "ses-architect", supervise.StateReady, 0)
 	r.enqueueAt(issue, clock.Now())
 
-	// Four renewal ticks take the held clock past the moment the first lease would have lapsed;
-	// at each, the other daemon's sweep finds the row still leased and sends nothing.
 	renewEvery := outboxLease / 3
 	for tick := range 4 {
 		clock.advance(renewEvery)
@@ -206,10 +184,6 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 	}
 }
 
-// roleHoldersRowsOf is the role-holder publication rows of issue as the outbox holds them, the
-// reading that says why a set did not go out: each row's id, attempts, its lease token as stored,
-// and when the lease ends against now, the lane's own clock, which a test that holds that clock
-// has moved away from the database's.
 func roleHoldersRowsOf(t *testing.T, pool *store.Pool, issue string, now time.Time) string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, attempts, lease_token, lease_until from outbox

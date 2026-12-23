@@ -157,14 +157,10 @@ func (s CommitStatus) StampedWith(head string) bool {
 // ClassifiedPush is one branch push as the daemon records it: a fact about two commits, the head it
 // replaced (Before) and the head it left (SHA), true whenever it is learned, and whose push it was.
 type ClassifiedPush struct {
-	SHA string `json:"sha"`
-	// Before is the head the push replaced, empty when the push did not say.
-	Before string `json:"before,omitempty"`
-	// ByReviewApp is whether the push was the review App's (its pusher is the review App's bot login).
-	ByReviewApp bool `json:"byReviewApp,omitempty"`
-	// Sender is the login of the account that pushed (the webhook's sender), empty from a listener
-	// that predates the field. A synchronize names its move's push by it (classify.pushOf).
-	Sender string `json:"sender,omitempty"`
+	SHA         string `json:"sha"`
+	Before      string `json:"before,omitempty"`
+	ByReviewApp bool   `json:"byReviewApp,omitempty"`
+	Sender      string `json:"sender,omitempty"`
 }
 
 // HeadRun is a pull request's head run (PullRequest.Run): Anchor, the judgement before the run's
@@ -175,30 +171,12 @@ type ClassifiedPush struct {
 // move gives the judgement the facts would have given had every push and synchronize arrived
 // before every head (classify.ApplyPush).
 type HeadRun struct {
-	Anchor Judgement        `json:"anchor"`
-	Pushes []ClassifiedPush `json:"pushes"`
-	Names  []Named          `json:"names,omitempty"`
-	// Since is GitHub's clock of the anchor's head (PullRequest.HeadUpdatedAt when the run opened),
-	// zero when unknown: a named move older than it is no arrival's of the run.
-	Since time.Time `json:"since,omitzero"`
-	// Settled is what the pull request remembered of its settled heads at the anchor
-	// (PullRequest.SettledHeads), which the replay starts from: each settlement among the steps is
-	// then weighed against what was settled before it, as it was when it arrived, never against a
-	// later step of the same run. The pull request's own SettledHeads holds every step already, and
-	// against it a step that was not stale when it arrived can be: one newer for some check names
-	// and older for others than a later step, or one newer for its statuses alone. Such a step
-	// shows a head again after its fence was reset (classify's settle) when it arrives, and would
-	// show nothing in the replay.
-	//
-	// The head_run column's JSON leaves it out: the store keeps it in pull_request_settled_heads as
-	// the rows of kind head_run, beside the pull request's own, and the whole reads of a pull
-	// request (PullRequest.SettledHeads names them) load it while a run is open. A daemon of the
-	// release before the table writes the run and never those rows, so after a roll forward an open
-	// run reads the rows this release last wrote: those of the run open at the rollback, a memory
-	// no newer than a later run's anchor, which fences no more than that anchor's would; or none,
-	// where no run was open then, and the replay starts from nothing remembered.
-	Settled []Settlement `json:"-"`
-	Steps   []RunStep    `json:"steps"`
+	Anchor  Judgement        `json:"anchor"`
+	Pushes  []ClassifiedPush `json:"pushes"`
+	Names   []Named          `json:"names,omitempty"`
+	Since   time.Time        `json:"since,omitzero"`
+	Settled []Settlement     `json:"-"`
+	Steps   []RunStep        `json:"steps"`
 }
 
 // Named is a move a synchronize named without moving the head: the move from Before to SHA, made by
@@ -221,31 +199,23 @@ type Named struct {
 // than the anchor's, so it stands and the anchor's is dropped (classify's withJudgement). A run
 // recorded before these fields carries no verdict, and gives none back.
 type Judgement struct {
-	HeadSHA     string       `json:"headSha"`
-	CheckedHead string       `json:"checkedHead,omitempty"`
-	Failing     []string     `json:"failing"`
-	Cancelled   []string     `json:"cancelled"`
-	CheckRuns   []AttemptRun `json:"checkRuns"`
-	Generation  int64        `json:"generation,omitempty"`
-	Snapshot    string       `json:"snapshot,omitempty"`
-	// omitempty, so a run anchored before the field reads as it did, and one anchored on a record
-	// that keeps no status writes the same bytes as before it.
-	Statuses     []CommitStatus `json:"statuses,omitempty"`
-	Moves        []Move         `json:"moves,omitempty"`
-	Mergeability Mergeability   `json:"mergeability,omitempty"`
-	MergeState   MergeState     `json:"mergeState,omitempty"`
-	// omitempty and omitzero, so a run anchored before any of these fields reads as it did, and a
-	// nil count, no read of it, stays nil (PullRequest.ReviewsRequested, HeadChecks, the null reads
-	// and EvidenceReadAt).
-	ReviewsRequested   *int       `json:"reviewsRequested,omitempty"`
-	HeadChecks         HeadChecks `json:"headChecks,omitempty"`
-	NullMergeableReads int        `json:"nullMergeableReads,omitempty"`
-	NullMergeableSince time.Time  `json:"nullMergeableSince,omitzero"`
-	EvidenceReadAt     time.Time  `json:"evidenceReadAt,omitzero"`
-	// omitzero, as HeadRun.Since and Named.At are: omitempty leaves a zero time in the JSON. A run
-	// anchored before any read answered carries none, and so does one anchored before migration
-	// 20261112070503 (PullRequest.StateReadAt says what that means).
-	StateReadAt time.Time `json:"stateReadAt,omitzero"`
+	HeadSHA            string         `json:"headSha"`
+	CheckedHead        string         `json:"checkedHead,omitempty"`
+	Failing            []string       `json:"failing"`
+	Cancelled          []string       `json:"cancelled"`
+	CheckRuns          []AttemptRun   `json:"checkRuns"`
+	Generation         int64          `json:"generation,omitempty"`
+	Snapshot           string         `json:"snapshot,omitempty"`
+	Statuses           []CommitStatus `json:"statuses,omitempty"`
+	Moves              []Move         `json:"moves,omitempty"`
+	Mergeability       Mergeability   `json:"mergeability,omitempty"`
+	MergeState         MergeState     `json:"mergeState,omitempty"`
+	ReviewsRequested   *int           `json:"reviewsRequested,omitempty"`
+	HeadChecks         HeadChecks     `json:"headChecks,omitempty"`
+	NullMergeableReads int            `json:"nullMergeableReads,omitempty"`
+	NullMergeableSince time.Time      `json:"nullMergeableSince,omitzero"`
+	EvidenceReadAt     time.Time      `json:"evidenceReadAt,omitzero"`
+	StateReadAt        time.Time      `json:"stateReadAt,omitzero"`
 }
 
 // Move is a move from the head Before to the head SHA, which a push with the same two heads makes.

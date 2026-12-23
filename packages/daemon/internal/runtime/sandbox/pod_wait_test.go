@@ -17,32 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkerToken is the claim of a role the deployment defines, checker, on the rig's issue.
 var checkerToken = claim.Token("legion-legion-legion-208-checker")
 
-// checkerTwoToken is the claim of a second agent of that role, checker-2, whose base role is
-// checker (claim.NumberedAgentRole over the runtime's issue roles).
 var checkerTwoToken = claim.Token("legion-legion-legion-208-checker-2")
 
-// withChecker is a deployment that defines the role checker, acting as the review App.
 func withChecker(o *Options) {
 	o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 }
 
-// brokered is a deployment whose roles enroll with the secrets broker (enrolledWith): a pod built
-// under it holds an enrollment volume for each role it was built with, and none for a role it
-// lacks.
 var brokered = enrolledWith("https://secrets.internal.example")
 
-// refusalBound is how long a launch or a resume that a test here expects the runtime to refuse
-// may run. The refusal reads the informers' stores and writes nothing. A launch that is not
-// refused goes on to wait for a launcher of the role, which the pod has none of.
 const refusalBound = 15 * time.Second
 
-// refusalContext is g's context, ended after refusalBound or after what is left of the test
-// binary's deadline less a second, whichever is sooner (testwait.Bounded). A launch that waits for
-// the role's launcher instead of refusing ends there, and the test fails at its own check of the
-// refusal rather than at the rig's deadline.
 func refusalContext(t *testing.T, g *rig) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(g.ctx, testwait.Bounded(t, refusalBound, time.Second))
@@ -50,11 +36,6 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 	return ctx
 }
 
-// podBuiltBeforeChecker is the rig's issue pod built by a runtime whose deployment defines no
-// role, with the implementer launched in it and then suspended, so no claim records a process
-// in the pod; then the daemon restarts with the role checker defined and with the rig's secrets
-// broker, where the rig has one (secondRuntime, which makes the restarted runtime the rig's). It
-// answers the implementer's locator.
 func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -157,9 +138,6 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	}
 }
 
-// wantRefusalNamesPod holds err, the refusal of the checker's what, to a wait for the pod's round
-// that names the live pod of loc (runtime.AwaitingPodRound) by the checker's own locator in it, and
-// answers that refusal, nil where err is none.
 func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locator) *runtime.AwaitingPodRound {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound
@@ -324,7 +302,6 @@ func TestAPodItsNodeNeverStartedPastItsBoundLacksNoRole(t *testing.T) {
 	}
 }
 
-// storesHold waits for the stores of the rig's runtime to hold the Sandbox and the pod of loc.
 func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 	t.Helper()
 	g.eventually("the stores to hold the Sandbox and the pod of "+loc.Sandbox.Name, func() bool {
@@ -334,9 +311,6 @@ func storesHold(t *testing.T, g *rig, loc runtime.Locator) {
 	})
 }
 
-// forgetRoleFlags drops each role flag from the commands of the stored Sandbox's pod template and
-// of its live pod, leaving both as a template no launcher of this layout wrote would build them
-// (builtRoles names no role in either), and waits for the stores r reads to hold both.
 func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	s, pod := g.sandbox(name), g.pod(name)
@@ -360,8 +334,6 @@ func forgetRoleFlags(t *testing.T, g *rig, r *Runtime, name string) {
 	})
 }
 
-// withoutRoleFlags are containers, each with every role flag and its value dropped from its
-// command.
 func withoutRoleFlags(containers []corev1.Container) []corev1.Container {
 	kept := make([]corev1.Container, 0, len(containers))
 	for _, c := range containers {

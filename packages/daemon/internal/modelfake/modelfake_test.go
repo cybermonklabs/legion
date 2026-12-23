@@ -19,33 +19,27 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	_ "github.com/sjawhar/envoy/agentloop/protocols" // registers the SDKs agentloop runs Anthropic and Responses on
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// contractKey is the one key each API of a contract test's stand-in takes.
 const contractKey = "modelfake-key-contract"
 
-// capturedDir holds the model gateway's answers (testdata/captured/README.md).
 const capturedDir = "testdata/captured"
 
-// gatewayAnswer is one capture as manifest.tsv lists it: the status and Content-Type the gateway
-// answered with, the body it sent and the request it answered.
 type gatewayAnswer struct {
 	answer
 	request []byte
 }
 
-// answer is one HTTP answer: its status, its Content-Type and its body.
 type answer struct {
 	status      int
 	contentType string
 	body        []byte
 }
 
-// readCaptures reads manifest.tsv and each capture and request it lists, by the capture's file.
 func readCaptures(t *testing.T) map[string]gatewayAnswer {
 	t.Helper()
 	manifest, err := os.ReadFile(filepath.Join(capturedDir, "manifest.tsv"))
@@ -55,7 +49,7 @@ func readCaptures(t *testing.T) map[string]gatewayAnswer {
 	captures := map[string]gatewayAnswer{}
 	for i, line := range strings.Split(strings.TrimSpace(string(manifest)), "\n") {
 		if i == 0 {
-			continue // the header
+			continue
 		}
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 {
@@ -78,8 +72,6 @@ func readCaptures(t *testing.T) map[string]gatewayAnswer {
 	return captures
 }
 
-// captureRow is one capture and the stand-in's turn of the same kind: the API the capture is of,
-// the key the row's request carries, and the turn the stand-in answers that request with.
 type captureRow struct {
 	file string
 	api  modelfake.API
@@ -87,7 +79,6 @@ type captureRow struct {
 	turn modelfake.Turn
 }
 
-// readNote is the one tool call the captures' tool turns make, as the stand-in's turns make it.
 var readNote = modelfake.Call{ID: "call_contract_1", Name: "read_note", Input: `{"path":"NOTES.md"}`}
 
 var captureRows = []captureRow{
@@ -134,7 +125,6 @@ var captureRows = []captureRow{
 	}},
 }
 
-// apiPath is the path a client of api adds to its base URL (modelfake.Fake.BaseURL).
 func apiPath(api modelfake.API) string {
 	switch api {
 	case modelfake.Anthropic:
@@ -146,8 +136,6 @@ func apiPath(api modelfake.API) string {
 	}
 }
 
-// askStandIn sends request, with row's key, to a stand-in that answers every request of row's API
-// with row's turn, and answers what the stand-in answered.
 func askStandIn(t *testing.T, row captureRow, request []byte) answer {
 	t.Helper()
 	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{row.api: contractKey}})
@@ -155,8 +143,6 @@ func askStandIn(t *testing.T, row captureRow, request []byte) answer {
 	return send(t, fake, row.api, row.key, apiPath(row.api), request)
 }
 
-// send posts body to path under fake's base URL for api, with key as the API sends one (none when
-// empty), and answers what the stand-in answered.
 func send(t *testing.T, fake *modelfake.Fake, api modelfake.API, key, path string, body []byte) answer {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, fake.BaseURL(api, "contract")+path, bytes.NewReader(body))
@@ -312,13 +298,10 @@ func TestAChangedShapeFailsItsRow(t *testing.T) {
 	}
 }
 
-// replace is a planted change that replaces each from in a capture with to.
 func replace(from, to string) func([]byte) []byte {
 	return func(body []byte) []byte { return bytes.ReplaceAll(body, []byte(from), []byte(to)) }
 }
 
-// moveEvent is a planted change that moves a stream's first event holding what to just before its
-// first event holding before; it leaves a stream where what does not follow before as it is.
 func moveEvent(what, before string) func([]byte) []byte {
 	return func(body []byte) []byte {
 		events := strings.Split(string(body), "\n\n")
@@ -333,7 +316,6 @@ func moveEvent(what, before string) func([]byte) []byte {
 	}
 }
 
-// repeatEvent is a planted change that sends a stream's first event holding what twice.
 func repeatEvent(what string) func([]byte) []byte {
 	return func(body []byte) []byte {
 		events := strings.Split(string(body), "\n\n")
@@ -401,8 +383,6 @@ func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
 		var r map[string]any
 		switch api {
 		case modelfake.Anthropic:
-			// Written by hand so the block's cache_control follows its text, as Anthropic's SDKs
-			// write it: the mark then covers the text.
 			block, err := json.Marshal(system + " It is now " + now + ".")
 			if err != nil {
 				t.Fatal(err)
@@ -447,9 +427,9 @@ func TestTheCacheKeysOnThePrefixTheProviderReads(t *testing.T) {
 			} {
 				switch {
 				case api == modelfake.Anthropic && leg.format != "text":
-					continue // the request's format is no part of Anthropic's prefix here
+					continue
 				case api != modelfake.Anthropic && leg.now != "09:00":
-					continue // the OpenAI APIs set no mark
+					continue
 				}
 				t.Run(leg.name, func(t *testing.T) {
 					fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{api: contractKey}})
@@ -485,8 +465,6 @@ func TestAnAnthropicMarkMovedToTheNextTurnReadsTheTurnBefore(t *testing.T) {
 	}
 }
 
-// cachedTokens are the cached tokens a streamed answer of api reports: Anthropic's
-// cache_read_input_tokens, a Responses usage's cached tokens, or a Chat usage's.
 func cachedTokens(t *testing.T, api modelfake.API, got answer) int {
 	t.Helper()
 	if got.status != http.StatusOK {
@@ -563,8 +541,6 @@ func rowOf(t *testing.T, file string) captureRow {
 	return captureRow{}
 }
 
-// shapeDiffs compares the gateway's answer want with the stand-in's got, and says each way they
-// differ in shape.
 func shapeDiffs(api modelfake.API, want, got answer) []string {
 	var diffs []string
 	if want.status != got.status {
@@ -582,13 +558,11 @@ func shapeDiffs(api modelfake.API, want, got answer) []string {
 	return documentDiffs(want.body, got.body)
 }
 
-// event is one server-sent event: its name, when an `event:` line gives one, and its data.
 type event struct {
 	name string
 	data string
 }
 
-// readEvents splits a stream into its events.
 func readEvents(body []byte) []event {
 	var events []event
 	for _, block := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
@@ -611,15 +585,11 @@ func readEvents(body []byte) []event {
 	return events
 }
 
-// run is a run of events of one kind, and the JSON values of their data.
 type run struct {
 	kind   string
 	values []any
 }
 
-// runsOf reads a stream's events as runs (kindOf), each event's data decoded: consecutive deltas
-// of one kind are one run, since how many deltas write a block is the model's choice and not the
-// API's (joins); every other event is a run of its own, so an event sent twice is two runs.
 func runsOf(api modelfake.API, body []byte) ([]run, error) {
 	var runs []run
 	for i, e := range readEvents(body) {
@@ -642,8 +612,6 @@ func runsOf(api modelfake.API, body []byte) ([]run, error) {
 	return runs, nil
 }
 
-// joins is whether consecutive events of kind are one run: an Anthropic content block's deltas,
-// a Responses event that ends in .delta, or a Chat chunk that carries a delta.
 func joins(api modelfake.API, kind string) bool {
 	if api == modelfake.Chat {
 		return kind != "chunk:usage" && kind != "chunk:finish" && kind != "chunk:no-choice"
@@ -651,11 +619,6 @@ func joins(api modelfake.API, kind string) bool {
 	return strings.Contains(kind, "content_block_delta/") || strings.HasSuffix(kind, ".delta")
 }
 
-// kindOf is an event's kind. On Anthropic and Responses it is its data's type (or its name, where
-// the data has none), and the type of its delta where the delta has one, as Anthropic's do; it
-// starts with `event:` where an `event:` line names the event, with that name where it differs
-// from the type. On Chat, which names no event, it is the chunk's usage, its finish, or the
-// members of its delta.
 func kindOf(api modelfake.API, name string, value any) string {
 	object, _ := value.(map[string]any)
 	typ, _ := object["type"].(string)
@@ -698,8 +661,6 @@ func kindOf(api modelfake.API, name string, value any) string {
 	return "chunk:" + strings.Join(keys, "+")
 }
 
-// streamDiffs compares two streams: the order of their runs, each run's key paths and types, and
-// the stop reason.
 func streamDiffs(api modelfake.API, want, got []byte) []string {
 	wantRuns, err := runsOf(api, want)
 	if err != nil {
@@ -744,8 +705,6 @@ func kinds(runs []run) []string {
 	return kinds
 }
 
-// streamStop is why a stream ends: Anthropic's stop_reason, a Responses response's status and the
-// reason it is incomplete, or Chat's finish_reason.
 func streamStop(api modelfake.API, runs []run) string {
 	stop := ""
 	for _, r := range runs {
@@ -777,7 +736,6 @@ func streamStop(api modelfake.API, runs []run) string {
 	return stop
 }
 
-// documentDiffs compares two whole JSON answers: their key paths and types, and the stop reason.
 func documentDiffs(want, got []byte) []string {
 	decode := func(body []byte) (any, error) {
 		var value any
@@ -804,16 +762,8 @@ func documentDiffs(want, got []byte) []string {
 	return diffs
 }
 
-// discriminators are the members whose value a provider's SDK branches on: what a block, an item,
-// an event or an object is, what state an item is in, who speaks, and why a turn stopped. pathsOf
-// keeps their string values; it keeps no other value, so ids, text and times are not compared.
 var discriminators = map[string]bool{"type": true, "object": true, "role": true, "status": true, "stop_reason": true, "finish_reason": true}
 
-// pathsOf is each key path of values, with what it holds there: an object's member as
-// `<object>.<key>`, an array's elements as `<array>[]`. What a path holds is its JSON type; a
-// discriminator's string value, quoted, in place of `string`; and for an array whose elements
-// carry a type, `array of` the order of those types, a run of one type counted once, as the deltas
-// of a stream are.
 func pathsOf(values ...any) map[string]map[string]bool {
 	paths := map[string]map[string]bool{}
 	var walk func(path, key string, value any)
@@ -845,7 +795,6 @@ func pathsOf(values ...any) map[string]map[string]bool {
 	return paths
 }
 
-// holds is what pathsOf keeps of value, the member key holds.
 func holds(key string, value any) string {
 	switch v := value.(type) {
 	case string:
@@ -884,7 +833,6 @@ func jsonType(value any) string {
 	}
 }
 
-// pathDiffs says each path one side holds and the other does not, and each path whose types differ.
 func pathDiffs(want, got map[string]map[string]bool) []string {
 	types := func(set map[string]bool) string {
 		names := make([]string, 0, len(set))
@@ -913,7 +861,6 @@ func pathDiffs(want, got map[string]map[string]bool) []string {
 	return diffs
 }
 
-// loopAPI is one API as agentloop runs it: the stand-in's API, agentloop's protocol and the model.
 type loopAPI struct {
 	api   modelfake.API
 	kind  agentloop.Kind
@@ -926,11 +873,8 @@ var loopAPIs = []loopAPI{
 	{modelfake.Chat, agentloop.OpenAIChat, "kimi-k3.1-pro"},
 }
 
-// noteSays is what the read_note tool of the agentloop and Oh My Pi tests answers, and the rule of
-// the turn after it matches.
 const noteSays = "NOTES.md says: the code word is plum."
 
-// replySchema is the Final schema of the agentloop legs that end on the last allowed call.
 const replySchema = `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
 
 // TestAgentloopReadsEveryTurn holds the stand-in to the providers' own SDK decoders, through
@@ -991,7 +935,6 @@ func TestAgentloopReadsEveryTurn(t *testing.T) {
 					}
 				}
 			})
-			// Row A12's legs on the last allowed call: step 1 a tool call, step 2 the last call.
 			lastCall := func(t *testing.T, reply modelfake.Turn) agentloop.Result {
 				t.Helper()
 				result, _ := runLoop(t, loop, 2, json.RawMessage(replySchema),
@@ -1015,9 +958,6 @@ func TestAgentloopReadsEveryTurn(t *testing.T) {
 	}
 }
 
-// runLoop runs agentloop against a stand-in scripted with rules, offering the read_note tool, with
-// at most calls model calls and final as the Final schema, and answers the run's result and how
-// many times read_note ran.
 func runLoop(t *testing.T, loop loopAPI, calls int, final json.RawMessage, rules ...modelfake.Rule) (agentloop.Result, int) {
 	t.Helper()
 	fake := modelfake.Start(t, modelfake.Options{Keys: map[modelfake.API]string{loop.api: contractKey}})
@@ -1052,8 +992,6 @@ func runLoop(t *testing.T, loop loopAPI, calls int, final json.RawMessage, rules
 	return result, ran
 }
 
-// ompAPI is one API as Oh My Pi calls it: the stand-in's API, the provider name and API the
-// models file gives it, and the model.
 type ompAPI struct {
 	api                modelfake.API
 	provider, ompKind  string
@@ -1096,8 +1034,6 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agent, "models.yml"), []byte(models.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// No retry of a failed model call: a turn the stand-in answers wrongly ends the prompt at once,
-	// and the leg fails by name, rather than waiting out Oh My Pi's own retries.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("retry:\n  enabled: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1143,19 +1079,10 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 				}
 			})
 			t.Run("tool call cut at the output bound", func(t *testing.T) {
-				// Oh My Pi answers a call cut for length with a tool result of its own and calls the
-				// model again; the second rule answers that call, so the prompt ends.
 				messages := leg(t, "cut", modelfake.Rule{Once: true, Turn: modelfake.Turn{
 					Calls: []modelfake.Call{{ID: "call_contract_cut", Name: "reply", Input: `{"kind":"answered","text":"The code word is plum."}`}},
 					CutAt: 16,
 				}}, modelfake.Rule{Turn: modelfake.Turn{Text: "Stopped at the output bound."}})
-				// Row A12 reads a reply cut at the output bound as `length` on every API. On
-				// Responses the gateway sends response.function_call_arguments.done for a cut call,
-				// with the arguments as cut, then the item with status `incomplete`
-				// (testdata/captured/responses-cut-function-call.sse), and so does the stand-in. Oh My
-				// Pi 18.18.6-sami.20261215-204018 takes a call with that event as whole and reports a
-				// tool use, so this leg passes on Responses only with an Oh My Pi that reads an
-				// incomplete call as cut.
 				if len(messages) == 0 || messages[0].StopReason != "length" {
 					t.Errorf("Oh My Pi reported %+v; want an assistant message that stopped for length", messages)
 				}
@@ -1164,8 +1091,6 @@ func TestThePinnedOhMyPiReadsEveryTurn(t *testing.T) {
 	}
 }
 
-// ompMessage is the part of an assistant message Oh My Pi reports (a message_end frame) the test
-// reads: its content blocks and why it stopped.
 type ompMessage struct {
 	Role    string `json:"role"`
 	Content []struct {
@@ -1195,9 +1120,6 @@ func (m ompMessage) text() string {
 	return text.String()
 }
 
-// ompTurns runs the pinned Oh My Pi in RPC mode on model, with its built-in tools and everything it
-// would read on its own off, in a new session under sessions, gives it prompt, and answers the
-// assistant messages it reports until the prompt's result.
 func ompTurns(t *testing.T, omp, home, sessions, model, prompt string) []ompMessage {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -1210,8 +1132,6 @@ func ompTurns(t *testing.T, omp, home, sessions, model, prompt string) []ompMess
 		"--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp")
 	cmd.Dir = work
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true", "TMPDIR=" + os.Getenv("TMPDIR")}
-	// A child of omp that outlives it can hold stdout or stderr open: those pipes are closed a second
-	// after ctx ends, or after the kill below, so neither the read below nor the Wait outlasts that.
 	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

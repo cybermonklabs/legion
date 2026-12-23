@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// silentNow is the moment every row below is judged at, and the moment of the reading the rule
-// was written from (dispatch://INFRA-3163). A table of values needs a clock of its own: the rule
-// reads no store and no wall clock, so the only times in it are the two the caller passes.
 var silentNow = time.Date(2026, 11, 12, 8, 18, 0, 0, time.UTC)
 
-// silentRun is everything SilentPhaseWorker reads of one phase worker, held together so a row
-// can change exactly one term of the true case and leave the rest as it stands.
 type silentRun struct {
 	issue record.Issue
 	root  record.Issue
@@ -27,9 +22,6 @@ type silentRun struct {
 	now   time.Time
 }
 
-// answer is the rule's answer for this run. The issue has no plan rows, so a run that names no
-// running steps reads the one the store reads with such an issue (record.RunningOf), at the phase
-// the run's change left it in.
 func (s silentRun) answer() bool {
 	if s.issue.Running == nil {
 		s.issue.Running = record.RunningOf(record.PhaseCopy{Phase: s.issue.Phase, Hold: s.issue.Hold}, false, nil)
@@ -38,11 +30,6 @@ func (s silentRun) answer() bool {
 	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run, s.bound, s.now)
 }
 
-// aSilentImplementer is the rule's true case: the implementer of an issue in implementing, of a
-// tree that runs, whose process is up and between turns, which holds no task, is in no update
-// round, has no supervise row of its own queued, has reported no background work and no
-// reminder still ahead of it, and whose last recorded step is two hours old against a bound of
-// thirty minutes.
 func aSilentImplementer() silentRun {
 	issue := record.Issue{Key: "LEGION-209", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Implementing, Generation: 3}
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Admitted, Generation: 3}
@@ -57,14 +44,10 @@ func aSilentImplementer() silentRun {
 	}
 }
 
-// steppedAt is the run with the moment of its agent's last step moved, which is the moment the
-// rule reads from the claim's own record (record.RoleClaim.Step).
 func steppedAt(s *silentRun, at time.Time) {
 	s.run.Claim.Step = supervise.StepRecord{At: at}
 }
 
-// inState is the run with the claim's state moved, which is the state both this rule and
-// StartFor read of it.
 func inState(s *silentRun, state supervise.ClaimState) {
 	s.run.Claim.State = state
 }

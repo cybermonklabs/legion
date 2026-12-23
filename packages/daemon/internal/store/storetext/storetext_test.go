@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// planted is the credential a far side's error carries in a URL, so that one search of an output
-// finds any part of it the rule left.
 const planted = "SECRET"
 
 func TestTextMakesEveryTextStorableAndIsIdempotent(t *testing.T) {
@@ -216,7 +214,6 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 			want: "dial tcp 127.0.0.1:9: connect: connection refused",
 		},
 		{
-			// The URL rule's own text of the URL, read from the rule, never written out here.
 			name: "a short text loses its URL credentials",
 			text: `Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`,
 			want: redact.URLCredentials(`Get "https://u:` + planted + `@h.example/x?token=` + planted + `": EOF`),
@@ -234,7 +231,6 @@ func TestFarSideErrorBoundsTheCleanedTextKeepingItsStart(t *testing.T) {
 			if strings.Contains(got, "token") || strings.Contains(got, planted) {
 				t.Fatalf("FarSideError(%.80q…) holds a part of the URL's credentials", tc.text)
 			}
-			// The planted URLs' user name is u: neither it nor its "@" may stay.
 			if strings.Contains(got, "://u:") || strings.Contains(got, "://u@") {
 				t.Fatalf("FarSideError(%.80q…) holds the URL's user name", tc.text)
 			}
@@ -267,7 +263,6 @@ func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
 			want: strings.Repeat("é", keep-1) + "…" + strings.Repeat("é", keep),
 		},
 		{
-			// The start as the URL rule writes it, read from the rule, never written out here.
 			name: "a URL's credentials in the part the cut drops",
 			text: "start https://u:" + planted + "@h.example/x " + middle + " end",
 			want: start + middle[:keep-1-len(start)] + "…" + middle[:keep-len(" end")] + " end",
@@ -300,7 +295,6 @@ func TestFarSideErrorEndsKeepsBothEnds(t *testing.T) {
 	}
 }
 
-// logLine is one record a JSON handler wrote for LogWhole.
 type logLine struct {
 	Level string `json:"level"`
 	Msg   string `json:"msg"`
@@ -310,7 +304,6 @@ type logLine struct {
 	Error string `json:"error"`
 }
 
-// logged is every record the JSON handler wrote to buf.
 func logged(t *testing.T, buf *bytes.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
@@ -326,8 +319,6 @@ func logged(t *testing.T, buf *bytes.Buffer) []logLine {
 }
 
 func TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText(t *testing.T) {
-	// A megabyte of characters of one, two and three bytes, so that the parts' bound falls inside
-	// a character.
 	text := "start https://h.example/?token=" + planted + " \x00\xff " + strings.Repeat("aé€", (1<<20)/len("aé€")) + " the last words"
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, redact.HandlerOptions(nil)))
@@ -373,8 +364,6 @@ func TestLogWholeLogsNothingOfATextFarSideErrorKeepsWhole(t *testing.T) {
 	}
 }
 
-// sample is a value of every shape Strings reads into: a string and a named string, a struct, a
-// slice of structs, a map, a pointer, an interface, an array, bytes, and an unexported string.
 type sample struct {
 	Title    string
 	Kind     sampleKind
@@ -439,9 +428,6 @@ func TestStringsLeavesAnErrorValueAsItIs(t *testing.T) {
 	}
 }
 
-// dirtySample is a sample holding a NUL or an invalid byte in every string Strings reaches, and
-// in its bytes and its unexported field, which it leaves as they are. Each call makes a new one,
-// so a test can hold the value it gave Strings beside the one it began as.
 func dirtySample() sample {
 	return sample{
 		Title:    "root\x00title",
@@ -546,7 +532,6 @@ func TestStringsReturnsAValueHoldingNoNULAsItIsWithItsOwnSlicesMapsAndPointers(t
 	var fact any = clean
 	shares(t, Strings(fact).(sample), "an interface holding a value with no NUL")
 
-	// Only the path to the string the rule changes is copied.
 	dirty := clean
 	dirty.Title = "root\x00title"
 	got = Strings(dirty)
@@ -580,7 +565,6 @@ func TestStringsLeavesTheCallersValueHoldingItsNULs(t *testing.T) {
 	}
 }
 
-// node is a value that can point to itself.
 type node struct {
 	Name string
 	Next *node

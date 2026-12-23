@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
 var pin = regexp.MustCompile(`^v[1-9][0-9]*$`)
 
 // ID is the id of the block reference names: the block id after its last `#b-`, read as Dispatch
@@ -33,7 +32,6 @@ func ID(reference string) string {
 		}
 		encoded = unpinned
 	}
-	// url.PathUnescape answers "" with its error, for an escape that does not decode.
 	id, _ := url.PathUnescape(encoded)
 	return id
 }

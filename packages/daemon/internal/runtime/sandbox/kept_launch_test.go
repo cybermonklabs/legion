@@ -16,24 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A role is started in the pod it will actually run in, not in the pod the configuration now
-// describes. A launch into a live drifted pod keeps that pod, since the update round, not the
-// launch, is what ends the roles already working in it (INFRA-484), so the start command is built
-// from what that pod was built with (keptPod): no agent-secrets flag the pod carries no volumes
-// for, no PI_CONFIG_FILES entry the pod does not hold, no session URL file the pod neither
-// projects nor writes.
-//
-// The tester's own TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt holds the kept pod
-// that carries neither of the first two facets. These four hold the rest of the rule: a launch
-// that replaces the pod still builds the start from the configuration as it now reads, since the
-// pod it makes carries it; a kept pod that does carry both is started with both; a stored template
-// this daemon cannot read makes the launch replace the pod rather than guess what it carries.
-// The session-store transition below waits for the existing pod's update round.
-
-// keptRolesVolume is the operator's volume of per-role settings overlays and keptRolesMount the
-// mount every pod built with it holds, keptOverlayFile the tester's own file under that mount: the
-// three a deployment adds when it starts giving one role settings of its own, which no running pod
-// can be changed to carry.
 var (
 	keptRolesVolume = corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
@@ -43,9 +25,6 @@ var (
 
 const keptOverlayFile = "/etc/legion-operator-roles/fallback.yml"
 
-// withBrokerAndOverlay enrols the runtime's pods with the secrets broker and gives the tester an
-// overlay of its own: the two drift facets a role's own start command names, through the shim's
-// agent-secrets flags (launcherCommand) and PI_CONFIG_FILES (roleOperatorEnv).
 func withBrokerAndOverlay(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 	o.Pod.Volumes = append(o.Pod.Volumes, keptRolesVolume)
@@ -53,9 +32,6 @@ func withBrokerAndOverlay(o *Options) {
 	o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {keptOverlayFile}}
 }
 
-// restartedOver is a daemon restarted over g's running tester, its configuration changed by move,
-// with that tester's launcher connected to it and reporting its child, as a real launcher does once
-// it has redialled the restarted daemon.
 func restartedOver(t *testing.T, g *rig, loc runtime.Locator, move func(*Options)) *Runtime {
 	t.Helper()
 	r2 := secondRuntime(t, g, move)()
@@ -67,9 +43,6 @@ func restartedOver(t *testing.T, g *rig, loc runtime.Locator, move func(*Options
 	return r2
 }
 
-// resumeTester is the launch under test: the tester's claim resumed at generation 2, on the session
-// its running generation recorded, which is how the supervisor starts a role again in a pod of its
-// own issue.
 func resumeTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.Locator {
 	t.Helper()
 	spec := workerSpec(t)
@@ -81,9 +54,6 @@ func resumeTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime
 	return next
 }
 
-// startSent is the start command the launch under test sent the tester's launcher: an earlier
-// generation's as the last one received means that launch started nothing, and nothing it names can
-// be read.
 func startSent(t *testing.T, g *rig, generation uint64) shimwire.LauncherStart {
 	t.Helper()
 	start := lastStart(t, g, workerToken)
@@ -93,9 +63,6 @@ func startSent(t *testing.T, g *rig, generation uint64) shimwire.LauncherStart {
 	return start
 }
 
-// agentSecretsFlags is whether start names the shim's three agent-secrets flags, in the order
-// launcherCommand appends them: the key directory and token file it stats before it starts anything
-// (shim.ReadAgentSecretsFlags), and the client binary it enrols with.
 func agentSecretsFlags(start shimwire.LauncherStart, r *Runtime) bool {
 	want := []string{
 		"--agent-secrets-key-dir", AgentSecretsKeyDir,
@@ -114,9 +81,6 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
-	// The worker stream moved as well as the configuration: the pod's launchers dial an address
-	// this daemon does not serve and never redial, so no worker in it can be asked to push its work
-	// first (movedInPod), and the launch replaces the pod where it stands.
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		withBrokerAndOverlay(o)
 		moveStream(o)
@@ -192,10 +156,6 @@ func TestALaunchReplacesTheDriftedPodWhenItsStoredTemplateCannotBeRead(t *testin
 	}
 }
 
-// forgetPodContainers leaves the stored Sandbox's pod template with no container at all — a
-// template this daemon cannot read what its pod was built with from — and waits for the store the
-// runtime reads to hold it. The pod itself is untouched: it is the record of the pod's build that
-// is gone, not the pod.
 func forgetPodContainers(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -298,10 +258,6 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 	}
 }
 
-// forgetSessionStore leaves the stored Sandbox's pod template and the pod itself projecting no
-// session URL file at all — the pod of a daemon that ran before the session store was configured,
-// which a running pod cannot be changed into carrying one — and waits for the store and the pod
-// cache the runtime reads to hold both.
 func forgetSessionStore(t *testing.T, g *rig, r *Runtime, name string) {
 	t.Helper()
 	drop := func(spec *corev1.PodSpec) {
@@ -340,15 +296,11 @@ func forgetSessionStore(t *testing.T, g *rig, r *Runtime, name string) {
 	})
 }
 
-// roundAsk is one question a launch asked the daemon's RoundPodEnds: the claim whose launch asked,
-// and the pod it asked about.
 type roundAsk struct {
 	token claim.Token
 	pod   string
 }
 
-// withRoundPodEnds hands the runtime a RoundPodEnds that answers ends and err, as the daemon's
-// reading of the update round over a pod answers, and records each question in asked.
 func withRoundPodEnds(ends bool, err error, asked *[]roundAsk) rigOption {
 	return withOptions(func(o *Options) {
 		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string) (bool, error) {

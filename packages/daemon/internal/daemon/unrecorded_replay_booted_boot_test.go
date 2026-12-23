@@ -109,7 +109,6 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		t.Fatalf("the kept review applied %d times, want once: the facts applied %q", reviews, failing.applies())
 	}
 
-	// The link read sets the head once it has committed, and only then finishes its outbox row.
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the finish of the link read of #"+failing.key, func() bool {
 		var left int
 		if err := b.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`, failing.key,

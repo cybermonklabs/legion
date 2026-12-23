@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// phaseEntryVerbatimVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseEntryVerbatimVersion = 20261114061900
 
 // 20261114061900 adds the mark that the sweep's send of a root architect's entry again sends the

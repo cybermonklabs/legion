@@ -40,8 +40,6 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 		t.Fatalf("the issue's Sandbox is %s before the launch, want Running", before.mode())
 	}
 
-	// The failed pod stays terminating past the boot timeout, so the first launch's wait for it to
-	// go runs out after the launch suspended the Sandbox and before it replaced it.
 	g.suspendDelay.Store(int64(time.Hour))
 	spec := workerSpec(t)
 	spec.Generation = 2
@@ -63,11 +61,6 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 			before.UID, old.Sandbox.PodUID, sandboxRemakes(g, name))
 	}
 
-	// The launch stops at its first write after the patch that suspends the Running Sandbox,
-	// whatever that write is: the API refuses it, as a daemon stop or a refused request leaves a
-	// launch. Only a mark that the suspension patch itself carried is then on the Sandbox. The
-	// next launch, which reads the failed pod gone, resets the volume on that mark. A mark written
-	// in a separate patch after the suspension is that first write, so this case fails it.
 	t.Run("the launch stopped at its first write after its suspension", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := g.spawn(workerSpec(t))
@@ -116,12 +109,6 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 		}
 	})
 
-	// A launch that resets the kept volume of a Sandbox already Suspended sends no suspension
-	// patch, so it writes the mark in a patch of its own before its delete. The rig runs no
-	// controller: the copies of the Sandbox, Suspended, and of its failed pod stay as written, and
-	// the pod goes when the launch first patches the Sandbox. The API refuses the delete of the
-	// Sandbox, so the launch stops there. The next launch, which reads no pod, resets the volume on
-	// the mark. A launch that writes no mark of its own for such a Sandbox fails this case.
 	t.Run("the launch into a Sandbox already Suspended stopped at its delete", func(t *testing.T) {
 		first := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := first.spawn(workerSpec(t))
@@ -156,13 +143,8 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 
 		g.clearActions()
 		spec.Generation = 3
-		// The rig runs no controller, so this launch fails after its reset, in a wait for an
-		// object that the controller makes. Its writes are what this case reads.
 		start := time.Now()
 		_, _ = g.r.Spawn(g.ctx, spec)
-		// Remove the two-second bound and this launch waits for the controller's object to the test
-		// deadline, passing vacuously after about 210 s. The guard fails it by name; one minute is far
-		// above the bounded wait and far below the deadline.
 		if elapsed := time.Since(start); elapsed > time.Minute {
 			t.Fatalf("the next launch took %s, want it bounded by the two-second boot timeout", elapsed)
 		}

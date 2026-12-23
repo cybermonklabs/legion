@@ -40,14 +40,9 @@ func TestParse(t *testing.T) {
 		t.Fatalf(`Parse("acme/widgets") = %#v (%s), %v, want acme, widgets`, repository, repository, err)
 	}
 	valid := []string{"sjawhar/.github", "sjawhar/legion-smoke", "my-org/a_b.c", "A1/-lead", "a/b..c", "o/...",
-		// Public accounts GitHub serves that its sign-up form would refuse today.
 		"ArtOfCode-/APiPy", "hello--world/a", "foo--bar/arthanaya",
-		// A managed user's login, `<name>_<shortcode>`: GitHub's documented pattern for Enterprise
-		// Managed Users, not a public account.
 		"mona-cat_octo/scratch",
-		// Only a lowercase ".git" is stripped, so a suffix in another case is part of the name.
 		"acme/widgets.GIT",
-		// GitHub's limits exactly: a 39-character owner, a 100-character name.
 		strings.Repeat("o", 39) + "/b", "a/" + strings.Repeat("n", 100),
 	}
 	for _, valid := range valid {
@@ -69,42 +64,30 @@ func TestParse(t *testing.T) {
 		{"acme\t/widgets", `--repo "acme\t/widgets" holds whitespace, which no GitHub owner or repository name does`},
 		{"./widgets", `--repo "./widgets" has a "." segment, which names no GitHub owner or repository`},
 		{"acme/..", `--repo "acme/.." has a ".." segment, which names no GitHub owner or repository`},
-		// Control bytes, which a log line or a terminal would act on.
 		{"a/\x00b", `--repo "a/\x00b"` + name},
 		{"a/\x1b[31m", `--repo "a/\x1b[31m"` + name},
 		{"\x7fa/b", `--repo "\x7fa/b"` + owner},
-		// URL metacharacters, which end the path of the URL a clone names.
 		{"a/b#frag", `--repo "a/b#frag"` + name},
 		{"a/b?x", `--repo "a/b?x"` + name},
-		// A percent escape, which a URL decodes into another path, in an owner or a name.
 		{"a%2F/b", `--repo "a%2F/b"` + owner},
 		{"a/b%2Fc", `--repo "a/b%2Fc"` + name},
-		// A hyphen or an underscore beginning an owner, which no login does.
 		{"-a/b", `--repo "-a/b"` + owner},
 		{"_a/b", `--repo "_a/b"` + owner},
-		// Past GitHub's limits: a 40-character owner, a 101-character name.
 		{long, `--repo "` + long + `"` + owner},
 		{longer, `--repo "` + longer + `"` + name},
-		// NATS wildcards, which in intake's GitHub filter would match other repositories.
 		{"a/*", `--repo "a/*"` + name},
 		{"a/>", `--repo "a/>"` + name},
 		{"*/b", `--repo "*/b"` + owner},
 		{">/b", `--repo ">/b"` + owner},
-		// Dots in an owner, which GitHub allows only in a repository's name.
 		{".acme/b", `--repo ".acme/b"` + owner},
-		// A lookalike letter, printed escaped beside the rule it breaks.
 		{"\u0430cme/widgets", `--repo "\u0430cme/widgets"` + owner},
 		{"acme/wid\u0433ets", `--repo "acme/wid\u0433ets"` + name},
-		// A name ending in ".git", which GitHub strips at creation: its API answers 404 for the
-		// suffixed name, and its events name the repository without it.
 		{"acme/widgets.git", `--repo "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
 		{"a/b..git", `--repo "a/b..git" ends in ".git", which GitHub strips from a repository's name: name it "a/b."`},
-		// Stripped, these leave no name GitHub serves, so the refusal suggests none.
 		{"a/.git", `--repo "a/.git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/..git", `--repo "a/..git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/...git", `--repo "a/...git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/b.git.git", `--repo "a/b.git.git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
-		// Every refusal prints the value with non-ASCII escaped, the earlier ones included.
 		{"\u0430cme", `--repo must be "owner/name" (got "\u0430cme")`},
 		{"\u0430cme/wid gets", `--repo "\u0430cme/wid gets" holds whitespace, which no GitHub owner or repository name does`},
 		{"\u0430cme/..", `--repo "\u0430cme/.." has a ".." segment, which names no GitHub owner or repository`},

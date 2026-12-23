@@ -17,20 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests of how the guard reads a child's two streams: gh's REST read of a visibility
-// (Guard.ghVisibility) takes its answer from gh's standard output alone and a failure gh or
-// `legion gh` reports from its standard error, and a push's git reads (Guard.git) take each record
-// from git's standard output alone, so a caller's GH_DEBUG or GIT_TRACE changes no verdict. The gh
-// rows read what the real gh and `legion gh` printed, each stream in a file of its own, under
-// testdata/gh-rest-read/; the comment of TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone
-// gives the command each was captured with.
-
-// capturedRepo is the repository the debug and transport fixtures read. The not-found and
-// unserved-owner fixtures read theRepo.
 const capturedRepo = "cybermonklabs/legion"
 
-// capturedRead is the path of what the real gh printed on stream, "stdout" or "stderr", for the
-// REST read the fixture name stands for.
 func capturedRead(t *testing.T, name, stream string) string {
 	t.Helper()
 	path, err := filepath.Abs(filepath.Join("testdata", "gh-rest-read", name+"."+stream))
@@ -43,9 +31,6 @@ func capturedRead(t *testing.T, name, stream string) string {
 	return path
 }
 
-// printsCaptured is a stand-in gh's REST read that prints the fixture name's standard output on
-// its standard output and the fixture's standard error on its standard error, then exits with
-// exit.
 func printsCaptured(t *testing.T, name string, exit int) string {
 	t.Helper()
 	return "cat " + shQuote(capturedRead(t, name, "stdout")) + "\n" +
@@ -53,7 +38,6 @@ func printsCaptured(t *testing.T, name string, exit int) string {
 		fmt.Sprintf("exit %d\n", exit)
 }
 
-// capturedLine is the one line the fixture name's stream holds, without its newline.
 func capturedLine(t *testing.T, name, stream string) string {
 	t.Helper()
 	printed, err := os.ReadFile(capturedRead(t, name, stream))
@@ -105,8 +89,7 @@ func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
 	tlsLine := `Get "https://api.github.com/repos/` + theRepo + `": net/http: TLS handshake timeout`
 	for _, tc := range []struct {
 		name, slug, rest string
-		// line is what gh printed on standard error, which the setup error names.
-		line string
+		line             string
 	}{
 		{name: "a proxy that refuses the connection", slug: capturedRepo, rest: printsCaptured(t, "transport", 1), line: capturedLine(t, "transport", "stderr")},
 		{name: "a TLS handshake timeout", slug: theRepo, rest: printsToStderr(tlsLine) + "exit 1\n", line: tlsLine},
@@ -135,8 +118,7 @@ func TestTheGhReadReadsLegionGhsRefusalFromStandardError(t *testing.T) {
 	const owners = "/var/run/legion/gh"
 	for _, tc := range []struct {
 		name, rest string
-		// public is whether the read answers public through ls-remote.
-		public bool
+		public     bool
 	}{
 		{name: "the refusal", rest: printsCaptured(t, "unserved-owner", 2), public: true},
 		{name: "the refusal beside an answer on standard output", rest: "echo public\n" + printsCaptured(t, "unserved-owner", 2)},
@@ -204,8 +186,6 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
-	// The fixture's own git runs under an environment that reaches no repository, remote,
-	// credential or configuration but the test's (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md), and with no GIT_TRACE.
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
@@ -218,10 +198,6 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 		return commitFiles(t, fixture, repo, map[string]string{"README.md": content}, message)
 	}
 	base := commit(t, "main", "", "one\n", "the commit the destination holds")
-	// The destination, the local bare repository remote, advertises the base on main, and each push
-	// below is to remote by its path: the guard reads what remote holds through the real git
-	// (Guard.advertised), under the push's GIT_TRACE too, and that and each push's remote commit,
-	// base, bound the push.
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
 	refused := commit(t, "refused", base, "one\nthe runner answers at "+leakguardtest.RulesHost+"\n", "moved the run to "+leakguardtest.RulesHost)
 	clean := commit(t, "clean", base, "one\ntwo\n", "a message of no interest")
@@ -236,8 +212,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, head string
-		// refused is whether the push is refused without GIT_TRACE.
-		refused bool
+		refused    bool
 	}{
 		{name: "a push whose records the rules refuse", head: refused, refused: true},
 		{name: "a push whose records the rules clear", head: clean},
@@ -280,8 +255,7 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// env is what the guard's environment holds beyond the rig's own.
-		env []string
+		env  []string
 	}{
 		{name: "without GH_DEBUG"},
 		{name: "under the caller's GH_DEBUG=api", env: []string{"GH_DEBUG=api"}},

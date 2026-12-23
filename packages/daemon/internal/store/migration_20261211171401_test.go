@@ -13,7 +13,6 @@ import (
 const savedStartPullVersion = 20261211171401
 const savedStartPullRelease = "the release that keeps a saved start's pull-request selection"
 
-// Removing the snapshot and provenance keys makes this the complete old row in either direction.
 const savedStartRows = `select 'issue ' || (to_jsonb(i) - array['children_wait_pull_known', 'children_wait_pull_repo', 'children_wait_pull_number'])::text
 	from issues i
 	union all select 'task ' || (to_jsonb(t) - array['start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first'])::text from plan_tasks t

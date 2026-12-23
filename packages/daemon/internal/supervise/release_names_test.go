@@ -127,9 +127,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A broker that refuses the question for good (a 4xx) is ErrCarryRefused, not an outage, and an
-	// answer too long to read is a carry the release cannot list, refused as one (side review of
-	// #4355): neither frees anything.
 	t.Run("a broker that refuses the question frees nothing", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -176,8 +173,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release with no name to free asks no broker and says so, rather than reporting a check
-	// that never ran (review of #4355, F3).
 	t.Run("a release with nothing to free asks no broker", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -191,18 +186,12 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release whose commit freed the abandoned session's names but whose answer was lost leaves
-	// memory without the mark, and the claim's next write erases the stored one (review of #4355,
-	// F2). Run again, the release has nothing to free and marks the session all the same, so the
-	// boot does not hold its names for this claim again.
 	t.Run("a release with nothing to free marks the abandoned session", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-		// The store as a committed release left it: the abandoned session's names freed, the
-		// mark that commit wrote erased by the claim's next write, which wrote memory's claim.
 		h.store.mu.Lock()
 		for name, holder := range h.store.holds {
 			if holder == h.token {
@@ -278,8 +267,6 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	}
 }
 
-// unlistedAnswer is the broker client's answer that was too long to read whole (cipher's
-// CarriedAnswerTooLargeError), as the machine sees it (UnlistedCarryError).
 type unlistedAnswer struct{}
 
 func (unlistedAnswer) Error() string {
@@ -287,9 +274,6 @@ func (unlistedAnswer) Error() string {
 }
 func (unlistedAnswer) UnlistedCarry() bool { return true }
 
-// lostAnswerStore commits a release and then answers it as a write the claim-write bound cut
-// after the database was handed it (cutAfterTheBegin), as a commit whose answer the deadline cut
-// off is: the one answer write would make a call again for.
 type lostAnswerStore struct{ Store }
 
 func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {

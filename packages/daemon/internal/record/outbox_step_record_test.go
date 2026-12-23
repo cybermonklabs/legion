@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// stepRecordID is a version 5 id of the form the workflow names a record by.
 const stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 
 // Dispatch writes each field of a record once and keeps every field the write leaves out (the step
@@ -122,8 +121,6 @@ func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
 	}
 }
 
-// stepRecordFields is a record with each pointer read through, nil written as <absent>, so two
-// records compare by what they say and a failure prints it.
 func stepRecordFields(r StepRecord) string {
 	text := func(value *string) string {
 		if value == nil {
@@ -367,8 +364,6 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 		{name: "a repository without its number", pull: StepPullRequest{Repo: "sjawhar/legion"}, stored: identity + `,"repo":"sjawhar/legion"}`, reason: pair},
 		{name: "a number without its repository", pull: StepPullRequest{Number: 42}, stored: identity + `,"pull_request":42}`, reason: pair},
 		{name: "a number below 1", pull: StepPullRequest{Repo: "sjawhar/legion", Number: -1}, stored: identity + `,"repo":"sjawhar/legion","pull_request":-1}`, reason: pair},
-		// Dispatch refuses a repository that is no owner/name 400 STEP_INPUT, which would end the row
-		// and lose the run's end with it, so the daemon holds the repository to that form here.
 		{name: "a repository that names no owner", pull: StepPullRequest{Repo: "legion", Number: 42}, stored: identity + `,"repo":"legion","pull_request":42}`, reason: form},
 		{name: "a repository of three parts", pull: StepPullRequest{Repo: "sjawhar/legion/extra", Number: 42}, stored: identity + `,"repo":"sjawhar/legion/extra","pull_request":42}`, reason: form},
 		{name: "a repository holding a space", pull: StepPullRequest{Repo: "sjawhar/le gion", Number: 42}, stored: identity + `,"repo":"sjawhar/le gion","pull_request":42}`, reason: form},
@@ -385,7 +380,6 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 			}
 		})
 	}
-	// The control: a repository in its form, of letters of both cases, a dot and a hyphen, is queued.
 	cased := start
 	cased.StepPullRequest = &StepPullRequest{Repo: "Acme-Org/widgets.js", Number: 1}
 	if _, err := NewOutboxRow("LEG-1", cased, time.Now()); err != nil {
@@ -393,7 +387,6 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 	}
 }
 
-// planRecordID is a version 5 id of the form the workflow names a plan by.
 const planRecordID = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 
 // A plan record is the plan one run of an issue carries out, written once when its work starts. A

@@ -5,16 +5,10 @@ import (
 	"testing"
 )
 
-// branchStartMarkRemovedVersion is the version of the migration this file tests, which drops
-// issues.branch_started_generation.
 const branchStartMarkRemovedVersion = 20261222013829
 
-// branchStartMarkRemovedRelease names the release whose way back the migration's header carries,
-// as a failure to read that block names it.
 const branchStartMarkRemovedRelease = "the release that marks no start at the branch"
 
-// branchStartIssue is the insert of one issue on a next change, as every release writes the
-// columns it names.
 const branchStartIssue = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('LEGION-208', 'LEGION-208', 'LEGION', 'Persist every workflow fact', 'implementing', 3, 'in_progress', 'A', 1)`
 

@@ -1,11 +1,5 @@
 package daemon
 
-// A claim write the store refused for good, as the daemon tells it: the machine logs it and calls
-// its hook once for each refusal (supervise's refusedWrite), and the daemon applies the hook as a
-// workflow fact keyed on the claim, the generation, the SQLSTATE and the constraint
-// (workflowRuntime.claimWriteRefused), so the roles a run of provider errors tells are told once
-// for each key, also across a restart.
-
 import (
 	"bytes"
 	"context"
@@ -48,11 +42,6 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 }
 
-// toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
-// on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
-// lock go, and then takes it itself, which it is granted only once that apply's transaction has
-// ended. What the outbox holds after it is what the telling wrote.
 func toldNew(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.WriteRefusal) {
 	t.Helper()
 	held := holdFactLock(t, pool)
@@ -68,16 +57,8 @@ func toldNew(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.Wri
 	}
 }
 
-// toldAgainWithin is how long toldAgain watches for a fact transaction of a refusal told again. An
-// apply of a new key waits on the held lock within milliseconds (toldNew), so a second with no
-// waiter is an apply that took no fact transaction.
 const toldAgainWithin = time.Second
 
-// toldAgain hands w the refusal r, which the records hold as applied already, while the test holds
-// the lock every fact applies under: the workflow reads the fact as applied (intake.Applied) and
-// opens no fact transaction, so nothing waits on the held lock. A claim whose every write is
-// refused tells the same refusal at each probe interval, and an apply of each would hold the
-// daemon's fact lock for nothing.
 func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.WriteRefusal) {
 	t.Helper()
 	held := holdFactLock(t, pool)
@@ -109,13 +90,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		name                 string
 		issue                string
 		role                 claim.Role
-		store                string // the refused store call, "" for PutClaim
+		store                string
 		sqlstate, constraint string
-		err                  error  // the refusal, nil for the one the SQLSTATE and the constraint make
-		architect            string // whose architect topic hears it; "" for none
-		// says and saysNot are words the notice's reason holds, and words it does not hold, beyond
-		// the words every row's reason holds.
-		says, saysNot []string
+		err                  error
+		architect            string
+		says, saysNot        []string
 	}{
 		{name: "a phase worker's claim", issue: "LEGION-1", role: claim.RoleImplementer, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
 		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint},
@@ -132,9 +111,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			// A controller notice is published only to a registered controller session that holds
-			// the controller's role live (the outbox's controllerHolds), as in
-			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
 			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
@@ -187,7 +163,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 
 			first := refusalWorkflow(pool, log)
 			first.claimWriteRefused(refusal)
-			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
 				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
 			})
@@ -213,9 +188,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
-			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
-			// publishes it there and writes its alert line, and publishes nothing to the controller
-			// (controller_notice_routes_test.go holds the route without a topic).
 			_, delivered := publisher.snapshot()
 			var topics []string
 			if tc.architect != "" {
@@ -261,7 +233,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
 			}
 
-			// The next generation's refusal is a key of its own, which the new runtime tells.
 			next := refusal
 			next.Claim.Generation = 4
 			toldNew(t, pool, refusalWorkflow(pool, log), next)
@@ -276,7 +247,6 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleImplementer, supervise.StateIdle})
 	token := rig.token(claim.RoleImplementer)
 
-	// The idle claim holds the enrollment of its process's pod, which a suspension revokes.
 	seeded, found, err := rig.st.ReadClaim(ctx, token)
 	if err != nil || !found {
 		t.Fatalf("read the seeded claim = %v, %v", found, err)
@@ -366,7 +336,6 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
 		}
 	}
-	// Each line the notice tells the controller to find is a line the refusal left in the log.
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {
 		if !strings.Contains(reason, strconv.Quote(line)) || len(loggedMessages(t, rig.logs.String(), line)) == 0 {
 			t.Errorf("the notice names the line %q: %t, and the log holds it: %t", line, strings.Contains(reason, strconv.Quote(line)),

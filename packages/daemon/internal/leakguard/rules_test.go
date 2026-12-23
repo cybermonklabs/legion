@@ -19,8 +19,7 @@ func TestTheFixtureRulesMatchWhatTheyAreWrittenFor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		record Record
-		// want is the report, "<record>: <class>" a line, and empty where the record passes.
-		want []string
+		want   []string
 	}{
 		{
 			name:   "a machine of the invented tailnet",
@@ -124,9 +123,6 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 	}
 
 	t.Run("a mebibyte of one line", func(t *testing.T) {
-		// A two-byte rune stands across each end of the window: 120 bytes before the match falls
-		// inside the first, and 120 bytes after it inside the second, so each end is cut on the
-		// rune's far side.
 		before := strings.Repeat("a", 281) + "é" + strings.Repeat("a", 118) + " "
 		match := host + " "
 		after := strings.Repeat("b", 119) + "é"
@@ -143,8 +139,6 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 			t.Fatalf("the match is %d bytes, want 500", len(match))
 		}
 		shown := leakguardtest.PairName + strings.Repeat("x", 192)
-		// The line shows 120 bytes past the part of the match shown, which here is more of the
-		// match.
 		shows(t, fixtureRules(t), "a note: "+match+" ends here",
 			leakguardtest.ReportLine("the body", leakguardtest.PairClass, shown+"…", 1, "a note: "+shown+strings.Repeat("x", 120)+"…"))
 	})
@@ -169,14 +163,10 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 		shows(t, fixtureRules(t), strings.Join(lines, "\n"), append(want, "… and 20 more matches not shown")...)
 	})
 	t.Run("an escape character in a match", func(t *testing.T) {
-		// The word rule's match takes in the character on either side of the word, here an
-		// escape, which the report writes as Go writes it in a quoted string.
 		shows(t, fixtureRules(t), "a \x1b"+word+"\x1b b",
 			`the body: `+leakguardtest.WordClass+`: matched "\x1b`+word+`\x1b" on line 1: "a \x1b`+word+`\x1b b"`)
 	})
 	t.Run("a newline in a match", func(t *testing.T) {
-		// No fixture rule matches across a line, so this one is the test's own. The line shown
-		// is the one the match starts on, up to its end.
 		spanning, err := LoadRules([]byte("[[rules]]\nid = \"spanning_rule\"\ndescription = \"names the invented pair across a line\"\n" +
 			"regex = '''(?i)" + leakguardtest.PairName + `\s+` + leakguardtest.PairWord + "'''\n"))
 		if err != nil {
@@ -186,9 +176,6 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 			`the body: names the invented pair across a line: matched "`+leakguardtest.PairName+`\n`+leakguardtest.PairWord+`" on line 1: "the `+leakguardtest.PairName+`"`)
 	})
 	t.Run("two matches of one line", func(t *testing.T) {
-		// Two of the word's matches stand 300 bytes apart on each line, and they are the same
-		// text: placed anywhere but where each stands, the two would write one line twice, and the
-		// report would hold one line where it holds two.
 		line := "x " + word + " " + strings.Repeat("y", 300) + " " + word + " z"
 		first := "x " + word + " " + strings.Repeat("y", 120) + "…"
 		second := "…" + strings.Repeat("y", 120) + " " + word + " z"
@@ -200,8 +187,6 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 			leakguardtest.ReportLine("the body", leakguardtest.WordClass, match, 2, second))
 	})
 	t.Run("a match that begins at the newline before its line", func(t *testing.T) {
-		// The word rule's match takes in the newline before the word, which the engine trims off
-		// the match and not off where it says the match starts.
 		shows(t, fixtureRules(t), "a first line\n"+word+" starts the second",
 			leakguardtest.ReportLine("the body", leakguardtest.WordClass, word+" ", 2, word+" starts the second"))
 	})

@@ -8,13 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// syncedAt is a synchronize that names its move from before and its sender, at minute of GitHub's
-// clock.
 func syncedAt(before, head, sender string, minute int) runFact {
 	return runFact{head: head, before: before, sender: sender, at: time.Date(2026, 10, 1, 0, minute, 0, 0, time.UTC)}
 }
 
-// lateAt is syncedAt delivered late: after a newer synchronize was applied.
 func lateAt(before, head, sender string, minute int) runFact {
 	f := syncedAt(before, head, sender, minute)
 	f.late = true
@@ -151,7 +148,6 @@ func TestAMoveLetsItsOldestRepeatGoFirst(t *testing.T) {
 	}
 }
 
-// secondAt is a synchronize naming its move and sender at second of GitHub's clock, late or not.
 func secondAt(before, head, sender string, second int, late bool) runFact {
 	return runFact{head: head, before: before, sender: sender, at: time.Date(2026, 10, 1, 0, 0, second, 0, time.UTC), late: late}
 }

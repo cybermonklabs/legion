@@ -306,8 +306,6 @@ var procRows = [...]ruleRow[procInput]{
 			input: "ESRCH on the read", class: Gone, code: "ESRCH",
 			matches: func(in procInput) bool { return in.read == procEntryESRCH },
 		},
-		// A one-thread zombie or dead task holds no files. An exiting task
-		// or a zombie leader with live siblings can still hold files.
 		{
 			input: "Z or X with one thread", class: Gone, code: "exited",
 			matches: func(in procInput) bool { return in.read == procSingleDeadThread },
@@ -338,7 +336,6 @@ var procRows = [...]ruleRow[procInput]{
 			input: "ESRCH except on a descendant wait", class: Gone, code: "ESRCH",
 			matches: func(in procInput) bool { return in.call != procDescendantWait && errors.Is(in.err, syscall.ESRCH) },
 		},
-		// An interrupted wait has not reaped the process; the caller can try again.
 		{
 			input: "EINTR on a wait",
 			matches: func(in procInput) bool {
@@ -361,8 +358,6 @@ var procRows = [...]ruleRow[procInput]{
 		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
 	}},
 	{ProcSignal, Log, []rule[procInput]{
-		// A kernel without pidfd support stops the memory guard, even if the
-		// same error also matches ESRCH.
 		{
 			input: "missing pidfd support", class: Permanent, code: ProcUnsupported,
 			matches: func(in procInput) bool { return in.call == procPidfd && errors.Is(in.err, errors.ErrUnsupported) },
@@ -372,8 +367,6 @@ var procRows = [...]ruleRow[procInput]{
 			matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
 		},
 		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
-		// Like kill(-1), a broadcast can pass over a process it may not
-		// signal. An individual signal still reports the permission failure.
 		{
 			input:   "EPERM on a broadcast",
 			matches: func(in procInput) bool { return in.call == procBroadcast && errors.Is(in.err, syscall.EPERM) },

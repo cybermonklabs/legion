@@ -12,20 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// busyTurnBegunLine is the line the agent_start of a turn recorded from the agent's word writes in
-// place of a second start line (busyTurnBegun).
 const busyTurnBegunLine = "supervise: the turn the agent reported has begun"
 
-// marks reads the machine's two marks of the turn it is in, under its lock: a send's goroutine
-// may be handling its outcome.
 func (h *harness) marks() (busyTurn, askFirst bool) {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
 	return h.m.busyTurn, h.m.askFirst
 }
 
-// busyRecorded delivers the task of run 7 to a ready worker whose agent is in a turn of its own,
-// one whose start the daemon never read, and has Oh My Pi refuse the send busy.
 func (h *harness) busyRecorded() {
 	h.t.Helper()
 	h.conn.SetStreaming(true)
@@ -50,9 +44,7 @@ func (h *harness) busyRecorded() {
 func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// answer delivers the task to the ready worker and has Oh My Pi answer its send busy. It
-		// returns the connection the task's sends went through, whose prompts are the sends.
+		name   string
 		answer func(t *testing.T, h *harness) *fake.Conn
 	}{
 		{name: "the send refused busy", answer: func(t *testing.T, h *harness) *fake.Conn {
@@ -60,11 +52,6 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 			return h.conn
 		}},
 		{name: "the send refused busy and its result answering busy, as Oh My Pi answers one busy prompt", answer: func(t *testing.T, h *harness) *fake.Conn {
-			// The pinned Oh My Pi answers a prompt that meets its own turn with three frames of
-			// one id: the refusal with the busy code, an acknowledgement (which the stream drops,
-			// since the refusal already answered the send), and the prompt's result with the busy
-			// code (measured on v18.18.6-sami.20261118-035823). The refusal and the result are two
-			// busy answers of one send: the second adds no charge, no wait and no send.
 			h.busyRecorded()
 			sent := h.conn.Prompts()[0].DeliveryID
 			h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
@@ -78,10 +65,6 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 			return h.conn
 		}},
 		{name: "the acknowledged prompt refused busy and its result answering busy, as Oh My Pi's idle wait ends", answer: func(t *testing.T, h *harness) *fake.Conn {
-			// A prompt Oh My Pi acknowledged and then waited 30 seconds for an idle agent ends,
-			// when another run still holds the agent, in a late refusal and a result, both with
-			// the busy code (session/turn-recovery.ts at v18.18.6-sami.20261118-035823): two busy
-			// answers of one send, the second adding no charge, no wait and no send.
 			h.conn.SetStreaming(true)
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			sent := h.wantPrompts(1)[0].DeliveryID
@@ -104,14 +87,9 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			sent := waitFor(t, "the send", gated.entered)
-			// The stream reads the busy answer while the send's goroutine is still waiting on
-			// its acknowledgement: nothing orders the two.
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: sent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy}); err != nil {
 				t.Fatal(err)
 			}
-			// The acknowledgement lands now, under an id the answer took the task back from, and
-			// is fenced out. The gate lets this send through and every later one at once, so a
-			// send the fence made would be counted rather than held.
 			for range 4 {
 				gated.release <- struct{}{}
 			}
@@ -128,7 +106,6 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 				t.Fatalf("sends into the turn after the busy answer = %d (%+v), want the one send of the task it answered", len(sent), sent)
 			}
 
-			// The turn goes on, and every trigger that used to send the task again comes and goes.
 			h.observe(runtime.Alive)
 			h.must(StreamHello{Claim: testToken, Generation: h.generation()})
 			h.observe(runtime.Alive)
@@ -144,7 +121,6 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 			}
 			h.wantBudgets(Budgets{})
 
-			// The turn ends; its agent_end is the first frame of it the daemon reads.
 			conn.FailPrompt(nil)
 			conn.SetStreaming(false)
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
@@ -159,9 +135,6 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 	}
 }
 
-// codelessBusy is the earlier pin's busy refusal of a send as the stream hands it on: Oh My Pi's
-// busy sentence and no code, which the stream mints as an outcome it cannot tell apart
-// (OutcomeUnrecognised).
 func codelessBusy() mintedRefusal {
 	return mintedRefusal{outcome: runtime.OutcomeUnrecognised, reason: busyWords}
 }
@@ -181,13 +154,9 @@ func codelessBusy() mintedRefusal {
 func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 	t.Parallel()
 	paths := []struct {
-		name string
-		// answer delivers the task to the ready worker and has Oh My Pi answer its prompt with the
-		// code-less busy answer by this path, after a turn of the agent's own started under the
-		// prompt where turnSeen. It returns the connection the task's sends go through.
+		name   string
 		answer func(t *testing.T, h *harness, turnSeen bool) *fake.Conn
-		// read is whether a charged answer leaves the task's read mark standing.
-		read bool
+		read   bool
 	}{
 		{name: "the send refused", answer: func(t *testing.T, h *harness, turnSeen bool) *fake.Conn {
 			if !turnSeen {
@@ -195,7 +164,6 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 				h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 				return h.conn
 			}
-			// The turn starts while the send is out, so the refusal lands on a claim working.
 			gated := newGatedConn()
 			gated.FailPrompt(codelessBusy())
 			h.conns.Register(testToken, gated)
@@ -206,7 +174,6 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			// One release for this send and one for the send the turn's end makes.
 			gated.release <- struct{}{}
 			gated.release <- struct{}{}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -234,15 +201,12 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		turnSeen bool
-		// agent is what the agent answers get_state with.
-		agent func(c *fake.Conn)
-		busy  bool
+		agent    func(c *fake.Conn)
+		busy     bool
 	}{
-		// The agent would say it is in no turn if asked, so the record alone decides this row.
 		{name: "the record holds the claim working", turnSeen: true, agent: func(c *fake.Conn) { c.SetStreaming(false) }, busy: true},
 		{name: "the agent says it is streaming", agent: func(c *fake.Conn) { c.SetStreaming(true) }, busy: true},
 		{name: "the agent says it is in no turn", agent: func(c *fake.Conn) { c.SetStreaming(false) }},
-		// The remainder until the pod's update round: an agent in a turn that cannot say so in time.
 		{name: "the agent does not answer get_state", agent: func(c *fake.Conn) {
 			c.SetStreaming(true)
 			c.FailGetState(errors.New("the shim did not answer get_state in time"))
@@ -310,8 +274,6 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 // line names no delivery (disownTurn).
 func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 	t.Parallel()
-	// waitedOut delivers the task of run 7 to a ready worker whose agent is in a prompt, has Oh
-	// My Pi acknowledge it, and lets the wait for its turn run out. It returns the prompt's id.
 	waitedOut := func(t *testing.T, h *harness) string {
 		t.Helper()
 		h.conn.SetStreaming(true)
@@ -325,8 +287,6 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 		h.wantBudgets(Budgets{PromptFailures: 1})
 		return first
 	}
-	// noSendInto drives every trigger that used to send the task again, and holds the claim to
-	// the sends it had before them.
 	noSendInto := func(t *testing.T, h *harness, sends int) {
 		t.Helper()
 		h.observe(runtime.Alive)
@@ -538,9 +498,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 		first := h.wantPrompts(1)[0].DeliveryID
-		h.advance(testRPC) // the wait for the turn runs out, and the prompt stays outstanding
-		// The sweep sends the task again; the shim answers from its record of the prompt, and
-		// the agent says it is streaming, so the claim is recorded working for that prompt.
+		h.advance(testRPC)
 		h.conn.SetStreaming(true)
 		h.observe(runtime.Alive)
 		h.wantPrompts(2)
@@ -549,7 +507,6 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 			t.Fatalf("outstanding after the shim's answer = %v, want the first prompt %s", got, first)
 		}
 
-		// The prompt's turn never comes: the agent is in no prompt at the next sweep.
 		h.conn.SetStreaming(false)
 		h.observe(runtime.Alive)
 		h.wantState(StateIdle)
@@ -595,7 +552,7 @@ func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
 	if _, askFirst := h.marks(); !askFirst {
 		t.Fatal("the restored claim has no question armed for its agent")
 	}
-	h.observe(runtime.Alive) // still streaming: the claim stays working, and nothing is sent
+	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
 	h.wantPrompts(1)
 	if _, askFirst := h.marks(); askFirst {
@@ -658,7 +615,6 @@ func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T)
 		t.Fatalf("marks after the start: busy turn %v, want none: the daemon read this start", busy)
 	}
 
-	// This non-phase task does not arm another sweep question after the start.
 	h.conn.SetStreaming(false)
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
@@ -692,7 +648,7 @@ func TestTheStartOfATurnRecordedFromTheShimsAnswerConfirmsTheOutstandingPromptsT
 	h.observe(runtime.Alive)
 	h.wantPrompts(2)
 	h.wantState(StateWorking)
-	h.must(StreamTurnStart{Claim: testToken}) // the first prompt's turn, late
+	h.must(StreamTurnStart{Claim: testToken})
 	if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the start = %+v, want %s confirmed by the outstanding prompt's turn", p, task)
 	}

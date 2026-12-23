@@ -11,30 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// claimIndex is an index of claims that the daemon builds while it serves (Store.BuildClaimIndexes)
-// and no migration builds: a migration runs in one transaction under the migration lock before the
-// daemon serves (Store.Migrate), where a create index holds a share lock on claims, which stops
-// every claim write for as long as the build reads the table, and where create index concurrently
-// cannot run at all.
 type claimIndex struct {
-	name string
-	// build is the index's create index concurrently if not exists, and drop its drop index
-	// concurrently if exists.
-	build, drop string
-	// method, key, predicate and options are the parts of the index's definition as the catalog
-	// gives them back (readClaimIndex).
+	name                            string
+	build, drop                     string
 	method, key, predicate, options string
 }
 
-// claimIndexes are the indexes of claims the daemon builds while it serves, in the order it builds
-// them. A change that adds or rebuilds an index of claims adds it here, not to a migration
-// (TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone).
-//
-// claims_architect holds the live architects of each tree, which record.Postgres.StepAgentClaims
-// reads, where claims_tree would read every claim the tree ever held. It keeps one entry for each
-// row version, as claims_live and claims_issue do (20261212194018_claims_without_deduplication says
-// why), and it reads role and retired, which no write of a turn, a step or a suspension changes, so
-// those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites).
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
 	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`,
@@ -57,9 +39,6 @@ var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim 
 // names the relation and each part that differs.
 var ErrClaimIndexNameTaken = errors.New("store: another relation holds the name of an index of claims the daemon builds")
 
-// claimIndexRead reads the relation named $2 in the schema of the table $1 names: its description
-// (pg_describe_object); for an index, its table, whether that table is $1's, whether it is valid,
-// and the parts of its definition, each column of its key as pg_get_indexdef gives it.
 const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0), c.relkind = 'i',
 	coalesce(i.indrelid::regclass::text, ''), coalesce(i.indrelid = t.oid, false),
 	coalesce(i.indisvalid and i.indisready and i.indislive, false), coalesce(a.amname::text, ''),
@@ -129,9 +108,6 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	if !took {
 		return ErrClaimIndexBuildHeld
 	}
-	// The unlock frees the key before it answers, where a close returns before the server's session
-	// has ended, so a call right after this one could still find the key held. An unlock that
-	// fails leaves the key to the close: the server frees it as the session ends.
 	defer func() {
 		_, _ = ReadOnly(ctx, conn, "store: free the claim index build's key", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
 			_, err := pg.Unlock(ctx, tx, pg.KeyClaimIndexBuild)
@@ -155,8 +131,6 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	return nil
 }
 
-// buildClaimIndex builds index on conn unless the catalog holds it valid, of its parts (steps 3
-// and 4 of BuildClaimIndexes).
 func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error {
 	found, err := readClaimIndex(ctx, conn, index)
 	if err != nil {
@@ -188,16 +162,11 @@ func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error
 	return nil
 }
 
-// concurrently sends statement, the build or the drop of an index of claimIndexes, on conn outside
-// any transaction, where PostgreSQL alone runs a create index concurrently or a drop index
-// concurrently.
 func concurrently(ctx context.Context, conn *pg.Conn, statement string) error {
 	_, err := conn.Exec(ctx, statement)
 	return err
 }
 
-// claimIndexState is the relation of an index's name in the schema of claims, as claimIndexRead
-// reads it. described is "" where no relation holds the name.
 type claimIndexState struct {
 	described                       string
 	isIndex                         bool
@@ -206,7 +175,6 @@ type claimIndexState struct {
 	method, key, predicate, options string
 }
 
-// readClaimIndex reads the relation of index's name on conn (claimIndexRead).
 func readClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) (claimIndexState, error) {
 	return ReadOnly(ctx, conn, "store: read "+index.name+" in the catalog", func(ctx context.Context, tx pgx.Tx) (claimIndexState, error) {
 		var state claimIndexState
@@ -219,10 +187,6 @@ func readClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) (claim
 	})
 }
 
-// judge answers whether state keeps index: a valid index of claims of the parts index declares.
-// Another relation of the name, or a valid index of claims whose parts differ, answers
-// ErrClaimIndexNameTaken naming it and each part that differs. No relation of the name, and an
-// index of claims of the name that is not valid, answer false and no error: index is to be built.
 func (state claimIndexState) judge(index claimIndex) (bool, error) {
 	switch {
 	case state.described == "":

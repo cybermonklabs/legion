@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
-// request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
-// listener that answers with the answer fixture captured: its status, its headers but
-// Content-Length, and its body. It answers what Publish answered and the body of the one request
-// the stand-in took. The payload is the notice as the request carried it, a JSON document in a
-// string, handed to Publish as that document (json.RawMessage), whose encoding is its own bytes.
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, []byte, error) {
 	t.Helper()
 	var request struct {
@@ -102,7 +96,6 @@ func TestPublishSendsTheCapturedRequest(t *testing.T) {
 	}
 }
 
-// excerptOf is value as a failure names it: its first 120 bytes.
 func excerptOf(value json.RawMessage) string {
 	if len(value) > 120 {
 		return string(value[:120]) + "…"
@@ -110,34 +103,19 @@ func excerptOf(value json.RawMessage) string {
 	return string(value)
 }
 
-// capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
-// outbox row does with it (the daemon's noticeAnswered, permanentRefusal and finishRefused).
 type capturedReading int
 
 const (
-	// readHolder is a 200: the holder its body names, told.
 	readHolder capturedReading = iota
-	// readNoHolder is ErrNoHolder: held for the architect.
 	readNoHolder
-	// readUnresponsive is ErrHolderUnresponsive: the row waits.
 	readUnresponsive
-	// readRefusedByHolder is ErrRefusedByHolder naming the holder its body names: finished
-	// undelivered.
 	readRefusedByHolder
-	// readPublishDenied is ErrPublishDenied: finished undelivered.
 	readPublishDenied
-	// readNotDelivered is ErrNotDelivered with the reason and the holder its body names: held
-	// again under the same key for receipt_timeout, retried under it for delivery_failed.
 	readNotDelivered
-	// readMessageRefused is ErrMessageRefused with the answer's status: the row ends refused.
 	readMessageRefused
-	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
 	readRetried
 )
 
-// typedRefusal names the four typed answers this test distinguishes from ErrNotDelivered,
-// ErrMessageRefused and plain failures. It does not decide the row's fate: noticeAnswered and
-// settle do.
 func typedRefusal(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied

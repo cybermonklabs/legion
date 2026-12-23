@@ -31,17 +31,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// readyClaimOf drives token's launched claim through its shim's hello, its agent's registration and
-// its ready, at the claim's current generation, on the session the claim keeps under its role.
 func readyClaimOf(t *testing.T, sup *supervisor, token claim.Token, role claim.Role) {
 	t.Helper()
 	readyClaimAs(t, sup, token, role, "ses-"+string(role))
 }
 
-// readyClaimAs is readyClaimOf on session, whose file is named for it: the daemon holds a session's
-// id and its file's path and name to the first claim of the project that recorded them
-// (supervise's holdRecorded), so a test with two claims of one role names the second's session
-// itself, and so its file.
 func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string) {
 	t.Helper()
 	machine, ok := sup.Machine(token)
@@ -61,7 +55,6 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 	}
 }
 
-// launchedClaim creates role's claim on issue of tree, launches it and makes its agent ready.
 func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, role)
@@ -69,8 +62,6 @@ func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim
 	return token
 }
 
-// launchedClaimAs is launchedClaim with its agent registering session (readyClaimAs), for the
-// claim token (a role's own or a keyed agent's); it answers the machine it launched.
 func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
@@ -87,7 +78,6 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 	return machine
 }
 
-// resumesOf is the runtime's Resume calls for token's claim.
 func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 	var of []fake.Call
 	for _, call := range rt.CallsOf("Resume") {
@@ -98,9 +88,6 @@ func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 	return of
 }
 
-// resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
-// the issue now: workflow's Engine.ResumeTask, the one place every resume is composed, read in a
-// transaction it rolls back.
 func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -147,7 +134,6 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
 		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-	// The row the boot's resume by rule writes, carrying the task the engine composes for it.
 	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: resumeTaskOf(t, pool, engine, issue.Key), ResumeTask: true, RuleResume: true}, clock))
@@ -178,12 +164,10 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, root)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// Real timers, so the held suspension's stop timeout runs as it does in a daemon.
 	sup.deps.Clock = supervise.RealClock{}
 	architect := launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
 	machine, _ := sup.Machine(architect)
 	ctx := context.Background()
-	// The architect is in a turn: the one whose sign-off closed its tree.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
 		t.Fatalf("the architect's turn: %v", err)
 	}
@@ -205,8 +189,6 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	}
 }
 
-// operatorSuspend is the operator's suspend route's request (api's suspendEvent) handled by token's
-// machine.
 func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
 	t.Helper()
 	machine, _ := sup.Machine(token)
@@ -265,8 +247,6 @@ func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	}
 }
 
-// suspendedBefore0038 creates role's claim on issue as migration 0038 leaves a claim that was
-// suspended before it: suspended, its session kept, its source unknown.
 func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken("legion")
@@ -346,9 +326,6 @@ func TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended(t *
 	}
 }
 
-// readmissionRig is a lingering tree, LEGION-208, whose child LEGION-209 was implementing when the
-// tree closed: the root's architect and the child's implementer each ran, and each was suspended,
-// suspend as the case says. The returned function re-admits the tree and runs what it queued.
 func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit func(), tick func(time.Duration)) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -395,17 +372,10 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
-		// The root closed with no merge in its record: a person's confirmation that its work never
-		// merged (D17) is what lets the todo take today's re-admission.
 		confirmOutboxNeverMerged(t, pool, root.Key)
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
-		// The re-admission writes the mid-phase child's start owing a slot (admit's
-		// startMidPhaseMembers through workflow.StartOrOwe), and that row is written after this
-		// pass read its waiting line, so the slot it waits for is the next pass's to grant. Every
-		// fact and every tick makes such a pass; here the controller's tick is it.
 		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-		// The first run creates the branches the starts wait for; the second runs the starts.
 		tick(0)
 		tick(0)
 	}
@@ -475,9 +445,6 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	if cleared := architectMachine.Claim(); cleared.Session != "" || cleared.SessionFile != "" {
 		t.Fatalf("architect after forget = %+v, want no recorded session", cleared)
 	}
-	// The refused resumes filled the architect's hour of failed launches. The re-admission is a
-	// person's todo on the root, a person's retry, so the start it writes names that re-admission
-	// (record.SuperviseRequest.Readmission) and launches the architect at once, with no hour passed.
 	before := len(rt.CallsOf("Spawn"))
 	resumed := len(resumesOf(rt, architect))
 
@@ -523,12 +490,6 @@ func TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended(t *testing.T
 	}
 }
 
-// seedWorkflowTree records root as an admitted tree of project in the store at dsn — the issue,
-// the admission slot its phase keeps (record.KeepsSlot: none in accepting, retro or merging) and
-// its tree's lifecycle, as admission leaves a root it promoted — and each of claims, bound to that
-// lifecycle as the daemon binds a claim it admits, its pending delivery written too when it
-// carries one (AdmitClaim alone writes only the claim row). Each tree takes the next free slot,
-// so a test may seed more than one running tree.
 func seedWorkflowTree(t *testing.T, dsn, project string, root record.Issue, claims ...supervise.Claim) {
 	t.Helper()
 	st, err := testpg.OpenStore(context.Background(), dsn)
@@ -539,7 +500,6 @@ func seedWorkflowTree(t *testing.T, dsn, project string, root record.Issue, clai
 	seedWorkflowTreeIn(t, st, project, root, claims...)
 }
 
-// seedWorkflowTreeIn is seedWorkflowTree through st, a store the test already holds open.
 func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root record.Issue, claims ...supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
@@ -555,8 +515,6 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 		if err != nil {
 			return err
 		}
-		// Above every slot the store holds, so a second tree seeded here takes a free one whatever
-		// the first left.
 		index := 0
 		for _, slot := range taken {
 			if slot.Index >= index {

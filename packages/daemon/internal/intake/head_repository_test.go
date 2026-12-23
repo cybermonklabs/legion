@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// headRepositoryActions are the pull-request actions on an issue's branch the decoder reads, and
-// edited, which it makes no fact of.
 var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
-// headRepositoryPayload is a pull-request event of repo on LEGION-208's branch for action, whose
-// head_repo is head, or none when head is noHeadRepo.
 func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
 	t.Helper()
 	payload := map[string]any{"kind": "pr", "repo": repo, "number": "42", "action": action,
@@ -29,7 +25,6 @@ func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
 	return body
 }
 
-// noHeadRepo stands for a payload that carries no head_repo key at all.
 type noHeadRepo struct{}
 
 // A pull request's branch is a branch of its head repository, so a fork can name one as an issue's
@@ -66,8 +61,6 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			})
 		}
 	}
-	// The control: the same events with the event's own repository as head_repo, in other
-	// capitals, are facts, each but edited.
 	for _, action := range headRepositoryActions {
 		t.Run("own repository/"+action, func(t *testing.T) {
 			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
@@ -79,8 +72,6 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 	}
 }
 
-// droppedHeadLine is the message of the consumer's line for a pull request on an issue's branch
-// whose head is in another repository.
 const droppedHeadLine = "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository"
 
 // A pull request on an issue's branch whose head is in another repository is acknowledged as no

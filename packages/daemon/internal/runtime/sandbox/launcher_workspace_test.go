@@ -43,8 +43,6 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	serve(claim.Token("legion-legion-legion-208-architect"), shimwire.LauncherHello{PodUID: "pod-b", LauncherID: "other-pod", ReadsWorkspace: true})
 	session, peer := serve(reader, shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 
-	// The launchers' state frames are read on ServeLauncher's goroutines; the wait is
-	// testwait.Until's, not a short span of its own the load of the tests beside it could use up.
 	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherSession, bool) {
 		s, _ := launchers.podLaunchers(testTree, "pod-a")
 		return s, s != nil
@@ -90,10 +88,6 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	}
 }
 
-// readThroughALauncher has the runtime read testTree's workspace through pod-a's one launcher that
-// says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
-// the request's id. It returns the runtime's answer, the budget the request asked the launcher to
-// read within, and the runtime's error.
 func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, allHeads bool, budget ...time.Duration) (runtime.WorkspaceWork, time.Duration, error) {
 	t.Helper()
 	launchers := testLaunchers()
@@ -164,8 +158,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 		name     string
 		answer   shimwire.WorkspaceWorkResult
 		allHeads bool
-		// says is what the runtime's error must say, each part of it; nil for a read with no error.
-		says []string
+		says     []string
 	}{
 		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, false, []string{"the launcher refused", "the working copy is stale"}},
 		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, false, nil},
@@ -294,8 +287,6 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 						if affirm {
 							reply.AllHeads, reply.Count, reply.Commits = true, 1, []string{head}
 						} else {
-							// This reply proves ordinary side-head coverage, but not the
-							// all-head scope the fallback asked for.
 							reply.SideHeads = true
 						}
 					}
@@ -369,10 +360,6 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 	})
 }
 
-// readingLauncher connects a launcher of testTree under token beside the rig's own, whose hello
-// says it runs in pod podUID and reads a workspace, and which answers each workspace read with a
-// reading of a change. It returns once the runtime has read the launcher's first state, with the
-// count of the workspace reads it is sent.
 func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *atomic.Int32 {
 	t.Helper()
 	session := g.r.launchers.accept(token, testTree, time.Time{},
@@ -497,7 +484,6 @@ func headsOverTheBound() []string {
 	return over
 }
 
-// unexpectedFrame is a frame the launcher's side of a test did not expect.
 type unexpectedFrame struct{ frame shimwire.Frame }
 
 func (e *unexpectedFrame) Error() string { return "unexpected " + e.frame.FrameType() + " frame" }

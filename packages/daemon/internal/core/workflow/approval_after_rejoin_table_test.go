@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// The rejoin enters its step, so it clears the step's round as an entry does, but for the completion's
-// time and verdict, which only the settle's rejoin of a waiting task reads. The copy's
-// Faults/ApprovalAfterRejoin.lean holds the same states.
-//
-// beforeRejoin is the copy's beforeRejoin: a implements and passed again at a1 after the review returned it;
-// c reviews a and implements nothing, and waits for its attestation at its reviewer's place, its join of a
-// current at a1; its reviewer's row is completed at c1 (record c-review) and holds the maintainer's request
-// for changes at c1, with which the review returned a. linked adds a linked pull request whose decision the
-// maintainer requested changes on.
 func beforeRejoin(linked bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
@@ -42,7 +33,6 @@ func beforeRejoin(linked bool) State {
 	return s
 }
 
-// rejoined is the settle of beforeRejoin: c's work stands and requested changes, so it is joined again.
 func rejoined(t *testing.T, linked bool) State {
 	t.Helper()
 	s, effects := Step(beforeRejoin(linked), NewSettle(200))
@@ -150,9 +140,6 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			// The join ends and c's reviewer, started on the new join (entry 2), reports at the head the join left:
-			// the held approval decides the round on that report where it approved that head, and nothing where the
-			// join moved it.
 			head := "c1"
 			if tc.moved {
 				head = "c2"

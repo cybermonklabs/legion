@@ -10,37 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// droppedForward is the merge forward of main onto c0de, asked of the implementer, that a move of
-// LEGION-208 into awaiting_children dropped before it landed (record.PhaseEnded.MergeForward).
 var droppedForward = record.DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
 
-// endedDroppingTheForward is the phase-ended message the admission pass queues when it stops the
-// tester of LEGION-208 in the middle of testing and drops droppedForward: the form for a worker
-// other than the implementer, which writes and pushes nothing more. internal/record's
-// TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords reads that form word for word,
-// so the text published here is the one its Message gives.
 var endedDroppingTheForward = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: endedByTheWait.Reason, MergeForward: &droppedForward}
 
-// endedTheImplementersPhase is the phase-ended message the admission pass queues when it stops the
-// implementer of LEGION-208 in the middle of implementing and drops no merge forward: the plain
-// form, which tells it to commit and push what it has (record.PhaseEnded.Message).
 var endedTheImplementersPhase = record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
-// waitingParentsAsk is the ask an older daemon queued for the implementer of LEGION-208 when it
-// confirmed a conflict in testing, before the admission pass stopped its tester into
-// awaiting_children: the merge forward of main onto sha-1, asked because the base's rules were
-// unread. The daemon asks no merge forward during a tester's round now, but a row that daemon
-// queued is still delivered by this one.
 var waitingParentsAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1",
 	Base: "main", Phase: phase.Testing, PullRequest: 86, Why: record.ConflictRulesUnread}
 
-// waitingParentRunner is an outbox runner over LEGION-208 as the admission pass leaves it once it
-// stopped the tester into awaiting_children: the record in awaiting_children holding the start of
-// testing, and its pull request #86 open at head sha-1 with no merge forward, since the move
-// dropped the one the older daemon asked for (workflow's clearMergeForward). It drains on the
-// caller's goroutine and logs to the buffer it answers, as mergeForwardRunner's does.
 func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)

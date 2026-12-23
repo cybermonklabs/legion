@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unansweredFrame is how the stream reports a prompt whose frame it wrote and whose answer did not
-// come within the send's wait.
 var unansweredFrame = fmt.Errorf("%w: worker-stream: legion-implementer prompt: %w", runtime.ErrPromptUnanswered, context.DeadlineExceeded)
 
-// servingEntryOne walks h's claim through entry 1's task to its turn's end, so the claim serves
-// entry 1 when entry 2's task comes.
 func servingEntryOne(t *testing.T, h *harness) {
 	t.Helper()
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
@@ -52,7 +48,6 @@ func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *t
 			h := readyHarness(t)
 			servingEntryOne(t, h)
 
-			// Entry 2's send fails.
 			h.conn.FailPrompt(tc.fail)
 			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
 			h.conn.FailPrompt(nil)
@@ -61,7 +56,6 @@ func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *t
 				t.Fatalf("after the failed send the claim holds %+v, want entry 2's task unconfirmed", task)
 			}
 
-			// A turn starts, naming no prompt: the late prompt's own, where its frame went out.
 			h.mustQuiet(StreamTurnStart{Claim: testToken})
 
 			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
@@ -75,8 +69,6 @@ func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *t
 				t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
 			}
 
-			// The turn ends and its result comes: the task is served, and no prompt of it is sent
-			// again.
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 			h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 			if c := h.claim(); c.Pending != nil || c.ServingEntry("") != 2 {
@@ -96,14 +88,12 @@ func TestAnUnansweredSendKeepsTheConfirmationATurnTookWhileItWasOut(t *testing.T
 	t.Parallel()
 	h, gate, handle := sendGatedReady(t)
 
-	// Entry 1's task, served.
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	handle(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
 	handle(StreamTurnEnd{Claim: testToken})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	// Entry 2's send is out, its prompt written with no answer to come; the turn starts first.
 	h.conn.FailPrompt(unansweredFrame)
 	gate.hold()
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
@@ -179,7 +169,6 @@ func TestTheAgentsRefusalOfAReSendEndsWhatAnUnansweredPromptStoodFor(t *testing.
 			h.conn.FailPrompt(unansweredFrame)
 			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
 			task := h.pending()
-			// The sweep's re-send.
 			h.conn.FailPrompt(tc.resend)
 			h.observe(runtime.Alive)
 			h.conn.FailPrompt(nil)
@@ -225,8 +214,6 @@ func TestAnUnansweredPromptsLateTurnAfterAKeptConfirmationIsTheTasks(t *testing.
 	handle(StreamTurnEnd{Claim: testToken})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	// The bound passes with the agent in a turn the daemon has not seen start: the task is taken
-	// back and sent again once, under its id, and that turn's own start then arrives.
 	h.conn.SetStreaming(true)
 	before := len(h.prompts())
 	h.advance(testRPC)
@@ -294,7 +281,6 @@ func TestAnUnansweredPromptsLateTurnDuringAReSendThatFailsBeforeItsWriteIsTheTas
 			t.Parallel()
 			h, gate, handle := sendGatedReady(t)
 
-			// Entry 1's task, served.
 			handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			handle(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
@@ -302,8 +288,6 @@ func TestAnUnansweredPromptsLateTurnDuringAReSendThatFailsBeforeItsWriteIsTheTas
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			if tc.unanswered {
-				// Entry 2's first send writes its prompt, and no answer comes within its wait. The
-				// agent is in no turn, so the sweep's re-send is made.
 				h.conn.FailPrompt(unansweredFrame)
 				handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -321,7 +305,6 @@ func TestAnUnansweredPromptsLateTurnDuringAReSendThatFailsBeforeItsWriteIsTheTas
 			gate.waitHeld(t, "the send")
 			task := h.pending()
 
-			// The turn starts while that send is still on its way, and the send then fails.
 			handle(StreamTurnStart{Claim: testToken})
 			gate.release <- struct{}{}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -338,8 +321,6 @@ func TestAnUnansweredPromptsLateTurnDuringAReSendThatFailsBeforeItsWriteIsTheTas
 				t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
 			}
 
-			// The turn ends and its result comes: the task is served at entry 2, with no prompt
-			// sent past the failed re-send.
 			handle(StreamTurnEnd{Claim: testToken})
 			handle(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -434,7 +415,6 @@ func TestALateRefusalOfAnEarlierUnansweredSendLeavesTheNewerSendsMark(t *testing
 			h.conn.FailPrompt(unansweredFrame)
 			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
 			task := h.pending()
-			// The sweep's re-send goes unanswered too.
 			h.observe(runtime.Alive)
 			h.conn.FailPrompt(nil)
 			prompts := h.prompts()
@@ -481,7 +461,6 @@ func TestAnUnansweredPromptsLateRefusalEndsItsMarkAfterAnEarlierAcknowledgedSend
 					t.Fatalf("prompts = %+v, want the task's first send", prompts)
 				}
 				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Request: first.Request})
-				// The busy turn's end sends the task again, and that send goes unanswered.
 				h.conn.FailPrompt(unansweredFrame)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
 				h.conn.FailPrompt(nil)

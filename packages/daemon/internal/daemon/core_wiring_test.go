@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// coreKeySpent says whether the workflow core's runner spent key on issue (core_events).
 func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	t.Helper()
 	var spent bool
@@ -37,10 +36,6 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	return spent
 }
 
-// coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
-// the core's runner over it as openWorkflow builds it (workflowCore), and nothing else. engine keeps
-// the door to the core it was built with (workflowtest.Core), which applies the same core in its
-// fact's transaction; the runtime's runner applies the boot, the owed deliveries and the points.
 func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workflowRuntime {
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(), log: quietLogger()}
@@ -48,18 +43,10 @@ func coreRuntime(t *testing.T, pool *store.Pool, engine *workflow.Engine) *workf
 	return w
 }
 
-// tellCoreNothing is the owedDelivered of an outbox a test builds by hand with no runtime of its
-// own: it tells the workflow core nothing of an owed start the outbox delivered or is done with,
-// so the core keeps owing it. A test that needs the core told builds the outbox over a runtime
-// (workflowRuntime.newOutbox, coreRuntime) or gives it the runtime's owedTaskDelivered.
 func tellCoreNothing(context.Context, string, core.EffectID, time.Time) error { return nil }
 
-// errNoCorePoint is refuseCorePoint's answer: the core_point row is retried on its backoff.
 var errNoCorePoint = errors.New("no workflow core takes the point this outbox was given")
 
-// refuseCorePoint is the corePoint of an outbox a test builds by hand with no runtime of its own:
-// it refuses every core_point row (errNoCorePoint), so the row runs again on its backoff. A test
-// that delivers points gives the outbox the runtime's deliverCorePoint.
 func refuseCorePoint(context.Context, string, record.CorePoint) error { return errNoCorePoint }
 
 // The start of a task the workflow core owed tells the core that the task reached its claim: the
@@ -125,9 +112,6 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}
 			owed := core.EffectID(request.OwedEffect)
 			if tc.noOwe {
-				// A start that owes nothing carries no owed effect and no obligation of one: the
-				// obligation and its generation name the owe, and the decoder refuses either without
-				// the owed effect it matches (record's validateOutboxPayload).
 				request.OwedEffect, request.Obligation, request.ObligationGeneration = 0, nil, 0
 				payload, err := json.Marshal(request)
 				if err != nil {

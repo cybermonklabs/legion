@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// heldReasonIn is the word a decoded admission block's held list gives issue, "" where it names
-// none.
 func heldReasonIn(t *testing.T, block any, issue string) string {
 	t.Helper()
 	encoded, err := json.Marshal(block)
@@ -41,8 +39,6 @@ func heldReasonIn(t *testing.T, block any, issue string) string {
 	return ""
 }
 
-// lastAdmissionMessage is the newest published state message that carries an admission event, and
-// that event's block, decoded.
 func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any) {
 	t.Helper()
 	var message stateMessage
@@ -82,8 +78,6 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	go func() { w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); testwait.Receive(t, "the linger wake loop to end", stopped) })
 
-	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
-	// (the workflow's beginLinger puts the root at done), and its member waits in it.
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := r.root(root, "A", "backlog")
@@ -119,7 +113,6 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	}
 	published := len(r.publisher.publishes())
 
-	// No fact from here on: the timer alone runs the pass that publishes the change.
 	testwait.Eventually(t, "the admission event of the block the linger's deadline changed", func() bool {
 		r.drain(t)
 		return len(r.publisher.publishes()) > published

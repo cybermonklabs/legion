@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// cutAnswer serves status with half of body under a Content-Length for the whole of it, then
-// closes the connection, as a reset mid-body reads to the client: the headers, part of the body,
-// then an unexpected end.
 func cutAnswer(t *testing.T, status int, body string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,12 +79,8 @@ func TestAnAnswerCutOffMidBodyIsNoAnswer(t *testing.T) {
 	})
 }
 
-// plantedUser is the user name a refusal's URL carries: a user name with no password, which the
-// push's leak check reads as no credential. No other text of the test, and no word a reader's
-// error writes, holds four of its bytes in a row.
 const plantedUser = "qzv-planted-user"
 
-// heldPart is the first four bytes in a row of planted that text holds, and "" where it holds none.
 func heldPart(text, planted string) string {
 	for i := 0; i+4 <= len(planted); i++ {
 		if strings.Contains(text, planted[i:i+4]) {
@@ -154,8 +147,6 @@ func TestAnAnswerCutInsideAURLsUserNameNamesNoPartOfIt(t *testing.T) {
 		})
 	}
 	t.Run("ReadSessionRegistration's body ending on a read error", func(t *testing.T) {
-		// cutAnswer sends the first half of the body, which ends inside the user name, and
-		// then closes the connection.
 		half := strings.Repeat("w", 100) + cutAt
 		rest := plantedUser[len("qzv-plan"):] + "@listener.example/v1/registry/ses_s was the listener asked"
 		ended := half + rest + strings.Repeat("w", len(half)-len(rest))

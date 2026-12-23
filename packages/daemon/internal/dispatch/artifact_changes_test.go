@@ -262,7 +262,6 @@ func TestApprovedVersionBeforeReadsTheHighestApprovalBelowTheVersion(t *testing.
 			if got != tc.want {
 				t.Errorf("approved version before %d = %d, want %d", tc.version, got, tc.want)
 			}
-			// The order of the reviews passed over is not the rule's; each is returned once.
 			slices.SortFunc(refused, func(a, b Review) int {
 				return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(a.Actor.Name(), b.Actor.Name()))
 			})

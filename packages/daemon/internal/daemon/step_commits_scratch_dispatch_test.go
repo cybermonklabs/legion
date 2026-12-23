@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// stepCommitsTested is the commit the tester's first completion reports: a commit other than the
-// pull request's head, stepRecordsHead, at which every run of the walk starts, so the record of
-// that run starts at one commit and ends at another.
 const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 
 // The whole daemon, booted on a store of its own over the real Dispatch of this checkout
@@ -45,7 +42,6 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
-	// Dispatch keeps the first pair it receives. Checking only completed runs would miss an early write.
 	r.waitSteps("the tester's open run with no pull request", func(read stepRecordsRead) error {
 		start := read.find("step", 3, 1)
 		if start.ID == "" {

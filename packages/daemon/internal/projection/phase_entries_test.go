@@ -37,8 +37,6 @@ import (
 // no phase does: the checker of the issue at step.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
-	// Each issue stands at generation 1, the generation admission records an issue at, and so does
-	// each run (step_starts_generation_check refuses a run of generation 0).
 	issue := func(key string, p phase.Phase, status string) record.Issue {
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Generation: 1, Status: status,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key}
@@ -60,8 +58,6 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 				{Issue: "LEGION-20", Role: claim.RolePlanner, Claim: realToken("LEGION-20", claim.RolePlanner)},
 				{Issue: "LEGION-20", Role: claim.RoleImplementer, Claim: realToken("LEGION-20", claim.RoleImplementer)},
 			},
-			// The token of a claim an earlier run retired, which this tester's own claim has
-			// replaced: the given number below is read from the claim and not from this token.
 			"LEGION-30": {{Issue: "LEGION-30", Role: claim.RoleTester, Claim: "legion-30-tester-gone"}},
 			"LEGION-40": {{Issue: "LEGION-40", Role: claim.RoleReviewer, Claim: realToken("LEGION-40", claim.RoleReviewer)}},
 			"LEGION-50": {{Issue: "LEGION-50", Role: claim.RolePlanner}},
@@ -79,7 +75,6 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 				token: realToken("LEGION-40", claim.RoleReviewer), entry: 2},
 			startedRun{key: "LEGION-50", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
 				token: realToken("LEGION-50", claim.RolePlanner), entry: 1},
-			// A hold keeps the run of the step it holds open.
 			startedRun{key: "LEGION-60", generation: 1, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
 				token: realToken("LEGION-60", claim.RoleImplementer), entry: 5},
 			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{"checker"}, place: 1, token: realToken("LEGION-70", "checker"),
@@ -106,18 +101,11 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	for key, want := range map[string]api.Issue{
-		// A live claim holding the work its row names, and a claim the daemon suspended behind
-		// its entry, which the admission pass sends that entry's work to.
 		"LEGION-20": {PhaseEntry: 4, GivenEntry: 4},
 		"LEGION-30": {PhaseEntry: 3, GivenEntry: 2},
-		// A retired claim keeps what it was given, and a role with no claim row at all was given
-		// nothing, which is the zero the wire leaves out.
 		"LEGION-40": {PhaseEntry: 2, GivenEntry: 1},
 		"LEGION-50": {PhaseEntry: 1, GivenEntry: 0},
-		// No role works held (record.Issue.RunWorkerAt names none), so neither number is
-		// written, however far behind the claim of its last phase stands.
 		"LEGION-60": {PhaseEntry: 0, GivenEntry: 0},
-		// At step the role is the running step's, a role the deployment defines.
 		"LEGION-70": {PhaseEntry: 2, GivenEntry: 1},
 	} {
 		view, known := got.Issues[key]
@@ -131,9 +119,6 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	}
 }
 
-// runningStep is issue running the step at place of task, which role works, at the issue's phase:
-// the running step the store's read of the issue gives where its task stands there
-// (record.RunningOf), whose role and open run the projection reads the issue's numbers from.
 func runningStep(issue record.Issue, task string, place int, role claim.Role) record.Issue {
 	issue.Running = []record.RunningStep{{Task: task, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Role: role, Phase: issue.Phase}}
 	return issue
@@ -178,17 +163,10 @@ func TestProjectShowsARootsArchitectHandshake(t *testing.T) {
 	}
 	taken := supervise.EntryHandshake{Entry: 1, Generation: 2, QueuedAt: queued, ConfirmedAt: confirmed}
 	claims := []supervise.Claim{
-		// The task of entry 1, queued and confirmed by a turn of its worker, which ended and
-		// retired the task: the claim holds nothing and its handshake stands.
 		architect("LEGION-70", 1, taken, nil),
-		// The same task, which no turn has confirmed: the root whose architect took nothing.
 		architect("LEGION-80", 1, supervise.EntryHandshake{Entry: 1, Generation: 2, QueuedAt: queued},
 			&supervise.Delivery{ID: "d-80", Entry: 1, Generation: 2, QueuedAt: queued}),
-		// A wake's task, which carries no entry and leaves the given number and the handshake of
-		// entry 1 where they stand, while the row has moved to entry 2.
 		architect("LEGION-90", 1, taken, &supervise.Delivery{ID: "d-90", Generation: 2, QueuedAt: confirmed}),
-		// A claim whose migration gave it the entry and recorded no handshake, which a root of the
-		// release before this one is.
 		architect("LEGION-100", 1, supervise.EntryHandshake{}, nil),
 	}
 
@@ -217,8 +195,6 @@ func TestProjectShowsARootsArchitectHandshake(t *testing.T) {
 	}
 }
 
-// sameInstant is whether two of the view's times are the same moment, nil counting as the absent
-// key the wire leaves out.
 func sameInstant(got, want *time.Time) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -250,8 +226,6 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 		return record.Issue{Key: key, Project: project, Tree: tree, Phase: p, Generation: generation, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key}
 	}
-	// architect is the architect's row of key on entry, which holds its entry (record.ArchitectRow);
-	// worker is a phase worker's row of key, which holds none: a worker's entry is its run's.
 	architect := func(key string, entry int64) record.PhaseRow {
 		return record.PhaseRow{Issue: key, Role: claim.RoleArchitect, Claim: realToken(key, claim.RoleArchitect),
 			Entry: entry, EntryTask: "Carry the work of " + key + " on.", EntryRaisedAt: projectedAt}
@@ -290,10 +264,6 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 			"LEGION-100": {worker("LEGION-100", claim.RoleImplementer)},
 			"LEGION-110": {worker("LEGION-110", claim.RoleImplementer)},
 		},
-		// The run of each phase role's step, whose start raised its role's entry: open, but for
-		// the done child's, which its move ended. The architect has none whose start raised its
-		// entry, which stays on its row alone: it runs no step at admitted, and the start of its
-		// acceptance raises none.
 		runs: storedRuns(t,
 			startedRun{key: "LEGION-72", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 1,
 				token: realToken("LEGION-72", claim.RolePlanner), entry: 1},
@@ -301,7 +271,6 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 				token: realToken("LEGION-74", claim.RolePlanner), entry: 1},
 			startedRun{key: "LEGION-90", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
 				token: realToken("LEGION-90", claim.RoleImplementer), entry: 2, ended: true},
-			// A hold keeps the run of the step it holds open.
 			startedRun{key: "LEGION-100", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
 				token: realToken("LEGION-100", claim.RoleImplementer), entry: 2},
 			startedRun{key: "LEGION-110", generation: 2, task: "a", line: []claim.Role{claim.RolePlanner, claim.RoleImplementer}, place: 2,
@@ -309,23 +278,13 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 		),
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: []supervise.Claim{
-		// The root waiting on a person after its architect's first turn registered its gate.
 		held("LEGION-70", claim.RoleArchitect, 1, architects(1, 2)),
-		// The root its architect accepts, whose numbers are the architect's too.
 		held("LEGION-71", claim.RoleArchitect, 2, architects(2, 2)),
-		// The root its planner works: the planner's numbers and its own handshake, beside the
-		// architect's handshake.
 		held("LEGION-72", claim.RoleArchitect, 1, architects(1, 2)),
 		held("LEGION-72", claim.RolePlanner, 1, planners),
-		// The root re-admitted at run 3, whose architect's entry 2 is raised and not queued yet:
-		// the handshake it holds is of run 2.
 		held("LEGION-73", claim.RoleArchitect, 1, architects(1, 2)),
-		// The root whose architect claim recorded no handshake, the release before this one's,
-		// while its planner recorded one.
 		held("LEGION-74", claim.RoleArchitect, 1, supervise.EntryHandshake{}),
 		held("LEGION-74", claim.RolePlanner, 1, planners),
-		// The children: two in a phase no role works, each behind its row, and one its
-		// implementer works.
 		held("LEGION-90", claim.RoleImplementer, 1, implementers),
 		held("LEGION-100", claim.RoleImplementer, 1, implementers),
 		held("LEGION-110", claim.RoleImplementer, 1, implementers),
@@ -358,10 +317,6 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 	}
 }
 
-// realToken is the token of the claim of role on issue key of the project LEGION, as the record
-// spells it (claim.NewToken): an issue's view reads its entries off the claim of the worker on its
-// role's step, the role's own token where it works no open run, so a fixture's claim must carry
-// the token that rule gives.
 func realToken(key string, role claim.Role) claim.Token {
 	token, err := claim.NewToken("legion", key, role)
 	if err != nil {
@@ -370,13 +325,6 @@ func realToken(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// startedRun is one run of a step a test's store holds (storedRuns): the run the start of the step
-// at place, from 1, of task leaves (record.Store.StartRun), task being the one task of the plan of
-// the issue key at generation, whose steps are the roles of line in order. The run names token,
-// the claim its start names, and entry, the phase entry that start raised on it (record.RunEntry,
-// workflow's enter), which a phase worker's phases row holds none of. It is open, or ended where
-// ended is set, as a later move of its issue ended it (record.Store.EndRun) before the state is
-// read.
 type startedRun struct {
 	key        string
 	generation uint64
@@ -388,11 +336,6 @@ type startedRun struct {
 	ended      bool
 }
 
-// storedRuns is the runs of started as a store reads them once each is started in turn, and ended
-// where it is ended, each issue's plan given with its first run, of that run's line, and every run
-// started an hour before projectedAt, on a clone of the package's migrated template
-// (testpg.CloneStore): a run is built only by a read of the store, so the fake store of these
-// tests is handed the real store's open-run and entry-run reads, including their order.
 func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 	t.Helper()
 	ctx := context.Background()
@@ -475,9 +418,6 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 	return selected
 }
 
-// stepType is the type of role's work as a plan step names it (record.PlanStep.Type): a role of
-// Legion's own its built-in type (record.BuiltinDeployment), and review for a role a deployment
-// defines, such as a checker.
 func stepType(role claim.Role) plan.Type {
 	if def, builtin := record.BuiltinDeployment.Roles[string(role)]; builtin {
 		return def.Type

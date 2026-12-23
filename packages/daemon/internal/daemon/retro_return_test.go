@@ -41,16 +41,12 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	// Keep the retro unsent until the merger takes its phase task: the implementer's pod is
-	// released, so the retro waits for the implementer's relaunch.
 	r.releaseIdlePod(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
-	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)
 	r.awaitLaunch(implementer.token)
@@ -73,8 +69,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("POST /api/v1/issues/%s/messages returned no message id", r.key)
 	}
 
-	// While the implementer is still in its retro turn, the merger sends the work back to
-	// implementing.
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
 		GrantID: merger.grant(),
 		To:      phase.Implementing,
@@ -85,7 +79,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	merger.endTurn()
 	r.waitPhase(phase.Implementing)
 
-	// The merger's move back leaves the retro and its step record open.
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
@@ -105,8 +98,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("retro step record after the return = %+v, want not ended", retro)
 	}
 
-	// Wait for the outbox to queue the implementing task behind the implementer's running retro
-	// turn, and verify the implementing task has NOT been sent while that turn still runs.
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
 		p := r.d.claim(implementer.token).Pending
 		return p != nil && p.Phase == phase.Implementing && p.DeliveredAt == nil
@@ -117,9 +108,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	default:
 	}
 
-	// Still inside the retro turn, the implementer gives its retro report: the retro is open, so the
-	// report is taken, and it ends the retro passed with its rating while the issue stays in
-	// implementing.
 	rating, reason := 4, "The plan matched the implementation."
 	status, body := r.complete(implementer, api.HandoffCompleteRequest{
 		Summary:    "Retro report after the return.",
@@ -166,8 +154,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("issue message %s = %+v, want it to hold %q", postedMessage.ID, readMessage.Message, retroMessage)
 	}
 
-	// Once the retro turn ends, the implementation task reaches the implementer and its claim
-	// stops serving the retro.
 	implementer.endTurn()
 	implTask := takeText(implementer)
 	if !strings.Contains(implTask, "Phase: implementing.") {
@@ -177,13 +163,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("the implementer's pending task during implementation = %+v, want confirmed implementing task", p)
 	}
 
-	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store. The issue reaches testing once the
-	// completion is applied; the claim's column is written by the retirement of the implementing
-	// task, at the end of the implementer's turn, in a write of its own (supervise's RetireDelivery),
-	// which can land after that. #10014's merge group (run 50193439129) read the column first and
-	// saw 1. The machine lets the claim's task go only once that write has returned
-	// (retirePendingWithCompletion), so the row reads the store once the claim no longer holds it.
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Testing)
 	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
 		p := r.d.claim(implementer.token).Pending
@@ -199,7 +178,6 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	}
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	// The next sign-off starts the merger alone and opens no second retro.
 	beforeRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
 		return !strings.HasPrefix(start, "a retro ")
 	})

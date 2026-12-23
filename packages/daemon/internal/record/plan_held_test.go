@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldPlanTasks puts version 1 of the plan of planIssue at generation 1: task a running at its
-// second step, task b waiting, and task c running at its first step, each with the steps
-// implementer and reviewer.
 func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -38,10 +35,6 @@ func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	putPlan(t, tx, v, tasks, steps)
 }
 
-// refusedEach fails unless each write is refused, each in a transaction of its own so a refusal by
-// the database leaves the next one a usable transaction. check names the constraint a write the
-// database refuses must break ("" for a write the store refuses before it writes), and the
-// refusal of a write the store refuses must name its task.
 func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	t.Helper()
 	for _, write := range writes {
@@ -58,8 +51,6 @@ func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	}
 }
 
-// refusedWrite is one write refusedEach expects refused: its name in a failure, the task the
-// store's refusal names, and the check the database refuses it by ("" for the store's refusal).
 type refusedWrite struct {
 	name, task, check string
 	write             func(tx pgx.Tx) error
@@ -409,8 +400,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
-	// k and r are keys, and a keyed agent runs on its own named claim (PlaceAgents' claimAgent),
-	// which the step's second name, RunsAsAgent, names: the key's name, here the plan's name too.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
 		place := TaskPlace{Kind: PlaceStep, Position: position}
 		return RunningStep{Task: task, Place: place, At: place, Role: role, Phase: p, Agent: agent, RunsAsAgent: agent}

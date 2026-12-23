@@ -57,8 +57,6 @@ type ControllerNotice Notice
 
 func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNotice }
 
-// validateObligation refuses a controller notice whose obligation is incomplete, and a core
-// obligation controller or alert notice without its obligation.
 func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
@@ -421,12 +419,10 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
-// validNoticeKind says whether kind is a notice an architect is told.
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
 
-// basisNoticeKind says whether kind is one of basisNoticeKinds.
 func basisNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(basisNoticeKinds, kind)
 }

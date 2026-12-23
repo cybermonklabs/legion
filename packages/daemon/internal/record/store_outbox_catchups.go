@@ -21,28 +21,9 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 }
 
 func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
-	// The claims of the issue's catch-ups are serialized with this drop by an advisory lock keyed
-	// by the issue, which a catch-up's claim takes too (ClaimRow). The claim check below is a
-	// subquery over the outbox, and Postgres rechecks a concurrently updated row's new version
-	// against the where clause, never a subquery over other rows: a delete whose statement began
-	// before a lane's claim committed would wait on the claim's row lock and then delete the row it
-	// had read unclaimed. Under the lock a claim either commits before the lock is taken, and the
-	// delete, a statement of its own, reads the token it wrote, or it waits for this transaction
-	// and claims nothing when the delete took its row. A copy a re-hold queues while this runs
-	// (reholdNotice, which carries the row's claims onto it) is covered the same way: its own claim
-	// waits here too.
-	//
-	// The lock takes no row: a lane finishing a catch-up deletes its row and then waits on the
-	// decisions it claimed, which the callers of this drop have locked first (workflow.Adopt and
-	// spentKept lock them through UnclaimedKept before they queue a catch-up), so a row lock here
-	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
-	// A catch-up that carries kept decisions and one of whose telling's rows (itself, the row it
-	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
-	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
-	// this one claims are that telling's to settle.
 	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))

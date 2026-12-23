@@ -1,15 +1,5 @@
 package testfifo
 
-// This file is the other half of the package: Plant's held reader shows an open of a fifo for
-// writing, and a Watch shows code under test that waits in a plain open of a fifo for reading,
-// the open without O_NONBLOCK that waits for a writer for as long as none comes, which no held
-// reader can show. A row whose defect is such an open reads it from the kernel instead of timing
-// the code under test, so a correct tree that is only slow is never failed for it.
-//
-// The kernel's record is what each thread of the process is asleep in
-// (/proc/self/task/<tid>/syscall). Linux keeps it; gVisor, which every Legion pod runs, and
-// darwin keep none, and there a Watch answers ErrUnsupported. A row asks RequireWatch first.
-
 import (
 	"errors"
 	"os"
@@ -27,7 +17,6 @@ var ErrUnsupported = errors.New("testfifo: the kernel keeps no record of what ea
 // Watch watches for a plain open of the fifo at Path. Its zero value with Path set is ready.
 type Watch struct {
 	Path string
-	// seen says the last call found a thread of this process asleep in a plain open.
 	seen bool
 }
 

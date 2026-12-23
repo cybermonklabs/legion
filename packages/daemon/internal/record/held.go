@@ -177,25 +177,11 @@ type HeldIssue struct {
 // builds the same thing from the same calls (HeldList), so a drop site and the backstop that
 // answers for a candidate no drop site saw read one set of facts and give one answer.
 type HeldFacts struct {
-	// ByKey is the pass's own records by key, built over the whole issue list the pass was
-	// given rather than over the candidates, so that a parked or closed root among those
-	// records is found here and its tree's members read tree_parked or tree_closed.
 	ByKey map[string]Issue
-	// Live is the live roots (liveRoots), which the ancestry word reads: LineFacts carries no
-	// such set, and the word must be read against the same trees the line's own ancestry hold
-	// is read against.
-	Live map[string]struct{}
-	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
-	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
-	// reads a root's linger against.
+	Live  map[string]struct{}
 	Facts LineFacts
 }
 
-// treeRoot is the record of an issue's tree root as the ladder reads it: the pass's own records
-// first, then the roots its read leaves out (LineFacts.Roots, the roots a live read holds no
-// record of), so one lookup answers for both and no word has to know which of the two holds a
-// given root. A root neither map holds reads as not recorded, and the words that need the
-// root's own record pass over it.
 func (f HeldFacts) treeRoot(tree string) (Issue, bool) {
 	if root, recorded := f.ByKey[tree]; recorded {
 		return root, true
@@ -204,10 +190,6 @@ func (f HeldFacts) treeRoot(tree string) (Issue, bool) {
 	return root, recorded
 }
 
-// liveAncestry is the live roots an issue's Dispatch chain names that are not the issue itself
-// (Issue.Ancestry): the issues holding a root the ancestry word names. It is written over the
-// same clause as the ancestry skip of Waiting's queued-root loop, which is what puts such a root
-// out of the line, so a change to that hold moves this word with it.
 func liveAncestry(issue Issue, live map[string]struct{}) []string {
 	var under []string
 	for _, key := range issue.Ancestry {
@@ -218,28 +200,11 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 	return under
 }
 
-// reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
-// while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
-// handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
-// members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
-// AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
-// and the two name the same roots wherever the gate is open: a queued root whose gate is open
-// holds no row the daemon granted it in this tree, since a promotion that granted one opened its
-// tree's lifecycle, after which an open gate makes the tree run, and the re-admission frees every
-// row of its tree from the generation before (admit's releaseTreeSlots); a root handed over
-// awaits its promotion whatever row it carries. Without this the ladder's gate word would pass
-// over them, the gate being open, and leave each at at_work or unclassified, which say that its
-// workers run or that no rule names its wait. A queued root whose gate is shut answers false, and
-// its members read design_gate as they always have.
 func reopensAtPromotion(root Issue, facts LineFacts) bool {
 	gate := facts.Gates[root.Key]
 	return gate.Open() && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
 }
 
-// openChildren is the keys of the open Dispatch children of one wait on them — a children-first
-// wait (childWaits) or a started parent's (LineFacts.StartedParentWaits) — in the order that
-// judgement lists them (ChildWait.Open, Dispatch key order).
 func openChildren(wait ChildWait) []string {
 	children := make([]string, len(wait.Open))
 	for i, child := range wait.Open {
@@ -248,15 +213,6 @@ func openChildren(wait ChildWait) []string {
 	return children
 }
 
-// openBeneathIn is the issues beneath a parent held before its retro whose work has still to
-// happen (WorkBeneath), the issues the release of its hold waits for, and nothing where none is.
-// It is the rule the workflow's acceptanceHeld reads, so the pass's facts name what the workflow
-// waits for: a child whose close waits in verifying has merged its work and holds the parent's
-// acceptance no longer (D10), though the parent's own close still waits for it (OpenBeneath).
-// They are read over the members of its tree among the records the pass walks its chains over
-// (chainOf): the pass's own records and the done ones above them, so a grandchild under a child
-// already done is beneath the parent here as it is in the workflow's read of the whole tree, and
-// the word names what the hold waits for.
 func openBeneathIn(issue Issue, chain map[string]Issue) []string {
 	members := make([]Issue, 0, len(chain))
 	for _, member := range chain {
@@ -285,12 +241,6 @@ func (h RetroHolds) None() bool {
 	return len(h.Beneath) == 0 && len(h.Resting) == 0 && len(h.Open) == 0
 }
 
-// retroHoldsOf is the RetroHolds of each parent of held, the parents among the pass's own records
-// held before their retro (RetroHeldParents), by key: the issues beneath each, read over the
-// records the pass walks its chains over (pass, passChain: the pass's own records and the records
-// above them its read leaves out, LineFacts.Parents), the roots that rest on each (resting,
-// RestingRootsOn) and its open Dispatch children (children, readChildWaits). It builds nothing
-// where no parent is held so.
 func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait, resting map[string][]RestingRoot) map[string]RetroHolds {
 	if len(held) == 0 {
 		return nil
@@ -307,11 +257,6 @@ func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait,
 	return holds
 }
 
-// retroHeldBy is what holds issue, a parent held before its retro (HoldForChildren), as heldBy
-// names it: the first of the three holds on its acceptance that holds it (LineFacts.RetroHolds),
-// in R8's order, as the workflow reads them (acceptanceHeld) — the issues beneath it, then the
-// roots that rest on its approval, then its open Dispatch children — each by key, and nothing
-// where none holds it, as in a tree that runs nothing yet.
 func retroHeldBy(issue Issue, facts LineFacts) []string {
 	switch holds := facts.RetroHolds[issue.Key]; {
 	case len(holds.Beneath) > 0:
@@ -347,9 +292,6 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
-	// Each of these is read where its own word is, and not before it: the ancestry scan and
-	// the two map reads cost nothing for an issue an earlier word answers for, which on a
-	// project of hundreds of records is most of them.
 	switch {
 	case recorded && root.MergeReadWaits && root.Status == "todo":
 		return HeldRootMergeRead, []string{issue.Tree}
@@ -364,26 +306,9 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {
 		return HeldAncestry, ancestry
 	}
-	// Both words speak of the issue's tree root's own record, so both ask that the record is
-	// held: a root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots,
-	// and one neither map holds is a root nothing records at all. Unguarded, the gate word
-	// answered for such an issue whatever its tree says — the pass reads a gate for the roots
-	// among its own issues and for the roots it read beside them (ReadLineFacts), so a root
-	// nothing records has none, and TreeGate.Open() over no rows is false — so the issue read
-	// design_gate, held by a key no record holds, where C2 puts it under unclassified. Only
-	// these two are guarded: tree_closed and tree_parked ask the same of the record above, and
-	// every word below reads facts of the issue itself, so an issue with no recorded root that
-	// a Dispatch link holds still reads dispatch_blocker, which is C1's order (the architect's
-	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
 	switch {
 	case recorded && root.AwaitingPerson():
 		return HeldRootAwaitingPerson, []string{issue.Tree}
-	// A parent that held a phase start because a child of it is still open stands here on its own
-	// phase (awaiting_children), not on its tree's: it reads before design_gate, since its wait is
-	// its open children and not its gate. The children that hold it are the started parents'
-	// judgement (LineFacts.StartedParentWaits), the one the admission pass moves it and brings it
-	// back by; a parent whose last open child has gone since stands with no issue beside it until
-	// the pass takes it back to the step its return takes (ReturnStep).
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
 	case recorded && !facts.Facts.Gates[issue.Tree].Open():
@@ -395,31 +320,15 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if children := facts.Facts.ChildWaits[issue.Key]; len(children.Open) > 0 {
 		return HeldChildrenFirst, openChildren(children)
 	}
-	// The two holds an owner's plan makes stand here, below every word above, each of which holds
-	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
-	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
-	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
-	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
 	switch {
 	case HeldForChildren(issue):
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
 	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}
-	// An issue whose pull request merged waits in verifying for its close (record.Issue.CloseWait),
-	// a phase no role works and that keeps no slot. It stands here, below every word above, each of
-	// which holds the issue whatever its phase, and above at_work, whose sentence — that the issue's
-	// workers run as they did — is false of a merged issue no role works. `why` serves its close's
-	// sentence (projection's closeWaitReason).
 	if issue.Phase == phase.Verifying {
 		return HeldCloseWaits, nil
 	}
-	// The issue must not stand in held. A hold from accepting, retro or merging with no live
-	// binding can be slotless under SlotRule.KeepsSlotAt (KeepsSlot reads StandsAt). But at_work's
-	// sentence says that the issue's workers run, which is false for an issue whose hold stopped
-	// its work. Such an issue reads the word of its hold above where it has one, and falls to
-	// unclassified where it has none. None of these four words silences a stalled tree (admit's
-	// silencedTree says why). LineFacts.KeepsSlot reads the same rule the line was built under.
 	if !facts.Facts.KeepsSlot(issue) && issue.Phase != phase.Held {
 		return HeldAtWork, nil
 	}

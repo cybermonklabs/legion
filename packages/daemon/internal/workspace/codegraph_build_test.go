@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeCodegraphBundle puts a stand-in `codegraph` first on PATH, laid out as the worker image
-// installs CodeGraph: bin/codegraph in a bundle directory whose package.json names version
-// (/opt/codegraph/package.json), or holds no package.json where version is "". The stand-in logs
-// its first argument to callLog, one call per line, and runs cases, the arms of a `case "$1"`.
-// It runs in the workspace, as every codegraph the warm-up starts does.
 func fakeCodegraphBundle(t *testing.T, callLog, version, cases string) {
 	t.Helper()
 	bundle := t.TempDir()
@@ -46,11 +41,8 @@ func fakeCodegraphBundle(t *testing.T, callLog, version, cases string) {
 	t.Setenv("PATH", filepath.Join(bundle, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// recordPath is where the warm-up keeps the record of its last build in the workspace at dir.
 func recordPath(dir string) string { return filepath.Join(dir, ".codegraph", warmBuildName) }
 
-// writeWarmBuildRecord leaves rec as the record of an earlier warm-up's build in the workspace at
-// dir, as that warm-up wrote it: one JSON line.
 func writeWarmBuildRecord(t *testing.T, dir string, rec warmBuild) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
@@ -65,8 +57,6 @@ func writeWarmBuildRecord(t *testing.T, dir string, rec warmBuild) {
 	}
 }
 
-// readWarmBuildRecord is the record the warm-up left in the workspace at dir, and false where it
-// left none. A record that is not one JSON line of a build fails the test.
 func readWarmBuildRecord(t *testing.T, dir string) (warmBuild, bool) {
 	t.Helper()
 	body, err := os.ReadFile(recordPath(dir))
@@ -86,8 +76,6 @@ func readWarmBuildRecord(t *testing.T, dir string) (warmBuild, bool) {
 	return rec, true
 }
 
-// processEnded is whether pid has ended: no process has it, or the one that has it has exited
-// and waits only for its parent's reap.
 func processEnded(pid int) bool {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -136,8 +124,6 @@ init)
 	}()
 	var standIn, sleeper, group int
 	t.Cleanup(func() {
-		// A warm-up that never ended its build leaves it running here: end both processes, so
-		// the warm-up returns before the next test swaps os.Stderr.
 		for _, pid := range []int{standIn, sleeper} {
 			if pid > 0 {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -165,9 +151,6 @@ init)
 		t.Errorf("the build ran in process group %d, want a group of its own led by the build (%d); this test's group is %d", group, standIn, syscall.Getpgrp())
 	}
 
-	// The build's bound and the watch's first read were armed before the build started, so both
-	// are pending now that it holds its memory: a warm-up with no watch has the bound alone. One
-	// poll on is one read.
 	if armed := c.Armed(); len(armed) < 2 {
 		t.Fatalf("the fake clock holds %d timers (%v) once the build holds its memory, want the build's bound and the memory watch's first read", len(armed), armed)
 	}
@@ -221,8 +204,6 @@ init) env > '`+seen+`' ;;
 		t.Fatalf("the stand-in init recorded no environment: %v; calls %v", err, stubCalls(t, callLog))
 	}
 	vars := envlisting.Vars(string(listing))
-	// 1, the count the cap was measured at (codegraphMemoryCap): on CodeGraph 1.6.4 each build's
-	// peak at 1 worker was 39 to 56 MiB lower than at 2.
 	if got, set := vars["CODEGRAPH_PARSE_WORKERS"]; !set || got != "1" {
 		t.Fatalf("the build's environment has CODEGRAPH_PARSE_WORKERS=%q (set: %v), want 1: %v", got, set, vars)
 	}
@@ -286,10 +267,6 @@ func TestStopCodegraphGroupAnswersAGoneGroupAsDone(t *testing.T) {
 	}
 }
 
-// recordedOutcomeStandIn is a stand-in CodeGraph whose `status` reports the workspace
-// uninitialized until an `init` has begun, and an index left `indexing` from then on, as a build
-// that died leaves it; initEnd is how its `init` ends once it has begun. Its `index` exits 0: a
-// warm-up that ran it would have repaired the index.
 func recordedOutcomeStandIn(initEnd string) string {
 	return `status) if [ -e .codegraph/begun ]; then echo '{"initialized":true,"index":{"state":"indexing"}}'; else echo '{"initialized":false}'; fi ;;
 init) mkdir -p .codegraph; : > .codegraph/begun; ` + initEnd + ` ;;
@@ -297,10 +274,6 @@ index) exit 0 ;;
 `
 }
 
-// warmUpTwiceAfterADeath runs two warm-ups of one workspace whose `init` ends as initEnd, the first
-// by first and the second as a new shim's (indexed.Delete), and checks that the first left the
-// record want and the second ran `status` alone: a build that died is not built again on the same
-// disk.
 func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir string)) {
 	t.Helper()
 	noStopSettle(t)
@@ -329,8 +302,6 @@ func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir s
 	}
 }
 
-// warmUpOnce is the first warm-up of warmUpTwiceAfterADeath on the real clock, for a build that
-// ends by itself.
 func warmUpOnce(dir string) {
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 }
@@ -390,8 +361,6 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 		defer close(returned)
 		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
-	// The shim's SIGTERM lands once the build has ended on its own and the warm-up has read that
-	// end: its wait for the context armed, or, with no such wait, the warm-up already returned.
 	settle := c.Now().Add(codegraphStopSettle)
 	testwait.Until(t, "the build to end on its SIGTERM while the warm-up's context runs", func() (struct{}, bool) {
 		select {
@@ -451,9 +420,6 @@ func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
 	})
 }
 
-// noStopSettle sets codegraphStopSettle to 0 for t: a test of exits on the real clock that does
-// not test the wait for a stop would otherwise sleep 2 s at each exit.
-// TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst holds that wait on a fake clock.
 func noStopSettle(t *testing.T) {
 	t.Helper()
 	saved := codegraphStopSettle

@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// taskPullRequest is an open pull request of task of issue on branch, numbered number.
 func taskPullRequest(issue, task, branch string, number int) PullRequest {
 	return PullRequest{Issue: issue, Task: task, Repo: "acme/widgets", Number: number, Branch: branch, HeadSHA: "head-" + branch,
 		Failing: []string{}, State: PullRequestOpen}
 }
 
-// tasksAndBranchesOf is the task of each of prs and its branch without legion/, in order.
 func tasksAndBranchesOf(prs []PullRequest) []string {
 	var got []string
 	for _, pr := range prs {
@@ -34,7 +32,6 @@ func tasksAndBranchesOf(prs []PullRequest) []string {
 	return got
 }
 
-// pullRequestForTest reads the merge for an empty task, otherwise that task at generation.
 func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) (*PullRequest, error) {
 	t.Helper()
 	if task == "" {
@@ -191,8 +188,6 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
 			}
 		}
-		// The seed holds two tasks' rows and b's merge on the planned issue, a merge of no task on
-		// noPlan, and a's row without b's merge on noMerge.
 		if own := projected[planIssue]; own.Merge == nil || own.Merge.Number != 42 || len(own.Tasks) != 2 {
 			t.Fatalf("the projection of %s = %+v, want the merge #42 and two tasks' pull requests", planIssue, own)
 		}
@@ -343,7 +338,6 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
 		}, nil)
-		// Each task takes its branch at its start, a's first, and then stands where its work is.
 		for _, task := range []string{"a", "b"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID); err != nil {
 				t.Fatalf("give task %s its branch: %v", task, err)
@@ -432,7 +426,6 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, c))
 		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: c.Repo, Number: c.Number}}))
 	})
-	// noticeOf reads want's exact row by repository and number, not task ownership.
 	noticeOf := func(tx pgx.Tx, want PullRequest) *ConflictNoticeState {
 		t.Helper()
 		got, err := records.PullRequestRowByNumber(ctx, tx, want.Repo, want.Number)
@@ -516,7 +509,6 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
 	})
-	// waiting is each row of the issue as its branch and the base its wait names, '' for none.
 	waiting := func() []string {
 		t.Helper()
 		var got []string

@@ -9,18 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the agent rule: in an issue pod, where the guard would give a rise up, it ends the
-// role's agent that grew the most since the stay's base scan, by the floor or more, one at a
-// reading, and only for a role whose newest acknowledgement carried AgentKills (endAgent). The
-// readings are around harnessStart's: at podLimit its mark is 3481.6 MiB, its band starts at 3072
-// MiB, its floor is 409.6 MiB and its urgent share is 3788.8 MiB.
-
-// harnessWire is harnessStart as an acknowledgement carries it, so an acknowledgement of it changes
-// no setting and writes no settings line.
 var harnessWire = &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
 
-// classifyAgents is a classifier that gives each process classes names its class there and every
-// other process the role tester, unprotected.
 func classifyAgents(classes map[int]Class) Classifier {
 	return func(t *Table) map[int]Class {
 		out := map[int]Class{}
@@ -35,21 +25,16 @@ func classifyAgents(classes map[int]Class) Classifier {
 	}
 }
 
-// agentOf is the class of role's agent: protected, a session process and the agent.
 func agentOf(role string) Class {
 	return Class{Role: role, Protected: true, Session: true, Agent: true}
 }
 
-// spared is the class of a protected process of role that is no agent.
 func spared(role string) Class { return Class{Role: role, Protected: true} }
 
-// agentProcess is an Oh My Pi process of pid holding anon bytes.
 func agentProcess(pid int, anon uint64) fakeProcess {
 	return fakeProcess{pid: pid, ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: anon}
 }
 
-// agentHarness is an issue pod's guard over pod classified by classes, each of roles answered with
-// an acknowledgement of harnessWire that carries AgentKills.
 func agentHarness(t *testing.T, pod *fakePod, classes map[int]Class, roles ...string) *harness {
 	t.Helper()
 	h := newIssueHarness(t, pod, classifyAgents(classes))
@@ -59,9 +44,6 @@ func agentHarness(t *testing.T, pod *fakePod, classes map[int]Class, roles ...st
 	return h
 }
 
-// baseStay runs h with its pod at 3100 MiB, in the band: that first reading is the stay's first,
-// whose band scan is the stay's first finished scan, and the reading after it, there too, takes
-// that scan's line and keeps from it each agent's base (keepAgentBases).
 func baseStay(h *harness) {
 	h.t.Helper()
 	h.pod.setAnon(3100 * mib)
@@ -69,19 +51,11 @@ func baseStay(h *harness) {
 	h.tick()
 }
 
-// requireAgentKill fails unless h's guard's kill i is of pid, the agent of role, at size and
-// reading, by the agent rule: its ended line names rule=agent with the reading's sizes, and its
-// report carries the guard-agent cause with the role.
 func requireAgentKill(h *harness, i, pid int, role string, size, reading uint64) {
 	h.t.Helper()
 	requireChosenKill(h, i, pid, role, size, reading, ruleAgent, shimwire.MemoryKillCauseGuardAgent)
 }
 
-// requireChosenKill fails unless h's guard's kill i is of pid, of role, at size and reading, by
-// rule with the reading's sizes and cause: its report validates and carries those fields, and its
-// one ended line starts with those fields and names rule and sizes=reading, and first=yes, the
-// reading's one kill. The line is found by pid, since a kill before it whose report the sink was
-// not handed, of a process of a warm-up set, has a line of its own.
 func requireChosenKill(h *harness, i, pid int, role string, size, reading uint64, rule string, cause shimwire.MemoryKillCause) {
 	h.t.Helper()
 	kills := h.killed()
@@ -101,7 +75,6 @@ func requireChosenKill(h *harness, i, pid int, role string, size, reading uint64
 	ruleField := fmt.Sprintf(" rule=%s sizes=reading less_parent=0 new_read=- ", rule)
 	ended := h.log.with(fmt.Sprintf("ended pid=%d ", pid))
 	if len(ended) == 1 {
-		// The fields before the executable, whose name may hold any text.
 		if fields, _, _ := strings.Cut(ended[0], ` executable="`); strings.HasPrefix(fields, prefix) &&
 			strings.Contains(fields, ruleField) && strings.Contains(fields, " first=yes") {
 			return
@@ -110,7 +83,6 @@ func requireChosenKill(h *harness, i, pid int, role string, size, reading uint64
 	h.t.Fatalf("the ended lines of pid %d are %q, want one to start %q and name rule=%s sizes=reading first=yes", pid, ended, prefix, rule)
 }
 
-// requireGaveUp fails unless h's guard ended nothing and wrote one stopped line, of reason.
 func requireGaveUp(h *harness, reason string) {
 	h.t.Helper()
 	h.requireKilled()
@@ -153,8 +125,7 @@ func TestMemoryGuardEndsTheAgentThatGrewTheMostWhereWhatItMayEndHoldsLessThanThe
 // stopped line.
 func TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedAndTheRiseGoesOn(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// passedAt is the reading the wait passes at.
+		name     string
 		passedAt uint64
 	}{
 		{"below the urgent share", 3600 * mib},
@@ -246,7 +217,6 @@ func TestMemoryGuardNeverEndsAProtectedProcessThatIsNoAgentWhateverItGrew(t *tes
 			pod.add(agentProcess(100, 1500*mib), grower, fakeProcess{pid: 300, ppid: 100, args: []string{"sleep", "600"}, anon: 100 * mib})
 			h := agentHarness(t, pod, map[int]Class{100: agentOf("tester"), 400: spared("tester")}, "tester")
 			baseStay(h)
-			// Twice the floor, 819.2 MiB, and more.
 			pod.resize(&grower, 300*mib+820*mib)
 			pod.setAnon(3500 * mib)
 			h.tick()
@@ -363,8 +333,6 @@ func TestMemoryGuardChargesNoAgentForAMemfdAHelperMapsAfterTheBase(t *testing.T)
 func TestMemoryGuardEndsNoAgentThatNoScanOfTheStayRead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// stay brings h to the reading before the one at the mark, its agent, pid 100, at 1500 MiB
-		// or unread.
 		stay func(h *harness)
 	}{
 		{"the stay's scan still running", func(h *harness) {

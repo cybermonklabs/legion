@@ -24,7 +24,6 @@ const (
 	Replace
 )
 
-// repositoryRoleModes are the words a role file's `mode` may be, each with its mode.
 var repositoryRoleModes = map[string]RepositoryRoleMode{"overlay": Overlay, "replace": Replace}
 
 // RepositoryRole is a repository's role file as a launch composes it: its mode, and its text
@@ -34,8 +33,6 @@ type RepositoryRole struct {
 	Text string
 }
 
-// frontMatterFence is the line that opens a file's YAML front matter, on its first line, and the
-// next line that closes it.
 const frontMatterFence = "---"
 
 // ParseRepositoryRole reads file, the text of a repository's role file, into the role a launch
@@ -72,10 +69,6 @@ func ParseRepositoryRole(file string) (RepositoryRole, error) {
 	return role, nil
 }
 
-// cutFrontMatter cuts file's front matter off its text: front is what stands between a first line
-// of `---` and the next line of `---`, and body what follows that line, nil where no line closes
-// it. found is false for a file whose first line is not `---`. A `\r` before a line's newline is no
-// part of the line, so a file kept with Windows line ends reads the same.
 func cutFrontMatter(file string) (front string, body *string, found bool) {
 	first, rest, _ := strings.Cut(file, "\n")
 	if strings.TrimSuffix(first, "\r") != frontMatterFence {

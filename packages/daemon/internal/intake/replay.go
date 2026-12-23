@@ -19,18 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// replayBatch is the most give-ups one replay claims, all at its start, and then runs one after
-// another. Each claim holds for HandlerLimit, ten minutes or more in production, so a hundred
-// replays end before the last claim goes stale while each takes under six seconds, as a fact's
-// handling does unless one of its reads waits out its AckWait; and the answer, a line per record,
-// stays one a person reads. A selector of more open records takes more calls, each answering how
-// many are left (ReplayAnswer.Remaining).
 const replayBatch = 100
 
-// discardReasonRunes bounds a discard's reason at the bound of a far side's error the record keeps
-// (storetext.FarSideErrorRunes): a reason says in a sentence or a link why a message is let go,
-// and one longer is refused rather than cut, so the record keeps the whole of what its caller
-// wrote.
 const discardReasonRunes = storetext.FarSideErrorRunes
 
 // Records is what the replay and the discard of give-ups read of the intake (Consumers.Records):
@@ -165,8 +155,6 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	if err := selector.Validate(); err != nil {
 		return ReplayAnswer{}, &RequestError{Err: err}
 	}
-	// A replay is one entry point of the daemon's pool, with a hold mark of its own, as one
-	// message's handling is (consumeMessage).
 	ctx = pg.Worker(context.WithoutCancel(ctx), pg.ClassSupervise)
 	var claim record.IntakeReplayClaim
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -187,20 +175,6 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	return answer, nil
 }
 
-// replayOne replays given, which this replay claimed, within HandlerLimit, and answers how it
-// ended. The message is decoded against the repositories GitHub intake hears now and the pull
-// requests the issues link now, then handled as a live delivery is (handleMessage), with no
-// message and no stream position: a Dispatch fact's read-back of the event Dispatch stores
-// (readDispatchFact), the read of whether a review's or a settlement's pull request is recorded,
-// the preparations, each with the view of Dispatch it reads now, and the review's reads all run as
-// they do live, so a late fact is judged against the present. An applied fact and a duplicate
-// close the record inside the fact's own transaction (withReplayClose: ApplyFact's, or
-// recordDuplicate's for a Dispatch fact recorded already, which is not read back); a message the
-// handling acknowledges with no transaction, one that decodes to no fact, and a Dispatch fact whose
-// event Dispatch does not store close it in a statement of its own (closeAlone). A Dispatch fact of
-// an issue admission holds a newer row of fails with ReplayHeldError and stays open, for a replay
-// after the release (Records.Held). A hand-off the answer loop's consumer gave up goes to the loop
-// instead (replayHandoff). A failure, a read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	if given.Consumer == g.handoffs {
@@ -223,14 +197,6 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	// The replayed message keeps its stream position, so a kept fact keeps its place in stream
-	// order and an opened records its pull request at its own place: the creation time of the
-	// stream that stored it, as its record holds it (record.IntakeMessage.StreamCreated), so a
-	// message of an earlier stream orders against that stream's kept facts by its sequence. A
-	// record that holds none (one written before the column) is ordered as before: a message
-	// stored before the stream the consumers opened was made is of an earlier stream, before all of
-	// this one, and any other is on this one. A fact it keeps holds the record's message, so a kept
-	// review GitHub later reports gone is given up whole again.
 	created := given.StreamCreated
 	if created.IsZero() {
 		created = g.created
@@ -255,12 +221,6 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	return replayed
 }
 
-// replayHandoff replays given, a hand-off the answer loop's consumer gave up, as a live delivery
-// hands it over (consumeHandoff): decoded and held to its subject, then handed to the loop's
-// handler within AckWait. The loop records it in transactions of its own and takes one handed
-// off again as a repeat, so the record is closed in a statement of its own after (closeAlone): as
-// applied, or as no fact where the loop dropped the hand-off with nothing recorded
-// (HandoffHandler's dropped). A daemon whose loop is off has no handler, and the replay fails.
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	handoff, err := handoffOn(given.Subject, g.token, given.Payload)
 	if err != nil {
@@ -281,10 +241,6 @@ func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, gi
 	return g.closeAlone(ctx, replayed, record.IntakeApplied, caller)
 }
 
-// closeAlone closes replayed's record as how, in a statement of its own: no fact's transaction
-// carries the close, since the replay found no fact in its message, or the answer loop dropped
-// its hand-off (record.IntakeNoFact), or the loop applied a hand-off in transactions of its own
-// (record.IntakeApplied).
 func (g *GiveUps) closeAlone(ctx context.Context, replayed ReplayedGiveUp, how record.IntakeClosedHow, caller string) ReplayedGiveUp {
 	var closed bool
 	err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -302,10 +258,6 @@ func (g *GiveUps) closeAlone(ctx context.Context, replayed ReplayedGiveUp, how r
 	return replayed
 }
 
-// failed answers replayed as failed with cause, and keeps cause as the record's error, giving
-// back the claim (FailIntakeReplay); the record stays open or discarded, as it stood. A write
-// that fails is logged, since the answer still says why the replay failed: the record keeps its
-// earlier error, and its claim until the claim goes stale.
 func (g *GiveUps) failed(ctx context.Context, replayed ReplayedGiveUp, cause error) ReplayedGiveUp {
 	replayed.Outcome, replayed.Error = ReplayFailed, cause.Error()
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -349,17 +301,12 @@ func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, c
 	return ids, nil
 }
 
-// write runs fn in a transaction of its own (store.Transact), bounded at AckWait, the bound each
-// of a handling's own reads has: the claim, a close and a kept error are each a statement or two
-// on the record.
 func (g *GiveUps) write(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
 	bounded, cancel := context.WithTimeout(ctx, g.spec.AckWait)
 	defer cancel()
 	return store.Transact(bounded, g.pool, fn)
 }
 
-// replayClose is the give-up whose stored message a replay applies: project's record id, closed by
-// the caller by at the time now reads.
 type replayClose struct {
 	project string
 	id      int64
@@ -369,20 +316,10 @@ type replayClose struct {
 
 type replayCloseKey struct{}
 
-// withReplayClose is ctx carrying replay, for ApplyFact to close the replayed give-up in the
-// fact's own transaction (closeReplayed). The close cannot be a transaction of its own held open
-// across the apply, since the daemon's pool refuses a second connection under the hold mark the
-// replay takes (poolguard.ErrNestedAcquire), and one after the commit, which can fail, would leave the
-// fact applied and its record open.
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)
 }
 
-// closeReplayed closes, in tx, the give-up whose replay ctx carries (withReplayClose), as how:
-// applied, or already applied for a duplicate. A context with none, every fact's but a replay's,
-// closes nothing. A record no longer open or discarded is one another replay closed, having taken
-// this one's claim once it went stale: the error rolls the fact back, and this replay answers
-// failed.
 func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
 	replay, ok := ctx.Value(replayCloseKey{}).(replayClose)
 	if !ok {
@@ -398,7 +335,6 @@ func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) e
 	return nil
 }
 
-// closedByAnotherReplay is the error of a replay whose record another replay closed first.
 func closedByAnotherReplay(id int64) error {
 	return fmt.Errorf("give-up %d was closed by another replay while this one ran", id)
 }

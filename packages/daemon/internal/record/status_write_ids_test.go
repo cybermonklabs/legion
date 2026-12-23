@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// statusWriteRig is a migrated store of its own on which a test records issues, queues one status
-// row for each and keeps the identity of the row's write under the lease of the row's claim, as the
-// outbox's pre-send does (PutStatusWriteAttempt).
 type statusWriteRig struct {
 	t       *testing.T
 	st      *store.Store
@@ -28,7 +25,6 @@ func newStatusWriteRig(t *testing.T) statusWriteRig {
 	return statusWriteRig{t: t, st: migratedStore(t), records: NewStore(), now: time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)}
 }
 
-// record records issue as issueFixture writes it, at the sequence 41, in project.
 func (r statusWriteRig) record(key, project string) {
 	r.t.Helper()
 	issue := issueFixture(key)
@@ -36,9 +32,6 @@ func (r statusWriteRig) record(key, project string) {
 	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, writeIssue(context.Background(), tx, r.records, issue)) })
 }
 
-// queue queues the next change's todo of issue as a status row due at the rig's now, and answers
-// its id. The row is an ordinary status write: what an identity is kept for is the outbox's
-// choice, and the store keeps one for any row whose lease holds.
 func (r statusWriteRig) queue(issue string) int64 {
 	r.t.Helper()
 	row, err := NewOutboxRow(issue, OrdinaryStatusWrite("todo", "retro", ""), r.now)
@@ -51,7 +44,6 @@ func (r statusWriteRig) queue(issue string) int64 {
 	return id
 }
 
-// claim claims row at the rig's now, as a lane does, and answers the claim's lease.
 func (r statusWriteRig) claim(row int64) string {
 	r.t.Helper()
 	var claimed OutboxRow
@@ -67,7 +59,6 @@ func (r statusWriteRig) claim(row int64) string {
 	return claimed.LeaseToken
 }
 
-// put keeps id's attempt under lease and answers whether the store kept it.
 func (r statusWriteRig) put(id StatusWriteID, lease string) bool {
 	r.t.Helper()
 	var kept bool
@@ -79,7 +70,6 @@ func (r statusWriteRig) put(id StatusWriteID, lease string) bool {
 	return kept
 }
 
-// bump moves the key round of row's identity under lease and answers whether it moved.
 func (r statusWriteRig) bump(row int64, lease string) bool {
 	r.t.Helper()
 	var bumped bool
@@ -91,8 +81,6 @@ func (r statusWriteRig) bump(row int64, lease string) bool {
 	return bumped
 }
 
-// keep queues a status row of issue, claims it and keeps the identity of its write at readSeq, and
-// answers that identity and the claim's lease.
 func (r statusWriteRig) keep(issue string, readSeq int64) (StatusWriteID, string) {
 	r.t.Helper()
 	id := StatusWriteID{WriteID: uuid.NewString(), Issue: issue, OutboxRow: r.queue(issue), ReadSeq: readSeq}
@@ -103,19 +91,16 @@ func (r statusWriteRig) keep(issue string, readSeq int64) (StatusWriteID, string
 	return id, lease
 }
 
-// finish finishes row under lease, as the outbox finishes a row whose write landed: the row goes.
 func (r statusWriteRig) finish(row int64, lease string) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, r.records.FinishLeasedOutbox(context.Background(), tx, row, lease)) })
 }
 
-// match records seq as the sequence of the event of writeID the consumer met.
 func (r statusWriteRig) match(writeID string, seq int64) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) { must(r.t, r.records.MatchStatusWrite(context.Background(), tx, writeID, seq)) })
 }
 
-// ofRow is the identity row kept, nil for none.
 func (r statusWriteRig) ofRow(row int64) *StatusWriteID {
 	r.t.Helper()
 	var id *StatusWriteID
@@ -127,7 +112,6 @@ func (r statusWriteRig) ofRow(row int64) *StatusWriteID {
 	return id
 }
 
-// byID is the identity writeID names, nil for none.
 func (r statusWriteRig) byID(writeID string) *StatusWriteID {
 	r.t.Helper()
 	var id *StatusWriteID
@@ -242,9 +226,8 @@ func TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched(t *testing.T) {
 	for _, tc := range []struct {
 		name, issue string
 		readSeq     int64
-		// matched is the sequence the consumer met the write's event at, 0 for none.
-		matched int64
-		open    bool
+		matched     int64
+		open        bool
 	}{
 		{name: "read at the record's sequence", issue: "LEGION-411", readSeq: 41, open: true},
 		{name: "read above the record's sequence", issue: "LEGION-412", readSeq: 44, open: true},
@@ -296,10 +279,8 @@ func TestTheSweepDeletesOnlyIdentitiesWhoseRowIsGoneAndWhoseRecordPassedThem(t *
 	for _, tc := range []struct {
 		issue, project string
 		readSeq        int64
-		// matched is the sequence the consumer met the write's event at, 0 for none.
-		matched int64
-		// queued keeps the row in the outbox; every other row is finished.
-		queued bool
+		matched        int64
+		queued         bool
 	}{
 		{issue: "LEGION-421", project: "LEGION", readSeq: 40},
 		{issue: "LEGION-422", project: "LEGION", readSeq: 30, matched: 35},

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stillClock is a census's clock that reads at and never fires a wait, so a census on it takes its
-// first census alone and then waits for its context's end.
 type stillClock struct{ at time.Time }
 
 func (c stillClock) Now() time.Time                     { return c.at }

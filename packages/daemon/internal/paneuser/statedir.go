@@ -28,12 +28,6 @@ func CredentialsDir(stateDir string) string {
 	return filepath.Join(PaneStateDir(stateDir), "credentials")
 }
 
-// daemonUID is the uid of the user the daemon runs as, which owns every directory of the state
-// directory's layout the daemon itself made: one standing under a directory the pane user writes
-// whose uid is another is that user's own and not the daemon's (PrepareStateDir). It is a
-// variable because this host has one user: a test stands a second owner in by moving the uid the
-// daemon compares against, as the tests of this package stand a pane user in with an account
-// whose uid is not this process's.
 var daemonUID = os.Getuid()
 
 // LayoutDir is one directory below the state directory that a pane reaches, as PrepareStateDir
@@ -87,9 +81,6 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 	if !modes.paneUser {
 		return nil
 	}
-	// The rows the pane user writes in, filled as the layout is walked: a row below one of them
-	// is a name that user can rename away, and is made the way that answers an entry it left
-	// there.
 	paneWrites := map[string]bool{}
 	asides := NewStepLog(Entries{
 		Log: log, Level: slog.LevelWarn,
@@ -114,18 +105,6 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 	return nil
 }
 
-// makeDirUnderPaneWritable makes one directory of the layout that stands inside a directory the
-// pane user writes, renaming aside whatever that user left at the name (makeDirNoFollow), and
-// logs the boot's one line to asides for each entry it renamed: the path the daemon made and the
-// name what stood there now stands at, with the kind it was, so an operator can look at it and
-// remove it.
-//
-// A directory it could not make — a pane's loop that put an entry back at the name at every
-// attempt — is the boot's one line too, naming the path and the last failure, and the boot goes
-// on without it rather than refuse: the pane user writes the directory above it, so whatever
-// stops the make there may be a pane's doing. What needs the directory fails when it runs,
-// naming it: a provision's credential under `panes/credentials`, a clone under
-// `repos/github.com`.
 func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger, asides *StepLog) {
 	err := makeDirNoFollow(path, daemonUID, modes.Group(), mode, func(aside, stood string) {
 		asides.Line("path", path, "aside", aside, "stood", stood)
@@ -136,18 +115,6 @@ func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *s
 	}
 }
 
-// makeDir makes the state directory and every directory above it at mode, which the process
-// umask narrows, as the mode of a directory a boot makes has always been narrowed; the mode it
-// keeps is the one Modes.Apply gives it next, which no umask touches.
-//
-// The state directory's own path is the operator's: it stands where `state_dir` names, above
-// everything the pane user can reach, so the directories above it are made as every boot made
-// them and a symlink anywhere in it is the operator's own. os.MkdirAll takes such a symlink for
-// the directory and makes nothing, and the Apply that follows refuses the path, naming it,
-// rather than give the directory the symlink names to the pane user's group (Modes.Apply); the
-// boot then fails with that error and deletes nothing. Every directory below it is made by a
-// maker that follows no symlink (Modes.MakeDir), or, below one the pane user writes, by the one
-// that renames a pane's own entry aside rather than let it stop the boot (makeDirNoFollow).
 func makeDir(path string, mode fs.FileMode) error {
 	if err := os.MkdirAll(path, mode); err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
@@ -207,20 +174,11 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 		Attrs:   []any{"row", root},
 	})
 	defer passes.End()
-	// Each entry passed is one line naming its path and what stood there, or why it could not be
-	// read, so an operator can look at it and remove it; both are names a pane chose, which the
-	// step's lines cut to LineKept.
 	return earlierCloneBelow(dir, fd, root, depth, account, func(path, stood string) { passes.Line("path", path, "stood", stood) })
 }
 
-// walkBatch is how many names EarlierClone reads of a directory at a time, so a directory the
-// pane user filled with names costs the walk no more memory than this many at once.
 const walkBatch = 256
 
-// earlierCloneBelow is EarlierClone's walk of dir, a directory opened as path under the
-// descriptor fd, whose entries stand depth levels above the clones it looks for: the first clone
-// an earlier daemon made below it, and that clone's owner. Each entry it passes, it hands to
-// passed with what stood there.
 func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, passed func(path, stood string)) (clone string, owner int) {
 	eachName(dir, path, passed, func(name string) bool {
 		clone, owner = earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, passed)
@@ -229,11 +187,6 @@ func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Acc
 	return clone, owner
 }
 
-// earlierCloneAt judges name, an entry of the directory parent, path being name as the log
-// prints it: a directory EarlierClone enters is walked further where depth is more than one, and
-// is otherwise a clone where it holds a `.jj` or `.git` of the daemon's user. A directory of the
-// pane user's, and a setgid one of the daemon's, is passed with no word, and one of another user
-// with its kind.
 func earlierCloneAt(parent int, name, path string, depth int, account Account, passed func(path, stood string)) (string, int) {
 	dir, fd := directoryBelow(parent, name, path, passed, func(stat unix.Stat_t) bool {
 		switch {
@@ -249,8 +202,6 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, p
 		return "", 0
 	}
 	defer dir.Close()
-	// The descriptor is what is judged: a pane that swapped the name since the stat has the walk
-	// read what it swapped in, and that is entered only if it too is an earlier daemon's.
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil || !madeBeforeThePaneUser(stat, account) {
 		return "", 0
@@ -268,8 +219,6 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, p
 	return "", 0
 }
 
-// madeBeforeThePaneUser is whether stat is of a directory EarlierClone enters: one of the
-// daemon's user, not the pane user's, with no setgid bit.
 func madeBeforeThePaneUser(stat unix.Stat_t, account Account) bool {
 	return stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) != account.UID && int(stat.Uid) == daemonUID && stat.Mode&unix.S_ISGID == 0
 }
@@ -320,10 +269,6 @@ func SharedClones(root string, passed func(path, why string)) []string {
 	return clones
 }
 
-// openRoot opens root as a directory with no symlink followed at any step, answering it with its
-// descriptor: the directories above it one at a time from the filesystem root
-// (rolefile.OpenParent), and root itself under the descriptor of the one above it
-// (rolefile.OpenDirectory). A root that any step cannot open is answered as nil.
 func openRoot(root string) (*os.File, int) {
 	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
 	if err != nil {
@@ -337,9 +282,6 @@ func openRoot(root string) (*os.File, int) {
 	return os.NewFile(uintptr(fd), root), fd
 }
 
-// eachName hands each every name of dir, a directory opened as path, reading walkBatch names at a
-// time, until each answers true, which stops the walk of dir; a read that fails is handed to
-// passed and ends the walk of dir.
 func eachName(dir *os.File, path string, passed func(path, why string), each func(name string) (stop bool)) {
 	for {
 		names, err := dir.Readdirnames(walkBatch)
@@ -357,12 +299,6 @@ func eachName(dir *os.File, path string, passed func(path, why string), each fun
 	}
 }
 
-// directoryBelow opens name, an entry of the directory parent shown as path, where it is a
-// directory, read and opened with no symlink followed, and answers it with its descriptor.
-// Anything else, and a directory that could not be opened, is handed to passed and answered as
-// nil; a name removed since its directory was read is passed with no word. enters, where it is
-// not nil, judges a directory before it is opened, and one it answers false for is answered as
-// nil, passed with whatever word enters gave it.
 func directoryBelow(parent int, name, path string, passed func(path, why string), enters func(stat unix.Stat_t) bool) (*os.File, int) {
 	var stat unix.Stat_t
 	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -386,9 +322,6 @@ func directoryBelow(parent int, name, path string, passed func(path, why string)
 	return os.NewFile(uintptr(fd), path), fd
 }
 
-// cloneBelow is path, the entry name of the directory parent, where it is a directory whose
-// `.git` is a directory, each read with no symlink followed, and "" for anything else, which is
-// handed to passed.
 func cloneBelow(parent int, name, path string, passed func(path, why string)) string {
 	dir, fd := directoryBelow(parent, name, path, passed, nil)
 	if dir == nil {

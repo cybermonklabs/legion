@@ -23,16 +23,9 @@ import (
 )
 
 const (
-	// requestTimeout bounds one write of a Writer built with no client of its own.
-	requestTimeout = 10 * time.Second
-	// refusalBodyLimit bounds how much of an answer's body a log line carries.
+	requestTimeout   = 10 * time.Second
 	refusalBodyLimit = 4096
-	// listenerServer is how a write's error names the Envoy listener when its address does not
-	// parse (redact.RequestError). envoy_url can carry a user name and a password, and a dial's or
-	// a resolver's error names the host, which is a password's tail when it holds an unencoded "@":
-	// every write that got no answer is logged through redact.RequestError, as notify's requests
-	// are.
-	listenerServer = "the Envoy listener"
+	listenerServer   = "the Envoy listener"
 )
 
 // Outcome is what one write came to.
@@ -54,7 +47,6 @@ const (
 	Failed
 )
 
-// The registry's routes, as each log line names them.
 const (
 	batchRoute   = "PUT /v1/legion/agents"
 	entryRoute   = "PUT /v1/legion/agents/sessions/{id}"
@@ -71,12 +63,10 @@ const (
 // since its own entries are each sent alone after it and the bad one is counted there. A Writer is
 // for one goroutine at a time: the mirror's Run.
 type Writer struct {
-	baseURL, token string
-	client         *http.Client
-	log            *slog.Logger
-	logged404      map[string]bool
-	// loggedMalformed holds each session a malformed record refused a write of; how many it holds
-	// is the ERROR line's count.
+	baseURL, token  string
+	client          *http.Client
+	log             *slog.Logger
+	logged404       map[string]bool
 	loggedMalformed map[string]bool
 }
 
@@ -108,13 +98,6 @@ func (w *Writer) Answering(ctx context.Context, project string, beat listenerwir
 	return w.put(ctx, projectRoute, "/v1/legion/projects/"+url.PathEscape(project), "", beat)
 }
 
-// put PUTs body to path, logging what is not a success: a route's first 404, a refusal, and every
-// other failure. session is the one session whose entry body carries, "" for a batch of several
-// and for the project's record. A 500 with the code listenerwire.CodeMalformedRecord is Refused:
-// for a session's own write it is logged at ERROR the first time, naming the session's key, the
-// listener's cause and the count (Writer), so the mirror drops that one entry and goes on with the
-// rest; for any other write it is logged as a 400 or 409 is. Every other 500, and every 503, is
-// Failed, to be sent again.
 func (w *Writer) put(ctx context.Context, route, path, session string, body any) Outcome {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -171,9 +154,6 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 	}
 }
 
-// malformedRecord is the cause answer names and true when it is the listener's 500 for a stored
-// entry it cannot decode, which carries the code listenerwire.CodeMalformedRecord; a 500 with no
-// code or another one, a body that does not decode, and every other status are false.
 func malformedRecord(status int, answer []byte) (string, bool) {
 	if status != listenerwire.FaultStatus {
 		return "", false

@@ -1,13 +1,5 @@
 package supervise
 
-// The sentence a relaunched process is told of what the last let-go of its process ended
-// (dispatch://INFRA-3276 R3): in front of the task the claim holds, as the whole of a delivery of
-// the daemon's own when it holds none, never to a fresh session for the old session's process and
-// behind the abandoned session's sentence for the fresh session's own, in front of a provider
-// error's, told only when a turn takes a prompt that carried it, and told again when that turn
-// turns out to be another's. The daemon package drives the same against the real workflow (its
-// TestARelaunchSentence… tests).
-
 import (
 	"context"
 	"errors"
@@ -24,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
-// the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
-// holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetStored), which no
-// take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
 	for where, got := range map[string]EndedWork{"the machine": h.claim().EndedWork, "the store": h.store.load(h.token).EndedWork} {
@@ -41,7 +28,6 @@ func (h *harness) wantEndedTold(told bool, by, when string) {
 	}
 }
 
-// wantSays fails the test for each statement the prompt does not make.
 func wantSays(t *testing.T, prompt string, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -51,7 +37,6 @@ func wantSays(t *testing.T, prompt string, statements ...string) {
 	}
 }
 
-// wantSaysNot fails the test for each statement the prompt makes.
 func wantSaysNot(t *testing.T, prompt string, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -569,9 +554,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.relaunched()
 		h.wantPrompts(2)
 
-		// The daemon restarts inside the turn of the prompt the earlier one sent: its hello asks
-		// the agent, which is in that turn, and the turn is taken for the task's (the question a
-		// restart leaves, askFirst, sendPending).
 		h.restart()
 		h.conn.SetStreaming(true)
 		h.connect()
@@ -585,9 +567,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.must(RequestDeliver{Claim: testToken, Task: "review it", Generation: 5})
 		next := h.prompts()[len(h.prompts())-1]
-		// The death took back the task whose turn it cut off, and a turn of the relaunched process
-		// has worked that task since. This task was in no turn of the dead process, so the sentence
-		// in front of it tells the turn cut off as the one the agent was in (EndedWork.inFrontOf).
 		if want := relaunchSentence(h.claim().EndedWork.inFrontOf(h.pending()), true) + "\n\n" + "review it"; next.Message != want {
 			t.Fatalf("the next task was sent as %q, want %q: the sentence goes again until a prompt this daemon sent is taken", next.Message, want)
 		}
@@ -596,10 +575,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 	})
 }
 
-// heldAtRelaunch is a relaunched claim whose record of its last let-go still tells — launch 1's,
-// which cut off a turn of the agent's own and a subagent with it — holding a task that no cut turn
-// took back, so it is not Interrupted, queued before the ready of launch 2 that sends it. It
-// returns the prompt that task goes as: the record's sentence in front of the task.
 func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	t.Helper()
 	c := queuedClaim()
@@ -628,10 +603,7 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 	t.Parallel()
 	const task = "implement the plan"
 	for _, tc := range []struct {
-		name string
-		// confirm makes the ready that sends the task and has the notice's turn confirm it. It
-		// returns the delivery that confirmation stands under, the connection the agent answers
-		// on, and refuse, which has Oh My Pi answer the task's prompt busy.
+		name    string
 		confirm func(t *testing.T, h *harness) (id string, conn *fake.Conn, refuse func())
 	}{
 		{name: "the send in flight is refused busy", confirm: func(t *testing.T, h *harness) (string, *fake.Conn, func()) {
@@ -648,7 +620,6 @@ func TestARelaunchSentenceIsToldAgainWhenItsConfirmationIsTakenBack(t *testing.T
 				gated.FailPrompt(busyRefusal())
 				gated.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-				// Every later prompt goes straight through.
 				gated.FailPrompt(nil)
 				go func() {
 					for range gated.entered {
@@ -718,8 +689,7 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 	for _, tc := range []struct {
 		name  string
 		cause string
-		// end ends the task's turn and lets the process go.
-		end func(t *testing.T, h *harness)
+		end   func(t *testing.T, h *harness)
 	}{
 		{name: "the process dies in that turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			end: func(t *testing.T, h *harness) {
@@ -806,14 +776,9 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 	t.Parallel()
 	const task = "implement the plan"
 	for _, end := range []struct {
-		name  string
-		cause string
-		// takesBackFirst is whether the end takes the task back before it records what it ended,
-		// so the take-back writes launch 1's record untold with the delivery (interrupted).
-		takesBackFirst bool
-		// cut ends the turn while the send may still be held, so it posts to the machine without
-		// waiting on the send's goroutine; idle is the same let-go of a process in no turn; resend
-		// brings the claim back to send again.
+		name              string
+		cause             string
+		takesBackFirst    bool
 		cut, idle, resend func(t *testing.T, h *harness)
 	}{
 		{name: "the process dies in the turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
@@ -851,17 +816,13 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 		for _, send := range []struct {
 			name     string
 			inFlight bool
-			// settled is the prompt's result come and its turn ended before the let-go, which
-			// retires the task the turn confirmed (settle).
-			settled bool
+			settled  bool
 		}{
 			{name: "with the send in flight", inFlight: true},
 			{name: "once the send returned acknowledged"},
 			{name: "once the prompt's result came and its turn ended", settled: true},
 		} {
 			t.Run(end.name+" "+send.name, func(t *testing.T) {
-				// joins is whether the let-go takes the confirmation's telling back: its prompt's
-				// result had not come.
 				joins := !send.settled
 				h, _ := heldAtRelaunch(t, task)
 				earlier := h.claim().EndedWork.Generation
@@ -961,7 +922,6 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 
 	t.Run("no prompt of it waits on a result", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
-		// The relaunched agent is in a turn of its own and answers the delivery busy at the send.
 		h.conn.FailPrompt(busyRefusal())
 		h.relaunched()
 		h.conn.FailPrompt(nil)

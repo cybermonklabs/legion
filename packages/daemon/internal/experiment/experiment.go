@@ -74,8 +74,6 @@ func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
 		if err != nil {
 			return fmt.Errorf("draw the %s experiment of %s: %w", experiment.Name, key, err)
 		}
-		// A draw under mode off names no arm, and no arm is named "" (config's readVariants), so
-		// such a draw finds none and records no plan.
 		var plan config.PlanGroup
 		if arm := slices.IndexFunc(experiment.Variants, func(v config.Variant) bool { return v.Name == variant }); arm >= 0 {
 			plan = experiment.Variants[arm].Plan
@@ -119,7 +117,6 @@ func Draw(experiment config.Experiment, key string, source func(uint64) (uint64,
 		const buckets = 10_000
 		bucket := uint64(hashV2(experiment.Name, key) % buckets)
 		return drawWeighted(experiment, func(total uint64) (uint64, error) {
-			// The integer quotient makes bucket/buckets < cumulative/total an exact comparison.
 			hi, lo := bits.Mul64(bucket, total)
 			drawn, _ := bits.Div64(hi, lo, buckets)
 			return drawn, nil
@@ -159,12 +156,6 @@ func drawWeighted(experiment config.Experiment, source func(uint64) (uint64, err
 	var total uint64
 	for _, variant := range experiment.Variants {
 		weight := uint64(variant.Weight)
-		// The sum is checked before each addition rather than after it, because a sum that wrapped
-		// would name an arm quietly and would hand source a bound no draw of it means. The width
-		// is the source's own, so a total that does not fit is a total no source could answer
-		// below. config.Variant.Weight is an int the loader has already held above zero
-		// (config.readVariants), so a sum that passes the width is many large weights added up,
-		// not one negative weight dragging the total around.
 		if total > math.MaxUint64-weight {
 			return "", fmt.Errorf(
 				"draw a variant of the experiment %q: the variants' weights total more than %d, which is more than one draw carries",
@@ -188,8 +179,6 @@ func drawWeighted(experiment config.Experiment, source func(uint64) (uint64, err
 			return variant.Name, nil
 		}
 	}
-	// The walk falls through only where source broke its word and answered a value its bound
-	// excludes, which no arm's cumulative weight covers.
 	return "", fmt.Errorf(
 		"draw a variant of the experiment %q: the source answered %d, which is not below the variants' total weight %d",
 		experiment.Name, drawn, total)

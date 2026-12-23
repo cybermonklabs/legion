@@ -16,24 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
-// told from the task behind it.
 const providerErrorTaskText = "implement the plan"
 
-// workingClaim is a ready implementer in the turn of its implementing task: where a turn that
-// ends in a provider error ends. set, when it is given, changes the dependencies before the
-// machine is built, which is the only way a case gives the machine the notice path
-// (Deps.ProviderErrorRunReached).
 func workingClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	return workingClaimOf(t, queuedClaim(), set...)
 }
 
-// workingClaimOf is workingClaim over the claim c, for a case the claim's role decides: what an
-// operator's retry restarts, and so what the claim is sent when it comes back.
-//
-// The task is the claim's own kind. A phase worker's names the phase and the run it was queued
-// for; an architect's names neither, as the workflow queues it (Delivery.Phase).
 func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -55,9 +44,6 @@ func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	return h
 }
 
-// errorTurn ends the turn the claim is working and answers its prompt with the provider error r.
-// That is the order the daemon sees: the agent_end, then the prompt's result on the worker
-// stream, which is the whole of what the decision reads.
 func (h *harness) errorTurn(r StreamPromptResult) {
 	h.t.Helper()
 	r.Claim, r.AgentInvoked, r.DeliveryID = h.token, true, h.pending().ID
@@ -65,8 +51,6 @@ func (h *harness) errorTurn(r StreamPromptResult) {
 	h.must(r)
 }
 
-// climbs walks the ladder's next step: nothing goes before the wait is over, the task goes when
-// it is, and the agent starts its turn on it. It returns the prompt that step sent.
 func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 	h.t.Helper()
 	h.advance(wait - time.Second)
@@ -197,7 +181,6 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
 				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
 			}
-			// The error counts only when it reaches the daemon before the clean report.
 			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
 			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
 				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
@@ -254,8 +237,6 @@ func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
-			// More turns than the claim's prompt-failure limit, which is what used to retire and
-			// then fail it.
 			for turn := range h.deps.Limits.PromptFailures + 2 {
 				h.errorTurn(StreamPromptResult{Error: "the provider answered an error", HTTPStatus: status})
 				h.climbs(sent, promptRetryDelay(turn+1))
@@ -311,7 +292,6 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	if got := h.store.load(testToken).ProviderErrorRun; got != 1 {
 		t.Errorf("the stored claim's run of provider errors is %d, want 1", got)
 	}
-	// One prompt: the task itself. A malformed request is not sent again at all.
 	h.wantPrompts(1)
 }
 
@@ -378,11 +358,6 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 	}
 }
 
-// A route stop as the wire carries it: the result of the daemon's prompt whose run Oh My Pi ended
-// because no model the session may use can serve the turn (`code: "no_route"`, retryable false, no
-// status, its route stop's own text), and pi-legion's report of the same run, which wrote no reply
-// and sent no request: refused, in the plugin's own words, since the pinned Oh My Pi gives an
-// extension no route stop (packages/pi-legion/src/turn-outcome.ts).
 const (
 	noRouteCode = "no_route"
 	noRouteStop = "No model this turn can use may serve it: anthropic/claude-opus-5-5 and the models of its chain " +
@@ -508,10 +483,6 @@ func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) 
 	}
 }
 
-// olderDaemonsLadderStep is the first step of the ladder an older daemon took over its own ask of
-// an update round, before the deploy replaced it: a turn of the ask ended in a provider error,
-// that daemon took the ask back unconfirmed, and its wait for the next send was that daemon's
-// timer, which went with it.
 func olderDaemonsLadderStep(d *Delivery) {
 	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(classifyProviderError(529, "").cause)
 }
@@ -539,13 +510,11 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 		t.Fatal("the restored claim has a ladder wait armed; the wait was the older daemon's timer")
 	}
 
-	// The daemon's next observation of the live process is the claim's next send.
 	h.observe(runtime.Alive)
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the claim holds %+v, want the older daemon's question %s dropped", *p, owed.ID)
 	}
-	// The one prompt of the ask is the older daemon's own send.
 	h.wantPrompts(sent)
 	if d, ok := h.store.delivery(testToken); ok {
 		t.Errorf("the store holds %+v, want the dropped question's row gone", d)
@@ -669,10 +638,8 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		result StreamPromptResult
-		// contains is what the sentence says, and written is the provider's own text, which no
-		// prompt may carry.
+		name     string
+		result   StreamPromptResult
 		contains string
 		written  string
 	}{
@@ -749,8 +716,6 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
 		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
-	// The claim is in the turn the last send started, as a claim climbing the ladder is; the
-	// fresh session the controller asks for comes between turns, which is where this one is.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByOperator})
 
@@ -795,8 +760,6 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	if notice.claim.Issue != "LEGION-209" || notice.claim.Role != claim.RoleImplementer {
 		t.Errorf("the notice names %s of %s, want the implementer of LEGION-209", notice.claim.Role, notice.claim.Issue)
 	}
-	// The cause is what the error's own fields give, and a content filter's refusal carries no
-	// status at all, so the notice names neither a status nor the filter's own words.
 	for _, want := range []string{"6 turns in a row", "claude-opus-4-8", "ended in a provider error"} {
 		if !strings.Contains(notice.reason, want) {
 			t.Errorf("the reason is %q, want it to name %q", notice.reason, want)

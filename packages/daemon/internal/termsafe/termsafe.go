@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 )
 
-// ellipsis marks where Escaped cut its text.
 const ellipsis = "…"
 
 // Escaped is s with each control character, and each other character that does not print, as a

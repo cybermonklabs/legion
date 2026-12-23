@@ -35,8 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// maxResponseBytes caps one Cognito response: both answers fit in a few KiB, so a longer one is a
-// broken or hostile endpoint, refused before it fills the pod's memory.
 const maxResponseBytes = 64 << 10
 
 var errResponseTooLarge = errors.New("the endpoint's answer is longer than 64 KiB")
@@ -48,9 +46,7 @@ type Config struct {
 	ClientID                string
 	Username                string
 	ServiceAccountTokenFile string
-	// Endpoint replaces the Cognito endpoint the SDK derives from Region: a test's fake Cognito, or
-	// an operator's override.
-	Endpoint string
+	Endpoint                string
 }
 
 // Token signs in and returns the access token, or the reason it could not and no token. The command
@@ -68,9 +64,6 @@ func Token(ctx context.Context, cfg Config) (string, error) {
 	return signIn(ctx, cfg, client, answer)
 }
 
-// httpClient is the sign-in's only route to Cognito: dialled directly, following no redirect, and
-// reading no more than maxResponseBytes. SSL_CERT_FILE and SSL_CERT_DIR are cleared before the
-// default transport first loads the system certificate store.
 func httpClient() (*http.Client, error) {
 	for _, variable := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
 		if err := os.Unsetenv(variable); err != nil {
@@ -79,14 +72,12 @@ func httpClient() (*http.Client, error) {
 	}
 	return &http.Client{
 		Transport: cappedTransport{&http.Transport{
-			Proxy: nil, // never HTTPS_PROXY or HTTP_PROXY
+			Proxy: nil,
 		}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
 
-// cappedTransport reads each response through a maxResponseBytes+1 LimitReader, refusing an
-// overflow before the SDK can accept a valid prefix and ignore trailing bytes.
 type cappedTransport struct{ http.RoundTripper }
 
 func (c cappedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -109,8 +100,6 @@ func (c cappedTransport) RoundTrip(request *http.Request) (*http.Response, error
 	return response, nil
 }
 
-// signIn is Cognito's custom authentication: InitiateAuth names the user, and the custom challenge is
-// answered with the pod's service-account token, which Cognito's verify trigger checks.
 func signIn(ctx context.Context, cfg Config, client *http.Client, answer string) (string, error) {
 	awsConfig := aws.Config{Region: cfg.Region, HTTPClient: client}
 	if cfg.Endpoint != "" {
@@ -149,7 +138,6 @@ func signIn(ctx context.Context, cfg Config, client *http.Client, answer string)
 	return token, nil
 }
 
-// challenge names the challenge InitiateAuth answered, when Cognito defines one by that name.
 func challenge(name types.ChallengeNameType) string {
 	switch {
 	case name == "":
@@ -161,13 +149,6 @@ func challenge(name types.ChallengeNameType) string {
 	}
 }
 
-// cognitoError reports a failed Cognito call in words this package chooses: the error code of a
-// refusal when it has the shape of one, the HTTP status of an answer that is not Cognito's, or a
-// dial failure to the endpoint. The endpoint's message, request id, body and certificate never
-// appear, since a hostile endpoint could echo the service-account token into any of them. A dial
-// failure to an endpoint the operator set (--endpoint) is named through redact.RequestError: such
-// a URL can carry a user name and a password, and the dial's error names the host and the port,
-// which are a password's tail when it holds an unencoded "@".
 func cognitoError(operation, endpoint string, err error) error {
 	var refusal smithy.APIError
 	var certificate *tls.CertificateVerificationError
@@ -195,13 +176,10 @@ func cognitoError(operation, endpoint string, err error) error {
 		}
 		return fmt.Errorf("Cognito %s: %w", operation, dial)
 	default:
-		// The endpoint may have answered with bytes net/http could not parse, so use fixed wording.
 		return fmt.Errorf("Cognito %s: the endpoint's answer is not an HTTP response", operation)
 	}
 }
 
-// isErrorCode is whether code has the shape of a Cognito error code, such as
-// NotAuthorizedException: letters and digits, at most 64.
 func isErrorCode(code string) bool {
 	return code != "" && len(code) <= 64 && !strings.ContainsFunc(code, func(r rune) bool {
 		return !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')

@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// runOmp runs one Oh My Pi command to its end on the frames given, and returns what it wrote. The
-// child is told nothing but environ: a pod's own PI_CONFIG_FILES would otherwise outrank the
-// profile the measurement is of.
 func runOmp(t *testing.T, argv []string, dir string, environ []string, stdin string) (stdout, stderr string, err error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -40,10 +37,6 @@ func runOmp(t *testing.T, argv []string, dir string, environ []string, stdin str
 	return out.String(), errOut.String(), err
 }
 
-// withPromptFile is argv, an agentArgv, with the generation's prompt file it names replaced by a
-// file of the test's own holding text, as the launcher writes that file in a pod before the agent
-// starts (launcherCommand's Files): Oh My Pi would read a path it cannot open as the prompt's text
-// itself, which is no launch a pod makes.
 func withPromptFile(t *testing.T, argv []string, text string) []string {
 	t.Helper()
 	at := slices.Index(argv, "--append-system-prompt")
@@ -88,10 +81,6 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
 	environ := testbin.OMPEnviron(home)
-	// The argv agentArgv builds for l, with the prompt file written, as the launcher writes it, and
-	// the image's two plugin roots pointed at paths that do not exist, as they do not on a CI
-	// runner: Oh My Pi says it cannot load them and starts without them, so a run in a Legion pod
-	// never loads the image's own plugins, which would try to register with no daemon there.
 	argv := func(t *testing.T, l launch) []string {
 		t.Helper()
 		args := withPromptFile(t, l.agentArgv([]string{omp}), "Review the fixture.\n")
@@ -105,8 +94,6 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 		return args
 	}
 	sessions := 0
-	// save has the pinned binary save a session of a new id in the recorded directory, started by
-	// the argv of a fresh launch that trades (`--session-id <id>`), and answers the id and its file.
 	save := func(t *testing.T) (id, file string) {
 		t.Helper()
 		sessions++
@@ -117,7 +104,6 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 		}
 		return id, saved.sessionFile
 	}
-	// Each form is resumed with agentArgv's argv, and each reviewer's form again in its control.
 	for _, tc := range []struct {
 		name       string
 		launch     func(id, file string) launch
@@ -202,15 +188,8 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 	}
 }
 
-// ompAnswer is what one Oh My Pi run answered: the directory its bash command ran in, the
-// directory /proc gave its process at that answer, and the session get_state names.
 type ompAnswer struct{ workingDir, procDir, sessionFile, sessionID string }
 
-// askOmp runs argv in dir under environ, sends it a bash command (`pwd -P`) and then get_state,
-// and closes its input once both are answered, so it ends as a pod's agent does when its shim
-// closes its input, and an exit other than 0 fails the test. A bash command is no model request.
-// Oh My Pi writes a session file at start only for a launch that names its session
-// (`--session-id`): one with no session word writes none before its session holds a message.
 func askOmp(t *testing.T, argv []string, dir string, environ []string) ompAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -282,9 +261,6 @@ func askOmp(t *testing.T, argv []string, dir string, environ []string) ompAnswer
 	return result
 }
 
-// requestSystem is the system text of one anthropic-messages request body: its `system` member,
-// which is one string or a list of text blocks, the blocks' texts joined in order, and "" for a
-// body that carries none.
 func requestSystem(body []byte) string {
 	var request struct {
 		System json.RawMessage `json:"system"`
@@ -341,7 +317,6 @@ func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
 		modelfake.WriteAnthropicText(w, "configured", "ok")
 	}))
 	defer server.Close()
-	// taken is every system text the server has been sent since it was last asked.
 	taken := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -426,9 +401,6 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 		"modelRoles:\n  default: operator/saved\n")
 	environ := testbin.OMPEnviron(home)
 
-	// A session of the profile's own, saved on operator/saved: print mode answers one short turn
-	// through the test's provider and writes the file the resume below names. The launch argv is
-	// not used here — it is what the resume measures — and the model is the profile's role.
 	if stdout, stderr, err := runOmp(t, []string{omp, "-p", "Reply ok."}, work, environ, ""); err != nil {
 		t.Fatalf("saving a session: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
 	}
@@ -445,15 +417,12 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 		t.Fatalf("the saved session names no model_change on operator/saved:\n%s", before)
 	}
 
-	// The operator moves the role, as apply.sh does for a running deployment's next pods.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/configured\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	argv := withPromptFile(t, launch{spec: runtime.SpawnSpec{ResumeSessionFile: saved[0]}}.agentArgv([]string{omp}), "The test's system prompt.")
 
-	// The control, and it runs first: the same launch with the flag taken out reads the session's
-	// own pin, which at this point is the one the saving turn wrote and nothing else.
 	without := slices.DeleteFunc(slices.Clone(argv), func(word string) bool { return word == "--model" || word == "@default" })
 	plain, stderr, err := runOmp(t, without, work, environ, `{"type":"get_state","id":"1"}`+"\n")
 	if err != nil {
@@ -466,8 +435,6 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the plain control, recorded model changes = %q, want %q", got, want)
 	}
 
-	// The recorded argv itself, which carries the flag: it answers on the profile's role whatever
-	// the session was pinned to.
 	stdout, stderr, err := runOmp(t, argv, work, environ, `{"type":"get_state","id":"1"}`+"\n")
 	if err != nil {
 		t.Fatalf("omp %s: %v\nstdout: %s\nstderr: %s", strings.Join(argv[1:], " "), err, stdout, stderr)
@@ -479,8 +446,6 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the role-alias resume, recorded model changes = %q, want %q", got, want)
 	}
 
-	// Moving the role back cannot recover the old pin: a later plain resume reads the role-alias
-	// resume's durable replacement.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/saved\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +492,6 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 		modelfake.WriteAnthropicText(w, "saved", "ok")
 	}))
 	defer server.Close()
-	// route is the profile's models.yml with the test's provider serving the models named.
 	route := func(ids ...string) string {
 		models := "providers:\n  operator:\n    baseUrl: " + server.URL + "\n    auth: apiKey\n    api: anthropic-messages\n" +
 			"    apiKey: unused\n    models:\n"
@@ -551,7 +515,6 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 		t.Fatalf("the saved session's model changes = %q, want %q", got, want)
 	}
 
-	// The operator drops the saved model from the route and moves the role off it.
 	for name, content := range map[string]string{"models.yml": route("configured"), "config.yml": "modelRoles:\n  default: operator/configured\n"} {
 		if err := os.WriteFile(filepath.Join(agent, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -564,14 +527,11 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 	}
 	const state = `{"type":"get_state","id":"1"}` + "\n"
 
-	// The control, first: the same launch with the flag taken out restores the session's saved
-	// model, which the route no longer has, and is refused.
 	without := slices.DeleteFunc(slices.Clone(argv), func(word string) bool { return word == "--model" || word == "@default" })
 	if _, stderr, err := runOmp(t, without, work, environ, state); err == nil || !strings.Contains(stderr, "Could not restore model operator/saved") {
 		t.Errorf("the resume without the flag ended %v with stderr %q, want a refusal naming Could not restore model operator/saved", err, stderr)
 	}
 
-	// The launch itself names its model, so it restores nothing and starts on the role's model.
 	stdout, stderr, err := runOmp(t, argv, work, environ, state)
 	if err != nil {
 		t.Fatalf("the resume that names its model: omp %s: %v\nstdout: %s\nstderr: %s", strings.Join(argv[1:], " "), err, stdout, stderr)
@@ -643,8 +603,6 @@ func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
 		}
 		mu.Unlock()
 		if first {
-			// Over the settings' maxDelayMs: Oh My Pi surfaces the failure rather than parking
-			// the turn, and the role's chain is walked.
 			w.Header().Set("retry-after", "120")
 			w.Header().Set("content-type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -715,9 +673,6 @@ func TestMeasuredNoDefaultRoleLaunchesOnABuiltInModel(t *testing.T) {
 	t.Logf("with no modelRoles.default, --model @default silently runs %s", got)
 }
 
-// promptOnce runs argv, sends it one prompt, and returns every frame it wrote up to the end of
-// that prompt. Oh My Pi exits when its standard input closes, so the input is held open until the
-// turn is answered.
 func promptOnce(t *testing.T, argv []string, dir string, environ []string, message string) ([]testbin.OMPFrame, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -743,7 +698,6 @@ func promptOnce(t *testing.T, argv []string, dir string, environ []string, messa
 	var frames []testbin.OMPFrame
 	closed := false
 	lines := bufio.NewScanner(stdout)
-	// A frame is up to Oh My Pi's maxFrameBytes, which its ready frame reports as 1 MiB.
 	lines.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for lines.Scan() {
 		var frame testbin.OMPFrame

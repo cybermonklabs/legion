@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// claimLeftVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimLeftVersion = 20261127193428
 
-// claimLeftRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const claimLeftRelease = "the release that releases a left session's claim"
 
 // 20261127193428 adds issues.claim_left, the entry of the newest claim release that left the

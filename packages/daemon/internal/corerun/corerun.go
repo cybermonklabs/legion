@@ -26,26 +26,18 @@ type Pool interface {
 
 // Effect is what the runner reads of one effect the step emitted.
 type Effect struct {
-	ID   core.EffectID
-	Kind string
-	// Auxiliary identifies an effect minted by another part of a composed
-	// step, whose sequence is persisted in that part's project state.
+	ID        core.EffectID
+	Kind      string
 	Auxiliary bool
-	// Carry: Core.Carry hands the effect to its durable queue in the apply's transaction.
-	Carry bool
-	// Keep: the runner stores the effect until an event naming its id is applied.
-	Keep bool
-	// Ends is the kept effect this effect settles, whose row the apply deletes; 0 for none.
-	Ends core.EffectID
+	Carry     bool
+	Keep      bool
+	Ends      core.EffectID
 }
 
 // Kept is what the runner keeps of one subject beside the core's own tables.
 type Kept[F any] struct {
-	// Now is the runner time of the subject's last apply; 0 before its first.
-	Now core.Time
-	// Minted is the last effect id the subject's state minted; 0 before its first.
-	Minted core.EffectID
-	// Effects are the effects kept for an event that names them, by id.
+	Now     core.Time
+	Minted  core.EffectID
 	Effects []F
 }
 
@@ -54,44 +46,19 @@ type Kept[F any] struct {
 // per-subject state does not hold, under the project's lock, which the runner takes before the
 // subject's.
 type Core[S, E, F any] interface {
-	// Name names the core in every row the runner keeps for it.
 	Name() string
-	// At is e at runner time at, the event the step is given, and the source time e carried, the
-	// time its source saw it, which At replaces and the runner stores beside the runner time
-	// (core_events.source_at).
 	At(e E, at core.Time) (E, core.Time)
-	// LockComposition takes, in tx, the lock of the project state subject's step shares, before the
-	// runner locks subject, and answers the project's last runner time.
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
-	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
-	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
-	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
-	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
 	ComposedStep(ctx context.Context, tx pgx.Tx, subject string, before S, event E) (S, []F, error)
-	// SaveAt writes, in tx, the difference between was and next to the core's own tables, at the
-	// apply's runner time at.
 	SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next S) error
-	// Minted is the last effect id s minted.
 	Minted(s S) core.EffectID
-	// Spent says whether e, applied to was giving next, spends its key; an unspent key applies again.
 	Spent(e E, was, next S) bool
-	// Effect is what the runner reads of f.
 	Effect(f F) Effect
-	// Names is the id of the kept effect e reports on (a result), or 0.
 	Names(e E) core.EffectID
-	// Carry hands f to its durable queue in tx, the apply's own transaction, at the apply's time.
 	Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f F) error
-	// PointEvent turns point p, which the core asked for, into an event for its step, once the
-	// runner holds the point's project and issue locks. A point whose obligation has ended answers
-	// false: nothing is due.
 	PointEvent(ctx context.Context, tx pgx.Tx, p Point) (E, bool, error)
-	// OpenFact answers ctx carrying what the rules the daemon holds each whole apply to keep while
-	// the apply loads, saves and carries, as the workflow engine holds the end of a step's run to a
-	// whole fact (intake.Settler).
 	OpenFact(ctx context.Context) context.Context
-	// SettleFact decides those rules over what the apply left, in its transaction, after its last
-	// carrier.
 	SettleFact(ctx context.Context, tx pgx.Tx) error
 }
 
@@ -139,17 +106,11 @@ func (h *HeldSubject) Error() string {
 
 // Result is what one apply answers.
 type Result[F any] struct {
-	// At is the runner time the event applied at.
-	At core.Time
-	// Effects are the effects the apply emitted, in order.
+	At      core.Time
 	Effects []F
-	// Repeat: the key was spent by an earlier apply, which At and Effects are of; nothing applied.
-	Repeat bool
-	// Spent: the apply spent its key (Core.Spent), so the same event is answered Repeat from now on.
-	Spent bool
-	// Held is the words of the hold of a subject the core does not step (HeldSubject), "" for an
-	// apply that loaded its state: nothing applied, and the key is left unspent.
-	Held string
+	Repeat  bool
+	Spent   bool
+	Held    string
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

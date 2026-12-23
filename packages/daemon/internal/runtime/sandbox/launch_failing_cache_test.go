@@ -17,20 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stillInitAnotherRepositoryWarning is what a launch logs when it replaces a pod still before its
-// launchers that fills a clone of another repository than the launch's.
 const stillInitAnotherRepositoryWarning = "sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's"
 
-// cacheRunningBetweenBackOffs is a crash-looping cache's container in the moment it runs between
-// two of its back-offs: running, not ready, restarted.
 func cacheRunningBetweenBackOffs(p *corev1.Pod) {
 	p.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: cacheContainer, RestartCount: 5, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}
 }
 
-// initializingFrom is a pod's status while the workspace-init attempt it started at runs: the
-// moment the wait for its launcher reads its fill's attempt from.
 func initializingFrom(at time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		initializing(p)
@@ -38,14 +32,8 @@ func initializingFrom(at time.Time) func(*corev1.Pod) {
 	}
 }
 
-// initializingNow is initializingFrom the rig's clock, the moment the controller stand-in stamps on
-// each pod it makes: the cache's pod made before the issue pod has not been ready since before the
-// attempt began.
 func (g *rig) initializingNow() func(*corev1.Pod) { return initializingFrom(*g.now.Load()) }
 
-// failCache puts the cache of repo in a crash loop (crashLooping) and waits until the runtime's
-// store holds it failing, and then for two rechecks more, so the launch's wait for its role
-// launcher has read it so.
 func (g *rig) failCache(repo ghrepo.Repository) {
 	g.t.Helper()
 	cacheStored(g, repo)
@@ -172,8 +160,6 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 	}
 }
 
-// readyCacheSince is the cache's pod ready since at: it passed its readiness probe then, a minute
-// after its node started it.
 func readyCacheSince(at time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		started := metav1.NewTime(at.Add(-time.Minute))
@@ -437,7 +423,6 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		t.Fatalf("the launch ended while its pod still provisioned: %v", err)
 	case <-time.After(g.opts.BootTimeout + time.Second):
 	}
-	// A resume, which cancels no start, waits behind the launch, and says so as it starts to.
 	resumed := make(chan error, 1)
 	go func() {
 		resumed <- machine.Handle(g.ctx, supervise.RequestResume{Claim: spec.Claim, By: supervise.SuspendedByOperator})

@@ -30,19 +30,6 @@ type TreeClaim struct {
 	TurnStartedAt time.Time
 }
 
-// restingStates are the four claim states that are no work under way: an idle agent has finished
-// its turn and waits to be prompted, a suspended one was stopped with its session kept, a failed
-// one ran out of a budget, and a retired one is over. A claim in any one of the other seven
-// states supervise.ClaimState names — queued, launch_uncertain, launching, shim_connected,
-// registered, ready, working — is work under way, whether its process is still coming up or its
-// agent is in a turn.
-//
-// This is not pods.IdleClaim.Live, and the two must not be merged. That cut asks whether a claim
-// still holds its place in a pod: it names three states (suspended, failed, retired) and keeps an
-// idle claim live on purpose, because the pod is that agent's and it waits there to be prompted
-// again. A tree all of whose agents sit idle with nobody about to prompt them is exactly the tree
-// this measure exists to find, so a reader that took the pod rule for this one would never find a
-// stopped tree at all. Merging them would carry that exception into a cut it is wrong for.
 var restingStates = []supervise.ClaimState{
 	supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired,
 }
@@ -140,8 +127,6 @@ func TreeMember(issue Issue) bool {
 // while the work is going on.
 func QuietTrees(issues []Issue, claims []TreeClaim, now time.Time) map[string]TreeQuiet {
 	trees := make(map[string]TreeQuiet, len(issues))
-	// The tree each issue the measure counts stands in, which is also the membership test the
-	// claims are read through: a claim of an issue absent here is a claim of no tree measured.
 	member := make(map[string]string, len(issues))
 	for _, issue := range issues {
 		if !TreeMember(issue) {

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// countingRecords counts what a route reads of the records: the issues it reads one at a time
-// (Store.Issue) and the trees it reads whole (Store.TreeIssues).
 type countingRecords struct {
 	record.Store
 	issues atomic.Int64
@@ -37,13 +35,9 @@ func (c *countingRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string
 }
 
 func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
-	// underChild is an issue under statusChild that is out of the workflow: the architect of
-	// statusChild may run it again.
 	const underChild = "LEGION-300"
 	for _, tc := range []struct {
-		name string
-		// architect is the issue whose architect calls rerun_child. issue is the issue out of the
-		// workflow under it that the call names.
+		name             string
 		architect, issue string
 	}{
 		{name: "the root's architect on its child", architect: statusRoot, issue: statusChild},
@@ -72,7 +66,6 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 			issues, trees := counting.issues.Load(), counting.trees.Load()
 			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": tc.issue}, nil)
 			refused(t, recorder, http.StatusConflict, "TREE_LINGERING")
-			// The issue's own record, which authorizes the request, and the one read of its tree.
 			if read, treeReads := counting.issues.Load()-issues, counting.trees.Load()-trees; read != 1 || treeReads != 1 {
 				t.Fatalf("the refused rerun read %d issues one at a time and %d whole trees, want 1 and 1: the tree it is refused by is read once", read, treeReads)
 			}
@@ -104,8 +97,7 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
 		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."
 	for _, tc := range []struct {
-		name string
-		// shows is the status Dispatch shows for the child, "" for a read that fails.
+		name  string
 		shows string
 		want  string
 	}{

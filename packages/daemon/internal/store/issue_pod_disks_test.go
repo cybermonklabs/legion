@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// keptPodProject is the token of the project whose pods start in these tests, and keptPodStore is
-// a migrated store whose issues table records INFRA-945 under that project: a pod is a project's
-// to record only where the project records its issue (StartKeptPod, projectRecordsIssue).
 const keptPodProject = "infra"
 
 func keptPodStore(t *testing.T) *Store {
@@ -24,19 +21,12 @@ func keptPodStore(t *testing.T) *Store {
 	return s
 }
 
-// putKeptPodIssue records key, a root of the project its key names, at work in implementing as its
-// walk leaves it there (putRunIssue).
 func putKeptPodIssue(t *testing.T, s *Store, key, rank string) {
 	t.Helper()
 	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: claim.ProjectOfKey(key), Title: "root", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: rank, LastDispatchSeq: 1})
 }
 
-// podDisks is the disk of every pod of issue that the store records (issue_pod_disks), in the
-// order of the pod uids, each as "<pod uid>/<kept volume>/<mark>": the kept volume as when its
-// Sandbox was made, to the second (keptVolume), and the mark "marked" where the disk holds work
-// from before the pod, else "unmarked". It is what the update round reads one pod at a time
-// (PodHoldsEarlierWork), read here whole.
 func podDisks(t *testing.T, s *Store, issue string) []string {
 	t.Helper()
 	return rowsAsText(t, s, `select pod_uid || '/'
@@ -45,13 +35,8 @@ func podDisks(t *testing.T, s *Store, issue string) []string {
 		from issue_pod_disks where issue = '`+issue+`' order by pod_uid`)
 }
 
-// keptVolume is the kept volume of a Sandbox made at made, as podDisks renders it.
 func keptVolume(made time.Time) string { return made.UTC().Format(time.RFC3339) }
 
-// wantPodDisks holds the disks of the pods of issue to want, read whole (podDisks), and holds the
-// read the update round makes of each pod (PodHoldsEarlierWork) to agree with it: true for each
-// pod of want that is marked, false for each that is not and for each pod of other, which the
-// store does not record.
 func wantPodDisks(t *testing.T, s *Store, issue, when string, want []string, other ...string) {
 	t.Helper()
 	if got := podDisks(t, s, issue); !slices.Equal(got, want) {
@@ -93,14 +78,9 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 			t.Fatalf("a role's start in %s of %s, on the kept volume made %s: %v", pod, issue, kept, err)
 		}
 	}
-	// The first pod of a volume is unmarked, at its first start and at the next.
 	starts("INFRA-945", "pod-a", first)
 	starts("INFRA-945", "pod-a", first)
 	wantPodDisks(t, s, "INFRA-945", "after two starts in the first pod of a volume,", []string{"pod-a/" + keptVolume(first) + "/unmarked"})
-	// The next pod of that volume holds what pod-a's roles left unpushed; pod-a still holds
-	// nothing from before it. A pod of a new volume, after a reset or a change of the disk's
-	// shape, holds nothing of the first volume. A pod of another issue of the project is no pod of
-	// this issue's volume, whenever its own was made.
 	starts("INFRA-945", "pod-b", first)
 	starts("INFRA-945", "pod-c", second)
 	starts("INFRA-946", "pod-x", first)
@@ -110,7 +90,6 @@ func TestEachPodOfAKeptVolumeIsMarkedWhereAnEarlierPodOfTheIssueMountedIt(t *tes
 		"pod-c/" + keptVolume(second) + "/unmarked",
 	})
 	wantPodDisks(t, s, "INFRA-946", "after a start in a pod of another issue,", []string{"pod-x/" + keptVolume(first) + "/unmarked"})
-	// A later start in the marked pod keeps its mark and its volume.
 	starts("INFRA-945", "pod-b", first)
 	wantPodDisks(t, s, "INFRA-945", "after a later start in the marked pod,", []string{
 		"pod-a/" + keptVolume(first) + "/unmarked",

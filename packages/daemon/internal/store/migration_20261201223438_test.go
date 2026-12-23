@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// mergedNewWorkVersion is the version of the migration this file tests, so each test can migrate
-// through everything before it whatever lands beside it.
 const mergedNewWorkVersion = 20261201223438
 
-// mergedNewWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const mergedNewWorkRelease = "the release that adds the request kind, the merge read kind and the never-merged column"
 
-// The statements of the three things the migration admits, for issue ACME-1 at generation 2: a
-// request for new work, a merge read of its history, and a read of its never-merged confirmation.
 const (
 	mergedNewWorkRequest = `insert into defects (issue, generation, kind, text, role, reported_at)
 		values ('ACME-1', 2, 'request', 'Reopened after an early close: the export drops its header', 'person', now())`
@@ -88,10 +82,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	migrateThroughKeepingTheAnswerRecords(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
-		name  string
-		seed  []string
-		lists [3]string
-		// outbox is each row the outbox holds after the way back, as its kind and its notice kind.
+		name   string
+		seed   []string
+		lists  [3]string
 		outbox []string
 	}{
 		{name: "an open request", seed: []string{

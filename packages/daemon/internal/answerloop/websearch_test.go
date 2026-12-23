@@ -21,16 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// webSearchToolsFunc opens each answer's web_search tool with a function of the test's own.
 type webSearchToolsFunc func(question string) (answer.WebSearch, error)
 
 func (f webSearchToolsFunc) Open(question string) (answer.WebSearch, error) { return f(question) }
 
-// anthropicStandIn is the Anthropic Messages endpoint every model call goes to, the agent's own
-// session's, an answer's and its web searches': it answers each request with the next of its
-// replies, a model call an event stream and a search a Messages response, and records each
-// request's body. A token count and a model listing are answered and not recorded: neither is a
-// model call.
 type anthropicStandIn struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -73,14 +67,12 @@ func newAnthropicStandIn(t *testing.T, replies ...string) *anthropicStandIn {
 	return s
 }
 
-// requestBodies are the bodies of the model calls and searches the stand-in got so far.
 func (s *anthropicStandIn) requestBodies() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.bodies)
 }
 
-// requestToolNames are the names of the tools a Messages request offers the model, sorted.
 func requestToolNames(t *testing.T, body string) []string {
 	t.Helper()
 	var request struct {
@@ -99,8 +91,6 @@ func requestToolNames(t *testing.T, body string) []string {
 	return names
 }
 
-// anthropicEvents is the event stream of one Messages call whose one content block is block (a
-// text block or a tool_use block), stopping for stopReason, with input and output its tokens.
 func anthropicEvents(stopReason string, input, output int, block map[string]any) string {
 	var b bytes.Buffer
 	event := func(name string, v map[string]any) {

@@ -33,13 +33,11 @@ const (
 // Kinds are every kind, in order.
 var Kinds = [kinds]Kind{TaskAgents, Skills}
 
-// namePattern is each kind's name as a prompt can write it.
 var namePattern = [kinds]string{
 	TaskAgents: `[a-z0-9][a-z0-9._-]*`,
 	Skills:     `[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?`,
 }
 
-// reference finds each kind's names in a prompt, and whole is a kind's name alone.
 var (
 	reference = [kinds]*regexp.Regexp{
 		TaskAgents: regexp.MustCompile(`agent="(` + namePattern[TaskAgents] + `)"`),
@@ -70,7 +68,6 @@ func New() Names {
 	return names
 }
 
-// add records that file names name in the form kind, once.
 func (names Names) add(kind Kind, name, file string) {
 	if !slices.Contains(names[kind][name], file) {
 		names[kind][name] = append(names[kind][name], file)
@@ -143,7 +140,6 @@ func (names Names) Encode() string {
 	for _, kind := range Kinds {
 		encoded[kind.Variable()] = names[kind]
 	}
-	// Maps of strings to string slices always marshal.
 	raw, _ := json.Marshal(encoded)
 	return string(raw)
 }
@@ -207,8 +203,6 @@ func Decode(raw string) (Names, error) {
 	return read, nil
 }
 
-// members reads one JSON object from dec, calling member with each of its keys while dec stands at
-// that key's value, which member reads. what names the object in a refusal of anything else.
 func members(dec *json.Decoder, what string, member func(key string) error) error {
 	open, err := dec.Token()
 	if err != nil {
@@ -230,10 +224,6 @@ func members(dec *json.Decoder, what string, member func(key string) error) erro
 	return err
 }
 
-// scalarKind names value's JSON type rather than its content: null, a string, a boolean, a
-// number, or an array, the only shapes a fresh Token can read where members expects an object
-// (Decode never calls UseNumber, and Token never returns a stray delimiter or a partial value).
-// Decode's own refusal already quotes the whole raw input, so naming the shape is what this adds.
 func scalarKind(value any) string {
 	if value == nil {
 		return "null"

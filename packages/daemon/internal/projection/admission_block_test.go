@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// routeRecords is a store as the state route reads it (internal/daemon's projectRecords): its
-// Issues are the project's own records alone, since the issues table is shared by every project's
-// daemon, and every other read is the store's own.
 type routeRecords struct {
 	projectionStore
 	project string
@@ -99,15 +96,6 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 	}
 }
 
-// partingStore is a project whose live records and whose whole record part. LEGION-400's tree
-// runs: the root holds slot 0, its child LEGION-403 slot 1, and LEGION-410, a child already done,
-// still holds slot 2, which the next release frees. LEGION-401 is a done child, and the parent of
-// LEGION-402, which the workflow holds at admitted behind an issue in progress, so the live records
-// reach 402's chain only through the done parent's own record. LEGION-420's tree lingers with a
-// member still in the workflow, and a done member beside it. LEGION-450 is a root whose linger ran
-// out. LEGION-430 and LEGION-431 wait in the line, 431 behind an issue nobody has finished.
-// LEGION-440 is a root a person parked in backlog. OTHER-1 is another project's issue holding the
-// shared table's slot 3.
 func partingStore() projectionStore {
 	lingers, lingered := projectedAt.Add(time.Hour), projectedAt.Add(-time.Hour)
 	parent := func(key string) *string { return &key }

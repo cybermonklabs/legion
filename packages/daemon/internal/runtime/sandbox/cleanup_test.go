@@ -21,18 +21,12 @@ import (
 
 const childIssue = "LEGION-209"
 
-// cleanupRig is a tree of two issues, LEGION-208 and its child LEGION-209, as the API holds them:
-// each issue's Sandbox, the pod it owns and the disk that pod owns, its own generic ephemeral
-// volume (issuePod.disk), and Sandboxes the tree's cleanup must leave alone, another tree's
-// and the image probe's. Every Sandbox delete's options are recorded, and a Sandbox's foreground
-// delete removes its pod, and with the pod the pod's disk, as garbage collection would.
 type cleanupRig struct {
 	*rig
 	root, child, other, probe string
-	// disks are the claims of the tree's issue pods' own disks (issueDiskName), by Sandbox name.
-	disks          map[string]string
-	sandboxDeletes map[string]metav1.DeleteOptions
-	pvcDeletes     map[string]metav1.DeleteOptions
+	disks                     map[string]string
+	sandboxDeletes            map[string]metav1.DeleteOptions
+	pvcDeletes                map[string]metav1.DeleteOptions
 }
 
 func newCleanupRig(t *testing.T) *cleanupRig {
@@ -90,8 +84,6 @@ func newCleanupRig(t *testing.T) *cleanupRig {
 	return c
 }
 
-// deletes are the Sandbox deletes the runtime requested, sorted: the census deletes them in the
-// order the API listed them, which the test does not fix.
 func (c *cleanupRig) deletes() []string {
 	var out []string
 	for _, a := range c.writes() {
@@ -103,8 +95,6 @@ func (c *cleanupRig) deletes() []string {
 	return out
 }
 
-// disk is the tracker's copy of the claim of the disk the pod of Sandbox name owns, or nil once
-// garbage collection removed it with that pod.
 func (c *cleanupRig) disk(sandbox string) *corev1.PersistentVolumeClaim {
 	pvc, err := c.kube.CoreV1().PersistentVolumeClaims(testNamespace).Get(context.Background(), c.disks[sandbox], metav1.GetOptions{})
 	if err != nil {
@@ -280,7 +270,7 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 			c := newCleanupRig(t)
 			c.store.homes[childIssue] = childIssue
 			if !tc.opened {
-				c.store.close(childIssue) // no lifecycle of the child's tree: TreeLive reads false
+				c.store.close(childIssue)
 			}
 			if err := c.r.CleanupTree(c.ctx, testTree); err != nil {
 				t.Fatalf("cleanup: %v", err)
@@ -314,7 +304,7 @@ func TestTheSweepKeepsTheSandboxOfAnIssueWhoseHomeIsTheTreeItIsLabelledWith(t *t
 	name := "legion-legion-legion-209"
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-child", modeSuspended,
 		map[string]string{labelProject: testProject, labelTree: childIssue, labelIssue: childIssue})}, withoutController())
-	g.store.close(childIssue) // admission has not opened the child's tree: TreeLive reads false
+	g.store.close(childIssue)
 	g.store.homes[childIssue] = childIssue
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
 		t.Fatal(err)
@@ -402,7 +392,7 @@ func TestATreeCleanupLeavesASandboxTheNewTreeRelabelledFirst(t *testing.T) {
 	t.Parallel()
 	c := newCleanupRig(t)
 	var mu sync.Mutex
-	var childDeletes int // the reactor answers ahead of the rig's recorder, so it keeps its own count
+	var childDeletes int
 	c.dyn.PrependReactor("delete", "sandboxes", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		mu.Lock()
 		defer mu.Unlock()

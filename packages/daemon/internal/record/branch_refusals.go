@@ -37,8 +37,6 @@ const (
 	BranchWriteMove   BranchWrite = "move"
 )
 
-// branchRefusalColumns is the columns of branch_refusals a read scans (scanBranchRefusal), in its
-// order.
 const branchRefusalColumns = `branch_refusals.issue, branch_refusals.generation, branch_refusals.row_id, branch_refusals.branch_write,
 	branch_refusals.kind, branch_refusals.reason, branch_refusals.refused_at`
 
@@ -88,7 +86,6 @@ func (s *Postgres) BranchRefusals(ctx context.Context, tx pgx.Tx, project string
 	return refusals, nil
 }
 
-// scanBranchRefusal reads one row of branchRefusalColumns.
 func scanBranchRefusal(row scanner) (BranchRefusal, error) {
 	var refusal BranchRefusal
 	var generation int64

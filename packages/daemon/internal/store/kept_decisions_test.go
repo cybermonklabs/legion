@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// keptRig is a store with the records a kept decision's claim and hold read: issues and their
-// trees, outbox rows that claim, and root-architect claims whose deliveries hold.
 type keptRig struct {
 	t     *testing.T
 	ctx   context.Context
@@ -36,7 +34,6 @@ func (r *keptRig) exec(sql string, args ...any) {
 	}
 }
 
-// issue records key standing in tree.
 func (r *keptRig) issue(key, tree string) {
 	r.t.Helper()
 	r.exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -44,7 +41,6 @@ func (r *keptRig) issue(key, tree string) {
 		on conflict (key) do update set tree = excluded.tree`, key, tree)
 }
 
-// startRow enqueues a root-architect start of tree and returns its id.
 func (r *keptRig) startRow(tree string) int64 {
 	r.t.Helper()
 	row, err := record.NewOutboxRow(tree, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleArchitect, Generation: 1}, r.at)
@@ -62,7 +58,6 @@ func (r *keptRig) startRow(tree string) int64 {
 	return id
 }
 
-// keep keeps a person's decision ref on issue, claimed by row when row is not zero.
 func (r *keptRig) keep(issue, ref string, row int64) {
 	r.t.Helper()
 	r.exec(`insert into parked_decisions (issue, ref, decision, actor, at) values ($1, $2, 'ask-answered', 'user:alice', $3)`, issue, ref, r.at)
@@ -71,7 +66,6 @@ func (r *keptRig) keep(issue, ref string, row int64) {
 	}
 }
 
-// architect is the root architect claim of tree, recording rows as the start rows it queued a task from.
 func (r *keptRig) architect(tree string, rows ...int64) supervise.Claim {
 	r.t.Helper()
 	token := claim.Token("legion-legion-" + tree + "-architect")
@@ -83,7 +77,6 @@ func (r *keptRig) architect(tree string, rows ...int64) supervise.Claim {
 	return c
 }
 
-// task is the delivery of a start task naming ref, a decision on issue.
 func (r *keptRig) task(id, issue, ref string) supervise.Delivery {
 	r.t.Helper()
 	kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: r.at, Issue: issue,
@@ -94,7 +87,6 @@ func (r *keptRig) task(id, issue, ref string) supervise.Delivery {
 	return supervise.Delivery{ID: id, Task: "a person decided: " + ref, Generation: 1, QueuedAt: r.at, Kept: kept}
 }
 
-// row reads ref's kept row: whether it stands, who claims it and who holds it.
 func (r *keptRig) row(ref string) (stands bool, claimedBy int64, heldBy, heldDelivery string) {
 	r.t.Helper()
 	err := r.store.Pool().QueryRow(r.ctx, `select coalesce(claimed_by, 0), coalesce(held_by_claim, ''), coalesce(held_by_delivery, '')
@@ -208,8 +200,6 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 		t.Fatalf("queue the old tree's task: %v", err)
 	}
 
-	// The issue leaves for a tree of its own, whose start names the decision (the old hold is void
-	// there) and whose architect holds it.
 	r.issue(moved, moved)
 	newStart := r.startRow(moved)
 	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -223,7 +213,6 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 		t.Fatalf("queue the new tree's task: %v", err)
 	}
 
-	// The old tree's task is taken back under its id after its process died.
 	takenBack := oldTask
 	takenBack.Interrupted = true
 	if err := r.store.PutDelivery(r.ctx, oldArchitect.Token, takenBack); err != nil {
@@ -264,9 +253,6 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 		t.Fatalf("%s after the new tree's claim: claimed by %d, held by %q; want claimed by %d and no hold: a row is claimed or held, never both",
 			ref, claimedBy, heldBy, catchUp)
 	}
-	// The release's own rule, apart from the claim's: put the old hold back beside the new claim,
-	// as no writer does any more, so the retirement has a hold to release on a row a claim counts
-	// on. It releases the hold and leaves the claim.
 	r.exec(`update parked_decisions set held_by_claim = $2, held_by_delivery = $3 where ref = $1`,
 		ref, string(oldArchitect.Token), oldTask.ID)
 	if err := r.store.RetireDelivery(r.ctx, oldArchitect, oldTask.ID); err != nil {
@@ -278,10 +264,6 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	}
 }
 
-// compose is what a composer of a start or catch-up of tree does in tx (workflow's
-// ParkedDecisionTask, then EnqueueNaming): it reads what tree is owed and nothing claims, enqueues
-// a row naming it and claims it for that row. It returns what the row names and the row's own id,
-// which is what a later telling of that row forgets (record.Store.ForgetKeptDecisions).
 func (r *keptRig) compose(tx pgx.Tx, tree string) (record.KeptDecisions, int64, error) {
 	store := record.NewStore()
 	decisions, _, err := store.UnclaimedKept(r.ctx, tx, tree)
@@ -304,7 +286,6 @@ func (r *keptRig) compose(tx pgx.Tx, tree string) (record.KeptDecisions, int64, 
 	return kept, id, store.ClaimKeptDecisions(r.ctx, tx, tree, kept, id)
 }
 
-// keptRefs is the references a composed row names, for a failure to print.
 func keptRefs(kept record.KeptDecisions) []string {
 	refs := make([]string, 0, len(kept.Decisions))
 	for _, mark := range kept.Decisions {
@@ -357,9 +338,6 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 		close(read)
 		second <- composed{named, err}
 	}()
-	// The first commits once the second has either composed or is waiting on a lock, read on the
-	// second's own backend so no other session's lock wait counts, so the second's read is made
-	// while the first's claim is not yet committed.
 	var pid int32
 	select {
 	case pid = <-backend:

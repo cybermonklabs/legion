@@ -53,7 +53,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main", "zeta/tools": "zeta/tools@main"})
 
-	// The upgrade's boot fills the record from Dispatch and GitHub.
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
 	if _, err := backfillRepositories(ctx, repositoryBackfill{
 		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{},
@@ -62,8 +61,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The next boot: the repository state holds zeta/tools alone, and this daemon has read nothing
-	// of GitHub for acme/widgets.
 	restarted := &workflowRuntime{pool: pool, records: records, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger()}
 	restarted.repositories.fill(ghrepo.MustParse("zeta/tools"))
@@ -102,7 +99,6 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		t.Fatalf("open GitHub durable %s: %v", durable, err)
 	}
 
-	// The publish acknowledgement can arrive before JetStream updates the consumer's pending count.
 	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
 	if err != nil {
 		t.Fatalf("fetch %s from %s: %v", subject, durable, err)

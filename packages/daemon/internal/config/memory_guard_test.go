@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// memoryGuardKinds are the two pod kinds runtime.kubernetes.memory_guard is keyed by, each with
-// the settled block of its own (block), so a test sets one kind's block of an expected
-// configuration and holds the other kind's at what it was.
 var memoryGuardKinds = []struct {
 	name  string
 	block func(*MemoryGuardConfig) *MemoryGuardPodConfig
@@ -19,13 +16,10 @@ var memoryGuardKinds = []struct {
 	{"controller_pod", func(c *MemoryGuardConfig) *MemoryGuardPodConfig { return &c.ControllerPod }},
 }
 
-// memoryGuardBlock is a runtime.kubernetes.memory_guard block holding one pod kind's members as
-// one flow mapping, appended to kubernetesFile as its last member.
 func memoryGuardBlock(kind, members string) string {
 	return "    memory_guard: {" + kind + ": {" + members + "}}\n"
 }
 
-// loadMemoryGuard is the settled memory_guard of kubernetesFile with block appended.
 func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 	t.Helper()
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
@@ -69,7 +63,6 @@ func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	if DefaultMemoryGuard() != want {
 		t.Fatalf("DefaultMemoryGuard() = %+v, want %+v", DefaultMemoryGuard(), want)
 	}
-	// An empty block, and an empty block of either kind or of both, are the defaults as well.
 	for _, block := range []string{
 		"    memory_guard: {}\n",
 		memoryGuardBlock("issue_pods", ""),

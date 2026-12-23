@@ -55,7 +55,6 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 		t.Fatalf("the news-only starts = %v, want %v: the checker holds the member's step", got, want)
 	}
 
-	// The root architect's summary of the spec from version 4, which its row now took, to 5.
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
 	encoded, err := json.Marshal(record.DeliveryNews{Task: "A person approved a new version of the design of " + reconcileRoot + ".",

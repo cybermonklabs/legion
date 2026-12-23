@@ -45,8 +45,6 @@ func TestNewRefusesATmuxThatIsNoAbsolutePath(t *testing.T) {
 	}
 }
 
-// tmuxPathOptions are the Options of a runtime over stateDir whose tmux is tmuxPath, with nothing
-// else that New reads from the environment.
 func tmuxPathOptions(stateDir, tmuxPath string) Options {
 	return Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
@@ -56,8 +54,6 @@ func tmuxPathOptions(stateDir, tmuxPath string) Options {
 	}
 }
 
-// writeStubTmux writes an executable named tmux in dir, which nothing here runs, and answers its
-// path.
 func writeStubTmux(t *testing.T, dir string) string {
 	t.Helper()
 	path := filepath.Join(dir, "tmux")

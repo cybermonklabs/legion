@@ -15,10 +15,6 @@ var (
 	_ runtime.IssuePodReviewCommits = (*Runtime)(nil)
 )
 
-// contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
-// that made the pod (Contracts.Daemon, api.DaemonAPIVersion()). It is written where the template is
-// built (podTemplate), so every pod this release makes carries it, and read against the floor
-// (Contracts.Below). A template that carries none was made by a daemon before the record existed.
 const contractAnnotation = "legion.dev/daemon-api-version"
 
 // Contracts is what a pod's record of its maker is read against (Contracts.Below). Daemon is the
@@ -51,8 +47,6 @@ type PodContract struct {
 	Present  bool
 }
 
-// templateContract is the contract a pod template whose annotations are annotations records its
-// maker at (contractAnnotation), naming no pod.
 func templateContract(annotations map[string]string) PodContract {
 	raw, present := annotations[contractAnnotation]
 	return PodContract{Recorded: raw, Present: present}
@@ -151,12 +145,6 @@ func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.Dri
 		role, c.ReviewRoles, made)}, true
 }
 
-// belowCapability is whether pod was made below minimum, the first contract whose pods carry a
-// capability, read as Below reads the floor: a pod that records no contract counts as made at the
-// first floor, which stands below every entry since the record began, and a record this daemon
-// cannot read as a number is below, since nothing shows the pod carries the capability. A pod
-// recorded at or above minimum is not below, whatever image it runs. A minimum of zero or less holds
-// no pod below it.
 func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 	if minimum <= 0 {
 		return false

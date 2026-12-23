@@ -81,10 +81,6 @@ func TestAServiceTokenCreateSentWhileCutNeverReachesTheServer(t *testing.T) {
 	}, false)
 }
 
-// createWhileCut dials a connection to upstream through a proxy, reads that a consumer of stream is
-// not there (the guard), cuts the proxy, sends that consumer's create, restores the proxy and waits
-// for the reconnect, then reads through adminJS whether the create landed: it lands when lands, else
-// the create fails at once with nats.ErrReconnectBufExceeded and never reaches the server.
 func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, stream string, dial func(url string) (*nats.Conn, error), lands bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -99,7 +95,6 @@ func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, 
 		t.Fatal(err)
 	}
 	name := "cut-" + nuid.Next()
-	// The guard: the consumer is not there, so the caller goes on to create it.
 	if _, err := js.Consumer(ctx, stream, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the guard's read of %s = %v, want not found", name, err)
 	}
@@ -116,7 +111,6 @@ func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, 
 	}
 	p.Restore()
 	waitFor(t, "the reconnect", conn.IsConnected)
-	// A round trip on the new connection: whatever was buffered was written before its answer.
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
@@ -133,7 +127,6 @@ func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, 
 	}
 }
 
-// waitFor polls condition for up to ten seconds, failing t naming what it waited for.
 func waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

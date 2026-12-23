@@ -76,7 +76,6 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	// The launcher reports its state and then reads nothing.
 	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +93,6 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 	}
 }
 
-// endsAfterWrite is a connection whose Write runs after once the write has returned.
 type endsAfterWrite struct {
 	net.Conn
 	after func()

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdInGroup starts a shell in a process group of its own that holds 32 MiB of anonymous memory
-// and, if sleeper is set, a sleep beside it. The shell without a child blocks in the shell's
-// read builtin after publishing readiness. A shell with a child is ready only after the child
-// execs sleep: before exec, Anonymous in smaps counts the shared pages in both processes.
 func holdInGroup(t *testing.T, sleeper bool) *exec.Cmd {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
@@ -25,7 +21,6 @@ func holdInGroup(t *testing.T, sleeper bool) *exec.Cmd {
 	holder := exec.Command("sh", "-c", script, ready)
 	holder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if !sleeper {
-		// Keep stdin open until Wait, so read blocks without forking another process.
 		if _, err := holder.StdinPipe(); err != nil {
 			t.Fatal(err)
 		}

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// verifyingRoot is LEGION-208 as its merge leaves it: a root that waits in verifying at
-// generation 1, its status testing.
 func verifyingRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "U"}
@@ -43,8 +41,7 @@ func verifyingRoot() record.Issue {
 func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, fence := range []struct {
-		name string
-		// start writes the tester's one start on root, which waits in verifying.
+		name  string
 		start func(t *testing.T, rig *releaseDeliveryRig, root record.Issue)
 	}{
 		{name: "the generation fence, the boot's start", start: func(t *testing.T, rig *releaseDeliveryRig, root record.Issue) {
@@ -94,8 +91,6 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				}); err != nil {
 					t.Fatalf("the next change of %s: %v", root.Key, err)
 				}
-				// The rows the next change queued beside the start are not this test's: the outbox
-				// below runs the tester's one start alone.
 				if _, err := rig.pool.Exec(ctx, `delete from outbox where not (kind = 'supervise' and payload->>'op' = 'start')`); err != nil {
 					t.Fatalf("deliver the rows of the next change: %v", err)
 				}

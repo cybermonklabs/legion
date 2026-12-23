@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// redialStart is when each redial rig's fake clock starts, which the lines that count failures
-// name as the first failure's time.
 var redialStart = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)
 
-// redialRig is one role's manager serving its daemon connections (serveUntil) against a daemon
-// end the case answers, on a fake clock that moves only when the case moves it, so the pauses
-// between connections pass at once and the case reads each pause serveUntil asked for.
 type redialRig struct {
 	t      *testing.T
 	end    *daemonEnd
@@ -55,15 +50,11 @@ func newRedialRig(t *testing.T) *redialRig {
 	return r
 }
 
-// refuse takes the launcher's next connection up to its hello and closes it unanswered, as a
-// daemon that refuses the role does.
 func (r *redialRig) refuse() {
 	r.t.Helper()
 	_ = acceptRole(r.t, r.end).conn.Close()
 }
 
-// pause is the pause serveUntil armed once its last connection ended, which the clock has not
-// passed yet.
 func (r *redialRig) pause() time.Duration {
 	r.t.Helper()
 	armed := r.clock.AwaitArmed(r.t, "serveUntil's pause before it dials again", 1)
@@ -73,7 +64,6 @@ func (r *redialRig) pause() time.Duration {
 	return armed[0].Sub(r.clock.Now())
 }
 
-// lines is every line of the role's log.
 func (r *redialRig) lines() []string {
 	var lines []string
 	for line := range strings.Lines(r.stderr.String()) {
@@ -111,8 +101,6 @@ func TestARoleRefusedForFiveMinutesLogsTheFailureThenALineAMinute(t *testing.T) 
 	still := func(failures int) string {
 		return fmt.Sprintf("%s; still failing, %d failures since %s; reconnecting", failed, failures, redialStart.Format(time.RFC3339))
 	}
-	// Refused at 0, 1, 3, 7, 15 and 31 s, and every 30 s from 61 s: a line at the first failure
-	// and at the 7th, 9th, 11th and 13th, at 61, 121, 181 and 241 s.
 	wantLines := []string{failed + "; reconnecting", still(7), still(9), still(11), still(13)}
 	if got := r.lines(); !slices.Equal(got, wantLines) {
 		t.Errorf("five minutes of refused connections (%d) logged %d lines:\n%s\nwant at most 1 + 5:\n%s",

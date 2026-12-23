@@ -165,14 +165,8 @@ func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 	}
 }
 
-// ghSpelling is a call as typed (argv) and the leaf path its words resolve to (path).
 type ghSpelling struct{ argv, path []string }
 
-// ghAPISpellingGroups are the groups of words ghGeneratedSpellings writes gh api calls of: each
-// read option apiReadOptions names, its value in the next word; and the shapes found to divide
-// gh's parse and the check's collect, and those next to them: an option with an empty value or
-// with none, `--`, a single-dash word holding `=`, a value joined to its option or beginning with
-// `-`, a method other than exactly GET, a field, an input, a second endpoint and a whole URL.
 var ghAPISpellingGroups = [][]string{
 	{"--paginate"}, {"--slurp"}, {"--jq", ".x"}, {"-q", ".[].number"}, {"--template", "{{.}}"}, {"-t", "{{.}}"}, {"--cache", "1h"},
 	{"-X", "GET"}, {"--method", "GET"}, {"-H", "Accept: application/json"}, {"--header", "Accept: application/json"},
@@ -182,10 +176,6 @@ var ghAPISpellingGroups = [][]string{
 	{"graphql"}, {"https://api.github.com/repos/acme/widgets/pulls"},
 }
 
-// ghGeneratedSpellings are the gh api calls of up to three groups of ghAPISpellingGroups, in every
-// order and with repetition, with the endpoint repos/acme/widgets/pulls before, between or after
-// them; and each leaf of readLeaves, by its call in ghroutetest.ReadLeafCalls, given each option
-// its grammar names, with a value where it takes one.
 func ghGeneratedSpellings() []ghSpelling {
 	var spellings []ghSpelling
 	api := []string{"api"}

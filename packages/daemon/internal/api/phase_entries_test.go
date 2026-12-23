@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// phaseEntriesState is a state of three issues the two entry numbers answer differently:
-// LEGION-20's implementer holds the work its phases row names, so the numbers are equal;
-// LEGION-30's is behind the entry its row names, which is the role the daemon has still to send
-// that entry's work to; and LEGION-40 is held, a phase no phase worker role works, so the
-// projection writes it neither number.
 func phaseEntriesState() State {
 	worker := func(session string) PhaseView {
 		return PhaseView{Claim: ClaimView{Session: session, State: "working"}}
@@ -31,18 +26,11 @@ func phaseEntriesState() State {
 	}
 }
 
-// phaseEntryField and givenEntryField are the names the two numbers carry on the wire. The tests
-// of the strip read the keys by these names rather than repeating the strings, as the sibling
-// contract's test reads `backwardMoves` by backwardMovesField.
 const (
 	phaseEntryField = "phaseEntry"
 	givenEntryField = "givenEntry"
 )
 
-// phaseEntriesServed is, for every issue of a state body, whether it carries each of the two
-// numbers and what each is. Presence is kept apart from value because what the route is held to
-// here is whether the key is on the wire at all: an issue whose phase names no phase worker role
-// carries neither key, and a zero would say the daemon holds an entry of 0 for it.
 func phaseEntriesServed(t *testing.T, body []byte) map[string]struct {
 	carried bool
 	entry   int64

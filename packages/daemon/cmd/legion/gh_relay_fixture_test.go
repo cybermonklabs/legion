@@ -79,8 +79,6 @@ type ghRelayAnswer struct {
 	err      error
 }
 
-// Keep the connection open after reading, so only an explicit disconnect or relay close
-// cancels a handler that is still finalizing. Cleanup closes any connection left open.
 func ghRelayStartRequest(t *testing.T, config string, request *http.Request) (net.Conn, <-chan ghRelayAnswer) {
 	t.Helper()
 	conn, err := net.Dial("unix", ghRelaySocket(t, config))
@@ -129,16 +127,6 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 	return requests
 }
 
-// ghRelayReply is an upstream response. Conditional answers 304 only for the validator of
-// this response; Headers are deliberately not merged into the cached response on a 304.
-// A sequence consumes every member but its last, which repeats. Close sends no HTTP answer.
-// Delay holds the answer back, as a slow GitHub does. Arrived, a channel of capacity one, is
-// sent to once the request reaches the fake, and After, once given, holds the answer back until
-// it is closed: a handshake that orders the answer after an event of the test's own. Details
-// answers as GitHub's API version 2022-11-28 answers a workflow dispatch: Status and Body where
-// the request's body asks for the run (`"return_run_details": true`), and 204 with no body where
-// it does not.
-// With Prefix set, the reply flushes those bytes before After and writes Body after it.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
@@ -161,10 +149,6 @@ func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelay
 	p.relayAnswers[host+" "+method+" "+uri] = replies
 }
 
-// answerRelay answers r, whose body is body, with the next reply relayReplies set for its host,
-// method and URI. A GraphQL request takes first the replies set for its URI followed by
-// `#<operation>`, the operation its query names, and a request with no reply set for its URI
-// takes those set for its path with the query `?*`, which stands for any.
 func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	p.mu.Lock()
 	key := r.Host + " " + r.Method + " " + r.URL.RequestURI()
@@ -283,8 +267,6 @@ func ghRelayStandInProgram(t *testing.T) string {
 func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	t.Helper()
 	env, proxy := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	// Counts tests add unconditional replies for their output stand-in. Inventory cases start
-	// with only their own replies, so those defaults cannot answer an unplanned request.
 	proxy.mu.Lock()
 	clear(proxy.relayAnswers)
 	proxy.mu.Unlock()
@@ -332,11 +314,6 @@ func ghRelayRun(t *testing.T, env map[string]string, args ...string) ghShimRun {
 	return run
 }
 
-// ghRelayRunLeftWhileTheRelayReads runs gh with args as ghRelayRun does, and ends the call's gh
-// with a SIGTERM, as a tool's time limit or a stop ends gh, once the fake GitHub has the relay's
-// request that sends to arrived: the reply that holds that request's answer back until held is
-// closed (ghRelayReply's Arrived and After). So gh is gone while the relay waits for that answer,
-// whatever the time the machine takes to get there, and held is closed once the run has ended.
 func ghRelayRunLeftWhileTheRelayReads(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, args ...string) ghShimRun {
 	t.Helper()
 	defer close(held)
@@ -389,9 +366,6 @@ func ghRelayRequireSocket(t *testing.T, env map[string]string) {
 	}
 }
 
-// The stand-in reads the captured gh request headers and the actual GH_CONFIG_DIR token. It
-// speaks plain HTTP over http_unix_socket, including real Host, as the captured gh does. It
-// models only output the visibility reader consumes and api's raw output, not gh's debug log.
 func ghRelayStandIn(args []string) int {
 	fail := func(err error) int {
 		fmt.Fprintln(os.Stderr, ghRelayHarnessError, err)
@@ -408,7 +382,6 @@ func ghRelayStandIn(args []string) int {
 	if err := yaml.Unmarshal(config, &settings); err != nil {
 		return fail(err)
 	}
-	// gh follows the relay's hosts.yml link. DirToken intentionally does not follow links.
 	hosts, err := os.ReadFile(filepath.Join(configDir, "hosts.yml"))
 	if err != nil {
 		return fail(err)
@@ -466,8 +439,6 @@ func ghRelayStandIn(args []string) int {
 	var requests []ghRelayRequest
 	guardREST := len(args) >= 2 && slices.Contains(args, ".visibility") && slices.Contains(args, "--hostname")
 	guardGraphQL := len(args) >= 2 && slices.Contains(args, "graphql") && slices.Contains(args, "--hostname")
-	// GH_STANDIN_RELAY_PID, where set, is the file the call's own gh, and not a guard's read,
-	// records its pid in, so a test can end it with a SIGTERM (ghRelayRunLeftWhileTheRelayReads).
 	if pidFile := os.Getenv("GH_STANDIN_RELAY_PID"); pidFile != "" && !guardREST && !guardGraphQL {
 		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			return fail(err)
@@ -584,8 +555,6 @@ func ghRelayStandIn(args []string) int {
 			return 1
 		}
 	}
-	// GH_STANDIN_RELAY_DONE, where set, is a file written once gh has every answer and has closed
-	// its connections to the relay, so a test can order its own steps after gh has gone away.
 	if done := os.Getenv("GH_STANDIN_RELAY_DONE"); done != "" {
 		transport.CloseIdleConnections()
 		if err := os.WriteFile(done, nil, 0o600); err != nil {
@@ -595,8 +564,6 @@ func ghRelayStandIn(args []string) int {
 	return 0
 }
 
-// No fallback in this transport can dial a real host: TCP is restricted to the fixture proxy,
-// and a configured Unix socket is never retried through TCP, even if it does not exist.
 func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transport, error) {
 	transport := &http.Transport{DisableCompression: true, DisableKeepAlives: true}
 	if socket != "" {
@@ -628,11 +595,6 @@ func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transpor
 	return transport, nil
 }
 
-// The curl stand-in still makes real HTTP to the capture proxy. It reads the actual Bearer
-// header on stdin, as CurlGet supplies it. The script fixes proxy and roots independently of
-// the environment CurlGet filters; no shell token or network curl is involved. It names what a
-// copy takes from this binary (legionCopyEnviron) itself, copyGORACE and the deadline the
-// stand-in's request ends by (standInContext), since that filtered environment holds none of it.
 func ghRelayCurlProgram(t *testing.T, proxy *captureProxy) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "curl")

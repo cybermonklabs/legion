@@ -45,8 +45,6 @@ func TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound(t *te
 	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(stops.Pods, want) || stops.Unbound {
 		t.Fatalf("adding pods = %+v, want %q, bound", stops, want)
 	}
-	// A value a caller keeps reads the same after With, whatever spare capacity its pods have: an
-	// insert in place there would shift the pods of the value kept.
 	kept := PauseStopPods{Pods: append(make([]string, 0, 4), "pod-a", "pod-c")}
 	grown := kept.With("pod-b")
 	if want := []string{"pod-a", "pod-c"}; !slices.Equal(kept.Pods, want) {

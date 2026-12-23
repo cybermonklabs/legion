@@ -33,12 +33,8 @@ import (
 
 var controllerToken = claim.ControllerToken(testProject)
 
-// controllerSession is a session the controller saved, as the supervisor records it: the path Oh
-// My Pi wrote it at in the pod it ran in.
 const controllerSession = ompSessionsDir + "/--legion--/2026-10-06T12-00-00-000Z_0001.jsonl"
 
-// controllerSpec is the project controller's launch under `controller: daemon`: its role, its
-// token, and no issue, tree, repository or git identity.
 func controllerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, controllerToken, claim.RoleController, "")
@@ -490,8 +486,6 @@ func TestARecordedWatchedWorkflowsEntryMovesNoController(t *testing.T) {
 	}
 }
 
-// recordOf is loc's address record as its Sandbox holds it in the cluster now, decoded, and the
-// raw annotation beside it.
 func recordOf(t *testing.T, g *rig, loc runtime.Locator) (addressRecord, string) {
 	t.Helper()
 	slot, _ := loc.Claim.Slot()
@@ -507,7 +501,6 @@ func recordOf(t *testing.T, g *rig, loc runtime.Locator) (addressRecord, string)
 	return record, raw
 }
 
-// profileEntry is the LEGION_ROLE_PROFILE entry of record, false where it holds none.
 func profileEntry(record addressRecord) (recordedAddress, bool) {
 	i := slices.IndexFunc(record.Addresses, func(a recordedAddress) bool { return a.Variable == runtime.RoleProfileVariable })
 	if i < 0 {
@@ -516,7 +509,6 @@ func profileEntry(record addressRecord) (recordedAddress, bool) {
 	return record.Addresses[i], true
 }
 
-// withProfile overrides a test launch's recorded catalog to exercise historical rows.
 func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
 	if profile != "" {
 		spec.Env = map[string]string{runtime.RoleProfileVariable: profile}
@@ -564,9 +556,7 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		row string
-		// launched is the profile the controller was launched on, and beforeTheProfile whether
-		// its record is then written as a daemon before the profile wrote it, with no entry.
+		row              string
 		launched         string
 		beforeTheProfile bool
 		daemonMoved      bool
@@ -655,12 +645,9 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		t.Parallel()
 		g := newRig(t, nil)
 		earlier := g.spawn(withProfile(controllerSpec(t), "rebuilt"))
-		// The next generation's launch wrote its record over the earlier one's.
 		loc := laterOf(earlier)
 		rewriteRecord(t, g, earlier, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation })
 		before, _ := recordOf(t, g, loc)
-		// The fake's tracker keeps whatever version an object carries: the Sandbox is given one, so
-		// the fence compares the version the confirmation's read returns with the stored one.
 		setResourceVersion(g, loc.Sandbox.Name, "rv-read")
 		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
 
@@ -694,9 +681,6 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		name := loc.Sandbox.Name
 		setResourceVersion(g, name, "rv-read")
 		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
-		// The later launch's write lands after the confirmation's read and before the API server
-		// takes its patch, and leaves the Sandbox a new resourceVersion, as an API server's write
-		// does.
 		var sent atomic.Int32
 		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			patch := a.(k8stesting.PatchAction)
@@ -1001,8 +985,6 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 }
 
-// answeringStore is the rig's store whose first ClaimUnretired closes answered once that read has
-// its answer.
 type answeringStore struct {
 	*fakeStore
 	answered chan struct{}
@@ -1104,11 +1086,8 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 	}
 }
 
-// lockedLog is a log the runtime's goroutines write to while a test reads it.
 type lockedLog = testlog.Buffer
 
-// setResourceVersion stamps the Sandbox name in the tracker with version, as a write to it would:
-// the fake tracker keeps whatever version an object carries.
 func setResourceVersion(g *rig, name, version string) {
 	g.t.Helper()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
@@ -1122,7 +1101,6 @@ func setResourceVersion(g *rig, name, version string) {
 	}
 }
 
-// storedVersion is the resourceVersion of the Sandbox name in the runtime's store, "" when absent.
 func storedVersion(g *rig, name string) string {
 	s, err := g.r.storedSandbox(name)
 	if err != nil || s == nil {
@@ -1131,8 +1109,6 @@ func storedVersion(g *rig, name string) string {
 	return s.ResourceVersion
 }
 
-// fenceSandboxDeletes refuses a Sandbox delete whose preconditions the tracker's object does not
-// meet, as the API server does: the fake applies none.
 func fenceSandboxDeletes(g *rig) k8stesting.ReactionFunc {
 	return func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		deleting := action.(k8stesting.DeleteAction)
@@ -1149,14 +1125,6 @@ func fenceSandboxDeletes(g *rig) k8stesting.ReactionFunc {
 	}
 }
 
-// fenceSandboxMergePatches refuses a Sandbox JSON merge patch that carries a
-// metadata.resourceVersion other than the tracker's object's, 409 Conflict, as the API server
-// does: it reads a resourceVersion in a patch as a precondition, where the fake applies the patch,
-// stale version and all. A patch that carries no version, and one of a Sandbox the tracker does
-// not hold, go on to the reactions after it. The uid such a patch carries is not compared: a
-// Sandbox recreated under the name holds another resourceVersion too, which refuses the patch
-// first. The fake gives a write no new version, so a test stamps the version a write leaves
-// (setResourceVersion).
 func fenceSandboxMergePatches(g *rig) k8stesting.ReactionFunc {
 	return func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patching := action.(k8stesting.PatchAction)
@@ -1179,7 +1147,6 @@ func fenceSandboxMergePatches(g *rig) k8stesting.ReactionFunc {
 	}
 }
 
-// refusingTokens refuses every installation token, as a GitHub outage would.
 type refusingTokens struct{}
 
 func (refusingTokens) Token(context.Context, ghrepo.Repository) (string, error) {

@@ -7,11 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 )
 
-// startedAtTemplate prints the working copy's commit and its parents' commits, "<commit>|<parent>,…".
 const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).join(",")`
 
-// refusedCommitsShown is how many commits a refusal of the work a move would leave behind names;
-// it counts the rest (fewCommits).
 const refusedCommitsShown = 3
 
 // StartedAt is what StartAtBranch did with the working copy: whether it started a new working copy
@@ -26,11 +23,6 @@ type StartedAt struct {
 	BehindBase bool
 }
 
-// startFetchKeeps is the setting the start's fetch names on its command line: keep the commits the
-// fetch leaves unreachable, as provisioning sets on the clone (ensureFetchConfiguration). The fetch
-// takes no snapshot, and with jj's default a fetch that moves the branch off the merged head
-// abandons it and rebases the working-copy commit off it, which would leave the working copy stale
-// for `jj new`. The clone's configuration is the roles' to change, so the start does not rely on it.
 const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 
 // StartAtBranch starts the working copy of workspace, the jj workspace a role of an issue works in,
@@ -130,7 +122,6 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if !ok {
 		return StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 	}
-	// With no local bookmark, tracking the recreated branch cannot displace any local work.
 	if rows.origin.present && !rows.origin.tracked && !rows.origin.conflict && !rows.local.present {
 		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--ignore-working-copy", "--color=never", "-R", workspace); err != nil {
 			return StartedAt{}, err
@@ -149,17 +140,12 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	case local.conflict:
 		return StartedAt{}, conflictAtBranch(workspace, bookmark, local)
 	case origin.present && !origin.tracked:
-		// An untracked origin row beside a local row, whose next push fails: a row with no local
-		// bookmark was tracked above and is not reached here.
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
 	case origin.present && !local.present:
-		// The role deleted the local bookmark with jj bookmark delete, and origin's row stays
-		// tracked at its commit. Restore the local bookmark there.
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
 			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark)))
 	case !local.present:
-		// The daemon creates an issue's branch on origin (record.IssueBranch).
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
 	case !origin.present:
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
@@ -198,12 +184,6 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	return started, nil
 }
 
-// sinceFirstRead is the work a move would leave behind (leftBehindRevset) less the ancestry of
-// parents, the working copy's parents as StartAtBranch's first read named them, commit ids joined
-// by commas. That read refused any work in that ancestry, and a fetch since can only have moved a
-// bookmark off it that held pushed work: what is left is work written after it. Each parent is
-// named as present(commit_id(…)), as mergedAncestry names a head, so a parent a job has since
-// rewritten subtracts nothing.
 func sinceFirstRead(mergedHead, parents string) string {
 	if parents == "" {
 		return leftBehindRevset(mergedHead)
@@ -211,17 +191,12 @@ func sinceFirstRead(mergedHead, parents string) string {
 	return "(" + leftBehindRevset(mergedHead) + ") ~ " + mergedAncestry(strings.Split(parents, ","))
 }
 
-// leftBehind refuses a start whose move would leave work, the commits work, that no bookmark, no
-// tag and no other working copy holds, with those commits and its ways out.
 func leftBehind(workspace string, work []string) error {
 	return fmt.Errorf("The working copy of %s reaches work that no bookmark and no tag holds: %s. The working copy did not move. "+
 		"Push that work, or put a bookmark on it with %s, then start again.",
 		workspace, fewCommits(work), wayOut(workspace, "bookmark", "create", "<name>", "-r", "@"))
 }
 
-// conflictAtBranch refuses a bookmark in conflict after the fetch: it moved locally and was never
-// pushed, and origin's moved too. It names the sides and two ways out, to start at origin's branch
-// or to keep a local commit, as conflictRefusal does for a workspace provisioning would create.
 func conflictAtBranch(workspace, bookmark string, local bookmarkRow) error {
 	return fmt.Errorf("Bookmark %s is conflicted. It adds %s and removes %s. The working copy of %s did not move. "+
 		"To start at origin's branch, run %s. To keep a local commit instead, run %s with that commit.",
@@ -230,18 +205,12 @@ func conflictAtBranch(workspace, bookmark string, local bookmarkRow) error {
 		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", "<commit>"))
 }
 
-// originConflictAtBranch refuses a conflicted origin row after the fetch: only concurrent fetches
-// leave one, and parseBookmarkRow would accept it with one added commit and one removed, so without
-// this the switch could start at origin's added commit though origin's branch no longer holds it. It
-// names the sides and the way out, as conflictAtBranch does for the local row.
 func originConflictAtBranch(workspace, bookmark string, origin bookmarkRow) error {
 	return fmt.Errorf("Remote bookmark %s@origin is conflicted. It adds %s and removes %s. The working copy of %s did not move. "+
 		"Only concurrent fetches leave the row conflicted; start again, and a later fetch settles it to origin's branch as it is then.",
 		bookmark, listed(origin.added), listed(origin.removed), workspace)
 }
 
-// fewCommits is the commits a refusal names, newest first: their count and the first
-// refusedCommitsShown of them, with how many more there are.
 func fewCommits(commits []string) string {
 	shown := commits[:min(len(commits), refusedCommitsShown)]
 	named := strings.Join(shown, ", ")

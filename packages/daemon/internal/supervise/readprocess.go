@@ -42,15 +42,6 @@ const (
 	ProcessReplacedByLaunch ProcessRead = "replaced by launch"
 )
 
-// processReadBound is how long the runtime has to answer one read of a claim's process
-// (ReadProcess). It is a constant with no setting, as the read itself is one runtime call and
-// not a deployment's business: five seconds is many times what a runtime that is answering takes
-// to say what one process is doing, and it is the whole of what a runtime that has stopped
-// answering may hold for. The read is made under the machine's lock, where every other event of
-// the claim queues behind it — the sweep's reports, the agent's stream, the operator's own
-// requests — so a runtime left to its own patience here would stop the claim rather than report
-// on it. A read the bound cuts short answers ProcessUnanswered, which says exactly what has
-// happened: the runtime did not answer.
 const processReadBound = 5 * time.Second
 
 // ReadProcess asks the runtime about the process the claim records, now, and answers what it
@@ -120,9 +111,6 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		return ProcessUnanswered
 	}
 	m.section = "ReadProcess"
-	// While a read of the claim's row is owed after a refused claim write, the claim decides
-	// nothing and asks the runtime nothing (Machine.rereadOwed): the answer is no statement about
-	// the process, as for a runtime that could not be asked.
 	if m.rereadOwed != "" {
 		m.log.Info("supervise: the process is not read while the claim waits for a read of its row after a refused claim write")
 		return ProcessUnanswered
@@ -140,9 +128,6 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	defer cancel()
 	observation, err := m.deps.Runtime.Probe(reading, *m.claim.Locator)
 	if err != nil {
-		// The runtime itself could not be asked, which is never a statement about the process
-		// (runtime.Runtime.Probe). Nothing is recorded: the last report of this process, from
-		// whenever it came, still stands.
 		m.log.Warn("supervise: the runtime could not read the claim's process",
 			"incarnation", m.claim.Locator.Incarnation, "error", err)
 		return ProcessUnanswered
@@ -152,26 +137,11 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		if cleared {
 			m.spendStart()
 		}
-		// The read found the process running, so the charge or the death judgement standing in
-		// the store is of a death that is over, as are the marks that death's take-back left on
-		// the pending task, and an end standing there is of a process that runs
-		// (recordProcessVerdict). They are written here as judge writes them (writeCleared),
-		// because a clear held in memory alone is lost at a restart and leaves the sweep's next
-		// report of the same live process nothing to clear, so the process's next real death
-		// would go uncounted, and a later end of it read as from outside the pod would be charged
-		// as that death. A failure the rule owes leaves the clear in memory, and the write is
-		// marked owed, so the repair or the claim's next write carries it (claimWriteFailed). A
-		// failure the rule refuses leaves nothing in memory: the section ends by reading the
-		// claim's row and building the machine again over it (unlock, settleRefusal), so the
-		// charge and the end stand in memory as in the store, for the next read or report that
-		// finds the process running to clear, as this one did.
 		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
 			m.log.Error("supervise: the read of the claim's process found it running and what the read cleared was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the claim as the store holds it",
 				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}
-	// The give-back can let the process go, as a held suspension it runs does, so the log names
-	// the process the read was of.
 	incarnation := m.claim.Locator.Incarnation
 	if clearErr == nil && observation.Kind == runtime.Alive {
 		if err := m.returnDroppedCompaction(ctx, observation.Kind, true); err != nil {
@@ -183,21 +153,12 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		"incarnation", incarnation, "observed", string(observation.Kind), "detail", observation.Detail)
 	read := processReadOf(observation.Kind)
 	if read == ProcessUnanswered && observation.Kind != runtime.Uncertain {
-		// A verdict this daemon has no word for is read as no answer rather than as a process
-		// gone: the caller suspends a claim on gone, and a kind nobody here understands must not
-		// stop a worker. The runtime and this package move together, so it says so in the log.
 		m.log.Error("supervise: the runtime answered the read with a verdict this daemon does not know; reading it as no answer",
 			"incarnation", incarnation, "observed", string(observation.Kind))
 	}
 	return read
 }
 
-// processReadOf is what a verdict of the runtime says of the process it is about, and the one
-// grouping of the kinds there is: the read answers it (ReadProcess), and the machine records it
-// as what the last report of the process found (reportedProcess), so the two cannot part on a
-// kind. Nothing there and something that is not the process the locator recorded are both a
-// process gone; a live process and one alive at a stale address both run; and a verdict of
-// Uncertain, or a kind this daemon has no word for, says nothing of the process either way.
 func processReadOf(kind runtime.ObservationKind) ProcessRead {
 	switch kind {
 	case runtime.Gone, runtime.NotRecordedProcess:

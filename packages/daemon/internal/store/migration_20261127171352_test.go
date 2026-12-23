@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// lookIDVersion is the version of the migration this file tests, so the test can migrate through
-// everything before it whatever lands beside it.
 const lookIDVersion = 20261127171352
 
-// lookIDRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const lookIDRelease = "the release whose look report gives its look id"
 
 // 20261127171352 adds the look id of a check's current look with the look and the check instance
@@ -48,7 +44,6 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'done', 'done', 3, 'done', 'A', 1)`)
-	// The release before's upsert names these columns and no other (record's PutProductionCheck).
 	const releaseBeforesUpsert = `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks)
 		values ('LEGION-208', 'LEGION', 'LEGION-208', 'acme/widgets', 42, 'merge', $1::timestamptz, $1::timestamptz + interval '14 days',
@@ -59,7 +54,6 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-tester', 'LEGION', 'LEGION-208', 'LEGION-208', 'tester', 3,
 		'session', '/session.jsonl', 'idle', 0, 0, 0, 0)`)
-	// The release before's delivery names no look id (the claim store's putDelivery).
 	exec(`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, check_look, check_opened_at, queued_at)
 		values ('legion-legion-legion-208-tester', 'outbox:7', 'Production check of LEGION-208: look 2.', '', 3, 2, $1, now())`, opened)
 	const columns = `select table_name || '.' || column_name from information_schema.columns
@@ -101,8 +95,6 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 		t.Fatalf("the delivery the migration found reads %+v, want outbox:7 of look 2 with no look id", got)
 	}
 
-	// This release gives the open look 2 its id and the check its generation; the release before's
-	// upsert of look 3 then leaves both, and the id names no look of the check any more.
 	current := check()
 	current.LookID, current.LookIDLook, current.LookIDOpenedAt, current.OpenedGeneration = "LOOKIDOFLOOKTWOOFTHECHECK", 2, opened, 3
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -113,8 +105,6 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 	if got := check().CurrentLookID(); got != "LOOKIDOFLOOKTWOOFTHECHECK" {
 		t.Fatalf("the current look id after this release's write = %q, want look 2's", got)
 	}
-	// The old binary requires the one-row-per-issue key. Roll back the later migrations, newest
-	// first, before using its unmodified upsert, then restore the schema for the current reader.
 	runTheCheckStatesWaysBack(t, openWayBackConn(t, store))
 	exec(wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"))
 	exec(releaseBeforesUpsert, opened, 3)

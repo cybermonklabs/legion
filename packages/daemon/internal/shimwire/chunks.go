@@ -33,11 +33,8 @@ var (
 	ErrFrameTooLarge = errors.New("shimwire: frame exceeds the reassembly limit")
 )
 
-// maxChunkCount is the most chunks a sequence may declare: the reassembly limit in full
-// payloads (worker-rpc.ts:260).
 const maxChunkCount = MaxReassembledBytes / ChunkPayloadBytes
 
-// maxChunkIDBytes bounds the sequence identifier (worker-rpc.ts:251).
 const maxChunkIDBytes = 128
 
 // SplitChunks slices one logical frame into the rpc_chunk sequence that carries it: base64 of
@@ -79,8 +76,7 @@ type Reassembler struct {
 	byteLength int
 	nextIndex  int
 	payload    []byte
-	// skipping is the id of the sequence whose chunks Push passes over, "" when there is none.
-	skipping string
+	skipping   string
 }
 
 // Push adds one chunk. It returns a frame only when it is whole. An error reports a dropped
@@ -125,7 +121,6 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 		r.payload = r.payload[:0]
 	}
 	if r.chunkID != chunk.ChunkID {
-		// Only a chunk past index 0 gets here with another id. A chunk 0 starts its own sequence.
 		abandoned := r.Interrupt()
 		return nil, fmt.Errorf("%w, and %s", abandoned, r.skip(chunk))
 	}
@@ -145,7 +140,6 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 		return nil, fmt.Errorf("%w: more bytes than the declared %d", ErrChunkSequence, declared)
 	}
 	if r.nextIndex < r.count {
-		// A chunk 0 always ends here because validate requires at least two chunks.
 		return nil, abandoned
 	}
 	if len(r.payload) != r.byteLength {
@@ -155,7 +149,6 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 	}
 	frame := r.payload
 	r.active = false
-	// The frame is handed to the caller, so the next sequence starts on its own memory.
 	r.payload = nil
 	if err := validReassembled(frame); err != nil {
 		return nil, err
@@ -182,14 +175,11 @@ func (r *Reassembler) Interrupt() error {
 	)
 }
 
-// skip makes Push pass over the rest of chunk's sequence and names what it dropped.
 func (r *Reassembler) skip(chunk RPCChunk) string {
 	r.skipping = chunk.ChunkID
 	return fmt.Sprintf("%q dropped: its start was not on this stream (chunk %d of %d came first)", chunk.ChunkID, chunk.Index, chunk.Count)
 }
 
-// breakSequence drops the sequence being built. When chunkID is that sequence's id, its own chunk
-// broke it, so Push passes over the rest of its chunks.
 func (r *Reassembler) breakSequence(chunkID string) {
 	if r.active && chunkID == r.chunkID {
 		r.skipping = chunkID
@@ -202,8 +192,6 @@ func (r *Reassembler) drop() {
 	r.payload = r.payload[:0]
 }
 
-// validate is every rule the shipped decoder applies to a chunk's own numbers before it looks at
-// the sequence (worker-rpc.ts:248-267).
 func (c RPCChunk) validate() error {
 	switch {
 	case c.ChunkID == "" || len(c.ChunkID) > maxChunkIDBytes:
@@ -218,9 +206,6 @@ func (c RPCChunk) validate() error {
 	return nil
 }
 
-// decodeChunkData decodes one chunk's payload, refusing anything that is not canonical base64 —
-// the shipped decoder re-encodes to check exactly that (worker-rpc.ts:151-157) — and anything
-// larger than one chunk may carry (worker-rpc.ts:275-278).
 func decodeChunkData(data string) ([]byte, error) {
 	if data == "" {
 		return nil, fmt.Errorf("%w: empty payload", ErrChunkData)
@@ -237,10 +222,6 @@ func decodeChunkData(data string) ([]byte, error) {
 	return payload, nil
 }
 
-// validReassembled is what the bytes have to be once they are whole: the three checks the
-// shipped decoder makes before dispatching the frame (worker-rpc.ts:312-329). UTF-8 is checked
-// explicitly because Go's JSON scanner, unlike a fatal TextDecoder, does not mind an invalid
-// byte inside a string.
 func validReassembled(frame []byte) error {
 	if !utf8.Valid(frame) {
 		return fmt.Errorf("%w: not valid utf-8", ErrChunkPayload)

@@ -21,23 +21,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeCgroup is a container's memory cgroup directory of either version, written in place as the
-// kernel writes it, since the guest watch holds its files open and reads them from their start.
 type fakeCgroup struct {
 	t       *testing.T
 	version string
 	dir     string
 }
 
-// fakeStat is a memory.stat's figures, each written under its version's key; noShmem leaves the
-// shared memory key out.
 type fakeStat struct {
 	anon, file, inactiveFile, shmem uint64
 	noShmem                         bool
 }
 
-// newFakeCgroup is a cgroup of version under t.TempDir(): no kill yet, a usage of a GiB, the fake
-// pod's limit, and a memory.stat; v2's memory.oom.group off.
 func newFakeCgroup(t *testing.T, version string) *fakeCgroup {
 	t.Helper()
 	return newFakeCgroupIn(t, version, t.TempDir())
@@ -68,7 +62,6 @@ func (c *fakeCgroup) write(name, content string) {
 
 func (c *fakeCgroup) path(name string) string { return filepath.Join(c.dir, name) }
 
-// setKills writes the kill counter: v2's memory.events, v1's memory.oom_control.
 func (c *fakeCgroup) setKills(n uint64) {
 	if c.version == cgroupV2 {
 		c.setEvents(41, n)
@@ -77,8 +70,6 @@ func (c *fakeCgroup) setKills(n uint64) {
 	c.write("memory.oom_control", fmt.Sprintf("oom_kill_disable 0\nunder_oom 0\noom_kill %d\n", n))
 }
 
-// setEvents writes v2's memory.events: atMax times the cgroup reached its limit (max) and kills
-// kills (oom_kill).
 func (c *fakeCgroup) setEvents(atMax, kills uint64) {
 	c.write("memory.events", fmt.Sprintf("low 0\nhigh 0\nmax %d\noom 3\noom_kill %d\noom_group_kill 0\n", atMax, kills))
 }
@@ -99,8 +90,6 @@ func (c *fakeCgroup) setLimit(text string) {
 	c.write(name, text+"\n")
 }
 
-// setStat writes memory.stat as its version does: v2's own figures, and v1's figures of the
-// cgroup alone beside the totals of its whole subtree, which are the ones the watch reads.
 func (c *fakeCgroup) setStat(s fakeStat) {
 	var b strings.Builder
 	if c.version == cgroupV2 {
@@ -122,17 +111,12 @@ func (c *fakeCgroup) setStat(s fakeStat) {
 	c.write("memory.stat", b.String())
 }
 
-// guestProcess is a fakeProcess with its oom_score_adj, which the guest watch reads and raises, and
-// its oom_score, the kernel's badness of it, which the watch does not read.
 type guestProcess struct {
 	fakeProcess
 	adj   int
 	score int
 }
 
-// addGuest adds each process with its oom_score_adj, its oom_score and a status as every process
-// in /proc has one: SIGTERM pending for its thread group and SIGKILL in no pending mask, so only the
-// status a test writes with showKill or reaped shows the kernel's kill.
 func (p *fakePod) addGuest(gps ...guestProcess) {
 	p.t.Helper()
 	for _, gp := range gps {
@@ -147,21 +131,16 @@ func (p *fakePod) addGuest(gps ...guestProcess) {
 	}
 }
 
-// setScore writes pid's oom_score_adj.
 func (p *fakePod) setScore(pid, adj int) {
 	p.t.Helper()
 	p.writeWhole(filepath.Join(p.proc, strconv.Itoa(pid), "oom_score_adj"), fmt.Sprintf("%d\n", adj))
 }
 
-// setOOMScore writes pid's oom_score, the kernel's badness of it, by which the kernel picks the
-// process it kills; the watch does not read it.
 func (p *fakePod) setOOMScore(pid, score int) {
 	p.t.Helper()
 	p.writeWhole(filepath.Join(p.proc, strconv.Itoa(pid), "oom_score"), fmt.Sprintf("%d\n", score))
 }
 
-// setSelfScore writes the oom_score_adj of the process that reads the pod's /proc, the watch's
-// starting score.
 func (p *fakePod) setSelfScore(adj int) {
 	p.t.Helper()
 	if err := os.MkdirAll(filepath.Join(p.proc, "self"), 0o755); err != nil {
@@ -170,7 +149,6 @@ func (p *fakePod) setSelfScore(adj int) {
 	p.writeWhole(filepath.Join(p.proc, "self", "oom_score_adj"), fmt.Sprintf("%d\n", adj))
 }
 
-// score is pid's oom_score_adj as its file reads now.
 func (p *fakePod) score(pid int) int {
 	p.t.Helper()
 	data, err := os.ReadFile(filepath.Join(p.proc, strconv.Itoa(pid), "oom_score_adj"))
@@ -184,10 +162,6 @@ func (p *fakePod) score(pid int) int {
 	return n
 }
 
-// The pids of guestTree: a tester's role-init, shim and agent; the agent's broker helper, the
-// LSP multiplexer helper the broker started, the gopls the multiplexer runs and the eval kernel
-// the broker runs; a shell command the agent runs; and two processes of no role, one the
-// classifier protects (the test database's) and one it does not (a kubectl exec's shell).
 const (
 	guestInit = 100 + iota
 	guestShim
@@ -201,12 +175,6 @@ const (
 	guestTestDB
 )
 
-// guestTree adds guestTree's processes to pod, each at oom_score_adj start, and answers what a
-// classifier says of them: the role-init, the shim, the agent and its helpers are the tester's and
-// protected, and the role-init, the shim and the agent run the tester's session, gopls, the eval
-// kernel and the command are the tester's, the test database's process is protected and of no
-// role, and the exec's shell is neither. No process here has an oom_score above 1150, so a test's
-// process above it is the first the kernel would pick.
 func guestTree(pod *fakePod, start int) map[int]Class {
 	const omp = "/opt/omp/bin/omp"
 	const legion = "/usr/local/bin/legion"
@@ -234,22 +202,15 @@ func guestTree(pod *fakePod, start int) map[int]Class {
 	}
 }
 
-// command is a process of the tester's that the agent's command runs, under the shell command.
 func command(pid int, start uint64, name string, score int, resident uint64) guestProcess {
 	return guestProcess{fakeProcess: fakeProcess{pid: pid, ppid: guestBash, start: start, args: []string{name}, resident: resident}, score: score}
 }
 
-// showKill writes pid's status as the kernel's out-of-memory kill leaves a process of the pod
-// (killedStatus).
 func showKill(pod *fakePod, pid int, name string, zombie bool) {
 	pod.t.Helper()
 	pod.writeWhole(filepath.Join(pod.proc, strconv.Itoa(pid), "status"), killedStatus(pid, name, zombie))
 }
 
-// killedStatus is the status the kernel's out-of-memory kill leaves a process of the pod with: its
-// SIGKILL pending for the whole thread group (ShdPnd), where the kill sends it, and for the thread
-// as well (SigPnd) until the thread takes it on its way out. A zombie's thread has taken it: its
-// status reads state Z, with SIGKILL in ShdPnd alone.
 func killedStatus(pid int, name string, zombie bool) string {
 	state, thread := "R (running)", "0000000000000100"
 	if zombie {
@@ -259,16 +220,11 @@ func killedStatus(pid int, name string, zombie bool) string {
 		name, state, pid, pid, thread)
 }
 
-// unnamedLine is the watch's line of count kills, of a counter at total, that no process was named
-// for: with the pod's memory at the burst's first rise, the anonymous memory, the usage and the
-// shared memory the test's cgroup read then, and the fake pod's limit.
 func unnamedLine(count, total, anon, usage, shmem uint64) string {
 	return fmt.Sprintf("launcher: guest memory: killed unnamed count=%d oom_kill=%d reading=%d counter=%d shmem=%d limit=%d",
 		count, total, anon, usage, shmem, podLimit)
 }
 
-// guestHarness runs one guest watch over a /proc and a cgroup directory with a fake clock, one
-// scan at a time.
 type guestHarness struct {
 	t       *testing.T
 	clock   *fakeClock
@@ -282,10 +238,6 @@ type guestHarness struct {
 	stopped sync.Once
 }
 
-// newGuestHarness is a watch of proc and the cgroup at cgroupDir whose classifier answers classes
-// for every scan. Its watch of the file-modified event never fires (neverModified), so each kill
-// a test writes is read at the scan the test lets the watch take; a test of the wake sets one it
-// fires itself (firedWatch), or the kernel's (watchModified), before run.
 func newGuestHarness(t *testing.T, proc, cgroupDir string, classes map[int]Class) *guestHarness {
 	t.Helper()
 	h := &guestHarness{t: t, clock: newFakeClock(), log: &lineLog{}}
@@ -302,15 +254,10 @@ func newGuestHarness(t *testing.T, proc, cgroupDir string, classes map[int]Class
 	return h
 }
 
-// neverModified is a watch of a file-modified event that starts and never fires: the tests write
-// memory.events in place (setKills), which the kernel's watch would wake the watch at, between two
-// of the scans they let the watch take one at a time.
 func neverModified(string) (*fileWatch, error) {
 	return &fileWatch{modified: make(chan struct{}), stop: func() {}}, nil
 }
 
-// awaitKills waits in real time, 5 seconds at most, for the sink to have taken n kills, and
-// answers them: a wake names a kill on the watch's goroutine, at no scan the test lets it take.
 func (h *guestHarness) awaitKills(n int) []Kill {
 	h.t.Helper()
 	if !testwait.Holds(testwait.Bounded(h.t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.reported()) >= n }) {
@@ -319,7 +266,6 @@ func (h *guestHarness) awaitKills(n int) []Kill {
 	return h.reported()
 }
 
-// start starts the watch.
 func (h *guestHarness) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel, h.done = cancel, make(chan struct{})
@@ -330,7 +276,6 @@ func (h *guestHarness) start() {
 	h.t.Cleanup(h.stop)
 }
 
-// run starts the watch and returns once its start and its first scan are done.
 func (h *guestHarness) run() *guestHarness {
 	h.start()
 	h.pending = h.nextWait()
@@ -350,10 +295,8 @@ func (h *guestHarness) nextWait() fakeWait {
 	return fakeWait{}
 }
 
-// tick lets the watch take its next scan, and returns once that scan is done.
 func (h *guestHarness) tick() { h.tickAfter(0) }
 
-// tickAfter lets the watch take its next scan extra after the interval it waits for.
 func (h *guestHarness) tickAfter(extra time.Duration) {
 	h.t.Helper()
 	w := h.pending
@@ -361,13 +304,6 @@ func (h *guestHarness) tickAfter(extra time.Duration) {
 	h.pending = h.nextWait()
 }
 
-// tickReadingStatus lets the watch take its next scan with pid's status a named pipe, and returns
-// once that scan is done. The scan's evidence pass opens the pipe among its status reads, and it
-// reads the session processes it holds once, after them; then between runs, and only then is
-// status written into the pipe, so the pass reads status after between and before anything it
-// reads after its status reads. pid's status is then a file holding status, for every later read:
-// the file takes the pipe's place before status is written into the pipe the pass holds open, so no
-// read after the pass's, such as the scan's read for a processes line, opens a pipe no writer opens.
 func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, between func()) {
 	h.t.Helper()
 	path := filepath.Join(pod.proc, strconv.Itoa(pid), "status")
@@ -383,7 +319,6 @@ func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, b
 	if o.err != nil {
 		h.t.Fatal(o.err)
 	}
-	// A test that fails in between still lets the pass's read of the pipe end.
 	h.t.Cleanup(func() { _ = o.writer.Close() })
 	between()
 	pod.writeWhole(path, status)
@@ -414,7 +349,6 @@ func (h *guestHarness) reported() []Kill {
 	return slices.Clone(h.kills)
 }
 
-// lines are the watch's own lines that start with what, after the prefix every one carries.
 func (h *guestHarness) lines(what string) []string {
 	var out []string
 	for _, line := range h.log.all() {
@@ -778,7 +712,6 @@ func TestGuestCountsWhatAPassSetAsideAgainstAnotherSendersSIGKILLInTheWait(t *te
 	reaped(pod, ld, 8190, "ld")
 	cgroup.setKills(1)
 	h.tick()
-	// Another sender's SIGKILL reaches sleep in the same wait.
 	showKill(pod, sleep, "sleep", false)
 	h.tick()
 	if ended, kills := h.log.with("ended "), h.reported(); len(ended) != 0 || len(kills) != 0 {
@@ -985,11 +918,9 @@ func TestGuestNamesAVictimAtItsSizeAtTheLastScanWhoseSnapshotCameBeforeThePassTh
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills cc1, and its parent reaps it at once.
 	pod.remove(cc1)
 	cgroup.setKills(1)
 	h.tick()
-	// python3 and node grow over five scans.
 	for _, size := range []struct{ python, node uint64 }{{300, 260}, {600, 420}, {900, 580}, {1200, 740}, {1500, 900}} {
 		grownPython := command(python, 9910, "python3", 1300+int(size.python/4), size.python*mib)
 		grownNode := command(node, 9920, "node", 1200+int(size.node/4), size.node*mib)
@@ -997,7 +928,6 @@ func TestGuestNamesAVictimAtItsSizeAtTheLastScanWhoseSnapshotCameBeforeThePassTh
 		pod.addGuest(grownPython, grownNode)
 		h.tick()
 	}
-	// The kernel kills python3, then node, each still in /proc while its memory is freed.
 	reaped(pod, python, 9910, "python3")
 	cgroup.setKills(2)
 	h.tick()
@@ -1037,8 +967,6 @@ func TestGuestNamesNoProcessFirstReadAfterItsKill(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// cc1 starts after that scan and grows to 1200 MiB. The kernel kills it, and 900 MiB of it is
-	// freed before the next scan reads it.
 	pod.addGuest(command(cc1, 9500, "cc1", 0, 300*mib))
 	showKill(pod, cc1, "cc1", false)
 	cgroup.setKills(1)
@@ -1076,12 +1004,10 @@ func TestGuestCountsAProcessFirstReadAfterItsKillAgainstAnotherSendersSIGKILLInT
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// cc1 starts after that scan, and the kernel kills it before the next one.
 	pod.addGuest(command(cc1, 9530, "cc1", 0, 300*mib))
 	showKill(pod, cc1, "cc1", false)
 	cgroup.setKills(1)
 	h.tick()
-	// The role's own kill -9 reaches sleep during the wait.
 	showKill(pod, sleep, "sleep", false)
 	h.tick()
 	if ended, kills := h.log.with("ended "), h.reported(); len(ended) != 0 || len(kills) != 0 {
@@ -1116,12 +1042,10 @@ func TestGuestNamesALaterRisesVictimBesideAProcessFirstReadWithSIGKILLWhileNoKil
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// cc1 starts after that scan, and the next scan first reads it with SIGKILL pending.
 	cc1Process := command(cc1, 9510, "cc1", 0, 300*mib)
 	pod.addGuest(cc1Process)
 	showKill(pod, cc1, "cc1", false)
 	h.tick()
-	// The kernel kills python3, which shows the kill; cc1 is still in /proc, SIGKILL pending.
 	reaped(pod, python, 9520, "python3")
 	cgroup.setKills(1)
 	h.tick()
@@ -1135,8 +1059,6 @@ func TestGuestNamesALaterRisesVictimBesideAProcessFirstReadWithSIGKILLWhileNoKil
 		t.Fatalf("the watch logged %q after the first wait, want no unnamed kill: python3 was named for it; the log:\n%s", unnamed, h.logged())
 	}
 
-	// python3's parent reaps it; cc1 exits, a zombie its parent never reaps, and the counter rises
-	// with no other process showing the kill.
 	pod.remove(python)
 	cc1Process.zombie, cc1Process.resident = true, 0
 	pod.add(cc1Process.fakeProcess)
@@ -1173,7 +1095,6 @@ func TestGuestNamesALaterBurstsVictimBesideAZombieAnEarlierPassSetAside(t *testi
 	reaped(pod, ld, 9590, "ld")
 	cgroup.setKills(1)
 	h.tick()
-	// cc1's parent reaps it; ld's never does.
 	pod.remove(cc1)
 	ldProcess.zombie, ldProcess.resident = true, 0
 	pod.add(ldProcess.fakeProcess)
@@ -1184,7 +1105,6 @@ func TestGuestNamesALaterBurstsVictimBesideAZombieAnEarlierPassSetAside(t *testi
 		t.Fatalf("the watch wrote %q and reported %+v in the first wait, want neither: cc1 and ld showed one kill; the log:\n%s", ended, kills, h.logged())
 	}
 
-	// A later wait: the kernel kills python3, which shows the kill.
 	reaped(pod, python, 9600, "python3")
 	cgroup.setKills(2)
 	h.tick()
@@ -1211,13 +1131,11 @@ func TestGuestNamesALaterBurstsVictimBesideAZombieFirstReadWithSIGKILLPending(t 
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// cc1 starts after that scan, and the kernel kills it before the next one.
 	cc1Process := command(cc1, 9610, "cc1", 0, 300*mib)
 	pod.addGuest(cc1Process)
 	showKill(pod, cc1, "cc1", false)
 	cgroup.setKills(1)
 	h.tick()
-	// cc1 exits, a zombie its parent never reaps.
 	cc1Process.zombie, cc1Process.resident = true, 0
 	pod.add(cc1Process.fakeProcess)
 	showKill(pod, cc1, "cc1", true)
@@ -1227,7 +1145,6 @@ func TestGuestNamesALaterBurstsVictimBesideAZombieFirstReadWithSIGKILLPending(t 
 		t.Fatalf("the watch wrote %q and reported %+v in the first wait, want neither: cc1 was first read with SIGKILL pending; the log:\n%s", ended, kills, h.logged())
 	}
 
-	// A later wait: the kernel kills python3, which shows the kill.
 	reaped(pod, python, 9620, "python3")
 	cgroup.setKills(2)
 	h.tick()
@@ -1262,15 +1179,12 @@ func TestGuestNamesNoProcessThatStartedAfterTheRise(t *testing.T) {
 			cgroup := newFakeCgroup(t, cgroupV2)
 			h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-			// The kernel kills the tester's node: the counter rises before node shows the kill.
 			cgroup.setKills(1)
 			h.tick()
-			// The reviewer's rg starts during the wait, is raised and exits by itself.
 			pod.addGuest(guestProcess{fakeProcess: fakeProcess{pid: rg, ppid: 1, start: 8610, args: []string{"rg"}, resident: 50 * mib}, score: 1500})
 			h.tick()
 			pod.remove(rg)
 			if !tc.shows {
-				// node's parent reaps it before the next scan.
 				pod.remove(killed)
 				h.tickAfter(guestKillWait)
 				if got, want := h.lines("killed unnamed"), unnamedLine(1, 1, 700*mib, gib, 16*mib); !slices.Equal(got, []string{want}) {
@@ -1322,21 +1236,17 @@ func TestGuestNamesNoProcessThatStartedAfterTheFirstOfTwoRises(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills node, which stays in /proc.
 	reaped(pod, node, 8700, "node")
 	cgroup.setKills(1)
 	h.tick()
-	// rg starts during the wait, and python3 grows to 3 GiB.
 	pod.addGuest(guestProcess{fakeProcess: fakeProcess{pid: rg, ppid: 1, start: 8720, args: []string{"rg"}, resident: 200 * mib}, score: 1360})
 	grown := command(python, 8710, "python3", 1700, 3*gib)
 	grown.adj = raisedScore
 	pod.addGuest(grown)
 	h.tick()
-	// The kernel kills python3, which stays in /proc.
 	reaped(pod, python, 8710, "python3")
 	cgroup.setKills(2)
 	h.tick()
-	// node leaves, and rg exits by itself.
 	pod.remove(node)
 	pod.remove(rg)
 	h.tick()
@@ -1377,31 +1287,25 @@ func TestGuestNamesNoProcessThatStartedAfterTheFirstOfThreeRises(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills node, which stays in /proc.
 	reaped(pod, node, 8800, "node")
 	cgroup.setKills(1)
 	h.tick()
-	// rg starts during the wait, and python3 grows to 3 GiB.
 	pod.addGuest(guestProcess{fakeProcess: fakeProcess{pid: rg, ppid: 1, start: 8830, args: []string{"rg"}, resident: 200 * mib}, score: 1360})
 	grownPython := command(python, 8810, "python3", 1700, 3*gib)
 	grownPython.adj = raisedScore
 	pod.addGuest(grownPython)
 	h.tick()
-	// The kernel kills python3, which stays in /proc.
 	reaped(pod, python, 8810, "python3")
 	cgroup.setKills(2)
 	h.tick()
-	// make starts during the wait, and cc1 grows to 3 GiB.
 	pod.addGuest(guestProcess{fakeProcess: fakeProcess{pid: mk, ppid: 1, start: 8840, args: []string{"make"}, resident: 150 * mib}, score: 1350})
 	grownCC1 := command(cc1, 8820, "cc1", 1700, 3*gib)
 	grownCC1.adj = raisedScore
 	pod.addGuest(grownCC1)
 	h.tick()
-	// The kernel kills cc1, which stays in /proc.
 	reaped(pod, cc1, 8820, "cc1")
 	cgroup.setKills(3)
 	h.tick()
-	// node leaves, and rg and make exit by themselves.
 	pod.remove(node)
 	pod.remove(rg)
 	pod.remove(mk)
@@ -1426,10 +1330,6 @@ func TestGuestNamesNoProcessThatStartedAfterTheFirstOfThreeRises(t *testing.T) {
 	}
 }
 
-// reaped puts a process of the tester's command (command) in /proc as the kernel leaves a process
-// it killed while its oom_reaper frees the process's memory: still there, its resident size and
-// oom_score at nothing, its oom_score_adj the raise the watch gave it, and the SIGKILL the kernel
-// sent it pending in its status.
 func reaped(pod *fakePod, pid int, start uint64, name string) {
 	pod.t.Helper()
 	process := command(pid, start, name, 0, 0)
@@ -1455,11 +1355,9 @@ func TestGuestNamesNoProcessThatExitsByItselfWhileTheKilledOneIsReaped(t *testin
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills python3, which stays in /proc while its memory is freed.
 	reaped(pod, python, 9110, "python3")
 	cgroup.setKills(1)
 	h.tick()
-	// cargo exits by itself.
 	pod.remove(cargo)
 	h.tick()
 	for _, kill := range h.reported() {
@@ -1494,20 +1392,16 @@ func TestGuestNamesNoProcessThatExitsByItselfDuringABurst(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills node, which stays in /proc.
 	reaped(pod, node, 9000, "node")
 	cgroup.setKills(1)
 	h.tick()
-	// python3 grows to 3 GiB.
 	grown := command(python, 9020, "python3", 1700, 3*gib)
 	grown.adj = raisedScore
 	pod.addGuest(grown)
 	h.tick()
-	// The kernel kills python3, which stays in /proc.
 	reaped(pod, python, 9020, "python3")
 	cgroup.setKills(2)
 	h.tick()
-	// node leaves, and cargo exits by itself.
 	pod.remove(node)
 	pod.remove(cargo)
 	h.tick()
@@ -1599,11 +1493,9 @@ func TestGuestNamesNoProcessOfARoleWhoseSessionEndedDuringTheWait(t *testing.T) 
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills python3, and its parent reaps it at once.
 	pod.remove(python)
 	cgroup.setKills(1)
 	h.tick()
-	// The tester's agent leaves, and role-init's drain kills what the role left running.
 	pod.remove(guestAgent)
 	showKill(pod, rg, "rg", false)
 	h.tick()
@@ -1633,15 +1525,12 @@ func TestGuestNamesAnotherRolesKillInABurstWhereARolesSessionEnded(t *testing.T)
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills python3, and its parent reaps it at once.
 	pod.remove(python)
 	cgroup.setKills(1)
 	h.tick()
-	// The tester's agent leaves, and role-init's drain kills what the role left running.
 	pod.remove(guestAgent)
 	showKill(pod, rg, "rg", false)
 	h.tick()
-	// The kernel kills the reviewer's cargo, which stays in /proc while its memory is freed.
 	showKill(pod, cargo, "cargo", false)
 	cgroup.setKills(2)
 	h.tick()
@@ -1679,8 +1568,6 @@ func TestGuestNamesARolesZombieAgentAndTakesTheZombieForNoDepartureUntilItsShimR
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills the agent, a zombie its shim has not reaped, python3, and a command reaped
-	// at once.
 	pod.add(fakeProcess{pid: guestAgent, ppid: guestShim, exe: omp, args: []string{omp, "--mode", "rpc"}, zombie: true})
 	showKill(pod, guestAgent, "omp", true)
 	cgroup.setKills(3)
@@ -1691,7 +1578,6 @@ func TestGuestNamesARolesZombieAgentAndTakesTheZombieForNoDepartureUntilItsShimR
 		t.Fatalf("the sink took %+v, want the tester's agent (%d) with the protected cause at its %d bytes before the kill; the log:\n%s",
 			kills, guestAgent, 2*gib, h.logged())
 	}
-	// The kernel's SIGKILL reaches python3 while the agent is still a zombie.
 	reaped(pod, python, 9380, "python3")
 	h.tick()
 	kills = h.reported()
@@ -1700,7 +1586,6 @@ func TestGuestNamesARolesZombieAgentAndTakesTheZombieForNoDepartureUntilItsShimR
 		t.Fatalf("the sink took %+v, want the tester's python3 (%d) second, at its %d bytes before the kill: a zombie agent has not left; the log:\n%s",
 			kills, python, 1500*mib, h.logged())
 	}
-	// The shim reaps the agent, and role-init's drain kills what the role left running.
 	pod.remove(guestAgent)
 	showKill(pod, guestBash, "bash", false)
 	h.tick()
@@ -1741,11 +1626,8 @@ func TestGuestNamesNoProcessOfARoleWhoseSessionLeavesWhileThePassReadsStatuses(t
 			cgroup := newFakeCgroup(t, cgroupV2)
 			h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-			// The kernel kills python3, and its parent reaps it at once.
 			pod.remove(python)
 			cgroup.setKills(1)
-			// The tester's agent and its shim leave, and role-init kills what the role left
-			// running.
 			end := func() {
 				pod.remove(guestAgent)
 				pod.remove(guestShim)
@@ -1795,16 +1677,13 @@ func TestGuestNamesAnotherRolesKillAtAPassThatSeesASessionLeaveAfterItsStatusRea
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills the tester's agent, which shows the kill while its memory is freed.
 	showKill(pod, guestAgent, "omp", false)
 	cgroup.setKills(1)
-	// The reviewer's shim leaves, and the reviewer's role-init kills what the role left running.
 	h.tickReadingStatus(pod, cargo, killedStatus(cargo, "cargo", false), func() { pod.remove(reviewerShim) })
 	cargoAtThatPass := unshown
 	if w := h.g.known[procKey{pid: cargo, start: 9610}]; w != nil {
 		cargoAtThatPass = w.evidence
 	}
-	// The tester's shim reaps the agent before the next pass.
 	pod.remove(guestAgent)
 	h.tick()
 	h.tickAfter(guestKillWait)
@@ -1857,11 +1736,9 @@ func TestGuestNamesNoProcessOfARoleWhoseShimLeftWithinTheSessionDrainBeforeTheRi
 			h.g.sessionDrain = tc.sessionDrain
 			h.run()
 
-			// The tester's agent has ended, and its shim leaves.
 			pod.remove(guestAgent)
 			pod.remove(guestShim)
 			h.tick()
-			// role-init's drain kills rg as the counter rises.
 			showKill(pod, rg, "rg", false)
 			cgroup.setKills(1)
 			h.tickAfter(tc.after)
@@ -1886,8 +1763,6 @@ func TestGuestNamesNoProcessOfARoleWhoseShimLeftWithinTheSessionDrainBeforeTheRi
 	}
 }
 
-// requireInotify skips a test of the wake where the kernel's file-modified event is not read: it
-// is Linux's inotify (watchModified).
 func requireInotify(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -1959,9 +1834,6 @@ func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan
 	}
 }
 
-// firedWatch sets h's watch of the file-modified event to one the test fires itself, and answers
-// its channel: a send returns once the watch has taken the value, and so once the wake of the
-// value before it has ended, and h.tick after a send returns once that send's wake has ended.
 func firedWatch(h *guestHarness) chan<- struct{} {
 	modified := make(chan struct{})
 	h.g.watchModified = func(string) (*fileWatch, error) { return &fileWatch{modified: modified, stop: func() {}}, nil }
@@ -1992,8 +1864,6 @@ func TestGuestWakeReadsAgainAfterShortPausesForAKillTheKernelHasNotSentYet(t *te
 			cgroup := newFakeCgroup(t, cgroupV2)
 			h := newGuestHarness(t, pod.proc, cgroup.dir, classes)
 			modified := firedWatch(h)
-			// python3's status once the kernel's SIGKILL reaches it, which the second pause puts in
-			// place of its status.
 			status := filepath.Join(pod.proc, strconv.Itoa(python), "status")
 			killed := status + ".killed"
 			pod.writeWhole(killed, killedStatus(python, "python3", false))
@@ -2018,7 +1888,6 @@ func TestGuestWakeReadsAgainAfterShortPausesForAKillTheKernelHasNotSentYet(t *te
 			at := h.clock.Now()
 			cgroup.setKills(1)
 			modified <- struct{}{}
-			// The watch takes a second value only once the wake of the first has ended.
 			modified <- struct{}{}
 			if tc.shows {
 				kills := h.reported()
@@ -2085,8 +1954,6 @@ func TestGuestWakeWithNoRiseReadsTheCounterAlone(t *testing.T) {
 	showKill(pod, python, "python3", false)
 	cgroup.setEvents(42, 0)
 	modified <- struct{}{}
-	// The watch takes a second value only once the wake of the first has ended, with no scan
-	// between.
 	modified <- struct{}{}
 	if got := pod.score(rg); got != 0 {
 		t.Fatalf("rg (pid %d) reads oom_score_adj %d after the wake, want 0: a wake scans no process", rg, got)
@@ -2130,8 +1997,6 @@ func TestGuestReadsTheCounterAgainWhereMoreProcessesShowTheKillThanArePending(t 
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes)
 	modified := firedWatch(h)
-	// The pauses run on the watch's goroutine, so they write the pod with no t.Fatal, and read the
-	// watch's state with no lock.
 	var mu sync.Mutex
 	var pauses []time.Duration
 	var failed []error
@@ -2211,8 +2076,6 @@ func TestGuestKeepsWhatAPassLeftAtARiseThroughTheScansSnapshot(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// The kernel kills cc1, a zombie its parent has not reaped, and frees ld's memory as it kills
-	// ld, whose SIGKILL comes after the counter's second rise.
 	zombie := command(cc1, 9440, "cc1", 0, 0)
 	zombie.zombie = true
 	pod.addGuest(zombie)
@@ -2372,7 +2235,6 @@ func TestGuestWhoseWakeCannotStartOrEndsLogsWhyOnceAndNamesTheKillAtTheNextScan(
 				if off := h.lines("wake off"); len(off) != 0 {
 					t.Fatalf("the watch logged %q while its watch ran", off)
 				}
-				// The watch's reader sets why it ended before it closes the channel.
 				wakes.err = tc.end
 				close(modified)
 				if !testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.lines("wake off")) > 0 }) {
@@ -2477,23 +2339,19 @@ func TestGuestHourlyLine(t *testing.T) {
 			cgroup.setStat(fakeStat{anon: 700 * mib, file: 300 * mib, inactiveFile: 100 * mib, noShmem: true})
 			h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-			// The usage's high, much of it inactive file pages.
 			cgroup.setUsage(3 * gib)
 			cgroup.setStat(fakeStat{anon: 1400 * mib, file: 1600 * mib, inactiveFile: 1536 * mib, noShmem: true})
 			h.tickAfter(10 * time.Minute)
 			currentHighAt := h.clock.Now()
-			// A kill no process is named for.
 			cgroup.setKills(1)
 			h.tick()
 			h.tickAfter(guestKillWait)
 
-			// Less usage, more of it working set: the working set's high.
 			cgroup.setUsage(2560 * mib)
 			cgroup.setStat(fakeStat{anon: 2300 * mib, file: 200 * mib, inactiveFile: 100 * mib, noShmem: true})
 			h.tickAfter(10 * time.Minute)
 			workingSetHighAt := h.clock.Now()
 
-			// The hour's last readings.
 			cgroup.setUsage(1200 * mib)
 			cgroup.setStat(fakeStat{anon: 1000 * mib, file: 150 * mib, inactiveFile: 90 * mib, noShmem: true})
 			h.tickAfter(10 * time.Minute)
@@ -2501,7 +2359,6 @@ func TestGuestHourlyLine(t *testing.T) {
 				t.Fatalf("the watch wrote %q before its first hour passed", hours)
 			}
 
-			// The next hour's first scan closes the hour, and its own reading is the next hour's.
 			cgroup.setUsage(4 * gib)
 			h.tickAfter(45 * time.Minute)
 			want := fmt.Sprintf("launcher: guest memory: hour start=2026-11-14T03:00:00Z end=2026-11-14T04:00:00Z "+
@@ -2623,10 +2480,8 @@ func TestGuestLogsAFailedScoreWriteOnceAndCountsIt(t *testing.T) {
 // on v1, whose memory.oom_control raises no file-modified event, the line of its wake off.
 func TestGuestFindsItsCgroupByItsOwnCgroupFileAndMountTable(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		version string
-		// layout answers the membership and the mount table for a root under which the mounts lie,
-		// and the cgroup's directory.
+		name     string
+		version  string
 		layout   func(root string) (membership, mounts, dir string)
 		oomGroup string
 	}{

@@ -59,9 +59,8 @@ func (s source) lease(role appauth.AppRole, owner string, read bool) (appauth.Le
 	}
 	now := time.Now()
 	return appauth.Lease{
-		Token:     grant.Token,
-		ExpiresAt: now.Add(time.Hour),
-		// A minute old, so no caller waits for a token GitHub has just issued.
+		Token:        grant.Token,
+		ExpiresAt:    now.Add(time.Hour),
 		Minted:       now.Add(-time.Minute),
 		Identity:     appauth.GitIdentity{Name: app.Login, Email: fmt.Sprintf("%d+%s@users.noreply.github.com", app.ID, app.Login)},
 		Installation: strconv.FormatInt(grant.Installation, 10),

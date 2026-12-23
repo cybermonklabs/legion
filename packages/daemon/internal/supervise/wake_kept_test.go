@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// waitingPlace is the place the machine's paced wake waits at, and fails the test where it holds
-// none.
 func waitingPlace(t *testing.T, m *Machine) *wakepace.Place {
 	t.Helper()
 	m.mu.Lock()
@@ -50,17 +48,12 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
 			pacer := h.deps.WakePace.Pacer
-			// A charged death is the relaunch of a role whose own process died: the claim runs, and
-			// the relaunch its death raises waits in the first queue over the dead process it
-			// replaces. A charge set by hand on a claim that records no process is cleared by the
-			// spawn's own claim write before it joins (NormalizeClaim), so the row reaches the charge
-			// the way production does, at the cost of the one launch that runs the claim first.
 			starts := 0
 			if tc.charged {
 				h.reach(StateReady)
 				starts = 1
 			}
-			pacer.Join(wakepace.Second) // Spend the burst.
+			pacer.Join(wakepace.Second)
 			if tc.charged {
 				h.observe(runtime.Gone)
 			} else {
@@ -85,9 +78,8 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			if tc.charged && h.claim().DeathCharged {
 				t.Fatal("the suspension did not clear the charged death")
 			}
-			// Stay suspended beyond the old turn: the kept position spends no turn.
 			h.clock.Advance(2 * (wakeInterval + wakePart))
-			pacer.Join(wakepace.Second) // Spend the refilled burst.
+			pacer.Join(wakepace.Second)
 			queue := wakepace.Second
 			if tc.charged || tc.ownFirst {
 				queue = wakepace.First
@@ -136,7 +128,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	t.Parallel()
 	h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second) // Spend the burst.
+	pacer.Join(wakepace.Second)
 	h.startedBy(h.m, 40)
 	h.must(RequestSpawn{Claim: h.token})
 	original := waitingPlace(t, h.m)
@@ -150,7 +142,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 		t.Fatal("the stopped launch still occupies the pacing queue")
 	}
 	h.clock.Advance(2 * (wakeInterval + wakePart))
-	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
+	pacer.Join(wakepace.Second)
 	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
 	h.markMessage(younger, h.clock.Now())
 	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
@@ -235,8 +227,6 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByController, Reason: "restart this agent"})
 			h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 			returned := waitingPlace(t, h.m)
-			// Let the pacer win, while the machine has not handled its wake event yet.
-			// Binding none models that event still waiting in the supervisor's inbox.
 			returned.Bind(nil)
 			h.clock.Advance(wakeInterval + wakePart)
 			if _, out := returned.Let(); !out {
@@ -365,7 +355,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second) // Spend the burst.
+	pacer.Join(wakepace.Second)
 	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	place := waitingPlace(t, h.m)
@@ -393,14 +383,10 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	}
 }
 
-// releasedKeptPlace keeps the claim's queued launch behind a spent burst, returns it by restore
-// and lets the returned place out with no release bound. The machine still holds the wake and its
-// stored KeptPlace value, though the pacer has spent the position and IsZero reports it empty.
-// It answers the original join.
 func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	t.Helper()
 	pacer := h.deps.WakePace.Pacer
-	pacer.Join(wakepace.Second) // Spend the burst.
+	pacer.Join(wakepace.Second)
 	h.must(RequestSpawn{Claim: h.token})
 	joined := waitingPlace(t, h.m).JoinedAt()
 	restore()
@@ -408,7 +394,6 @@ func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	if !returned.JoinedAt().Equal(joined) {
 		t.Fatalf("the restored launch waits at a place joined %s, want the kept position's join %s", returned.JoinedAt(), joined)
 	}
-	// Let the pacer win, while the machine has not handled its wake event yet.
 	returned.Bind(nil)
 	h.clock.Advance(wakeInterval + wakePart)
 	if let, out := returned.Let(); !out || !let.KeptPlace || !let.JoinedAt.Equal(joined) {
@@ -416,7 +401,6 @@ func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	}
 	h.m.mu.Lock()
 	unhandled := h.m.wake != nil && h.m.wake.place == returned
-	// This compares the stored value, not the position's validity after its let-out.
 	kept := h.m.keptPlace != (wakepace.KeptPlace{})
 	h.m.mu.Unlock()
 	if !unhandled || !kept {
@@ -426,10 +410,6 @@ func releasedKeptPlace(t *testing.T, h *harness, restore func()) time.Time {
 	return joined
 }
 
-// wantFreshPlaceBehind holds the claim's next paced launch, waiting now, to a place joined after
-// younger, which joined after the spent position's original join (joined): it waits behind
-// younger, under a join of its own, and younger is let out first. what names the event the launch
-// follows, and keptAfter whether the machine still kept a position when that launch was raised.
 func wantFreshPlaceBehind(t *testing.T, h *harness, younger *wakepace.Place, joined time.Time, what string, keptAfter bool) {
 	t.Helper()
 	fresh := waitingPlace(t, h.m)
@@ -482,7 +462,6 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 			flag.set(7)
 			h.must(tc.ask)
 
-			// The pause's gate, not the request's own run, decided the request's launch.
 			h.wantStarts(h.token, 0)
 			const heldLine = "supervise: the project is paused; its gate holds this claim's launch, and the claim is stopped for the pause"
 			if lines := h.logs.lines(heldLine, "claim="+string(h.token), "pause=7"); len(lines) != 1 {
@@ -497,7 +476,6 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 					held, h.armed(TimerPause))
 			}
 
-			// The gate's own stop meets the place-less wake.
 			h.advance(0)
 			h.wantState(StateSuspended)
 			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
@@ -557,9 +535,8 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 	h.wantState(StateLaunching)
 	h.wantStarts(h.token, 0)
 
-	// Up to just before the relaunch, then a place joins behind a refilled burst spent, and waits.
 	h.advance(testProbe - wakePart)
-	pacer.Join(wakepace.Second) // Spend the refilled burst.
+	pacer.Join(wakepace.Second)
 	younger := pacer.Join(wakepace.Second)
 	if _, out := younger.Let(); out {
 		t.Fatal("the younger place was let out at its join; it must wait for the comparison")

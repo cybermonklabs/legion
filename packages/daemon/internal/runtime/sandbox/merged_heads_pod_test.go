@@ -2,9 +2,6 @@ package sandbox
 
 import "testing"
 
-// mergedHeadsContracts are the contracts the tests below read a pod's record of its maker against:
-// the first contract whose shim and launcher leave a workspace read's merged heads out at 245,
-// above the resume entry 235 (ResumeInCWD) and below this daemon's 250.
 var mergedHeadsContracts = Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ResumeInCWD: 235, MergedHeads: 245}
 
 // BelowMergedHeads reads a pod's record of its maker as BelowResumeInCWD does, against its own

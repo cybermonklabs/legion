@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// doublings is how often the step doubles before it stops growing: the sixth wait and every one
-// after it are drawn from a step 32 times the first.
 const doublings = 5
 
 // Wait is the wait before the try that follows failures failed ones (failures ≥ 1): a step of base

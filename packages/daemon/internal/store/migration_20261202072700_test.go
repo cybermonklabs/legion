@@ -11,23 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestsByTaskVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const pullRequestsByTaskVersion = 20261202072700
 
-// pullRequestsByTaskRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const pullRequestsByTaskRelease = "the pull requests by task"
 
-// settledHeadsKeys is the key and the foreign key of pull_request_settled_heads as the database
-// holds them, each as its name and its definition.
 const settledHeadsKeys = `select k.conname || ' ' || pg_get_constraintdef(k.oid) from pg_constraint k
 	where k.conrelid = 'public.pull_request_settled_heads'::regclass and k.contype in ('p', 'f')
 	order by 1`
 
-// releaseBeforesSettledHeadsKeys is settledHeadsKeys as 20261120144241 wrote them: a key of one
-// memory for each issue, kind and head, and a foreign key on pull_requests (issue), which depends
-// on the key of one row for each issue.
 var releaseBeforesSettledHeadsKeys = []string{
 	"pull_request_settled_heads_issue_fkey FOREIGN KEY (issue) REFERENCES pull_requests(issue) ON DELETE CASCADE",
 	"pull_request_settled_heads_pkey PRIMARY KEY (issue, kind, head)",
@@ -63,8 +54,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 			t.Fatalf("record before the migration: %s: %v", sql, err)
 		}
 	}
-	// LEGION-208's plan holds one task, x; LEGION-209 has no plan rows; LEGION-210's plan is of
-	// generation 1, and the issue stands at generation 2.
 	for _, issue := range []struct {
 		key                string
 		generation, number int
@@ -131,8 +120,6 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	if err := exec(second, "acme/widgets", 2208, "legion/LEGION-208.y"); err != nil {
 		t.Fatalf("record the pull request of a second branch of LEGION-208: %v", err)
 	}
-	// Another spelling of the repository, which 0004's pull_requests_repo_branch keys apart, so only
-	// the key (issue, branch) can refuse it.
 	if err := exec(second, "ACME/widgets", 3208, "legion/LEGION-208.y"); !refusedBy(err, "23505", "pull_requests_pkey") {
 		t.Fatalf("a second row of legion/LEGION-208.y of LEGION-208 = %v, want the key (issue, branch) to refuse it (23505)", err)
 	}
@@ -200,7 +187,6 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// LEGION-208 has no plan rows, so the way back keeps its pull request on legion/LEGION-208.
 	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1)`)
 	pullRequest := `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
@@ -264,8 +250,6 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	// The roll-forward applies every migration above this one too, 20261204192929's rekey among them:
-	// the memory of the pull request is keyed by its repository and number from then on.
 	if got, want := rowsAsText(t, store, `select distinct repo || ' ' || number from pull_request_settled_heads order by 1`),
 		[]string{"acme/widgets 1208"}; !slices.Equal(got, want) {
 		t.Fatalf("the pull requests of the settled heads after the roll-forward = %q, want %q", got, want)

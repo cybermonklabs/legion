@@ -15,17 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// managedUser is a GitHub Enterprise Managed User's account, whose login ends in
-// `_<shortcode>`: GitHub serves repositories under it as under any login, and its gh directory
-// is named for that login as every owner's is (ghconfig.IsOwner).
 const managedUser = "mona-cat_octo"
 
-// managedIssue is the repository of an issue under managedUser, spelt in the case GitHub may
-// spell it, which the bundle's directory lowercases.
 var managedIssue = ghrepo.MustParse("Mona-Cat_Octo/widgets")
 
-// servingManagedUser is a daemon whose two Apps are installed on sjawhar and managedUser and
-// which serves the smoke repository alone. Its bundles also hold the managed user's installation.
 func servingManagedUser(o *Options) {
 	smoke := func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} }
 	served := servesOneOf(smoke)
@@ -37,7 +30,6 @@ func servingManagedUser(o *Options) {
 	}
 }
 
-// managedIssueSpec is workerSpec on managedIssue.
 func managedIssueSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
 	spec.Repository = managedIssue

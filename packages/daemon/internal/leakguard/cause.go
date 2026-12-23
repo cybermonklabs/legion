@@ -14,11 +14,8 @@ import (
 // bare error by it.
 const RefusalPrefix = "the shared public leak check could not be installed: "
 
-// maxCauseBytes is the most a cause sentence carries: it is one line of a claim, of the state and
-// of `legion claims list`, so a long error underneath is cut rather than carried whole.
 const maxCauseBytes = 400
 
-// oneLine turns every line break of a cause sentence into a space.
 var oneLine = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 
 // Cause is the one-line cause sentence of a check that could not be installed: RefusalPrefix,

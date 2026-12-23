@@ -106,7 +106,6 @@ func TestAnOperatorsSuspensionWhoseTurnNeverEndsStopsTheProcessAtTheStopTimeout(
 		t.Errorf("the claim records %q as who suspended it, want the operator", c.SuspendedBy)
 	}
 
-	// The turn's end, when it comes, is a suspended process's, and changes nothing.
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateSuspended)
 	h.wantCalls("Suspend", 1)
@@ -156,10 +155,8 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 	t.Parallel()
 	const linger = 17 * time.Minute
 	for _, tc := range []struct {
-		name string
-		// before is what is held before the deadline arrives, if anything.
-		before *RequestSuspend
-		// earlier, when set, is a second deadline this much before the first, asked after it.
+		name    string
+		before  *RequestSuspend
 		earlier time.Duration
 	}{
 		{"with nothing held before it", nil, 0},

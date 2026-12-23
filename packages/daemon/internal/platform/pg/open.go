@@ -54,8 +54,6 @@ func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 	return pool, nil
 }
 
-// The idle bound returns connections abandoned inside transactions to the pool.
-// It does not limit a statement that is still running.
 const (
 	idleBoundParam = "idle_in_transaction_session_timeout"
 	idleBound      = 30 * time.Second

@@ -69,7 +69,6 @@ func Bound(t *testing.T, op string, span time.Duration) {
 	set(t, &procgroup.WaitDelayBound, RowDelay)
 }
 
-// set gives *variable value until t ends.
 func set(t *testing.T, variable *time.Duration, value time.Duration) {
 	previous := *variable
 	*variable = value
@@ -83,13 +82,8 @@ type Helper struct {
 	pids   string
 }
 
-// endEnv makes this test binary, run by a stand-in for the end op, the real end
-// (paneuser.EndSession) rather than the tests (init).
 const endEnv = "LEGION_PANEUSERTEST_END"
 
-// graceEnv and delayEnv hand that run the stop's grace and delay of the switch that started it
-// (procgroup.StopGraceBound and WaitDelayBound as they stood, which Bound shortens, or the row's
-// own stop, StandInStopping), so the end gives a stand-in the stop a row's own Host gives it.
 const (
 	graceEnv = "LEGION_PANEUSERTEST_GRACE"
 	delayEnv = "LEGION_PANEUSERTEST_DELAY"
@@ -123,8 +117,6 @@ func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *H
 	return standIn(t, account, end, body, 0, 0)
 }
 
-// realEnd is the end op's script of a stand-in whose end is the real one: it runs this test
-// binary, which init turns into the end, handing it grace and delay as the stop it gives.
 func realEnd(t *testing.T, grace, delay time.Duration) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -135,9 +127,6 @@ func realEnd(t *testing.T, grace, delay time.Duration) string {
 		"exec " + shellprefix.Literal(self) + "\n"
 }
 
-// standIn is the stand-in helper whose end op is the script end and whose every other op is the
-// script body, through a switch with no sudo whose stop is grace and delay where both are set
-// (paneuser.NewSwitchStopping), and procgroup's otherwise (paneuser.NewSwitch).
 func standIn(t *testing.T, account paneuser.Account, end, body string, grace, delay time.Duration) *Helper {
 	t.Helper()
 	dir := t.TempDir()
@@ -172,10 +161,6 @@ func standIn(t *testing.T, account paneuser.Account, end, body string, grace, de
 	return h
 }
 
-// init makes this test binary the end op's helper where a stand-in ran it for that op (endEnv):
-// it reads the request on its standard input as `legion worker-shim host end` reads it, ends the
-// session it names (paneuser.EndSession) and answers its done line, and exits before any test
-// runs.
 func init() {
 	if os.Getenv(endEnv) == "" {
 		return
@@ -241,12 +226,10 @@ func WritesAnEndlessLine(lines ...string) string {
 // line is answer as JSON with a pid of 0, which sed puts the shell's own pid ($$) in place of.
 func AnswersItsOwnPID(answer paneuser.SelfTestAnswer, then string) string {
 	answer.PID = 0
-	// A SelfTestAnswer holds ints, strings and slices of them alone, which always marshal.
 	line, _ := json.Marshal(answer)
 	return "read -r _ || exit 1\n{\n" + written([]string{string(line)}) + "} | sed 's/\"pid\":0/\"pid\":'$$'/'\n" + then
 }
 
-// written is the script that writes lines, one a line.
 func written(lines []string) string {
 	var script strings.Builder
 	for _, line := range lines {

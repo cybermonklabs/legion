@@ -37,8 +37,6 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
-	// The first launch waits until its context ends or the test lets it through, as a launch on a
-	// pod that never finishes its setup does.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var spawns atomic.Int32
 	rt.OnSpawn = func(ctx context.Context) error {

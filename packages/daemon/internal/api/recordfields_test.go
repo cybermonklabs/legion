@@ -16,27 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// operatorServedUnder names, for each claim field the operator route serves under a key that is
-// not the one ClaimRecordFields gives it, the keys that route does serve it under. The table's
-// keys are the agent surfaces' (recordfields.go), and two fields reach the operator whole where
-// an agent surface reduces them: `Budgets` stands under `budgets` on every claim and inside
-// `failure.attempts` on a failed one, where a claim view carries the four counts inside the
-// failure record alone, and `Pending` stands whole under `pending`, its text included, which a
-// claim view reduces to `pendingTask` and never carries the text of.
 var operatorServedUnder = map[string][]string{
 	"Budgets": {"budgets", "failure.attempts"},
 	"Pending": {"pending"},
 }
 
-// operatorWithheld is every field of the agents column the operator route does not carry, which
-// is what the OperatorClaim doc states and what this test holds it to: the route is the live
-// machine's and the agent surfaces are the store's, and these five reach an agent and no
-// operator. `GivenEntry` is among them because the surface that serves it is the issue's own
-// view (api.Issue.GivenEntry) and no claim's.
 var operatorWithheld = []string{"ServingGeneration", "PendingCause", "ProviderErrorRun", "UpdateReasons", "GivenEntry"}
 
-// wireOf is value as this wire carries it: marshalled and read back, so a view and the keys the
-// decision table names are compared in one shape rather than in two Go types.
 func wireOf(t *testing.T, value any) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -50,8 +36,6 @@ func wireOf(t *testing.T, value any) map[string]any {
 	return document
 }
 
-// canonicalOf is document as one string, which is what a failure prints so a reader sees the
-// keys the route wrote rather than the one key the assertion names.
 func canonicalOf(t *testing.T, document map[string]any) string {
 	t.Helper()
 	encoded, err := json.Marshal(document)
@@ -61,8 +45,6 @@ func canonicalOf(t *testing.T, document map[string]any) string {
 	return string(encoded)
 }
 
-// valueAt is whether document holds a value at the dotted path, the dots being how the table
-// names a key served inside another (`failure.attempts`).
 func valueAt(document map[string]any, path string) bool {
 	current := any(document)
 	for _, step := range strings.Split(path, ".") {
@@ -79,12 +61,6 @@ func valueAt(document map[string]any, path string) bool {
 	return true
 }
 
-// claimWithEveryFieldSet is one claim with every field of the record set, which no live claim
-// is: the point is the mapping of each field to the key that carries it, and a zero field would
-// leave an `omitempty` key off the wire and prove nothing of it. It is internal/projection's
-// twin, built there for the agent surfaces and here for the operator route. The loop at the end
-// keeps this copy whole: a field added to the record and left at its zero value here fails by
-// its own name. The projection twin has no such loop, so a field added there is set by hand.
 func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 	t.Helper()
 	at := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
@@ -220,8 +196,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	for _, entry := range ClaimRecordFields {
 		decided[entry.Field] = entry
 	}
-	// The two lists this test keeps beside the table are held to it first: a field renamed in
-	// the record and here alone would otherwise withhold nothing and name nothing.
 	for field := range operatorServedUnder {
 		if entry, stands := decided[field]; !stands || entry.Column != ColumnAgents {
 			t.Errorf("operatorServedUnder names supervise.Claim.%s, which stands in %q rather than the agents column: the route serves a key of its own only where the table's key is an agent surface's",
@@ -235,15 +209,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		}
 	}
 
-	// Served: every key the table says the operator route carries stands in the view.
 	named := []string{}
 	for _, entry := range ClaimRecordFields {
 		keys := entry.Keys
 		switch entry.Column {
 		case ColumnOperator:
-			// An entry with no key of its own is served inside another field's key, which this
-			// test cannot hold to a name; the loop below still holds every key the view carries
-			// to the table.
 			if len(keys) == 0 {
 				continue
 			}
@@ -272,8 +242,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		}
 	}
 
-	// And the other way: every key the view carries is one the table names. A key under no entry
-	// is a field served by a decision nobody made.
 	for key := range document {
 		if slices.Contains(named, key) {
 			continue

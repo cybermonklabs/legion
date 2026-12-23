@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// verifyingWaitVersion is the migration that lets plan_tasks.step_wait hold 'verifying'.
 const verifyingWaitVersion = 20261221051920
 
 // 20261221051920 lets a held task wait for a verifying: a passed task, and a running task that

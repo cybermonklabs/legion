@@ -25,8 +25,6 @@ func WriteIssue(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	return records.PutStanding(ctx, tx, issue, stands)
 }
 
-// heldCopy is the copy of key's phase and hold the issues row holds, and admitted with no hold for
-// a key it holds no row of.
 func heldCopy(ctx context.Context, tx pgx.Tx, key string) (record.PhaseCopy, error) {
 	var at string
 	var from, reason *string

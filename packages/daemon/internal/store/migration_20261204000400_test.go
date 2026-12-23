@@ -9,26 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// treeRunVersion is the version of the migration this file tests, so the tests can name the store
-// of the release before it whatever lands beside it.
 const treeRunVersion = 20261204000400
 
-// treeRunRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const treeRunRelease = "the release that reads the tree's run"
 
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
-// migration from the tree run's down to the task copies', as a rollback past them runs them
-// (runTheWaysBack): the chain is read from the migrations, so one that lands between the two
-// joins it with no edit here. The tree run's runs before every way back below it: the
-// done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
-// run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBack(t, conn, migrations.TaskCopies-1, treeRunVersion, "ACME")
 }
 
-// treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
 func treeRunCredits(t *testing.T, store *Store, carried string) []string {
 	t.Helper()
 	return rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb) order by issue, audience`, carried))

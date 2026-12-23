@@ -26,15 +26,8 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// listenerServer is how a request's error names the Envoy listener when its address does not parse
-// (redact.RequestError). envoy_url can carry a user name and a password, and a dial's or a
-// resolver's error names the host, which is a password's tail when it holds an unencoded "@": every
-// request that got no answer is named through redact.RequestError, which unwraps to the request's
-// own error.
 const listenerServer = "the Envoy listener"
 
-// refusalBodyLimit bounds how much of a refused publish's body the error carries: the listener
-// answers `{"error": ...}` (packages/envoy/cmd/listener/api.go writeJSONError).
 const refusalBodyLimit = 4096
 
 // ErrNoHolder is a role publish the listener refused because no live session holds the role: nobody
@@ -235,23 +228,12 @@ func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, 
 	return answer.kept, err
 }
 
-// published is what a publish the listener accepted says (HTTPPublisher.publish): whether the
-// listener kept the message rather than delivering it, and the holder it stored a delivered one for.
 type published struct {
 	kept   bool
 	holder string
 }
 
-// publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
-// request's keep field, and answers what the listener's acceptance said (published). Only a publish
-// that asked to keep reads a 202 as kept; every other answer that is not a 200 is the refusal it
-// maps to (publishRefusal). Each publish sends handoff: false (listenerwire.MessageBody.Handoff),
-// so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
-// packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
-// owner's own turn never heard would then read as told (the outbox's ownerStepTold).
 func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
-	// The listener carries a payload as a JSON document in a string
-	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
@@ -292,20 +274,12 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
-		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 
-// storedFor is the session a publish's 200 names as the holder the listener stored the message
-// for (listenerwire.PublishResponse.Holder, the listener's roleSend.delivered), read within
-// answerBodyLimit. It is "" for an answer that names none - a topic that is no role's, and a
-// listener that does not say - and for a body that cannot be read whole or does not decode: the
-// 200 itself says the listener took the message, so only its recipient is unknown, and no caller
-// sends a message again for that.
 func storedFor(body io.Reader) string {
 	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
 	if err != nil || cut {
@@ -318,7 +292,6 @@ func storedFor(body io.Reader) string {
 	return answer.Holder
 }
 
-// publishRefusal keeps the publisher's typed errors and the original message.
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
 	switch failure.Class {
@@ -367,20 +340,6 @@ type SessionRegistration struct {
 	LastSeen         int64
 }
 
-// answerBodyLimit bounds the body of a listener's answer this client decodes (a 200):
-// ReadSessionRegistration's entry, RoleHolder's live holder, and the session a publish's 200 says
-// it stored the message for (storedFor). It is deliberately not
-// refusalBodyLimit, which bounds an error body. A listener that predates the registration view
-// selector ignores it and answers the whole session row — its topics, its roles, its
-// capabilities — and a role lookup's 200 carries the holder's title, dir and capabilities; nothing
-// bounds a long-lived session's topic count or capability list, so an answer cut off at 4 KiB would
-// fail to decode, and the stop of exactly the busiest sessions would be reported as a read that
-// failed and send no delete at all, and a forget the role lookup admits would be refused as a
-// lookup the listener never answered. It is bounded at all because the read drains the body, so
-// the connection is reused for the call that follows rather than dropped mid-answer, and an
-// unbounded read of a body this daemon did not write is memory it cannot refuse. 1 MiB is far past
-// the largest answer the listener writes and far short of a body that could cost the daemon
-// anything.
 const answerBodyLimit = 1 << 20
 
 // ReadSessionRegistration reads what the listener's registry holds for session, the read the
@@ -418,9 +377,6 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationGet, response.StatusCode)
 	if answer == fault.EnvoyWithBody {
-		// Read whole within answerBodyLimit and then unmarshalled, rather than decoded off the
-		// stream: the read drains the body, so this connection is reused for the delete that
-		// follows.
 		body, err := io.ReadAll(io.LimitReader(response.Body, answerBodyLimit))
 		if err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
@@ -547,12 +503,6 @@ type RoleLookupOutage struct {
 
 func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
-// excerpt is body as an error names it, where cut says whether its read was cut
-// (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,
-// so it is cut only once the URL rule has read it: redact.Read drops the run a read that was cut
-// stopped inside where it holds a "://", as a URL whose "@" was never read does, and redact.Bytes
-// cuts what the rule leaves where that is longer than refusalBodyLimit, as only a 200's body read
-// to answerBodyLimit can be.
 func excerpt(body []byte, cut bool) string {
 	text := redact.Read(string(body), cut)
 	if len(text) > refusalBodyLimit {
@@ -561,11 +511,6 @@ func excerpt(body []byte, cut bool) string {
 	return strings.TrimSpace(text)
 }
 
-// unreadAnswer is a listener answer of status whose body could not be read to its end (err), for
-// the call what names: a connection reset mid-body, or the caller's deadline between the headers
-// and the body. What the listener said is unknown, so it is a plain error that asking again can
-// clear, never a refusal or an outcome read from part of a body (RoleHolder, Publish,
-// DeleteSession).
 func unreadAnswer(what, status string, err error) error {
 	return fmt.Errorf("%s: the listener answered %s, and its answer could not be read to its end: %w", what, status, err)
 }
@@ -642,11 +587,6 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
 	if answer == fault.EnvoyWithBody {
-		// Only an answer that says whether it deleted is read as one: a 200 with no body at
-		// all is the unconditional delete of a listener that judges no condition, which
-		// removed the registration, and so is any other body this route never writes. A body
-		// that could not be read to its end is neither: it may have said the listener kept the
-		// registration, so what the stop did is unknown (unreadAnswer).
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
 		if readErr != nil {
 			return SessionDeleted{}, unreadAnswer("delete session "+session, response.Status, readErr)

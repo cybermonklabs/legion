@@ -44,28 +44,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownerStepsPlan is the plan the owner of the driver's first issue gives: one task a, whose steps
-// are the implementer and then the reviewer.
 var ownerStepsPlan = []string{"implementer", "reviewer"}
 
-// ownerStepsAnyOrder is the plan the owner of the driver's fifth issue gives: one task a whose
-// tester runs after its reviewer, in another order than the default steps'.
 var ownerStepsAnyOrder = []string{"implementer", "reviewer", "tester"}
 
-// ownerStepsCompletionPlan is the plan the owners of the driver's sixth and seventh issues give:
-// one task a, the implementer then the tester, so one call finishes the implementer's step and the
-// step that waits on the pull request's checks is the tester's.
 var ownerStepsCompletionPlan = []string{"implementer", "tester"}
 
-// ownerStepsWaitingOn is what the tester of those issues declares it waits on, and
-// ownerStepsWakeAhead how far ahead of the declaration its wake time stands: well beyond the run,
-// so a wait that ends within it ended on CI and never on its own time.
 const (
 	ownerStepsWaitingOn = "the checks of the pull request"
 	ownerStepsWakeAhead = 2 * time.Hour
 )
 
-// ownerStepsLive holds the daemon rig and the Dispatch CLI reader for the same issues.
 type ownerStepsLive struct {
 	*ownerStepsRig
 	reads *stepRecordsLive
@@ -137,8 +126,6 @@ func TestOwnerStepsLive(t *testing.T) {
 		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
 	})
 
-	// The sixth issue: one call finishes its implementer's step, and its tester's declared wait on
-	// the pull request's checks gives its admission slot back until CI settles.
 	var completion api.HandoffCompleteRequest
 	var implementer *stepClaimant
 	var declared api.WaitView
@@ -254,7 +241,6 @@ func TestOwnerStepsLive(t *testing.T) {
 		standing := l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
 		tester.endTurn()
 		l.awaitNoSlot(unsettled, standing)
-		// Its CI settles nowhere: the step watches liveSettle for the message that must not come.
 		time.Sleep(liveSettle)
 		if told := l.settlementTold(tester, l.number); len(told) != 0 {
 			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", unsettled, told)
@@ -398,10 +384,6 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	l.note("%s returned to testing without a new branch or plan; the tester and reviewer passed %s, and only its fresh sign-off started the merger", l.key, movedHead)
 }
 
-// newOwnerStepsLive is the run a live driver of an owner's plan makes around its checks: the broker
-// the script names (or a skip naming script), the checkout its script runs from and bun on PATH
-// (liveCLICheckout), the rig over issues issues on a Dispatch this checkout builds, and the person's
-// CLI with a personal token Dispatch minted for that person.
 func newOwnerStepsLive(t *testing.T, script string, issues int) *ownerStepsLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -413,8 +395,6 @@ func newOwnerStepsLive(t *testing.T, script string, issues int) *ownerStepsLive 
 	return l
 }
 
-// check runs one of a live proof's checks between its `== <name>` line and its one line of outcome,
-// `ok <name> (<s>s)`, or `FAIL <name> (<s>s)` when the check failed the test, which ends the run.
 func (p *liveProof) check(name string, body func()) {
 	p.t.Helper()
 	started := time.Now()
@@ -428,12 +408,6 @@ func (p *liveProof) check(name string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// planWritten is the owner's session, the architect's claim of the walk's issue, writing plan.md on
-// the issue with one block `:::plan_task{#a steps="<steps>"}` through the real `dispatch artifact`
-// command, which prints the document's reference `dispatch://<KEY>/artifact/plan-md`, and the
-// daemon's own client reading it back at version 1 with its blocks. The document's id, which
-// register_plan takes, is the one the issue's own read of its documents names for that slug
-// (GET /api/v1/issues/{key}/summary). It answers that id.
 func (l *ownerStepsLive) planWritten(steps []string) string {
 	t := l.t
 	t.Helper()
@@ -477,9 +451,6 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	return id
 }
 
-// planRegistered is the owner giving version 1 of plan, before the gate opens, with
-// POST /legion/v1/plans/register under the architect's claim grant: 200, the plan at version 1 with
-// one task a naming steps.
 func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -498,10 +469,6 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-// ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of
-// its owner's plan (steps), then its merge with its retro beside it, which takes it to verifying or
-// on to done, with no planner and no tester launched at any point. The error names what does not
-// hold.
 func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	l.t.Helper()
 	first := l.firstStep()
@@ -519,9 +486,6 @@ func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
 	return nil
 }
 
-// stepsRead runs `dispatch steps --issue <issue>` as the person and holds that it prints task's
-// steps, each step of steps at its place, then the merge and the retro, which its last step's pass
-// starts together, each ended passed, and no other run.
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -536,7 +500,6 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
 	var out string
 	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		out, code = l.reads.steps()
@@ -556,10 +519,6 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	}
 }
 
-// taskLinesHold says whether out, what `dispatch steps --issue <issue>` printed, holds a header of
-// one task and exactly the runs of want, each of task, ended with its result and with an agent. The
-// line of the task's needs and planned steps before its runs is no run, and parseSteps passes it
-// over.
 func taskLinesHold(issue, out, task string, want []stepWant) error {
 	printed, err := parseSteps(issue, out)
 	if err != nil {
@@ -582,8 +541,6 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 	return nil
 }
 
-// walkDefault is the walk of an issue whose owner gives no plan: its gate opens, and it walks the
-// default steps, then its merge with its retro beside it, which takes it to verifying or on to done.
 func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
@@ -591,10 +548,6 @@ func (l *ownerStepsLive) walkDefault() {
 	l.note("%s, given no plan, walked planning, implementing, testing, then reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
-// defaultRowsHold says whether the walk's issue, merged, holds the rows of the default steps: one
-// plan version 0 of the source default, its task default done, a plan_steps row at each place 1 to
-// 5 naming the role of that default step, and one start of each in step_starts. The error names the
-// first that does not hold.
 func (l *ownerStepsLive) defaultRowsHold() error {
 	t := l.t
 	t.Helper()
@@ -650,8 +603,6 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	return nil
 }
 
-// refused is control-refused: a plan whose task a names `implementer checker` is refused 409
-// PLAN_REFUSED with the refusal of a role nobody defines, naming task a, and records nothing.
 func (l *ownerStepsLive) refused() {
 	t := l.t
 	t.Helper()
@@ -671,10 +622,6 @@ func (l *ownerStepsLive) refused() {
 	l.note("register_plan of `implementer checker`: %d %s; %s holds no plan rows", status, strings.TrimSpace(body), l.key)
 }
 
-// noPlanRows is control-no-plan-rows: the issue's owner gives the plan ownerStepsPlan, and its rows
-// in plan_steps, plan_tasks and issue_plans, at every generation, are deleted from the daemon's
-// store before its gate opens. It starts a planner, and the check of walk-implementer-reviewer must
-// say so.
 func (l *ownerStepsLive) noPlanRows() {
 	t := l.t
 	t.Helper()
@@ -689,7 +636,6 @@ func (l *ownerStepsLive) noPlanRows() {
 	l.note("control: %s started a planner, and the walk's check fails: %v", l.key, err)
 }
 
-// decodeInto decodes body into into, failing the test with what it decoded.
 func decodeInto(t *testing.T, what, body string, into any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(body), into); err != nil {
@@ -697,17 +643,10 @@ func decodeInto(t *testing.T, what, body string, into any) {
 	}
 }
 
-// ownerStepsReport is the implementer's handoff report of issue: one JSON object naming the head
-// the work it reports was done against, with the spacing, the line break and the key order a
-// re-encoding would lose, so a record read back byte for byte proves the daemon wrote what the
-// completion carried. note tells one report of another.
 func ownerStepsReport(issue, head, note string) string {
 	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, head, note)
 }
 
-// oneCallImplementer gives the walk's issue the plan steps, opens its gate, lists its pull request
-// on GitHub as the implementer's completion needs it, and answers its implementer in the turn its
-// first task started.
 func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {
 	l.t.Helper()
 	l.givePlan(steps...)
@@ -720,8 +659,6 @@ func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {
 	return c
 }
 
-// refusedCompletion fails the test unless status and body are the refusal status with code, what
-// naming the call in the failure.
 func refusedCompletion(t *testing.T, what string, status int, body string, want int, code string) {
 	t.Helper()
 	var refusal api.Failure
@@ -733,9 +670,6 @@ func refusedCompletion(t *testing.T, what string, status int, body string, want 
 	}
 }
 
-// ownerStepsHandoff is one handoff record of an issue as Dispatch answers it: its id, phase and
-// version, which the issue's list carries, and its author, step session and body, which the record
-// itself does.
 type ownerStepsHandoff struct {
 	ID          string `json:"id"`
 	Phase       string `json:"phase"`
@@ -748,11 +682,6 @@ type ownerStepsHandoff struct {
 	} `json:"author"`
 }
 
-// handoffRecorded is the one record of word Dispatch holds on issue, written under session with
-// the body report, read as a person reads it: the issue's handoffs
-// (GET /api/v1/issues/{key}/handoffs) narrowed to that word, then each of them read whole
-// (GET /api/v1/handoffs/{id}). The error names what does not hold: no record, more than one, an
-// author that is not that session, or a body that is not report byte for byte.
 func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
 	t := l.t
 	t.Helper()
@@ -778,8 +707,6 @@ func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ow
 	return read, nil
 }
 
-// declareWait is c declaring, through the route its `declare_wait` posts to, that it waits on
-// waitingOn until ahead from now, and answers the declaration the daemon recorded.
 func (l *ownerStepsLive) declareWait(c *stepClaimant, waitingOn string, ahead time.Duration) api.WaitView {
 	t := l.t
 	t.Helper()
@@ -797,8 +724,6 @@ func (l *ownerStepsLive) declareWait(c *stepClaimant, waitingOn string, ahead ti
 	return *answer.Wait
 }
 
-// waitNews is c's session reporting the news that reached it, as its plugin reports it for the
-// declaration id, and answers whether the daemon ended the wait on it.
 func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsResponse {
 	t := l.t
 	t.Helper()
@@ -812,8 +737,6 @@ func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsRespon
 	return answer
 }
 
-// holdsNoSlot is nil when the daemon's state holds no admission slot for key, and otherwise says
-// which slot holders name it.
 func (l *ownerStepsRig) holdsNoSlot(key string) error {
 	l.t.Helper()
 	if active := l.d.state().Admission.Active; slices.Contains(active, key) {
@@ -822,8 +745,6 @@ func (l *ownerStepsRig) holdsNoSlot(key string) error {
 	return nil
 }
 
-// standingWait is the declared wait the state holds for key, nil for an issue whose worker holds
-// none.
 func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 	l.t.Helper()
 	for _, wait := range l.d.state().Issues[key].Waits {
@@ -834,8 +755,6 @@ func (l *ownerStepsRig) standingWait(key string) *api.WaitView {
 	return nil
 }
 
-// awaitNoSlot waits for key to hold no admission slot while the state names declared as the wait
-// its worker declared.
 func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
 	t := l.t
 	t.Helper()
@@ -845,8 +764,6 @@ func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
 	})
 }
 
-// awaitSlot waits for key to hold an admission slot again with no declared wait standing, which is
-// where the end of its worker's wait leaves it.
 func (l *ownerStepsRig) awaitSlot(key string) {
 	t := l.t
 	t.Helper()
@@ -855,9 +772,6 @@ func (l *ownerStepsRig) awaitSlot(key string) {
 	})
 }
 
-// settlementTold is every message the daemon has published to c's role topic that names the pull
-// request numbered number of the run's repository, which is what a CI settlement tells the workers
-// of its pull request.
 func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPublish {
 	l.t.Helper()
 	named := fmt.Sprintf("%s#%d", liveRepo, number)
@@ -870,8 +784,6 @@ func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPu
 	return told
 }
 
-// awaitSettlementTold waits for the daemon to tell c of the settlement of the pull request
-// numbered number, and answers the first message it told.
 func (l *ownerStepsRig) awaitSettlementTold(c *stepClaimant, number int) listenerPublish {
 	t := l.t
 	t.Helper()

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// releasedRig is the loop's rig for a tester whose claim the daemon released, with its
-// conversation, whose path it answers, and a recorder that keeps, at each wake, what Dispatch was
-// posted by then.
 func releasedRig(t *testing.T) (*rig, string) {
 	t.Helper()
 	r := newRig(t)
@@ -30,8 +27,6 @@ const (
 	numberedImplementerSession             = "ses_implementer_2"
 )
 
-// releasedNumberedImplementerRig keeps the rig's session-file fixture and records that session
-// as implementer-2 before the loop receives anything.
 func releasedNumberedImplementerRig(t *testing.T) (*rig, string) {
 	t.Helper()
 	r := newRig(t)
@@ -251,8 +246,6 @@ func TestIdleReleasedAgentsRepliesTheLoopDoesNotPostWakeIt(t *testing.T) {
 	})
 }
 
-// assertWoken holds a released agent's one question to the wake in place of a reply: woken, nothing
-// posted or passed on, path's conversation as it was before, and one wake carrying asked.
 func assertWoken(t *testing.T, r *rig, path, before, asked string) {
 	t.Helper()
 	q := r.only()
@@ -270,17 +263,10 @@ func assertWoken(t *testing.T, r *rig, path, before, asked string) {
 	}
 }
 
-// leaked is a word that every write recorded by recordWrites carries in its arguments or its
-// result: a wake names a write by its command, never by what it carried.
 const leaked = "sk-leak-7731"
 
-// recordedCalls is how many calls recordWrites records.
 const recordedCalls = 6
 
-// recordWrites records, as an answer's tools do before it ends, the calls it made for question: a
-// gh merge that exited 0, a gh read, a gh review whose outcome is unknown (no exit status), a
-// dispatch comment that exited 0, a dispatch read and a dispatch message whose outcome is unknown.
-// The four writes are the calls a wake names, and the two reads none.
 func recordWrites(r *rig, question string) error {
 	zero := 0
 	for _, call := range []store.AnswerToolCall{
@@ -309,9 +295,6 @@ func recordWrites(r *rig, question string) error {
 	return nil
 }
 
-// failCallsAfterAppended is the loop's store with one failure in it: the first read of a
-// question's recorded calls after the question is marked appended fails, as a connection reset or
-// a statement timeout fails it. Everything else is the real store.
 type failCallsAfterAppended struct {
 	Store
 	appended, failed bool
@@ -333,8 +316,6 @@ func (f *failCallsAfterAppended) AnswerToolCalls(ctx context.Context, question s
 	return f.Store.AnswerToolCalls(ctx, question)
 }
 
-// assertWakeNamesWrites holds r's one question to its one wake, want, and to nothing run again: the
-// model was called once, and the question's calls are the recordedCalls recordWrites recorded.
 func assertWakeNamesWrites(t *testing.T, r *rig, want string) {
 	t.Helper()
 	calls, err := r.st.AnswerToolCalls(r.ctx, r.only().ID)
@@ -427,15 +408,11 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 // released, the same hand-offs give nothing, and the decision goes to Decisions.
 func TestIdleReleasedAgentIsGivenWhatAsksItNothingAndNothingThatIsNotItsOwn(t *testing.T) {
 	daemon := intake.DispatchActor{Kind: "session", ID: dispatch.DaemonSessionPrefix + "legion"}
-	// The loop and its tools post in a stopped agent's session alone: there its mark is its own.
 	asker := intake.DispatchActor{Kind: "session", ID: "ses_asker"}
 	comment := dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": "c-root", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
 	decided := dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil))
 	ownAnswer := answerHandoff("ses_tester", "ses_asker", "evt-answer", "agent.ses_tester.kans", "Plum.\n\n"+intake.AnswerMarker+"0123 -->")
-	// Each Dispatch event comes in an envelope of its own. A hand-off told to the agent that names no
-	// item a question names (handoffMessage) is keyed by its envelope's dedupe key, so one that shared
-	// the root comment's envelope would share that comment's wake key and hide a wake it wrongly made.
 	ownEnvelope := func(h intake.Handoff, id string) intake.Handoff {
 		h.Envelope.EventID, h.Envelope.DedupeKey = id, id
 		return h
@@ -503,8 +480,8 @@ func TestIdleReleasedAgentsWakeNamesTheDecisionItGives(t *testing.T) {
 		name     string
 		handoff  intake.Handoff
 		answer   func(answer.Request) (answer.Reply, error)
-		decision string // the decision's id the wake names, "" for none
-		question bool   // whether a question is recorded, and holds the decision
+		decision string
+		question bool
 	}{
 		{name: "a decision that asks nothing", decision: "dispatch:35",
 			handoff: dispatchHandoff("ses_tester", answeredEvent(35, person, askID, "question", []string{"B"}, nil))},

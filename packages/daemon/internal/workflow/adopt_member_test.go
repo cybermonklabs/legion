@@ -40,8 +40,6 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 			ctx := t.Context()
 			pool := migratedPool(t)
 			live := seedAdmittedTree(t, pool, 1)
-			// The closed tree: its root finished with no linger left to run, and its member never
-			// started a phase.
 			seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: closedRoot, Project: "LEGION", Title: "Closed root", Phase: phase.Done, Generation: 3, Status: record.DoneStatus, Rank: "W"}, phase.Done)
 			parent := closedRoot

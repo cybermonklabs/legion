@@ -38,7 +38,6 @@ func TestURLPrintsNoCredentialOfAURLValue(t *testing.T) {
 			}
 		})
 	}
-	// The control: the rule on text keeps a password holding a "'" whole.
 	if shown := URLCredentials("http://" + user + ":" + password + "@127.0.0.1:13370"); !strings.Contains(shown, password[10:]) {
 		t.Fatalf("URLCredentials = %q, which this row expects to keep the password past its \"'\"", shown)
 	}

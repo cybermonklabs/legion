@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 )
 
-// overlaysVariable is Oh My Pi's list of settings overlays.
 const overlaysVariable = "PI_CONFIG_FILES"
 
 // OverlayEntries are the overlays a PI_CONFIG_FILES value names, in order, its empty entries left
@@ -107,16 +106,12 @@ func (r *OverlayReads) Unread(value []string) (alone []string, unread bool) {
 	return alone, true
 }
 
-// withOverlays is img with PI_CONFIG_FILES set to list alone.
 func (img Image) withOverlays(list []string) Image {
 	env := slices.DeleteFunc(slices.Clone(img.Env), func(pair string) bool { return strings.HasPrefix(pair, overlaysVariable+"=") })
 	img.Env = append(env, overlaysVariable+"="+strings.Join(list, ":"))
 	return img
 }
 
-// errorLine is Oh My Pi's own reason for a failed run: the last line of its output beginning
-// `error:` (Oh My Pi prints a source excerpt before it, which a cut of the whole output would keep
-// in its place), else the run's failure as it printed it.
 func errorLine(r ran) string {
 	lines := strings.Split(r.stderr+"\n"+r.stdout, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {

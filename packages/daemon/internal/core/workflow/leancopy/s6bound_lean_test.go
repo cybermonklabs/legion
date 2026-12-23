@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// Automatic restarts stop when worker losses for the same run reach launch_failure_limit (S6Bound).
-// Only worker loss adds to that count (S6LostFrame). The planted faults remove the bound or clear
-// the count when an agent becomes ready; either breaks the guarantee.
-
 var s6LostFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6LostFrame", "Workflow.step_lostWorkers")
 
 func TestLean_S6LostFrame_step_lostWorkers(t *testing.T) {

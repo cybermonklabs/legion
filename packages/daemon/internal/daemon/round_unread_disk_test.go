@@ -1,22 +1,5 @@
 package daemon
 
-// R7 of #5285 (spec v20, verification v15's c-round-keeps-unread-disk). An update
-// round replaces a pod only over a clean read of its workspace with R5's count, made through a
-// process in the pod: a live role's shim, or the pod's launcher where no role process runs. A turn
-// of the issue that starts after the read voids it, and the replacement's last word refuses.
-//
-// Over a round that does not break the pod — since dispatch://INFRA-4754 only the round the
-// project's controller asks for, as a drift that only drains opens no round — a read that finds
-// work origin does not hold, or that cannot be made, replaces nothing: the round ends with no
-// replacement, each claim that answered gets the task the round held, and the daemon records the
-// pod, the work and the moment as #4869 records a release's decline, which the idle release reads
-// as its own decline. The open phase's worker, where it is live, is told once; otherwise the
-// issue's architect is.
-//
-// The negative control is a production issue's round pod:d4a8d543-2094-4a47-9068-5e3f0642e2fb, which
-// replaced the pod at 2026-11-23T17:02:55Z with the tester failed and commits after e8bc366e
-// unpushed; on main the round's read decides nothing (replacePodForRound).
-
 import (
 	"encoding/json"
 	"errors"
@@ -35,32 +18,22 @@ import (
 )
 
 const (
-	// roundChangeHead is the working-copy commit of a read that finds a change in the working copy.
 	roundChangeHead = "5b7d9f1a3c5e7a9b1d3f5a7c9e1b3d5f7a9c1e3b"
-	// roundHeldTask is the task the round holds back from a claim that answered it.
-	roundHeldTask = "outbox:41"
-	// roundSweeps is how many sweeps a test runs to show that something does not happen.
-	roundSweeps = 3
+	roundHeldTask   = "outbox:41"
+	roundSweeps     = 3
 )
 
 var (
-	// roundUnpushed is a read of a workspace that holds one commit origin does not hold.
 	roundUnpushed = runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}
-	// roundClean is a read of a workspace that holds nothing origin does not hold.
-	roundClean = runtime.WorkspaceWork{Head: passedOverHead}
-	// roundChanged is a read of a working copy that holds a change.
-	roundChanged = runtime.WorkspaceWork{Head: roundChangeHead, Changed: true}
-	// errRoundRead is a read of the workspace that cannot be made.
-	errRoundRead = errors.New("no process of the pod reads a workspace")
+	roundClean    = runtime.WorkspaceWork{Head: passedOverHead}
+	roundChanged  = runtime.WorkspaceWork{Head: roundChangeHead, Changed: true}
+	errRoundRead  = errors.New("no process of the pod reads a workspace")
 )
 
-// workspaceReads is how many reads of the issue's workspace the runtime was asked for, through a
-// role's shim (WorkspaceWork) or through the pod's launcher (PodWorkspaceWork).
 func (r *podUpdateRig) workspaceReads() int {
 	return len(r.rt.CallsOf("WorkspaceWork")) + len(r.rt.CallsOf("PodWorkspaceWork"))
 }
 
-// architectNotices is every notice of kind to the issue's architect that the outbox holds.
 func (r *podUpdateRig) architectNotices(kind record.NoticeKind) []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice
@@ -76,7 +49,6 @@ func (r *podUpdateRig) architectNotices(kind record.NoticeKind) []record.Notice 
 	return notices
 }
 
-// roleMessagesTo is the body of every role message to role's claim that the outbox holds.
 func (r *podUpdateRig) roleMessagesTo(role claim.Role) []string {
 	r.t.Helper()
 	var bodies []string
@@ -92,7 +64,6 @@ func (r *podUpdateRig) roleMessagesTo(role claim.Role) []string {
 	return bodies
 }
 
-// keptReason is the reason of the issue's decline row ("" where none stands), and the pod it names.
 func (r *podUpdateRig) keptReason() (string, string) {
 	r.t.Helper()
 	var reason, pod string
@@ -103,31 +74,22 @@ func (r *podUpdateRig) keptReason() (string, string) {
 	return reason, pod
 }
 
-// answerRound opens the round over the drift, a reason of a kind that breaks the pod (breaking),
-// has the sweep ask each of answering, and has each answer (answerRoundOver).
 func (r *podUpdateRig) answerRound(drift string, answering ...claim.Role) {
 	r.t.Helper()
 	r.answerRoundOver(breaking(drift), answering...)
 }
 
-// answerControllersRound has the project's controller ask for the round over the rig's pod
-// (requestedRound), the one round that does not break the pod, has the sweep ask each of
-// answering, and has each answer.
 func (r *podUpdateRig) answerControllersRound(answering ...claim.Role) {
 	r.t.Helper()
 	newPodUpdateRoute(r.t, r.s, r.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 	r.answerAskedRound(answering...)
 }
 
-// controllers is role seeded in the round the project's controller asked for, which an earlier
-// daemon recorded: the round goes on past the boot under its own terms, and does not break the pod.
 func controllers(role podUpdateRole) podUpdateRole {
 	role.reasons = requestedPodUpdateReasons
 	return role
 }
 
-// roundEndsKept sweeps until every role of members records no round, and holds the end to one
-// with no replacement through a process or by issue.
 func (r *podUpdateRig) roundEndsKept(what string, members ...claim.Role) {
 	r.t.Helper()
 	for _, role := range members {
@@ -141,8 +103,6 @@ func (r *podUpdateRig) roundEndsKept(what string, members ...claim.Role) {
 	}
 }
 
-// noRoundOver sweeps roundSweeps times and holds the rig to opening no round over the kept pod and
-// asking for no replacement.
 func (r *podUpdateRig) noRoundOver(what string, roles ...claim.Role) {
 	r.t.Helper()
 	asks := len(r.rows(record.OutboxKindUpdateAsk))
@@ -163,8 +123,6 @@ func (r *podUpdateRig) noRoundOver(what string, roles ...claim.Role) {
 	}
 }
 
-// turn is one turn of role, a minute after the rig's clock stands: its start, and its end. The
-// read of the workspace a test scripts in during runs at the end, before the turn's end.
 func (r *podUpdateRig) turn(role claim.Role, during func()) {
 	r.t.Helper()
 	r.clock.advance(time.Minute)
@@ -182,12 +140,6 @@ func (r *podUpdateRig) turn(role claim.Role, during func()) {
 func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	t.Parallel()
 
-	// (1) The replacement through a process, with one claim of the issue failed, the open phase's
-	// worker (the implementer, the rig's issue being in implementing) a claim whose launch the wake
-	// pacing parked with no process, and every live role answered. The round ends with no
-	// replacement, the architect's held task goes out and starts a turn, and the architect is told
-	// once. Once a later turn has pushed the commit, the next round the controller asks for reads a
-	// clean workspace and replaces the pod.
 	t.Run("through a process", func(t *testing.T) {
 		t.Parallel()
 		parked := podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, contract: api.DaemonAPIVersion(),
@@ -227,7 +179,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the implementer was told %q, want nothing: it runs no process in the pod", messages)
 		}
 
-		// The held task's turn runs and ends, and nobody is told again.
 		rig.clock.advance(time.Minute)
 		rig.envoyTurn(claim.RoleArchitect)
 		rig.endTurn(claim.RoleArchitect, roundHeldTask)
@@ -236,16 +187,11 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the architect was told %d times, want once", len(told))
 		}
 
-		// The next turn pushes the commit, and the next round the controller asks for reads a clean
-		// workspace and replaces the pod.
 		rig.turn(claim.RoleArchitect, func() { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean) })
 		rig.answerControllersRound(live...)
 		rig.awaitReplacement(1, "once the commit was pushed and the next round answered")
 	})
 
-	// (2) A round past its bound, held there by the implementer's turn, whose working copy holds a
-	// change: nothing is replaced, the turn runs on, and the implementer, the open phase's worker,
-	// is told once.
 	t.Run("past the bound over a turn", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -275,8 +221,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 
-	// (3) The replacement by issue, no role process in the pod: the pod's launcher reads the
-	// workspace, and nothing is replaced.
 	t.Run("by issue", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, controllers(answeredThenSuspended(claim.RoleTester)),
@@ -300,8 +244,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 
-	// (4) The launch for a round that is over: the pod's launcher reads the workspace, and the
-	// launch keeps the pod and starts its role in it.
 	t.Run("at the launch", func(t *testing.T) {
 		t.Parallel()
 		const launching = claim.RoleTester
@@ -332,8 +274,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 
-	// (5) A read that cannot be made: nothing is replaced. Once the read can be made and finds
-	// nothing, after a turn of the issue, the next round replaces the pod.
 	t.Run("a read that cannot be made", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -353,8 +293,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		rig.awaitReplacement(1, "once the read could be made and found nothing")
 	})
 
-	// (6) Past the bound, a read that finds nothing, and then a turn of the issue that starts
-	// before the replacement's last word: the pod is not replaced at that sweep.
 	t.Run("a turn after the read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -388,12 +326,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 
-	// (7) Case (2) on a kept volume that the issue's next pod mounts. R7 makes no exception for
-	// such a disk: a round that does not break the pod replaces nothing there either, a turn that
-	// runs at the bound included, although a replacement would leave the files on the volume, since
-	// it stops that turn and its subagents. As in case (2) the read finds the change in the working
-	// copy, so the kept volume is the one difference: nothing is replaced, the turn runs on, and the
-	// implementer, the open phase's worker, is told once.
 	t.Run("a kept volume past the bound over a turn", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -424,8 +356,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		}
 	})
 
-	// The controls: each round over a workspace that holds nothing origin lacks replaces the pod at
-	// its sweep.
 	t.Run("control through a process", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

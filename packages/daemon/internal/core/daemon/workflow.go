@@ -76,7 +76,6 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 	return st.s, st.effects
 }
 
-// workflowRouting holds one workflow step under way.
 type workflowRouting struct {
 	l       Limits
 	s       WorkflowState
@@ -112,7 +111,6 @@ func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Eff
 	}
 }
 
-// give applies e to the table; e is no point event, so the table answers no work point.
 func (st *workflowRouting) give(e TableEvent) {
 	next, effects := StepTable(st.l, st.s.Table, e)
 	st.s.Table = next

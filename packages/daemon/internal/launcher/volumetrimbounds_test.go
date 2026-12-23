@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The bounds on what a role's tree can make the sweep spend: time inside the walk of one entry,
-// handles on directories of the Go build cache, the used-path set, the sweep's reason and its
-// lines of the pod's log. The file builds only under Linux because the cases drive the sweep
-// through volumetrim_test.go's fixture, which does.
-
 // The listing reads an entry's age by walking its whole tree, and one entry a role made deep is
 // a walk of any length: the sweep's three endings are asked before every directory that walk
 // opens, so a budget that runs out inside it cuts the listing there, and the entry, whose newest
@@ -105,7 +100,6 @@ func TestOnlyADirectoryNamedAsGoNamesAShardIsOpenedAsOne(t *testing.T) {
 	}
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 
-	// "00" is the fixture's own shard, holding a name that is no entry (buildRoots).
 	if want := []string{"00", "ab"}; !slices.Equal(shards, want) {
 		t.Errorf("the sweep held %d shard directories open, want %v alone: %d of them were named by a role; held %v",
 			len(shards), want, len(shards)-len(want), shards[:min(len(shards), 10)])
@@ -528,7 +522,7 @@ func TestTheTrimmerHoldsTheNewestThreeFaultsAndCountsAFourth(t *testing.T) {
 		if off := tr.fault(fmt.Sprintf("panic %d", at), []byte("the stack")); off {
 			t.Fatalf("fault %d switched the trimmer off, want it on: no two of them are in a row", at+1)
 		}
-		tr.ran(readingRow) // a reading run to its end between two faults, which ends their row (tick)
+		tr.ran(readingRow)
 		held, dropped := min(at+1, most), max(0, at+1-most)
 		if len(tr.faults) != held || tr.faultsDropped != dropped {
 			t.Errorf("after %d faults the trimmer holds %d and counts %d more, want %d held and %d counted", at+1, len(tr.faults), tr.faultsDropped, held, dropped)

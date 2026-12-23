@@ -29,24 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// These tests hold the reply to one transaction's COMMIT, or cut its connection, on the way
-// between the daemon and a real PostgreSQL (testdb.CommitFaults), and read what the daemon did
-// with the work that transaction's commit runs: admission's slot line, the lane wake of a
-// released notice, the clearing of a held root. A write whose commit landed keeps that work,
-// whether its reply came after its caller's cancel or the store could say only later that it
-// committed; a write whose commit never landed runs none of it, and its retry does.
-
-// faultMatch is the SQL every transaction that serializes with the facts sends (its take of the
-// project barrier held exclusive): an admission reconcile's and a fact's.
 const faultMatch = "legion_take_exclusive"
 
-// noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
-// once its transaction has committed (outbox.releaseWaiting).
 const noticesReleasedMessage = "outbox notices released: their architect is ready"
 
-// faultedPools is one cloned database reached two ways: direct, which seeds and observes, and
-// faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both are
-// the daemon's guarded pool (store.Pool), closed before the proxy and the clone at the test's end.
 func faultedPools(t *testing.T) (direct, faulted *store.Pool, fault *testdb.CommitFault) {
 	t.Helper()
 	direct = openGuardedPool(t, testpg.Clone(t, "legion_commit_outcome_test"))
@@ -54,18 +40,12 @@ func faultedPools(t *testing.T) (direct, faulted *store.Pool, fault *testdb.Comm
 	return direct, faulted, fault
 }
 
-// faultedPoolOf is direct's database through a proxy whose armed fault holds or cuts one
-// transaction's commit, as the daemon's guarded pool, closed before the proxy at the test's end.
 func faultedPoolOf(t *testing.T, direct *store.Pool) (*store.Pool, *testdb.CommitFault) {
 	t.Helper()
 	proxied, fault := testdb.CommitFaults(t, direct.Config().ConnString())
 	return openGuardedPool(t, proxied), fault
 }
 
-// faultedStoreOf is st's database opened as a second store through a proxy whose armed fault holds
-// or cuts one transaction's commit, closed before the proxy at the test's end. A runtime that
-// takes it in place of st takes its Pool in place of st's too, since an owner opens its
-// transaction on its store's pool and the store's methods join it there.
 func faultedStoreOf(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
@@ -77,7 +57,6 @@ func faultedStoreOf(t *testing.T, st *store.Store) (*store.Store, *testdb.Commit
 	return opened, fault
 }
 
-// openGuardedPool is the daemon's guarded pool on dsn, closed when the test ends.
 func openGuardedPool(t *testing.T, dsn string) *store.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(context.Background(), dsn)
@@ -88,9 +67,6 @@ func openGuardedPool(t *testing.T, dsn string) *store.Pool {
 	return testpg.ForProject(pool).(*store.Pool)
 }
 
-// cancelWhileCommitting cancels a write that is still waiting for its commit's reply, and returns
-// what the write returned. A write that returned before the cancel fails the test: its reply came
-// first, so the cancel tested nothing.
 func cancelWhileCommitting(t *testing.T, done <-chan error, cancel context.CancelFunc) error {
 	t.Helper()
 	select {
@@ -108,12 +84,8 @@ func cancelWhileCommitting(t *testing.T, done <-chan error, cancel context.Cance
 	}
 }
 
-// listedRoot is the root the reconcile tests list: recorded at admitted with no slot, and
-// listed level with its record, so the reconcile's admission pass gives it the one free slot.
 const listedRoot = "CAPTURE-1"
 
-// reconcileRig is the workflow runtime of the reconcile tests on the faulted pool, the listing it
-// reconciles, and where its log lines go.
 type reconcileRig struct {
 	direct  *store.Pool
 	fault   *testdb.CommitFault
@@ -138,9 +110,6 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 	return &reconcileRig{direct: direct, fault: fault, logged: logged, w: w, listing: listing}
 }
 
-// reconcile reconciles the rig's listing as a recovery does (recoverRepositories): outside the
-// boot, judging the summaries its keep keeps, here every one. The keys it refused, older than an
-// applied fact, are none here: the rig applies no fact.
 func (r *reconcileRig) reconcile(ctx context.Context) error {
 	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil)
 	return err
@@ -209,7 +178,6 @@ func TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry(t *testing.T) {
 	}
 }
 
-// laneWakes records the issue of each lane wake a transaction's commit hooks make.
 type laneWakes struct {
 	mu     sync.Mutex
 	issues []string
@@ -221,19 +189,14 @@ func (l *laneWakes) wake(issue string, _ record.OutboxKind) {
 	l.issues = append(l.issues, issue)
 }
 
-// sorted is each woken issue, sorted.
 func (l *laneWakes) sorted() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Sorted(slices.Values(l.issues))
 }
 
-// releasedLanes is the lane wakes the notice tests' one release makes: the root's two notices and
-// another tree's root's one, while the sub-architect's notice keeps its time.
 var releasedLanes = []string{"LEGION-1", "LEGION-1", "LEGION-9"}
 
-// noticeRig is a runner on the faulted pool whose records wake lanes, over the notices of
-// TestAReadyArchitectReleasesOnlyItsOwnNotices, seeded through the direct pool.
 type noticeRig struct {
 	direct *store.Pool
 	fault  *testdb.CommitFault
@@ -259,10 +222,10 @@ func newNoticeRig(t *testing.T) *noticeRig {
 		issue   string
 		resends int
 	}{
-		{"LEGION-1", 1}, // a re-held copy of the root's
-		{"LEGION-1", 0}, // the root's, held on backoff
-		{"LEGION-3", 1}, // the sub-architect's: LEGION-3 is under LEGION-2, whose sub-architect runs
-		{"LEGION-9", 1}, // another tree's root's
+		{"LEGION-1", 1},
+		{"LEGION-1", 0},
+		{"LEGION-3", 1},
+		{"LEGION-9", 1},
 	} {
 		enqueueOutbox(t, direct, records, mustOutboxRow(t, c.issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: c.resends}, later))
 	}
@@ -273,13 +236,11 @@ func newNoticeRig(t *testing.T) *noticeRig {
 	return &noticeRig{direct: direct, fault: fault, logged: logged, wakes: wakes, runner: runner, now: now}
 }
 
-// release releases the notices waiting for LEGION-1's and LEGION-9's architects.
 func (r *noticeRig) release(t *testing.T, ctx context.Context) error {
 	t.Helper()
 	return r.runner.releaseWaiting(ctx, architectTopicToken(t, "LEGION-1"), architectTopicToken(t, "LEGION-9"))
 }
 
-// due is how many notices the direct pool reads as due at the rig's moment.
 func (r *noticeRig) due(t *testing.T) int {
 	t.Helper()
 	var due int
@@ -383,8 +344,6 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	}); err != nil {
 		t.Fatalf("seed roots: %v", err)
 	}
-	// LEGION-HELD's summary stands ahead of its record, so the reconcile holds it; the target is
-	// past anything the stream's ack floor reaches, so only an idle reading releases it.
 	reconcileAdmission(t, direct, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
@@ -392,11 +351,8 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
-	// Keep the release itself responsible for the grant, even while its commit reply is lost.
 	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
 
-	// The id the hold-release poll gives this reading (pollHoldReleaseWith), so each retry below
-	// is the poll's own retry of the same reading.
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
 	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)

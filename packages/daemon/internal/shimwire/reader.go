@@ -13,12 +13,8 @@ import (
 // buffer for.
 var ErrLineTooLong = errors.New("shimwire: line exceeds the plain-frame limit")
 
-// The bytes of a line excluding the newline that terminates it: MaxFrameBytes is the limit
-// including it (worker-rpc.ts:8-9).
 const maxLineBytes = MaxFrameBytes - 1
 
-// The initial read buffer. A plain frame is a few hundred bytes; only an rpc_chunk line (~350
-// KiB) grows past this, and it grows once per reader.
 const readBufferBytes = 64 << 10
 
 // Reader splits a byte stream into the newline-delimited lines the NDJSON framing produces,
@@ -86,8 +82,6 @@ func (r *Reader) ReadLineWithOriginal() ([]byte, []byte, error) {
 			}
 			r.acc = append(r.acc, slice...)
 			line = r.acc
-			// The accumulator is reused from here; the line the caller gets is valid exactly
-			// until the next call, which is the contract above.
 			r.acc = r.acc[:0]
 		}
 		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {

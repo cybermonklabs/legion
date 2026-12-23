@@ -17,17 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
-// doneByChecksVersion is the version of the migration this file tests, so each test can migrate
-// through everything before it whatever lands beside it.
 const doneByChecksVersion = 20261201223437
 
-// doneByChecksRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const doneByChecksRelease = "the release that closes an issue when its checks pass"
 
-// doneByChecksWayBack is the migration's way back as its header's last paragraph carries it, cut in
-// its two blocks: block A, which runs once for each project with <PROJECT> its key, and block B,
-// which runs once after it.
 func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {
 	t.Helper()
 	block := wayBackOf(t, doneByChecksVersion, doneByChecksRelease)
@@ -39,8 +32,6 @@ func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {
 	return blockA, blockB
 }
 
-// wayBackConn is a connection of its own to store's database that keeps each notice the server
-// sends it, as psql prints them: block A prints its lists as notices.
 type wayBackConn struct {
 	conn    *pgx.Conn
 	notices []string
@@ -62,9 +53,6 @@ func openWayBackConn(t *testing.T, store *Store) *wayBackConn {
 	return w
 }
 
-// run runs block as an operator runs it in psql, with <PROJECT> replaced by project where it is
-// block A, and answers the notices it printed. A block that fails leaves its transaction rolled
-// back, as psql leaves it once the operator ends the failed transaction.
 func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error) {
 	t.Helper()
 	w.notices = nil
@@ -77,8 +65,6 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 	return slices.Clone(w.notices), err
 }
 
-// runTheWaysBack uses the shared chain runner with this connection's notice capture
-// and failed-transaction cleanup. A zero top includes every migration above below.
 func runTheWaysBack(t *testing.T, conn *wayBackConn, below, top int, projects ...string) {
 	t.Helper()
 	testrollback.Run(t, below, top, projects, func(block string) error {
@@ -87,9 +73,6 @@ func runTheWaysBack(t *testing.T, conn *wayBackConn, below, top int, projects ..
 	})
 }
 
-// schemaShape is what a daemon reads of a schema: each column with its type, nullability and
-// default, each constraint, each function with its definition, each index, and the versions
-// recorded, each as one line, sorted.
 func schemaShape(t *testing.T, store *Store) []string {
 	t.Helper()
 	var shape []string
@@ -98,8 +81,6 @@ func schemaShape(t *testing.T, store *Store) []string {
 			from information_schema.columns where table_schema = current_schema()`,
 		`select 'constraint ' || conrelid::regclass::text || '.' || conname || ' ' || pg_get_constraintdef(oid)
 			from pg_constraint where connamespace = current_schema()::regnamespace`,
-		// An extension's functions are the server's, not the migrations': the pod's test Postgres
-		// puts pgvector in template1, and pg_get_functiondef refuses its aggregates.
 		`select 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') ' || pg_get_functiondef(p.oid)
 			from pg_proc p where p.pronamespace = current_schema()::regnamespace
 			and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`,
@@ -112,8 +93,6 @@ func schemaShape(t *testing.T, store *Store) []string {
 	return shape
 }
 
-// shapeDiff is what got holds besides want and what it lacks of it, so a failure names the lines
-// that differ rather than two whole schemas.
 func shapeDiff(got, want []string) (extra, missing []string) {
 	for _, line := range got {
 		if !slices.Contains(want, line) {
@@ -128,8 +107,6 @@ func shapeDiff(got, want []string) (extra, missing []string) {
 	return extra, missing
 }
 
-// doneByChecksIssue is the insert of one issue as this release writes it: the phase, the status,
-// the generation, the tree's generation and the merge it names.
 func doneByChecksIssue(key, tree, phase, status string, generation, treeGeneration int) string {
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		tree_generation, merge_number, merge_sha, close_wait_since)
@@ -172,10 +149,6 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		phase.Merging: "retro", phase.Done: "done", phase.Held: "in_progress",
 	}
 	for n, at := range phase.All {
-		// phase.All now holds phase.Verifying, the phase this migration adds to issues_phase_check;
-		// writing it before the migration is what LEGION-399 below proves the check refuses. The
-		// store below this migration has every other phase, so this loop writes each of those and
-		// the test writes verifying itself after the migration.
 		if at == phase.Verifying {
 			continue
 		}
@@ -195,8 +168,6 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 	}
 	execAll(t, store, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
 		values ('LEGION-301', 'LEGION', 'LEGION-301', 'acme/widgets', 12, 'd4e5f6', now(), now() + interval '336 hours')`)
-	// A claim and its pending delivery, so the migration's add of pending_task_deliveries.start_at
-	// runs over a real row and the read below sees what the upgrade left on it.
 	execAll(t, store,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -293,8 +264,6 @@ func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, treeRunVersion-1)
 	execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "admitted", "todo", 1, 1))
-	// The release before re-admits the root: its generation rises and tree_generation stays where
-	// the migration left it.
 	execAll(t, store, `update issues set generation = generation + 1 where key = 'ACME-1'`)
 	carried := `{"items": [{"issue": "ACME-1", "audience": "architect", "step": "spec", "from": null, "to": 2, "generation": 2, "tree_generation": 2}]}`
 	counted := rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb)`, carried))
@@ -303,21 +272,11 @@ func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	}
 }
 
-// doneByChecksRow is the insert of one outbox row of kind on issue, due now, that carries payload.
 func doneByChecksRow(kind, issue, payload string) string {
 	return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)
 }
 
-// seedTheWait is a store migrated to this release, holding what block A acts on for project: a
-// root in verifying at generation 3 whose tree's generation is 2, since a next change raised its
-// own, with an open defect and a withdrawn one, a child at work, the outbox rows of the kinds and
-// fields the release before cannot decode, and a suspension, a release and a workspace check of the
-// child that name the tree's generation 2. Its notices are one of each kind of the close on checks
-// this release writes, in each outbox kind that carries it: the architect's notice of each,
-// next-change-count's controller notice too, and closed-check-failed, the controller's alone. It
-// queues no branch-refused notice, which the way back of 20261202160500_branch_refusals deletes
-// before block A runs in these tests (TestTheWayBackOfDoneByChecks queues one after it).
 func seedTheWait(t *testing.T, store *Store, project string) {
 	t.Helper()
 	root, child := project+"-1", project+"-2"
@@ -532,7 +491,6 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		if _, err := conn.run(t, blockB, ""); err != nil {
 			t.Fatalf("run block B once block A ran for OTHER: %v", err)
 		}
-		// Block A run again after block B reads no table and no column it dropped.
 		if notices, err := conn.run(t, blockA, "ACME"); err != nil || len(notices) != 0 {
 			t.Fatalf("block A again after block B = %q, %v, want nothing printed and no failure", notices, err)
 		}
@@ -598,7 +556,6 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)
 				}
 			}
-			// The set ends at this migration, so no migration above it reaches the rows read below.
 			set := slices.Clone(all[:index+1])
 			if tc.cut {
 				set[index].SQL = strings.ReplaceAll(set[index].SQL, "'retro_bound',", "")

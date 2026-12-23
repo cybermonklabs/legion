@@ -37,7 +37,6 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 	})
 	switch {
 	case readErr != nil:
-		// recordedVersions names the step that failed; only the transaction's own errors get one.
 		return 0, readErr
 	case err != nil:
 		return 0, fmt.Errorf("read schema_version: %w", err)
@@ -58,11 +57,6 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 	return applied, nil
 }
 
-// recordedVersions is every version schema_version records: the set Migrate reads once, before it
-// applies anything. A database without the schema_version table records none: migration 1 is what
-// creates it. The cast holds the result at bigint whichever type the column has, so a connection
-// that read the versions before a timestamped migration widened the column is not left with a
-// cached plan whose result type changed.
 func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	exists, err := SchemaVersionExists(ctx, tx)
 	if err != nil || !exists {
@@ -83,11 +77,6 @@ func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	return recorded, nil
 }
 
-// applyMigration runs one migration unless the database already records it, and reports whether it
-// ran. The check, the migration and the record share one transaction on a session of its own
-// (Session.Migrate), which holds the migration lock to its end and resets the session before its
-// connection goes back. A failed reset does not change the answer: the migration has already
-// committed or rolled back, and the connection is closed, not pooled.
 func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (bool, error) {
 	session, err := p.Session(ctx)
 	if err != nil {
@@ -151,11 +140,6 @@ func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *
 	})
 }
 
-// widenSchemaVersion makes schema_version.version a bigint when it is still the integer 0001_init
-// created: a 14-digit timestamp version is past int4's 2147483647, so the first such migration a
-// database takes widens the column in its own transaction, before its row goes in. A column already
-// widened is left alone, so this runs once however many timestamped migrations follow, and a
-// database that has yet to create the table (migration 1 is what creates it) has nothing to widen.
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	var dataType string
 	err := tx.QueryRow(ctx, `select data_type from information_schema.columns
@@ -175,10 +159,6 @@ func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	return nil
 }
 
-// versionRecorded answers whether this database has already taken a migration. A database without
-// the schema_version table has taken none: migration 1 is what creates it. The parameter is a
-// bigint whatever the column still is: a 14-digit version has to reach the comparison to answer
-// that it was never applied, which is what makes the widening run.
 func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, error) {
 	exists, err := SchemaVersionExists(ctx, tx)
 	if err != nil || !exists {

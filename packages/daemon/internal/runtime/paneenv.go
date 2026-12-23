@@ -128,19 +128,6 @@ const PersonTradeOff = "off"
 // rather than going unchecked.
 var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
-// urlPassword is whether value holds a URL that carries a password, anywhere in it: a database
-// URL, a NATS URL with credentials, one of a comma-separated list of either, or one inside
-// another's query. Every "://" begins a URL, whatever stands before it, and each URL runs to the
-// value's end, so that nothing a reader takes as part of it (another URL in a query value, a
-// space, a "#") cuts it short. What follows a URL can only add a password to it, and the next URL
-// of a list is read again from its own "://", so its query is no parameter value of the first's.
-//
-// Each URL is read as a postgres:// URL, whatever its scheme, by pgdsn.URLHasPassword, the one
-// reader of where a URL holds a password, for pgx and for the URL readers of other clients (Go's
-// net/url, which a NATS client reads its URL with, and the WHATWG parser): the user info,
-// `scheme://user:password@`, and the query's `password` and `sslpassword`, the login's password
-// and the pass phrase of the client key a connection authenticates with, which the deployment
-// guide's `PGSSLPASSWORD` row keeps out of a pane for the same reason.
 func urlPassword(value string) bool {
 	for rest := value; ; {
 		start := strings.Index(rest, "://")
@@ -206,8 +193,6 @@ func PaneVariableRefusal(name, value string) string {
 	return ""
 }
 
-// airlockProxyNames are the proxy variables `agent-secrets NAME -- command` sets to the airlock's
-// URL (AirlockProxy).
 var airlockProxyNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
 
 // AirlockProxy is each proxy variable of environ, a daemon's own environment, that names the

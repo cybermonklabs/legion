@@ -54,14 +54,10 @@ func TestALongCauseIsCutAtARuneBoundary(t *testing.T) {
 	}
 }
 
-// plantedToken is the credential the URL credential tests plant in a URL, of no real token's
-// shape: a text that holds any four bytes of it in a row holds a part of it (partOf).
 const plantedToken = "qZxVkWjYpQrTfHbN"
 
-// plantedUserinfo is a userinfo whose password is plantedToken, written apart from any URL.
 const plantedUserinfo = "user:" + plantedToken
 
-// partOf is the first four bytes in a row of planted that text holds, and "" where it holds none.
 func partOf(text, planted string) string {
 	for i := 0; i+4 <= len(planted); i++ {
 		if piece := planted[i : i+4]; strings.Contains(text, piece) {
@@ -79,15 +75,12 @@ func TestACauseCutAtItsBoundKeepsNoPartOfAURLCredential(t *testing.T) {
 	t.Parallel()
 	what := "the daemon could not read " + checkRepository.String() + " at leak-check-v15"
 	download := "codeload.example/" + checkRepository.String() + "/legacy.tar.gz/refs/tags/leak-check-v15"
-	// credential is what the URL rule takes out of the URL, and shown what it writes there.
 	for _, tc := range []struct{ name, url, credential, shown string }{
 		{"a token in the query", "https://" + download + "?token=" + plantedToken, "?token=" + plantedToken, ""},
 		{"a token in the userinfo", "https://" + plantedUserinfo + "@" + download, plantedUserinfo + "@codeload.example", redact.URLWithCredentials},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			head := RefusalPrefix + what + ": "
-			// The padding puts the token's first eight bytes before the cut of the sentence as
-			// written, and the rest after it.
 			pad := strings.Repeat("x", maxCauseBytes-8-len(head)-len(` Get "`)-strings.Index(tc.url, plantedToken))
 			text := pad + ` Get "` + tc.url + `": dial tcp 127.0.0.1:9: connect: connection refused` + strings.Repeat(", and the words go on", 12)
 			if written := head + text; partOf(written[:maxCauseBytes], plantedToken) == "" {

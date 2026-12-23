@@ -11,8 +11,6 @@ import (
 
 const codecSeed = 6532
 
-// codecFacts is the facts of 200 seeds of the generator, as the copy reads them, after the zero
-// value; codecWaits is Go's wait of each.
 func codecFacts() ([]Facts, []record.CloseWait) {
 	facts, waits := []Facts{{}}, []record.CloseWait{{}}
 	for seed := uint64(codecSeed); seed < codecSeed+200; seed++ {

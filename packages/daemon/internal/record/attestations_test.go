@@ -110,8 +110,6 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		return Attestation{Issue: issue.Key, Generation: generation, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 1,
 			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}
 	}
-	// Each attestation's issue and generation holds a plan of tasks a and c, c's tester at place 1,
-	// as an attestation's row requires (task_attestations' foreign key to its plan's tasks).
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
 		v, tasks, steps := ownersPlan(key, generation, 1, planOwner, planGivenAt)
 		tasks[0].Needs = nil
@@ -132,7 +130,6 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		}{{open.Key, open.Generation}, {open.Key, open.Generation - 1}, {done.Key, done.Generation}, {other.Key, other.Generation}} {
 			seedPlan(tx, plan.key, plan.generation)
 		}
-		// What an earlier release wrote: the rows, and no outbox row for any of them.
 		for _, a := range []Attestation{earlier(open, open.Generation), earlier(open, open.Generation-1), earlier(done, done.Generation), earlier(other, other.Generation)} {
 			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'')`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict)

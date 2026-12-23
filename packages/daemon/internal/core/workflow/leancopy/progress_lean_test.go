@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The progress guarantee (INFRA-6532): every open task of an issue that wants agents has a next move after every
-// fact, over #10082's copy. Each theorem below rests only on Lean's three standard axioms and is in the gate's
-// required set (leanlink's Verify). The guarantee's theorems themselves (fact_keeps_progress_step,
-// run_keeps_progress_step, plan_carried_out_step) rest on the SHARED stalls' sorries and are not registered:
-// Cores/Workflow/README.md lists those sorries.
-
 var progressModFaultsProgressAttesterUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
 	"Workflow.Faults.ProgressAttesterUnreadWaits.refutes",
 	"Workflow.Faults.ProgressAttesterUnreadWaits.control")

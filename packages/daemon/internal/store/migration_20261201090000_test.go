@@ -16,23 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retroBesideMergeVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const retroBesideMergeVersion = 20261201090000
 
-// retroBesideMergeRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const retroBesideMergeRelease = "the release that runs the retro beside the merge"
 
-// The column the migration adds, as the tests of this file read it: whether it stands, and each
-// run's mark by its issue.
 const (
 	retroBesideMergeColumn = `select count(*)::text from information_schema.columns where table_name = 'run_retros' and column_name = 'retro_beside_merge'`
 	retroBesideMergeMarks  = `select issue || ' ' || retro_beside_merge::text from run_retros order by issue`
 )
 
-// wayBackDroppedTheMark fails t unless the way back dropped the column and deleted the migration's
-// version row, so that the roll-forward's Migrate applies the file again.
 func wayBackDroppedTheMark(t *testing.T, store *Store) {
 	t.Helper()
 	if got := rowsAsText(t, store, retroBesideMergeColumn+` union all select count(*)::text from schema_version where version = $1`,
@@ -41,9 +33,6 @@ func wayBackDroppedTheMark(t *testing.T, store *Store) {
 	}
 }
 
-// insertRun inserts the run_retros row of issue's generation 1, in the tree of its own key, naming
-// every column a run's start names but retro_beside_merge: the row takes the default the store
-// stands at, none before the migration.
 func insertRun(t *testing.T, store *Store, issue string) {
 	t.Helper()
 	if _, err := store.Pool().Exec(t.Context(), `insert into run_retros (issue, generation, tree, started_at) values ($1, 1, $1, now())`, issue); err != nil {
@@ -51,9 +40,6 @@ func insertRun(t *testing.T, store *Store, issue string) {
 	}
 }
 
-// putTaskAt writes the plan of key's generation, one task of an implementation and a review step,
-// moves that task to place, running, as record.Postgres.MoveTask writes the move, and answers the
-// task's stored identity.
 func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, generation uint64, given time.Time, place record.TaskPlace) (record.TaskID, error) {
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: given}
@@ -72,8 +58,6 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 	return id, records.MoveTask(ctx, tx, id, place, record.TaskRunning)
 }
 
-// rowsByFirstWord is each row query answers on store, as rowsAsText reads it, by its first word:
-// the rest of the row after that word's space.
 func rowsByFirstWord(t *testing.T, store *Store, query string) map[string]string {
 	t.Helper()
 	rows := map[string]string{}
@@ -84,10 +68,6 @@ func rowsByFirstWord(t *testing.T, store *Store, query string) map[string]string
 	return rows
 }
 
-// retroBesideMergeHolds is where each issue with a task stands and where that task stands, by the
-// issue's key: the issue's phase, the phase its hold is from and why, then the task's place, its
-// state and, for a held task, the reason it is held (plan_tasks.hold_reason): what the release
-// before reads to release a parent held for its children.
 func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
 	t.Helper()
 	return rowsByFirstWord(t, store, `select i.key || ' ' || i.phase || ' ' || coalesce(i.held_from, '') || ' ' || coalesce(i.hold_reason, '')
@@ -192,8 +172,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 					return err
 				}
 			default:
-				// The issue's hold holds its task for the same reason, as the move into the hold
-				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
 				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}
@@ -425,8 +403,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			from outbox where kind in ('retro_bound', 'supervise') order by issue, kind, payload->>'retroRun' nulls first`
 		served = `select c.issue || ' ' || c.serving_retro_run::text || ' ' || coalesce(d.retro_run::text, 'none')
 			from claims c left join pending_task_deliveries d on d.claim_token = c.token order by c.issue`
-		// The step rows the test wrote, of task a: the seeds' runs, of the task default, are the walk
-		// each seed stood its issue on.
 		steps = `select issue || ' ' || kind || ' ' || run from step_starts where task = 'a' order by issue, kind`
 	)
 	before := rowsByFirstWord(t, store, runs)
@@ -485,8 +461,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		t.Errorf("the retro step rows after the way back = %v, want %v: the release before holds several runs of an issue open at once and ends LEGION-214's retro at its next settle of the issue", got, want)
 	}
 	wayBackDroppedTheMark(t, store)
-	// Roll-forward re-applies 20261201090000 cleanly over the kept 'return' and 'next_change' rows
-	// (LEGION-219, LEGION-220).
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}

@@ -132,7 +132,6 @@ func TestRolePromptFileRefusals(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "blank.md"), []byte(" \t\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			// A directory is not a regular file, even when the tests run as root.
 			if err := os.Mkdir(filepath.Join(dir, "directory.md"), 0o700); err != nil {
 				t.Fatal(err)
 			}

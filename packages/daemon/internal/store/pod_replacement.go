@@ -101,10 +101,8 @@ func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodR
 	return nil
 }
 
-// replacementColumns is what scanReplacements reads of each row, in its order.
 const replacementColumns = `operation, issue, pod_uid, takes, target_uid, with_pod, coalesce(pause_hold_id, 0), record::text`
 
-// scanReplacements is every record rows hold, in their order: rows select replacementColumns.
 func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 	defer rows.Close()
 	var standing []PodReplacement
@@ -146,19 +144,10 @@ func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodRepla
 
 // PodReplacementFinish is what a finish of a record did (FinishPodReplacement).
 type PodReplacementFinish struct {
-	// Found is whether the record stood. A record that another finish took, or that a finish of
-	// the same act took before, is not found, and nothing is queued for it.
-	Found bool
-	// Yielded is whether the finish yielded to the record of another act that took the target: it
-	// took nothing and queued nothing, the read of its record moved onto that record where the
-	// yield answered so, and its record went, so one record stands for the one act.
+	Found   bool
 	Yielded bool
-	// Took is every record the finish took, oldest first: the finished record and each record its
-	// act took with it (takenWith). It is empty where the record was not found or the finish
-	// yielded.
-	Took []PodReplacement
-	// Told is whether the notice was queued.
-	Told bool
+	Took    []PodReplacement
+	Told    bool
 }
 
 // FinishPodReplacement finishes the record of operation, a replacement of issue's pod whose act is
@@ -308,20 +297,6 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 	return finish, nil
 }
 
-// takenWith is every record of standing, the issue's records oldest first with finished among
-// them, that the act finished records takes, in standing's order: finished itself, and every
-// other record by the targets each names (PodReplacement.Targets). The act takes its own targets.
-// A record whose own act is on a taken target is over, and so is each target it names beside its
-// own: the delete of a Sandbox took the live pod of that Sandbox (WithPod), so a record of that
-// pod's own act goes too, whichever record of the Sandbox's delete is the one finished. Every
-// record that names a taken target goes. A record that names a taken target beside its own act's
-// target goes, but the target of its own act is not taken by that: the suspension of a pod takes
-// no volume, so the finish of a round's act on the pod takes a launch's record of the Sandbox's
-// delete over that pod, and no other record of that Sandbox. That launch's delete may not have
-// come yet: the launch suspended the Sandbox over the pod and stopped before it, and the round's
-// finish takes its record all the same, and tells from the read that tells most of the two. When
-// the delete comes, with the next launch's record of it, its finish weighs that record's read, and
-// not the earlier launch's (the Legion reviewer's Minor on #5285 at 4b123279).
 func takenWith(finished PodReplacement, standing []PodReplacement) []PodReplacement {
 	taken := map[runtime.RecordedAct]bool{}
 	for _, target := range finished.Targets() {
@@ -349,9 +324,6 @@ func takenWith(finished PodReplacement, standing []PodReplacement) []PodReplacem
 	return took
 }
 
-// yieldTarget is the place in standing, the issue's records oldest first, of the newest record that
-// names the act that finished records as a target it takes beside its own (PodReplacement.Targets):
-// another act took that target with its own. ok is false where none does.
 func yieldTarget(finished PodReplacement, standing []PodReplacement) (to int, ok bool) {
 	for i, r := range slices.Backward(standing) {
 		if r.Act != finished.Act && slices.Contains(r.Targets(), finished.Act) {
@@ -375,11 +347,6 @@ func (s *Store) ForgetPodReplacement(ctx context.Context, project, issue, operat
 	return nil
 }
 
-// endTakenPodHold ends, through tx, which holds issue's pause lock, the hold a project's pause had
-// on issue's pod where finished's act took that pod (FinishPodReplacement says when and which), and
-// then retells through wakeTask the wakes of the issue that are still coming back. took is every
-// record the act takes, finished among them (takenWith). project is the project token, as
-// pod_replacements and pod_resumes hold it; the hold carries the pause's Dispatch key.
 func endTakenPodHold(ctx context.Context, tx pgx.Tx, project, issue string, finished PodReplacement, took []PodReplacement,
 	wakeTask func(kind, detail, task string) string) error {
 	pod := runtime.PodAct(finished.PodUID)

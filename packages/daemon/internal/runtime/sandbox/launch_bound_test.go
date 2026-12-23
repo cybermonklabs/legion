@@ -63,13 +63,6 @@ func TestALaunchTryEndsAtItsBoundNamingIt(t *testing.T) {
 	}
 }
 
-// awaitingItsRoleLauncher leaves spec's issue Sandbox Running with the pod a launch made and that
-// pod's role launchers bound to it, no launcher answering: the state a launch into it keeps its
-// pod in, so the try that follows runs no wait but awaitRoleLauncher's. A first launch, on a
-// context of its own, is cut short once the stores hold what awaitNewPod's predicate reads — the
-// Sandbox Running and a pod it owns — and the bind that follows has landed, which is what the next
-// launch's launcherBound reads of a pod it may keep. The rig starts no pod (autoStart), so the
-// launcher of that pod never says hello, here or in the try the caller measures.
 func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 	t.Helper()
 	l, err := g.r.prepare(spec)
@@ -211,7 +204,6 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	}
 }
 
-// countingTokens counts the provisioning-token mints of staticTokens.
 type countingTokens struct{ mints *atomic.Int32 }
 
 func (c countingTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -219,8 +211,6 @@ func (c countingTokens) Token(ctx context.Context, repo ghrepo.Repository) (stri
 	return staticTokens{}.Token(ctx, repo)
 }
 
-// countingStore counts the store reads a launch makes (ensureSandbox, provision) over the rig's
-// store.
 type countingStore struct {
 	Store
 	reads *atomic.Int32
@@ -247,8 +237,6 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 		o.Store = countingStore{Store: o.Store, reads: &reads}
 	}))
 	tester := g.spawn(workerSpec(t))
-	// The merger's Secret, the last of the pod's six a start reads (launcherBound), binds another
-	// pod: the reviewer's start reads every binding, finds the pod unbound, and replaces it.
 	editSecret(g, roleSecretName(tester.Sandbox.Name, claim.RoleMerger), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
@@ -274,9 +262,6 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 		}
 		t.Fatalf("the replacing try made %d bounded calls, more than the %d relaunchCalls counts; its requests:\n%s", calls, relaunchCalls(len(claim.Roles)), strings.Join(listed, "\n"))
 	}
-	// One credential per App role of the pod, not per claim role: a bundle is the App role and
-	// the repository and nothing else, so the launch builds one for each of its two Apps and
-	// hands it to the roles that run as it (appauth.Bundles, gitHubBundles).
 	if frames != 1 || mints.Load() != 2 || renders.Load() != int32(len(appauth.Roles)) {
 		t.Fatalf("the replacing try sent %d launcher frames, minted %d tokens and rendered %d credentials, want one Start, two mints (the provisioning token and the repository cache's) and one credential per App role",
 			frames, mints.Load(), renders.Load())

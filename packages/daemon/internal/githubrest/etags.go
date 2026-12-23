@@ -24,7 +24,6 @@ type ETags struct {
 	order   *list.List
 }
 
-// etagEntry is one URL's kept answer.
 type etagEntry struct {
 	url  string
 	etag string
@@ -37,8 +36,6 @@ func NewETags(limit int) *ETags {
 	return &ETags{limit: limit, entries: map[string]*list.Element{}, order: list.New()}
 }
 
-// lookup is the answer kept for url, and whether one is; a found entry becomes the one read most
-// recently.
 func (e *ETags) lookup(url string) (etagEntry, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -50,8 +47,6 @@ func (e *ETags) lookup(url string) (etagEntry, bool) {
 	return *element.Value.(*etagEntry), true
 }
 
-// keep records GitHub's 200 for url: its ETag, body and next page. An empty etag, or a body over
-// the limit, keeps nothing and drops what was kept for url.
 func (e *ETags) keep(url, etag string, body []byte, next string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -69,7 +64,6 @@ func (e *ETags) keep(url, etag string, body []byte, next string) {
 	}
 }
 
-// remove drops element, under e.mu.
 func (e *ETags) remove(element *list.Element) {
 	entry := element.Value.(*etagEntry)
 	e.order.Remove(element)

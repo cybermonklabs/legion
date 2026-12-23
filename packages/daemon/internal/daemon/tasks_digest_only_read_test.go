@@ -61,7 +61,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 					found[key] = head
 				}
 			}
-			attestation := "attestation:a:a:2" // a's attestation by its own tester, at step 2
+			attestation := "attestation:a:a:2"
 			if len(found) != 2 || found["a"] == "" || found[attestation] != found["a"] || answered[digestKey] != record.ReadInputsDigest(found) {
 				t.Fatalf("b's answered read is not one of a and its attestation at a's head, under its digest: %v", answered)
 			}
@@ -69,8 +69,6 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			if c.others {
 				digest = record.ReadInputsDigest(map[string]string{"a": "0000000000000000000000000000000000000000"})
 			}
-			// The daemon is stopped while its record is rewritten, so nothing of its own reads or
-			// writes b's read between the rewrite and the boot.
 			r.d.stop()
 			rebindHeldPorts(r.t, &r.cfg)
 			r.exec(`update plan_tasks set joined_inputs = (joined_inputs - $4::text) || jsonb_build_object($5::text, $6::text)
@@ -104,7 +102,6 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	}
 }
 
-// planGeneration is the generation of the issue's plan the store holds, the one joinedInputsOf reads.
 func (r *tasksRig) planGeneration() uint64 {
 	r.t.Helper()
 	var generation uint64
@@ -115,7 +112,6 @@ func (r *tasksRig) planGeneration() uint64 {
 	return generation
 }
 
-// joinedInputsOf is the joined inputs of task the store holds for the issue's plan of generation.
 func (r *tasksRig) joinedInputsOf(task string, generation uint64) map[string]string {
 	r.t.Helper()
 	var encoded []byte
@@ -131,9 +127,6 @@ func (r *tasksRig) joinedInputsOf(task string, generation uint64) map[string]str
 	return joined
 }
 
-// readQueued says whether the outbox holds an ancestry read of task of the issue's plan of
-// generation, whatever its attempt, position or entry: the rows record.Postgres.TaskAttestationReadQueued
-// asks about, which answer a read by writing the task's joined inputs.
 func (r *tasksRig) readQueued(task string, generation uint64) bool {
 	r.t.Helper()
 	var queued bool

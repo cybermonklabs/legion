@@ -22,8 +22,6 @@ type Reader interface {
 	ReadFact(ctx context.Context, pool store.TxPool, fact Fact) context.Context
 }
 
-// readFact runs ReadFact of each of handlers that is a Reader, in their order. Each runs on the
-// context the one before it answered, and readFact answers the last.
 func readFact(ctx context.Context, pool store.TxPool, fact Fact, handlers []Handler) context.Context {
 	for _, handler := range handlers {
 		if reader, ok := handler.(Reader); ok {

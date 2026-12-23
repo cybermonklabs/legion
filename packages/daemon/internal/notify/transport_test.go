@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// presentingTransport stands in for the daemon's broker credential (cipherclient.NewTokenTransport):
-// it sets the one Authorization the publisher's every request must carry, and sends the request on.
 type presentingTransport struct{ authorization string }
 
 func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {

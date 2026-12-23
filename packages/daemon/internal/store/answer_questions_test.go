@@ -100,7 +100,7 @@ func TestTheAnswerSpendIsKeptByProjectAndUTCDay(t *testing.T) {
 	ctx := context.Background()
 	s := migratedStore(t)
 	morning := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
-	evening := time.Date(2026, 10, 26, 23, 30, 0, 0, time.FixedZone("UTC-1", -3600)) // 2026-10-27 00:30 UTC
+	evening := time.Date(2026, 10, 26, 23, 30, 0, 0, time.FixedZone("UTC-1", -3600))
 	for _, add := range []struct {
 		at  time.Time
 		usd float64

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// unusedHoldOf is the one hold PausePodHoldsSince reads for the root issue's pod, read at an hour
-// past pausedAt, with the idle view of the same pod (idleViewOf): the round clock's and the
-// unowned release's reading of unusedPausePod. It holds the third reading, the standing hold as
-// PausePodHoldOf reads it, to the round clock's UnusedSince, so every test that reads the rule
-// through it reads all three readings. The control is PausePodHoldOf leaving UnusedSince zero.
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
 	ctx := context.Background()
@@ -36,8 +31,6 @@ func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	return holds[0], view
 }
 
-// heldAndResumedPod is the root issue's pod as a pause left it once it ended: the pause held the
-// pod at pausedAt and ended a minute later, which it answers. The pod has no claim.
 func heldAndResumedPod(t *testing.T, st *Store) time.Time {
 	t.Helper()
 	openRunningTree(t, st)
@@ -204,9 +197,6 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to the released implementer", false, []claim.Token{token})
 	put(supervise.StateLaunching)
 	want("with a launch owed to the launching implementer", false, []claim.Token{token})
-	// A second claim of the role, the numbered agent `…-implementer-2`, retired with no locator, may
-	// not run, and the launch the pause owes names the role's own claim, not it: the read names the
-	// own claim alone, from the same end.
 	second := supervise.Claim{Token: "legion-legion-legion-208-implementer-2", Project: "legion", Tree: rootIssue,
 		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateRetired}
 	if err := st.PutClaim(ctx, second); err != nil {
@@ -216,11 +206,6 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
 	}
 	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
-	// pod_resumes.claim references no claims row, so a launch a pause owes can name a claim the store
-	// holds no row of: a hand-run way back and roll-forward of the migration that added the column can
-	// leave one. Here it is the numbered agent `…-implementer-3`, while the implementer's own claim
-	// launches. Like a launch owed to a role with no claim, it needs a claim the issue lacks, so the
-	// read names no claims.
 	const third = claim.Token("legion-legion-legion-208-implementer-3")
 	if _, found, err := st.ReadClaim(ctx, third); err != nil || found {
 		t.Fatalf("read the claim %s: found %t, %v; want no claim row", third, found, err)
@@ -300,9 +285,7 @@ func TestTheControllersKeepNoticeIsToldApartFromTheArchitects(t *testing.T) {
 func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRoleNothingMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// failedRead is a silent keep of pod-a whose read failed, between the implementer's
-		// decline and the silent keep of the work.
+		name       string
 		failedRead bool
 	}{
 		{name: "the silent keep straight after the implementer's decline"},
@@ -315,7 +298,6 @@ func TestASilentKeepOverARoleWorkersDeclineOfTheSameWorkKeepsTheRowAndTellsTheRo
 			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-implementer","body":"push your work"}`)}
 			work := IdleReleaseDecline{At: pausedAt, Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork, Head: "head", Commits: 1,
 				PodUID: "pod-a", Message: &message}
-			// read is the role and pod the decline row names, and the messages queued for the issue.
 			read := func(when string) (role, pod string, messages int) {
 				t.Helper()
 				if err := st.Pool().QueryRow(ctx, `select role, pod_uid, (select count(*) from outbox where issue = $1 and kind = 'role_message')

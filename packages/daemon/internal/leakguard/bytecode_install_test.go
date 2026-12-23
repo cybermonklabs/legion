@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// buildBytecodeLauncher is a stand-in launcher whose --help names both shapes and --build-bytecode
-// and whose --build-bytecode runs buildBody with $here set to the launcher's own directory.
 func buildBytecodeLauncher(buildBody string) string {
 	const help = "# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.\n# --build-bytecode builds the bytecode.\n"
 	return "#!/bin/sh\n" +
@@ -73,8 +71,6 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The shell a row's --build-bytecode runs to make __pycache__, and to put into it, as name, a
-	// copy of the file at from or a symbolic link to it.
 	const mkdir = `mkdir "$here/__pycache__"; `
 	copyIn := func(from, name string) string {
 		return "cp " + shQuote(from) + ` "$here/__pycache__/` + name + `"; `
@@ -234,7 +230,6 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 	})
 }
 
-// within is whether path is root or a path under it, by text.
 func within(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && filepath.IsLocal(rel)
@@ -261,9 +256,6 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 	}
 	parent, build := t.TempDir(), t.TempDir()
 	dir := filepath.Join(parent, "leak-check")
-	// The other role's writes, made as the --build-bytecode run starts and again once its wait has
-	// read its exit, before the install reads what the run built, and the pair that run built, read
-	// at that same moment.
 	var buildRuns []*exec.Cmd
 	var builtPyc, builtSums []byte
 	var builtErr, forgedErr error
@@ -380,8 +372,6 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	swapped := "#!/bin/sh\n: >" + shQuote(mark) + "\n" +
 		"echo '# Usage: check-public-text FILE..., gh-guard ARGS, or REMOTE URL. --build-bytecode builds the bytecode.'\n" +
 		"exit 1\n"
-	// The other role's swap, made when the install asks to start its first run, and the pair the
-	// --build-bytecode run built, read once its wait has read its exit.
 	var runs []*exec.Cmd
 	var builtPyc, builtSums []byte
 	var swapErr, builtErr error
@@ -428,8 +418,6 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	}
 }
 
-// stagingCopy is the path of the one staging copy beside the install under parent, as another role
-// of the pod finds it, or an error naming what it found instead.
 func stagingCopy(parent string) (string, error) {
 	entries, err := os.ReadDir(parent)
 	var staging []string
@@ -444,8 +432,6 @@ func stagingCopy(parent string) (string, error) {
 	return staging[0], nil
 }
 
-// builtPair is the bytecode and hash file of tag that a --build-bytecode run of cmd built beside
-// cmd.Path, or the error of the first read that failed.
 func builtPair(cmd *exec.Cmd, tag string) (pyc, sums []byte, err error) {
 	pycName, sumsName := bytecodeNames(tag)
 	pycache := filepath.Join(filepath.Dir(cmd.Path), bytecodeDir)
@@ -456,8 +442,6 @@ func builtPair(cmd *exec.Cmd, tag string) (pyc, sums []byte, err error) {
 	return pyc, sums, err
 }
 
-// swapStagedLauncher is another role of the pod renaming launcher over the launcher of the one
-// staging copy beside the install under parent.
 func swapStagedLauncher(parent, launcher string) error {
 	staging, err := stagingCopy(parent)
 	if err != nil {

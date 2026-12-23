@@ -97,8 +97,6 @@ var (
 	}
 )
 
-// Each sentence that names one of the daemon's bounds is built from that bound, and its case's
-// Sentence calls it with the bound's constant, so the words move with the constant.
 func controllerUnreachableSentence(bound time.Duration) string {
 	return "the project's controller is out of reach of Envoy and the daemon's one relaunch of it in " + timewords.Words(bound) + " is spent; nobody else holds that role, so a person must start it"
 }
@@ -120,25 +118,16 @@ type Writer struct {
 	log     *slog.Logger
 	project string
 
-	mu   sync.Mutex
-	open map[Line]struct{}
-	// lines keeps open lines across daemon restarts (Load), nil while nothing has been loaded;
-	// unkept is each line open here whose record the store refused, kept again at its case's next
-	// Open; undeleted is each line closed here whose delete the store refused, deleted again at
-	// its next close.
+	mu        sync.Mutex
+	open      map[Line]struct{}
 	lines     Lines
 	unkept    map[Line]struct{}
 	undeleted map[Line]struct{}
-	// pending is each record of the store not written yet, in the order its lines opened and
-	// closed. One goroutine at a time writes them, outside mu (drain), so a store that does not
-	// answer holds back records alone, never a line; draining is whether it runs, and settled is
-	// signalled when it ends.
-	pending  []lineRecord
-	draining bool
-	settled  *sync.Cond
+	pending   []lineRecord
+	draining  bool
+	settled   *sync.Cond
 }
 
-// lineRecord is one write of the store: line kept open, or forgotten.
 type lineRecord struct {
 	line Line
 	keep bool
@@ -155,16 +144,11 @@ type Line struct {
 // Lines stores the Writer's open lines across daemon restarts. A new daemon does not write
 // another line for a case the previous daemon opened unless the case ends first.
 type Lines interface {
-	// OpenLines is every line the store holds open.
 	OpenLines(ctx context.Context) ([]Line, error)
-	// PutLine keeps l open, and DeleteLine forgets it.
 	PutLine(ctx context.Context, l Line) error
 	DeleteLine(ctx context.Context, l Line) error
 }
 
-// lineBudget bounds each store write a line's open or close makes. Open and Close take no
-// context, so a caller that holds none can use them. Each record is written on a context of
-// its own under this bound (Writer.write).
 const lineBudget = 30 * time.Second
 
 // New is a Writer that logs through log for project, and keeps its open lines in its own memory
@@ -271,8 +255,6 @@ func (w *Writer) Wait() {
 	}
 }
 
-// record asks the store for rec, where a store is loaded, and starts the goroutine that writes
-// the records if none runs. The caller holds mu.
 func (w *Writer) record(rec lineRecord) {
 	if w.lines == nil {
 		return
@@ -284,9 +266,6 @@ func (w *Writer) record(rec lineRecord) {
 	}
 }
 
-// drain writes the pending records in their order, each under lineBudget and outside mu, until
-// none is left. A delete the store refuses marks its line undeleted, unless the line has opened
-// again since, so the line's next close deletes it again.
 func (w *Writer) drain() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -317,7 +296,6 @@ func (w *Writer) drain() {
 	w.settled.Broadcast()
 }
 
-// write is rec written to the store, under lineBudget.
 func (w *Writer) write(rec lineRecord) error {
 	ctx, cancel := context.WithTimeout(context.Background(), lineBudget)
 	defer cancel()

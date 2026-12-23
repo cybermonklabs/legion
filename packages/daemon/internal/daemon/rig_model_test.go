@@ -13,30 +13,16 @@ import (
 	"os"
 )
 
-// rigModelEnv names the model lib/live-rig.sh chose for the run: rigModelStandin or
-// rigModelGateway.
 const rigModelEnv = "LEGION_E2E_RIG_MODEL"
 
-// rigModel is a model a proof on the rig asks for, and the one a run takes. A run takes the
-// stand-in or the gateway; a proof asks for one of those, or for either, which leaves the choice
-// to the run.
 type rigModel string
 
 const (
-	// rigModelStandin is the scripted stand-in (paneStandin), which needs no key and no base URL,
-	// so a hosted run, which takes no secret, runs on it.
 	rigModelStandin rigModel = "standin"
-	// rigModelGateway is the model gateway the run names, with the key the run names.
 	rigModelGateway rigModel = "gateway"
-	// rigModelEither is a proof that passes on either: the run takes the gateway when its caller
-	// gave a key, and the stand-in otherwise.
-	rigModelEither rigModel = "either"
+	rigModelEither  rigModel = "either"
 )
 
-// rigModelFor is the model a run takes, from model, the one the proof asks for, and the one the
-// script chose (rigModelEnv). It refuses a chosen model that is no model a run takes (an unset one
-// among them), a choice the proof does not take (the gateway for a stand-in proof, the stand-in for
-// a gateway proof), and a proof that asks for none of the three.
 func rigModelFor(model rigModel) (rigModel, error) {
 	named := os.Getenv(rigModelEnv)
 	chosen := rigModel(named)

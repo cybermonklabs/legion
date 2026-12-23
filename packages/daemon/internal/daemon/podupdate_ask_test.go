@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The round every case below asks for, the pod it was opened over, and the text the sweep built.
 const (
 	askedRound = "pod:9d3f0c7a"
 	askedPod   = "9d3f0c7a"
 	askedText  = "The daemon must replace the pod that runs this issue's roles. The reasons are: image a, now b."
 )
 
-// The five lines the executor writes, one for each way a row ends without an error. The first
-// is the line the production check reads (requirement R8).
 const (
 	askPublishedLine = "outbox update ask published to the role topic"
 	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
@@ -32,10 +29,6 @@ const (
 	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
 )
 
-// askRunner is an outbox runner as hook_prompt_test.go's unit case builds one — a project, a
-// publisher and a log — with the claim supervisor the executor reads the round from. Each role in
-// rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
-// no claim this daemon supervises.
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -49,7 +42,6 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
 }
 
-// askRow is the ask of askedRound to role, as row id.
 func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
@@ -211,9 +203,6 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 }
 
-// wakeCountingTrees is the runner's tree store with every pod wake counted: TakeDeliveryWake is
-// the step that brings a released pod back for a delivery (wakeForDelivery), and every other call
-// goes to the store it wraps.
 type wakeCountingTrees struct {
 	outboxTrees
 	mu    sync.Mutex

@@ -13,24 +13,16 @@ import (
 )
 
 const (
-	// planStepAgentVersion is the version of the migration this file tests, so the test can
-	// migrate through everything before it whatever lands beside it.
 	planStepAgentVersion = 20261128145833
-	// planStepAgentRelease names the release whose way back that migration's header carries, as
-	// a failure to read the block names it.
 	planStepAgentRelease = "the release that names each step's agent"
 )
 
-// planStepAgents is each plan_steps row of the store, as `<issue> <generation>/<task>/<position>
-// <agent>`, ordered by those four: what the migration names, and what the way back drops.
 func planStepAgents(t *testing.T, store *Store) []string {
 	t.Helper()
 	return rowsAsText(t, store, `select issue || ' ' || generation || '/' || task || '/' || position || ' ' || agent
 		from plan_steps order by issue, generation, task, position`)
 }
 
-// seedPlanSteps writes the plan of issue at generation, one task `a`, with steps, each a role and
-// its agent key: the rows a plan_steps read finds, without the name of any agent.
 func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, steps ...[2]string) {
 	t.Helper()
 	ctx := context.Background()

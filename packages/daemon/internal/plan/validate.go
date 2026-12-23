@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// The two checks a plan passes before Legion takes it. Both run on every plan (Refusals), and each
-// gives a reason for each cause it finds, up to the bound of its kind, so a plan with two causes
-// gets two reasons, and the owner reads every cause at once rather than one for each try. Each
-// reason names its task where it has one. One refusal names at most MostReasons causes of each
-// kind and counts the rest (reasons), and each reason quotes the plan within a bound of bytes: a
-// task id of at most steprecord.TaskIDMax (FromBlocks refuses one outside Dispatch's task form), a
-// word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
-// of at most MostReasons needs, of two ids each (chainOf).
-
 // Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
 // this release does not carry out yet, then Validate's, what no release can. Each check bounds its
 // own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
@@ -52,15 +43,6 @@ const MostQuotedBytes = 128
 // at most MostQuotedBytes, the other bound.
 const MostKeyBytes = 32
 
-// quoted is word as a reason quotes it, with the credentials of every URL it writes removed
-// (redact.URLCredentials): what the rule leaves, whole within MostQuotedBytes, else its first
-// bytes up to that bound, cut at the start of a character, and a mark that it was cut, with the
-// length of what the rule left (redact.Bytes). The rule reads the word whole before the cut,
-// because a cut made first can end inside a URL's userinfo, before its "@", where the rule then
-// finds no userinfo and the start of a user name or a password stays in the reason, which the
-// route writes into `reasons` as it came and into `error` through the same rule (api's
-// writeRefusal). A pinned `dispatch://` reference keeps its `@v<N>`: the rule reads it as the pin
-// it is, so the owner reads which reference of a block was refused.
 func quoted(word string) string {
 	kept, cut := redact.Bytes(word, MostQuotedBytes)
 	if !cut {
@@ -74,8 +56,6 @@ func quoted(word string) string {
 // a URL's credentials removed, so the one rule holds every word a refusal of a plan quotes.
 func Quoted(word string) string { return quoted(word) }
 
-// listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
-// count of the rest.
 func listed(ids []string) string {
 	if len(ids) <= MostReasons {
 		return strings.Join(ids, ", ")
@@ -83,23 +63,14 @@ func listed(ids []string) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(ids[:MostReasons], ", "), len(ids)-MostReasons)
 }
 
-// noTask is the reason a plan with no task block gets. No later release takes such a plan, so it
-// is Validate's and does not say "yet".
 const noTask = "the plan has no task block, so it gives Legion no work."
 
-// notYet ends each reason of Supported: what a later release carries out.
 const notYet = " This release of Legion does not carry it out yet."
 
-// recordForm is the end of each refusal of a role's name or a role's type outside the one form
-// Dispatch's step record takes for them (claim.IsRoleName).
 const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 characters: Dispatch's step record takes no other."
 
-// cause is the kind of a cause of a refusal, one for each reason Supported and Validate write.
-// reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
-// that no task needs, its tasks that merge, no task block); the others give one for each item.
 const (
 	manySinks cause = iota
 	manyMerges
@@ -134,10 +105,9 @@ const (
 	joinKey
 	needsItself
 	unattested
-	causes // how many kinds there are
+	causes
 )
 
-// causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
 	manySinks:              "plans of more than one task that no task needs",
 	manyMerges:             "plans in which more than one task merges",
@@ -174,30 +144,17 @@ var causeWords = [causes]string{
 	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
-// reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
-// kind of cause, the first MostReasons in the order found, and past them one more reason that
-// counts the rest of that kind, right after the kind's last reason named. The reasons named keep
-// the order the checks find them in. Every cause of either check is added here with its kind, so
-// each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
-// their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request before its task's implementer) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
-// reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
-// tens of MB (keyed steps).
 type reasons struct {
 	named []namedReason
-	found [causes]int // the causes of each kind found, named or not
-	last  [causes]int // the place in named of each kind's last reason
+	found [causes]int
+	last  [causes]int
 }
 
-// namedReason is a reason the refusal names, with the kind of its cause.
 type namedReason struct {
 	Refusal
 	kind cause
 }
 
-// add is one cause of kind of task, "" for a cause of the whole plan: named while fewer than
-// MostReasons of its kind are, counted past them, so reason is called only for a reason named.
 func (r *reasons) add(kind cause, task string, reason func() string) {
 	r.found[kind]++
 	if r.found[kind] > MostReasons {
@@ -207,13 +164,10 @@ func (r *reasons) add(kind cause, task string, reason func() string) {
 	r.named = append(r.named, namedReason{Refusal: Refusal{Task: task, Reason: reason()}, kind: kind})
 }
 
-// yet is add of a cause a later release carries out (Supported's): its reason ends notYet.
 func (r *reasons) yet(kind cause, task string, reason func() string) {
 	r.add(kind, task, func() string { return reason() + notYet })
 }
 
-// refusals is the reasons named, in their order, each kind with more than MostReasons followed,
-// right after its last reason named, by one reason of the whole plan that counts the rest.
 func (r *reasons) refusals() []Refusal {
 	if len(r.named) == 0 {
 		return nil
@@ -360,13 +314,6 @@ func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
 	return found.refusals()
 }
 
-// numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
-// role blocks, whose name is the name Legion gives a second or later agent of another role
-// (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
-// step among them) or of the plan's own, or a second or later agent of which Legion would name as
-// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
-// one session. The settings loader refuses such a name among the deployment's own roles (config's
-// readRoles), so the deployment's roles alone give no refusal here.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	if len(p.Roles) == 0 {
 		return
@@ -402,15 +349,11 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	}
 }
 
-// planAgent is an agent a plan gives: the role it is an agent of, and its name.
 type planAgent struct {
 	role string
 	name claim.Agent
 }
 
-// planAgents is the first, role-named slot of each role p defines, in role-block order.
-// Pure validation cannot see the lasting names NameAgents reserves. The workflow checks the
-// actual effective slots after assigning names with AssignedSlotRefusals.
 func planAgents(p Plan) []planAgent {
 	agents := make([]planAgent, 0, len(p.Roles))
 	for _, role := range p.Roles {
@@ -419,9 +362,6 @@ func planAgents(p Plan) []planAgent {
 	return agents
 }
 
-// slotReasons checks Kubernetes physical slot names and each supplied agent's slot volumes
-// against the operator's pod volumes. Pure Validate supplies the plan roles' first slots;
-// the workflow supplies actual effective slots after naming.
 func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 	if !d.PodSlots && len(d.PodVolumes) == 0 {
 		return
@@ -447,13 +387,6 @@ func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 	}
 }
 
-// ghReasons adds to found, where d's runtime keeps a claim's GitHub directory beside the claim's
-// files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each
-// name of the issue that would take the path of another agent's directory, since the claim of the
-// role named so writes its own file there and the later of the two to launch fails: each role p
-// defines named `<n>-gh` where `<n>` is a built-in claim role, a deployment-defined role or one of
-// the supplied agents, in role-block order; then each supplied agent `<n>` where d defines a role
-// `<n>-gh`. Built-in step roles that hold no claim, such as acceptance, reserve no directory.
 func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
@@ -505,9 +438,6 @@ func AssignedSlotRefusals(p Plan, d Deployment, slots map[claim.Agent]claim.Role
 	return found.refusals()
 }
 
-// roleReasons adds to found Validate's causes in the roles p defines, in the document's order and,
-// for each role, in this order: a name outside the record's form (claim.IsRoleName), a name of a
-// role of d or of Legion's (IsLegionName), and a type that is set and outside that form.
 func roleReasons(p Plan, d Deployment, found *reasons) {
 	for _, role := range p.Roles {
 		if !claim.IsRoleName(role.Name) {
@@ -545,10 +475,6 @@ func (d Deployment) Listed() string {
 	return "it lists " + strings.Join(d.ModelsShown, ", ")
 }
 
-// modelReasons adds to found Validate's causes in the models of roles, each role a step names as
-// RolesOf answers it: each role whose model d does not list (Lists), at the first step of each task
-// that names it, in task and step order; then each role p defines that no step names, whose model d
-// does not list, in the document's order.
 func modelReasons(p Plan, d Deployment, roles map[string]RoleDef, found *reasons) {
 	named := map[string]bool{}
 	for _, task := range p.Tasks {
@@ -577,8 +503,6 @@ func modelReasons(p Plan, d Deployment, roles map[string]RoleDef, found *reasons
 	}
 }
 
-// keyStep is one step of a key's agent: its task, its place in the task (from 1), and its role,
-// by name and as the plan's roles answer it.
 type keyStep struct {
 	Task  string
 	Place int
@@ -586,15 +510,11 @@ type keyStep struct {
 	Def   RoleDef
 }
 
-// keyMismatch is a step whose key names one agent (AgentOf) with the key's first step, and whose
-// role runs on another model than that step's role: one agent runs on one model.
 type keyMismatch struct {
 	Key         string
 	First, Step keyStep
 }
 
-// reason is the mismatch in the words Validate refuses it with, each of its two steps named by its
-// place and its task, and each word of the plan quoted (quoted).
 func (m keyMismatch) reason() string {
 	at := func(s keyStep) string { return fmt.Sprintf("step %d of task %s", s.Place, s.Task) }
 	return fmt.Sprintf("the key %s names one agent for %s at %s and %s at %s, whose roles run on two models (%s, %s); one agent runs on one model.",
@@ -602,9 +522,6 @@ func (m keyMismatch) reason() string {
 		quoted(modelName(m.First.Def.Model)), quoted(modelName(m.Step.Def.Model)))
 }
 
-// agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
-// refuses each key's first model mismatch once, and each task owner's first step of
-// each role on a model other than the owner's default. Undefined roles are refused separately.
 func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 	first := map[string]keyStep{}
 	refused := map[string]bool{}
@@ -641,7 +558,6 @@ func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 	}
 }
 
-// modelName is a model as a reason writes it: "" is the default model.
 func modelName(model string) string {
 	if model == "" {
 		return "the default model"
@@ -649,7 +565,6 @@ func modelName(model string) string {
 	return model
 }
 
-// wordList is words joined as a sentence lists them: "a", "a and b", "a, b and c".
 func wordList(words []string) string {
 	if len(words) < 2 {
 		return strings.Join(words, "")
@@ -657,10 +572,6 @@ func wordList(words []string) string {
 	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
-// chainOf is a cycle's chain as its reason names it, each task needing the next and the last the
-// first: every need of a cycle of at most MostReasons tasks, and of a longer one its first
-// MostReasons - 1 needs, a count of the needs between, and the need that closes it. So a chain
-// names at most MostReasons needs, of two task ids each.
 func chainOf(cycle []string) string {
 	link := func(i int) string { return cycle[i] + " needs " + cycle[(i+1)%len(cycle)] }
 	chain := make([]string, 0, MostReasons+1)
@@ -677,19 +588,6 @@ func chainOf(cycle []string) string {
 	return strings.Join(append(chain, link(len(cycle)-1)), ", ")
 }
 
-// cycles is one cycle of needs for each set of tasks that need each other: each strongly
-// connected component of the tasks' needs that holds a cycle, which is one of more than one task
-// or one task that needs itself (components, one pass over the tasks and their needs). The cycle
-// is the shortest from the set's first task in id order back to that task, found breadth first
-// inside the set (cycleFrom), as Dispatch's spec graph names its loops (findLoops in
-// packages/envoy/internal/dispatch/specgraph). So the check takes time linear in the tasks and
-// their needs, and a set gives one reason however many cycles run through it, where a search from
-// each task of a set would follow each of its needs once for each task, quadratic on a ring of
-// tasks, and Dispatch takes an owner's plan of 10,000 of them. Each cycle starts at its set's
-// first task, and the cycles are in the order of those tasks' ids. A need is a task id
-// (FromBlocks); one that names no task of tasks closes no cycle. A task joins at most one search,
-// so the searches follow each need at most once; TestTheCheckOfCyclesTakesTimeLinearInThePlan
-// holds the check to its thread's CPU time on a ring of 40,000 tasks.
 func cycles(tasks []Task) (found [][]string) {
 	at := make(map[string]int, len(tasks))
 	for i, task := range tasks {
@@ -704,7 +602,6 @@ func cycles(tasks []Task) (found [][]string) {
 		}
 	}
 	component, count := components(needs)
-	// Each component's first task in id order, and whether it holds a cycle.
 	first := make([]int, count)
 	members := make([]int, count)
 	itself := make([]bool, count)
@@ -735,13 +632,8 @@ func cycles(tasks []Task) (found [][]string) {
 	return found
 }
 
-// components numbers the strongly connected components of the graph in which task i needs each
-// task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
-// costs no call stack: component[i] is task i's component, of count in all.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
-	// order is the order each task was first reached in, and low the earliest order reached from
-	// it through the tasks still on the stack.
 	order := make([]int, len(needs))
 	low := make([]int, len(needs))
 	onStack := make([]bool, len(needs))
@@ -750,7 +642,6 @@ func components(needs [][]int) (component []int, count int) {
 		order[i] = unvisited
 	}
 	var stack []int
-	// visiting is the path of tasks being visited, each with the index of its next need.
 	type visit struct{ task, next int }
 	var visiting []visit
 	reached := 0
@@ -803,11 +694,6 @@ func components(needs [][]int) (component []int, count int) {
 	return component, count
 }
 
-// cycleFrom is the shortest cycle from task back to task inside its component: the tasks from
-// task to the last before it again, each needing the next, found breadth first with each task's
-// needs in the order its block writes them. parent holds -1 for each task of the component;
-// cycleFrom marks the tasks it reaches there, and no later call reads those marks, since each
-// component is searched once.
 func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	parent[task] = task
 	queue := []int{task}
@@ -829,9 +715,6 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 			}
 		}
 	}
-	// A component of more than one task leads from each of its tasks back to it, and one of one
-	// task holds a cycle only when that task needs itself: the search finds that need in its first
-	// round, among the task's own needs, whichever place the block writes it at.
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
@@ -870,8 +753,6 @@ func Supported(p Plan, d Deployment) []Refusal {
 	return found.refusals()
 }
 
-// taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
-// (stepReasons), each step's role as roles (RolesOf) answers it.
 func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })

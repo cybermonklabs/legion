@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// failingReads is a Pool whose first reads fail with err, then read the pool it wraps: a store
-// whose cutover marker the boot cannot read yet. The fixed names read the marker in a read-only
-// transaction (refuseConvertedStore, store.ReadOnly), so the reads that fail are those of each
-// transaction it begins.
 type failingReads struct {
 	Pool
 	err   error
@@ -33,7 +29,6 @@ func (f *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return failingTx{Tx: tx, reads: f}, nil
 }
 
-// failingTx is a transaction of failingReads, whose QueryRow counts each read against the pool's.
 type failingTx struct {
 	pgx.Tx
 	reads *failingReads

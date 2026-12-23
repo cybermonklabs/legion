@@ -210,7 +210,6 @@ func ReadInputsDigest(inputs map[string]string) string {
 // ReadComparedValue is a read's compared inputs as ReadComparedKey holds them: their JSON, whose
 // sha256 is their digest (ReadInputsDigest).
 func ReadComparedValue(inputs map[string]string) string {
-	// A map of strings always encodes, with its keys sorted, so equal inputs give one value.
 	encoded, _ := json.Marshal(inputs)
 	return string(encoded)
 }
@@ -317,8 +316,6 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 	return heads
 }
 
-// reads is whether task from reads the head of task to: from is to, or from needs to directly or
-// through another task.
 func (p *StoredPlan) reads(from, to string) bool {
 	seen := map[string]bool{}
 	var visit func(string) bool
@@ -421,17 +418,6 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	return s.queueAttestationRecord(ctx, tx, a)
 }
 
-// queueAttestationRecord queues the write of attestation a onto Dispatch in tx (AttestationRecord),
-// due at tx's own time, naming the attesting run's step record: the run of a's attester at its
-// place whose start raised a's entry, the record its start kept (step_starts.record), of a's
-// generation or the latest earlier one that holds such a run. A carried attestation (CarryPlan) is
-// of a generation its run was not started in, so the earlier generations are read too, the latest
-// first; entry numbers count per issue and role, so the run of another role at the same place in
-// another generation could hold the same entry, and the latest generation's run wins over it. A
-// row for which no such run is found names no step ("") and is queued all the same: its
-// publication ends it with the line that says Dispatch does not hold that attestation
-// (internal/daemon's publishAttestationRecord), rather than the attester's completion failing on
-// a record of history.
 func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	var due time.Time
 	var step string

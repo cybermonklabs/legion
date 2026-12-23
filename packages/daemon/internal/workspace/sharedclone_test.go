@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// colorRunner runs every command through runner under a jj user configuration that colors all
-// output, as an operator's `ui.color = "always"` does.
 type colorRunner struct {
 	Runner
 	config string
@@ -69,8 +67,6 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	}
 }
 
-// pendingRunner changes a file in the shared clone's own working copy before every command once
-// the clone exists, so any command that snapshots that working copy records an operation.
 type pendingRunner struct {
 	*recordingRunner
 	clone string
@@ -183,9 +179,6 @@ func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
 	read()
 }
 
-// packWindows are the four pack settings every git of an issue pod is to read, written out here
-// rather than read from packWindowConfig, so that a key taken out of that list, or a value changed
-// in it, fails each test that holds a git to them.
 var packWindows = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},
@@ -238,25 +231,16 @@ func TestTheWorkerImageWritesPackWindowConfig(t *testing.T) {
 	requireImagePackWindows(t, filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 }
 
-// imagePackWindowWrite is one `/usr/bin/git config --system <key> <value>` of a RUN instruction.
-// A key that begins with a hyphen is an option, as the smoke step's `--get` is, and no write.
 var imagePackWindowWrite = regexp.MustCompile(`/usr/bin/git config --system ([^-\s]\S*) (\S+)`)
 
-// imagePackWindowSmoke is the smoke step's `for setting in <key>=<value> …; do` list.
 var imagePackWindowSmoke = regexp.MustCompile(`for setting in ([^;]*); do`)
 
-// requireImagePackWindows fails t unless the final stage of the Dockerfile at path writes
-// packWindowConfig with `git config --system` and its smoke step's list holds the same, each copy
-// in the list's order, naming the key and both values of each setting that differs. A copy the
-// Dockerfile does not hold fails too.
 func requireImagePackWindows(t *testing.T, path string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The final stage's instructions, each joined across its continuation lines, as
-	// TestImageEnvIsWhatTheWorkerImageSets (runtime/sandbox) reads them.
 	var instructions []string
 	var current strings.Builder
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
@@ -295,7 +279,6 @@ func requireImagePackWindows(t *testing.T, path string) {
 			}
 		}
 	}
-	// settingAt is a copy's setting at i as key=value, or "none" past its end.
 	settingAt := func(settings [][2]string, i int) string {
 		if i >= len(settings) {
 			return "none"
@@ -321,8 +304,6 @@ func requireImagePackWindows(t *testing.T, path string) {
 	}
 }
 
-// gitConfigRead runs `git <args>` in dir under the fixtures' environment and returns what it
-// printed and its exit code. A git that could not run fails the test.
 func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
 	output, err := fixturegit.Runner{TB: t, Env: setupEnvironment()}.Try(dir, append([]string{"git"}, args...)...)

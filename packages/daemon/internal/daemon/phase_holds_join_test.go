@@ -45,7 +45,6 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
 	putOutboxIssue(t, pool, records, issue)
-	// Each joined step has its own run, even though the task stands at the join's first place.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		task := storedTaskID(t, tx, records, key, 2, planwords.DefaultTask)
 		for _, item := range []struct {
@@ -106,8 +105,6 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	if !ask(claim.RoleTester, "") {
 		t.Fatal("a start that brings the tester back for testing is dropped after its step reported, want it judged by the phase alone")
 	}
-	// The outbox applies the same exception only to a work-free start, before it reaches the
-	// supervisor. A start carrying the already-reported task must not replay that work.
 	for _, tc := range []struct {
 		name    string
 		payload record.SuperviseRequest
@@ -131,8 +128,6 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 			}
 		})
 	}
-	// Exercise the complete outbox-to-supervisor path as well: reported work is not delivered,
-	// but a subsequent work-free start can bring the same claim back.
 	openTree(t, pool, "LEGION", key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = holds
@@ -188,7 +183,6 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 			}
 		})
 	}
-	// A later plan edit does not rewrite the role the join's lead run stored at its start.
 	if _, err := pool.Exec(ctx, `update plan_steps set role = 'implementer'
 		where issue = $1 and generation = 2 and task = $2 and position = 2`, key, planwords.DefaultTask); err != nil {
 		t.Fatalf("change the lead's planned role: %v", err)

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// planIndexes is every index any statement meter measured reads, in either plan form, and fails t
-// for a sequential scan of claims or of claim_sessions in any of them.
 func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	t.Helper()
 	var indexes []string
@@ -118,7 +116,6 @@ func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T)
 			t.Errorf("the plans of SessionOfTree's statement read %v, want %s among them", indexes, want)
 		}
 	}
-	// The left arm reaches the tree's claim by claims_tree or by the token claim_sessions names.
 	if !slices.Contains(indexes, "claims_tree") && !slices.Contains(indexes, "claims_pkey") {
 		t.Errorf("the plans of SessionOfTree's statement read %v, want the left arm's claim by claims_tree or claims_pkey", indexes)
 	}

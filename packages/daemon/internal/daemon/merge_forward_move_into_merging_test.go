@@ -1,13 +1,5 @@
 package daemon
 
-// The merger owes its ask only while the issue stands in merging, so a row of the ask that ended
-// while the issue stood outside merging told nobody, and at the move back into merging the
-// workflow tells the merger's launch the ask (the workflow's askMergerAtEntry). The launch it
-// tells is the merger's claim as the claim store holds it (claims.generation), and the row it
-// queues goes to the session of the launch the executor reads (deliverHeld). These tests hold the
-// two together with the claim written by the supervisor's own machine, read by the move, and
-// delivered by the outbox's executor, as the daemon runs them.
-
 import (
 	"context"
 	"log/slog"
@@ -28,25 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// mergerAskedAtEntryText is the whole line the workflow logs where the move into merging tells the
-// merger's launch the merge forward it owes (the workflow's mergerAskedAtEntryLine), the line the
-// production check of that send reads.
 const mergerAskedAtEntryText = "workflow: a merge forward still owed is asked again at the move into merging"
 
-// mergersOwedAsk is the merger's ask of owedAskHead on #86 in merging, as the move into merging
-// queues it again.
 var mergersOwedAsk = record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: owedAskHead, Base: "main",
 	Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}
 
-// askOwedInRetro is mergeForwardRunnerAt's LEGION-208 standing in retro, its pull request #86 open
-// at owedAskHead with the merger's ask of it as the record's merge forward, told no launch, and no
-// row of it queued: the state a row of the ask leaves that ended while the issue stood outside
-// merging. The rig's supervisor writes its claims to the test database's own claim store, as the
-// daemon's does, so the claims row of each claim it creates is the machine's own write; the
-// workflow runs behind the supervisor, as failedWithTheAsk has it, on an engine that logs to the
-// buffer it answers; the implementer's phases row of retro is recorded; and the architect's role
-// topic has no holder, so the notice retro's completion queues for the architect is told to
-// nobody. The rig holds no claim yet.
 func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, *workflow.Engine, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -71,8 +49,6 @@ func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPub
 	return runner, sup, pool, publisher, engine, logs
 }
 
-// storedMergerClaim is LEGION-208's merger claim as the claim store holds it: its launch
-// (claims.generation) and its state.
 func storedMergerClaim(t *testing.T, pool *store.Pool) (uint64, supervise.ClaimState) {
 	t.Helper()
 	var launch uint64
@@ -84,9 +60,6 @@ func storedMergerClaim(t *testing.T, pool *store.Pool) (uint64, supervise.ClaimS
 	return launch, state
 }
 
-// retroCompletes is the implementer's completion of LEGION-208's retro at owedAskHead, applied as
-// the completion route applies one (complete), which moves the issue into merging. It fails the
-// test unless the completion was taken and the issue stands in merging after it.
 func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 	t.Helper()
 	result, err := complete(t, context.Background(), pool, "retro-LEGION-208", intake.HandoffComplete{Generation: 1,
@@ -158,8 +131,6 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		if held := machine.Claim(); held.Released() || held.Generation < 2 {
 			t.Fatalf("after the move's attempts the merger is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
 		}
-		// The woken launch registers the session its claim records and comes ready while the
-		// move's row is still queued, and that session then holds the role.
 		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		comesUp(t, machine, true)
 		publisher.holdBy(func() string { return machine.View().Claim.Session })

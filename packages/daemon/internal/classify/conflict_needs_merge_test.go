@@ -10,30 +10,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// issueIn is the issue these tests decide on, standing in at.
 func issueIn(at phase.Phase) record.Issue { return record.Issue{Key: "LEGION-208", Phase: at} }
 
-// heldFrom is that issue held from at.
 func heldFrom(at phase.Phase) record.Issue {
 	return record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: at}}
 }
 
-// reviewerRunsAt says whether issue runs a reviewer's step at the phase it stands at
-// (record.StandsAt), held or not, as the workflow reads it for the task a decision is of: a join
-// whose review step runs, as tester+reviewer runs at testing. A held join answers true here, and
-// the decision's own hold test (reviewOpen) is what keeps its round closed.
 func reviewerRunsAt(issue record.Issue) bool {
 	return issue.RunsAt(record.StandsAt(issue), claim.RoleReviewer)
 }
 
 var (
-	// The line of `implementer acceptance:owner reviewer`, whose acceptance the reviewer step follows.
 	reviewedAfter = []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
-	// The line of `implementer planner`, whose planner's step follows the implementer.
-	plannedAfter = []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
-	// The line of `implementer checker`, whose step of a role the deployment defines follows the
-	// implementer.
-	checkedAfter = []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
+	plannedAfter  = []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
+	checkedAfter  = []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
 )
 
 // A confirmed conflict is acted on only when the issue's next step needs a head that merges, and
@@ -67,8 +57,6 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 	green := settled([]record.AttemptRun{passed("ci", head), passed("pr-title", head)})
 	requires := func(contexts ...string) *record.BaseRules { return &record.BaseRules{Required: contexts} }
 	strict := &record.BaseRules{Required: []string{"ci"}, Strict: true}
-	// A status of ci kept for the head, but recorded while the pull request's checked head is
-	// another: no settlement stands for the head, so the status says nothing of it.
 	unsettled := record.PullRequest{HeadSHA: head, CheckedHead: other, Failing: []string{},
 		Statuses: []record.CommitStatus{keptStatus("ci", record.CommitStatusSuccess, 1, head)}}
 	for _, tc := range []struct {
@@ -182,7 +170,6 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 			}
 		})
 	}
-	// Held from reviewing is no technical handoff: the reviewer's round defers the conflict.
 	t.Run("held from reviewing", func(t *testing.T) {
 		held := record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing}}
 		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
@@ -217,7 +204,6 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 // nothing, and so do testing, reviewing, retro and an acceptance no step of the task follows.
 func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 	const head = "h2"
-	// The base requires ci and lint; ci passed on the head, and lint has no result on it.
 	requires := &record.BaseRules{Required: []string{"ci", "lint"}}
 	passedAlone := &record.BaseRules{Required: []string{"ci"}}
 	strict := &record.BaseRules{Required: []string{"ci", "lint"}, Strict: true}

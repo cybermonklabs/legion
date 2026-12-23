@@ -27,7 +27,6 @@ type ClassCount struct {
 	Wait  Histogram
 }
 
-// classCounter counts one class: its connections in use, and its waits under one mutex.
 type classCounter struct {
 	inUse  atomic.Int64
 	mu     sync.Mutex
@@ -36,7 +35,6 @@ type classCounter struct {
 	count  uint64
 }
 
-// waitBuckets fixes the bucket count for classCounter's array; WaitBuckets is its exported copy.
 var waitBuckets = [...]float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 30}
 
 func init() {
@@ -45,7 +43,6 @@ func init() {
 	}
 }
 
-// observe adds one wait of d to the histogram.
 func (c *classCounter) observe(d time.Duration) {
 	seconds := d.Seconds()
 	bucket, _ := slices.BinarySearch(waitBuckets[:], seconds)
@@ -56,7 +53,6 @@ func (c *classCounter) observe(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// snapshot is a copy of the counter that shares no memory with it.
 func (c *classCounter) snapshot() ClassCount {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -71,7 +67,6 @@ func (c *classCounter) snapshot() ClassCount {
 	}
 }
 
-// classCounters holds one counter for each class of ClassTable.
 type classCounters [len(ClassTable)]classCounter
 
 // Counts is the pool's connection accounting, which a connection dialled outside the pool shares.
@@ -80,7 +75,6 @@ type Counts = classCounters
 // Counts returns the accounting that Dial and DialSessionStore count into.
 func (p *Pool) Counts() *Counts { return &p.counts }
 
-// of returns class's counter and the class it actually counts under.
 func (c *classCounters) of(class Class) (*classCounter, Class) {
 	for i, spec := range ClassTable {
 		if spec.Name == class {

@@ -23,18 +23,11 @@ const (
 // SessionStep is what one stage of a session-store try met: its error, nil for none, and the state
 // the stage left.
 type SessionStep struct {
-	At  SessionStage
-	Err error
-	// Ended is the error of the call's context where it ended, nil while it runs.
-	Ended error
-	// Held is whether the connection's holder closed it, and Busy whether its live connection is
-	// already in a transaction, both read at the start.
-	Held, Busy bool
-	// Closed is whether pgx's connection is closed: at the start, by an earlier failure; after a
-	// stage, by that stage, as pgx closes a connection on an error of the network and on a server's
-	// FATAL one.
-	Closed bool
-	// ReadOnlyDefault is whether the read-only check read on.
+	At              SessionStage
+	Err             error
+	Ended           error
+	Held, Busy      bool
+	Closed          bool
 	ReadOnlyDefault bool
 }
 

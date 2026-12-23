@@ -1,10 +1,5 @@
 package supervise
 
-// A project pause's stop names the pod it stopped the role in and when (PauseStop.PodUID, At), and
-// a stop whose transaction the store did not take is published on the claim's view while the
-// machine owes it (ClaimView.OwedStops, Machine.OwedPauseStops): the daemon counts such a stop as a
-// hold of the pod, and as covering that pod, without waiting on the decision in flight.
-
 import (
 	"context"
 	"slices"
@@ -15,18 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// viewProbe reads the claim's published view (Machine.View) at each call the machine makes out of
-// a decision that the test hooks, and keeps every view that shows the claim stopped by a pause:
-// suspended by the release's source, as a pause's stop leaves it. A view read there is the last
-// one the machine published before that call, so a stopped claim published without its owed stop
-// is seen at the next call after that publish.
 type viewProbe struct {
 	m       func() *Machine
 	mu      sync.Mutex
 	stopped []probedView
 }
 
-// probedView is one view the probe kept, and the call it was read at.
 type probedView struct {
 	at   string
 	view ClaimView
@@ -139,7 +128,6 @@ func TestAPauseStopWhoseTransactionFailsIsPublishedOwedWithItsPod(t *testing.T) 
 	}
 }
 
-// exactStop is whether got is want in every field, the moment compared as a moment.
 func exactStop(got, want PauseStop) bool {
 	return got.Pause == want.Pause && got.LaunchOwed == want.LaunchOwed && got.PodUID == want.PodUID && got.At.Equal(want.At)
 }

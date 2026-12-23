@@ -154,14 +154,8 @@ func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
 	}
 }
 
-// mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
-// declaration's text alone. Nothing of the daemon's records it, so the issue and its task stand
-// unheld in merging, and the merger owes its merge throughout.
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
-// mergeRunOf is the stored run token's claim works on issue at generation 1, read as the wait
-// route reads it (record.Store.RunOfClaim), failing t unless it is that claim's own open merge
-// run: the run a merger in merging works.
 func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
 	t.Helper()
 	var run record.Run
@@ -179,9 +173,6 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	return run
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run) {
 	t.Helper()
 	want := api.WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
@@ -196,9 +187,6 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 	}
 }
 
-// registersThroughTheAPI is bringUp through the daemon's own routes: the shim's hello, the agent's
-// registration on session (POST /legion/v1/claims/register), which issues the secret the agent's
-// later calls carry, and its ready (POST /legion/v1/claims/ready). It answers that secret.
 func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) string {
 	r.t.Helper()
 	launch := r.machine(token).Claim().Generation
@@ -241,9 +229,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	// The merger's ready queued the start that hands it its merging task (workflow's
-	// readyWorkerTask), which it takes: its claim then serves its generation's task, the stored run
-	// the wait route reads (supervise.Claim.ServingRun).
 	r.runStarts(leftRoot, claim.RoleMerger)
 	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)

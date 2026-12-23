@@ -18,15 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replacedDraft is how far above the walk's own pull request the replay's draft is numbered: the
-// draft #3955 of INFRA-1276 stood 301 above #3654, the pull request whose row it took.
 const replacedDraft = 301
 
-// seedReplaced records the walk's issue as an earlier daemon left the record of INFRA-1276: the
-// issue in reviewing, with status needs_review, the rank and the sequence Dispatch gave, its
-// approved design gate on spec, its implementer's phases row at stepRecordsHead, and on its branch
-// the one row that daemon kept, of the draft numbered draft onto legion/<KEY>-ci-base, open,
-// written in place of the walk's own pull request, which the record holds no row of.
 func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -56,8 +49,6 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 	}
 }
 
-// closeUnmerged is GitHub closing pull request number of the walk's branch, onto base, with no
-// merge, and Envoy relaying GitHub's event of it, as a person's close of a draft is relayed.
 func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.t.Helper()
 	r.github.closedUnmerged(number)
@@ -122,8 +113,6 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			// What must not come comes after the first notice, if at all: a second notice of the
-			// close, or the other kind.
 			time.Sleep(liveSettle)
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {

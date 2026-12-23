@@ -14,16 +14,7 @@ import (
 )
 
 var (
-	// ownerName is GitHub's grammar for an account as GitHub serves them: a letter or digit, then
-	// up to 38 letters, digits, hyphens and underscores. The sign-up form's stricter rule (single
-	// hyphens, none leading or trailing) is enforced only on new accounts: older logins still
-	// served end in a hyphen or double one (`ArtOfCode-`, `hello--world`, the organisation
-	// `foo--bar`), and a managed user's login ends in `_<shortcode>` (`mona-cat_octo`). Refusing
-	// them would make their repositories unconfigurable, and none of them can hold what this rule
-	// exists to keep out.
-	ownerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
-	// repositoryName is GitHub's grammar for a repository's own name: at most 100 letters, digits,
-	// `-`, `_` and `.` (`.` and `..` alone are refused as segments before it is asked).
+	ownerName      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
 	repositoryName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
@@ -112,7 +103,6 @@ func Parse(what, repository string) (Repository, error) {
 		return Repository{}, fmt.Errorf(`%s %+q has a name GitHub does not allow: at most 100 ASCII letters, digits, "-", "_" and "."`, what, repository)
 	}
 	if rest, found := strings.CutSuffix(name, ".git"); found {
-		// The refusal suggests the stripped name only when Parse would take it.
 		if stripped, err := Parse(what, owner+"/"+rest); err == nil {
 			return Repository{}, fmt.Errorf(`%s %+q ends in ".git", which GitHub strips from a repository's name: name it %+q`, what, repository, stripped.String())
 		}

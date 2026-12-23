@@ -152,8 +152,6 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Remove the creation record too, standing in for a crash between writeCheckoutMarker and
-		// RecordCreated: only a full reset and re-creation writes it back.
 		if err := os.Remove(filepath.Join(taskDir, ".jj", createdFile)); err != nil {
 			t.Fatalf("remove %s to stand in for a crash before RecordCreated: %v", createdFile, err)
 		}
@@ -277,9 +275,6 @@ func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// lostTask is an issue whose task's working copy was made on its branch, which origin has at head,
-// and then lost, as a volume that went loses it: forgotten, its directory gone, the shared clone
-// and its bookmark of the branch kept.
 type lostTask struct {
 	run         *recordingRunner
 	req         Request
@@ -307,8 +302,6 @@ func taskThenLost(t *testing.T, branch string) lostTask {
 	return lostTask{run: run, req: req, issue: issue.Dir, head: head, task: task}
 }
 
-// moveTaskBookmark moves the bookmark of l's task in the shared clone onto a new commit on top of
-// it, described as description ("" for none), as a move never pushed does, and returns the commit.
 func (l lostTask) moveTaskBookmark(t *testing.T, description string) string {
 	t.Helper()
 	runSetup(t, l.task.Clone, "jj", "new", "--no-edit", jjString(l.task.Bookmark), "-m", description, "--ignore-working-copy")
@@ -328,11 +321,8 @@ func TestATasksBookmarkIsRefusedWithTheWaysOutThatKeepItsBranch(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42.d"
 	for _, tc := range []struct {
-		name string
-		// leave puts the bookmark of branch, tracked at l.head in the shared clone, in the row's
-		// state.
+		name  string
 		leave func(t *testing.T, l lostTask)
-		// keeps begins each way out the refusal must print.
 		keeps []string
 	}{
 		{"deleted in the shared clone and never pushed", func(t *testing.T, l lostTask) {
@@ -544,9 +534,6 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 	}
 }
 
-// The variables TestHelperProvision reads: its role, the name it logs under, and what it works on,
-// and whether its checkout holds the working copy's lock until the release. Each begins
-// LEGION_TEST_, which the package's TestMain leaves to a child (fixtureenv.Guard).
 const (
 	helperRoleEnv         = "LEGION_TEST_TASK_COPY_ROLE"
 	helperWhoEnv          = "LEGION_TEST_TASK_COPY_WHO"
@@ -558,13 +545,8 @@ const (
 	helperHoldCheckoutEnv = "LEGION_TEST_TASK_COPY_HOLD_CHECKOUT"
 )
 
-// helperRun is what the processes of one row share: the log each of them, each git and jj wrapper
-// of theirs and the test write their lines to, the file whose presence lets a holder go, and the
-// issue's working copy they work beside.
 type helperRun struct{ log, release, issue string }
 
-// newHelperRun is a helperRun in a scratch directory of t's own, for the issue whose working copy is
-// issue. A failure on the way still writes the release, so no holder outlives the row.
 func newHelperRun(t *testing.T, issue string) helperRun {
 	t.Helper()
 	scratch := t.TempDir()
@@ -573,8 +555,6 @@ func newHelperRun(t *testing.T, issue string) helperRun {
 	return h
 }
 
-// start starts TestHelperProvision as a child process in role, logging as who, on branch, with env
-// added to its environment.
 func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) *exec.Cmd {
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
@@ -588,9 +568,6 @@ func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) 
 	return command
 }
 
-// exited waits for command, a process start started, to exit, and answers its Wait. Its Stdout and
-// Stderr are the test binary's own, so only its exit ends that Wait: one that has not exited by
-// the end of testwait's span fails t, naming what.
 func exited(t *testing.T, what string, command *exec.Cmd) error {
 	t.Helper()
 	var err error
@@ -598,7 +575,6 @@ func exited(t *testing.T, what string, command *exec.Cmd) error {
 	return err
 }
 
-// lines is what the row's log holds so far, a line for each line written.
 func (h helperRun) lines(t *testing.T) []string {
 	t.Helper()
 	written, err := os.ReadFile(h.log)
@@ -608,7 +584,6 @@ func (h helperRun) lines(t *testing.T) []string {
 	return OutputLines(string(written))
 }
 
-// letGo writes the release, on which every holder of the row lets its lock go.
 func (h helperRun) letGo(t *testing.T) {
 	t.Helper()
 	if err := os.WriteFile(h.release, nil, 0o600); err != nil {
@@ -640,16 +615,9 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	first := h.start(t, "hold", "first", "legion/WIDGETS-42.d")
 	waitForLog(t, h.log, "the first holding the lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
 	second := h.start(t, "provision", "second", "legion/WIDGETS-42.d")
-	// Either the second is seen waiting for the lock, or it went on without one: the line it writes
-	// once it has ended, its working copy there or not, ends the wait too, and the order below
-	// fails.
 	waitForLog(t, h.log, "the second waiting for the lock or ended", func(lines []string) bool {
 		return slices.Contains(lines, "second waits") || ended(lines, "second")
 	})
-	// The line the second logs is written before its wait, so it shows the second found the lock
-	// held, not that it waits. The second runs git and jj through wrappers that log each run, and it
-	// runs neither before it holds the lock: a run of either while the first still holds the lock is
-	// a second that went on without waiting. It is watched for a while before the first lets go.
 	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
 		if lines := h.lines(t); slices.ContainsFunc(lines, isToolRun) {
 			t.Errorf("the second ran git or jj while the first held the clone's lock: %q", lines)
@@ -743,8 +711,6 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 		}
 	}
 	lines := h.lines(t)
-	// The first writes its end once it has let go of the working copy's lock, so that line can come
-	// after the second's first run; it is held only to come after the first let go.
 	got := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return isToolRun(line) || line == "first added" })
 	want := []string{"first asks", "first holds", jjStatusWaits, "second asks", "second waits for the working copy", "other asks", "other added", issueJJStatusEnded, "first lets go", "second added"}
 	if !slices.Equal(got, want) {
@@ -797,8 +763,6 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 	waitForLog(t, h.log, "the first holding the working copy's lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
 	requireJJWaits(t, h, task.Dir)
 	second := h.start(t, "provision", "second", branch)
-	// Either the second runs update-stale, or it ended without: the line it writes once it has
-	// ended ends the wait too, and the order below fails.
 	waitForLog(t, h.log, "the second running jj workspace update-stale or ended", func(lines []string) bool {
 		return slices.ContainsFunc(lines, isUpdateStale) || ended(lines, "second")
 	})
@@ -959,16 +923,10 @@ func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritte
 	pruned.requireOnItsRewrittenCommit(t)
 }
 
-// prunedWorkingCopy is a working copy whose own commit another workspace rebased onto main and
-// whose git worktree entry then went (rewriteAndPrune): the rebased commit, main's, and git's HEAD
-// there before the prune, where jj left it and which jj's view records.
 type prunedWorkingCopy struct {
 	dir, rewritten, base, head string
 }
 
-// rewriteAndPrune writes a change in dir's working copy, describes it, rebases it onto main from
-// the workspace at from, and deletes dir's git worktree entry, as a bare `git worktree prune` from
-// a process that could not see dir deletes it.
 func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, "change.txt"), []byte("the working copy's change\n"), 0o644); err != nil {
@@ -988,10 +946,6 @@ func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 	return pruned
 }
 
-// requireOnItsRewrittenCommit runs one more jj command in the provisioned working copy, with the
-// pinned jj, and fails unless @ is still the rebased commit, the change alone in it, on main, and
-// git's HEAD is where jj left it before the prune: jj moves it to main at the first command that
-// moves @'s parent.
 func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	t.Helper()
 	runSetup(t, p.dir, fixturegit.PinnedJJ(t), "status")
@@ -1041,10 +995,6 @@ func TestHelperProvision(t *testing.T) {
 		lock.Lock()
 		holdUntilReleased(t, log, lock.Unlock)
 	case "hold-working-copy":
-		// jj 0.46 takes a working copy's lock as an exclusive flock of this file, which it creates
-		// and removes when it lets go: in a scratch repository, `jj workspace update-stale`, `jj
-		// sparse reset` and `jj status` each waited on a flock of it held from outside jj, and a jj
-		// command run with --ignore-working-copy did not.
 		dir, err := TaskDir(issue, branch)
 		if err != nil {
 			t.Fatal(err)
@@ -1092,8 +1042,6 @@ func TestHelperProvision(t *testing.T) {
 	}
 }
 
-// holdUntilReleased logs that the first holds its lock, keeps it until the release file is there,
-// then logs that it lets go and lets the lock go with letGo.
 func holdUntilReleased(t *testing.T, log string, letGo func()) {
 	t.Helper()
 	appendLine(t, log, "first holds")
@@ -1111,46 +1059,29 @@ func holdUntilReleased(t *testing.T, log string, letGo func()) {
 	letGo()
 }
 
-// isToolRun says whether line is one a provision's git or jj wrapper logged at a run of it: the
-// provision's name, then "runs ", the tool's name and its arguments.
 func isToolRun(line string) bool {
 	who, _, ran := strings.Cut(line, " runs ")
 	return ran && !strings.Contains(who, " ")
 }
 
-// runBy is isToolRun of the provision named who alone.
 func runBy(who string) func(line string) bool {
 	return func(line string) bool { return strings.HasPrefix(line, who+" runs ") }
 }
 
-// isUpdateStale says whether line is the second's jj wrapper's log of a run of `jj workspace
-// update-stale`.
 func isUpdateStale(line string) bool {
 	return strings.HasPrefix(line, "second runs jj ") && strings.Contains(line, " workspace update-stale ")
 }
 
-// ended says whether lines hold the end the provision named who logged, its working copy added or
-// its failure.
 func ended(lines []string, who string) bool {
 	return slices.ContainsFunc(lines, func(line string) bool {
 		return line == who+" added" || strings.HasPrefix(line, who+" failed")
 	})
 }
 
-// jjStatusBound is how long requireJJWaits gives `jj status` in a working copy whose lock a process
-// holds: such a status of the rows' small working copy, with no lock held, ends in well under a
-// second, and one that waits for the lock never ends.
 const jjStatusBound = 3 * time.Second
 
-// jjStatusWaits is the line requireJJWaits logs once its `jj status` was still running at its bound.
 const jjStatusWaits = "jj status waits for the working copy's lock"
 
-// requireJJWaits runs `jj status` in dir, a working copy whose lock, as jj takes it, a process of the
-// row holds, and fails the row unless the status is still running jjStatusBound after it began: jj
-// takes that lock to snapshot the working copy, so a status that ends shows that the lock held is
-// not the lock jj takes, and the row's premise does not hold. The status is then killed, which lets
-// go of jj's git import and export lock, which it holds while it waits. It logs jjStatusWaits, or
-// that the status ended.
 func requireJJWaits(t *testing.T, h helperRun, dir string) {
 	t.Helper()
 	jj, err := exec.LookPath("jj")
@@ -1170,21 +1101,10 @@ func requireJJWaits(t *testing.T, h helperRun, dir string) {
 	appendLine(t, h.log, jjStatusWaits)
 }
 
-// issueJJStatusBound is how long requireIssuesJJEnds gives `jj status` in the issue's working copy,
-// whose lock no process of the row holds: such a status of the row's small working copy ends in
-// well under a second (jjStatusBound), so the bound is wide for a loaded runner and only a failing
-// row spends it.
 const issueJJStatusBound = 10 * time.Second
 
-// issueJJStatusEnded is the line requireIssuesJJEnds logs once its `jj status` ended with exit 0.
 const issueJJStatusEnded = "the issue's jj status ended"
 
-// requireIssuesJJEnds runs `jj status` in the issue's own working copy, h.issue, whose lock no
-// process of the row holds, and fails the row unless the status ends with exit 0 within
-// issueJJStatusBound: one still running then waits for a lock of the clone, such as jj's git import
-// and export lock, that a provision waiting for the lock of another working copy of the clone holds.
-// A status still running at the bound is killed. It logs issueJJStatusEnded, or that the status
-// still waits or failed.
 func requireIssuesJJEnds(t *testing.T, h helperRun) {
 	t.Helper()
 	jj, err := exec.LookPath("jj")
@@ -1208,8 +1128,6 @@ func requireIssuesJJEnds(t *testing.T, h helperRun) {
 	}
 }
 
-// appendLine appends line to the log a row and its processes share; each write is one append, so
-// the file holds the lines in the order they were written.
 func appendLine(t *testing.T, log, line string) {
 	t.Helper()
 	file, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -1222,8 +1140,6 @@ func appendLine(t *testing.T, log, line string) {
 	}
 }
 
-// waitForLog waits until done answers true of the lines log holds, as long as testwait's bound
-// lets a wait last; what names what it waits for, and a failure shows the lines last read.
 func waitForLog(t *testing.T, log, what string, done func(lines []string) bool) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]string, bool) {
@@ -1290,8 +1206,6 @@ func TestATaskCopysLockIsFreeAfterItsReleaseWhileAForkedChildHoldsItsDescriptor(
 	again()
 }
 
-// dupOpenDescriptor answers a close-on-exec duplicate of the one descriptor of this process open on
-// path, read from /proc/self/fd.
 func dupOpenDescriptor(t *testing.T, path string) int {
 	t.Helper()
 	want, err := filepath.EvalSymlinks(path)

@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// noOps is a Switch that runs no op, for a row that only builds a Deployment.
 type noOps struct{}
 
 func (noOps) Host(context.Context, string, any, func([]byte) error) error { return nil }

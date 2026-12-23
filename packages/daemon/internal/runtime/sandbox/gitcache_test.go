@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// newCertificate is the PEM of a new self-signed certificate, a CA where ca, as the git cache's
-// deploy writes into ca.crt.
 func newCertificate(t *testing.T, ca bool) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -47,13 +45,11 @@ func newCertificate(t *testing.T, ca bool) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// newGitCacheCA is the PEM of a new CA, as the git cache's deploy writes into ca.crt.
 func newGitCacheCA(t *testing.T) []byte {
 	t.Helper()
 	return newCertificate(t, true)
 }
 
-// gitCacheClient is the git-cache-client ConfigMap of the rig's namespace holding data.
 func gitCacheClient(data map[string]string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gitCacheClientConfigMap, Namespace: testNamespace}, Data: data}
 }
@@ -120,10 +116,6 @@ func TestAVirtualPodIsProvisionedWithTheGitCachesCA(t *testing.T) {
 	}
 }
 
-// spawnOnGitCache launches issue pods of keys and moves each onto the git cache, as a virtual pod's
-// launch writes it: its workspace-init reads its repository's address on the git cache
-// (workspace.GitCacheURLVariable) in place of a repository cache's, and its Secret holds the CA ca.
-// It answers the pods and their repository once the runtime's store holds them so.
 func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string, ghrepo.Repository) {
 	t.Helper()
 	var pods []string
@@ -239,8 +231,6 @@ func TestTheRefreshNeverWritesAnOlderGitCacheCAOverALaunchsNewerOne(t *testing.T
 		if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
 			return false, nil, nil
 		}
-		// The launch: the ConfigMap's CA rotated, and the pod provisioned with it
-		// (issuePod.provision), before the get it answers reads the boot Secret.
 		if err := g.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), gitCacheClient(map[string]string{gitCacheCAKey: string(newer)}), testNamespace); err != nil {
 			t.Error(err)
 		}

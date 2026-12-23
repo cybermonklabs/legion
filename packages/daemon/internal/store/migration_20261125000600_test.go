@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// failedLooksVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const failedLooksVersion = 20261125000600
 
-// failedLooksRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const failedLooksRelease = "the release that backs a production check off a checking role that keeps failing"
 
 // 20261125000600 adds production_checks.failed_looks, the looks in a row whose checking role's
@@ -39,7 +35,6 @@ func TestTheFailedLooksComeAtZeroAndTheirWayBackLetsThemComeAgain(t *testing.T) 
 		exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('` + key + `', 'LEGION-208', 'LEGION', 'done', 'done', 1, 'done', 'A', 1)`)
 	}
-	// The release before's upsert names these columns and no other (record's PutProductionCheck).
 	const releaseBeforesUpsert = `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome)
 		values ($1, 'LEGION', 'LEGION-208', 'acme/widgets', 42, 'merge', now(), now() + interval '14 days',

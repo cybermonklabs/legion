@@ -23,14 +23,8 @@ import (
 // One provision's steps run one after another, on its one goroutine; a step clock is not for use
 // from two at once.
 type Steps interface {
-	// Begin ends the open step and opens the step name at the same instant. A name that is not
-	// lower-case words joined by hyphens is a mistake in the code that names it and panics, so
-	// the first test that runs that code names it; a name that comes from outside this process
-	// is read with IsStepName before it reaches here.
 	Begin(name string)
-	// Fail ends the steps at the open one, which failed.
 	Fail()
-	// End ends the open step, and then the run of every step.
 	End()
 }
 
@@ -43,8 +37,6 @@ func StepsOf(steps Steps) Steps {
 	return steps
 }
 
-// firstStep is the step NewSteps opens: the checks of a provision's inputs before it touches the
-// volume (cmd/legion's provisionInputs).
 const firstStep = "inputs"
 
 var stepName = regexp.MustCompile(`^[a-z]+(?:-[a-z]+)*$`)
@@ -54,29 +46,19 @@ var stepName = regexp.MustCompile(`^[a-z]+(?:-[a-z]+)*$`)
 // the name with this and refuses what it answers false for, since Begin panics on anything else.
 func IsStepName(name string) bool { return stepName.MatchString(name) }
 
-// mustBeStepName panics on a name that is no step's: the code that opened the step named it
-// wrongly, and the first test that runs that code says so.
 func mustBeStepName(name string) {
 	if !IsStepName(name) {
 		panic(fmt.Sprintf("workspace: the step name %q is not lower-case words joined by hyphens", name))
 	}
 }
 
-// timedSteps is the step clock that times each step and logs it as the step ends (NewSteps).
-//
-// Each boundary reads the clock once, and that one instant ends the open step and starts the next,
-// so every instant from NewSteps to End or Fail belongs to exactly one step, and the durations the
-// steps log add up to the total End logs: each is printed in seconds with one decimal, so the
-// printed ones add up to the printed total within 0.05 s for each of them and the total.
 type timedSteps struct {
-	clock Clock
-	log   func(string)
-	// name is the open step's, and opened when it opened; started is when the first step opened.
+	clock   Clock
+	log     func(string)
 	name    string
 	opened  time.Time
 	started time.Time
-	// ended is set by End and by Fail, after which nothing more is logged.
-	ended bool
+	ended   bool
 }
 
 // NewSteps is a step clock on clock, whose lines go to log, with its first step, inputs, open at
@@ -119,11 +101,8 @@ func (s *timedSteps) End() {
 	s.log("steps took " + seconds(now.Sub(s.started)))
 }
 
-// reportedSteps is the step clock of a provision whose steps belong to another process: each step
-// it begins is reported by name, as it begins, and nothing is timed or logged here.
 type reportedSteps struct {
 	begun func(name string)
-	// ended is set by End and by Fail, after which no step is reported.
 	ended bool
 }
 
@@ -149,9 +128,6 @@ func (s *reportedSteps) Fail() { s.ended = true }
 
 func (s *reportedSteps) End() { s.ended = true }
 
-// untimedSteps is the step clock of a provision nobody times: each boundary is nothing to do, and
-// a name that is no step's panics here as it does on any other clock, so the code that names it
-// is caught wherever it runs.
 type untimedSteps struct{}
 
 func (untimedSteps) Begin(name string) { mustBeStepName(name) }
@@ -160,7 +136,6 @@ func (untimedSteps) Fail() {}
 
 func (untimedSteps) End() {}
 
-// seconds is d in seconds with one decimal and an s: 12.3s.
 func seconds(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', 1, 64) + "s"
 }

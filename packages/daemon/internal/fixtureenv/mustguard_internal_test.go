@@ -2,8 +2,6 @@ package fixtureenv
 
 import "errors"
 
-// childGuardFailure is the error the child process of TestMustGuardEndsATestProcessWhoseGuardFails
-// hands MustGuard's failure handling, in place of one from Guard.
 var childGuardFailure = errors.New("fixtureenv: unset GIT_DIR: the child's own failure")
 
 // RunGuardFailureAndExit is what the test binary runs when it is re-entered as that child: the

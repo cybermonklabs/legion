@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// suspendedBy suspends h's idle claim with by asking.
 func suspendedBy(h *harness, by SuspendSource) {
 	h.t.Helper()
 	h.reach(StateIdle)

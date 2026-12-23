@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// dropControllerWakesVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const dropControllerWakesVersion = 20261115121838
 
 // A queued `awaiting-person` or `unslotted` controller notice is a row this release cannot run:
@@ -30,12 +28,8 @@ func TestTheControllerNoticesNoReleaseWritesAreGoneAfter20261115121838(t *testin
 			t.Fatalf("queue the %s row of %s as the previous release wrote it: %v", kind, issue, err)
 		}
 	}
-	// The rows the previous release wrote: workflow's enterAwaiting and admit's releaseUnslotted,
-	// each through record.NewOutboxRow.
 	queue("controller_notice", "LEGION-208", `{"kind":"awaiting-person","reason":"LEGION-208 waits on a person (a question): it keeps its admission slot until they answer"}`)
 	queue("controller_notice", "LEGION-209", `{"kind":"unslotted","reason":"LEGION-209 was in_progress, a status only a running tree has, while no tree of it runs"}`)
-	// The negative controls: a controller notice this release still writes, and an architect's
-	// notice of a kind the controller no longer reads.
 	queue("controller_notice", "LEGION-210", `{"kind":"tree-stalled","reason":"LEGION-210 has stopped. The tree has been quiet for 7.0 hours."}`)
 	queue("notice", "LEGION-211", `{"kind":"session-lost","role":"implementer","reason":"the session store holds no session for this claim"}`)
 

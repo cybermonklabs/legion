@@ -21,19 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
-// of dispatch://INFRA-5793): `resolved_priority`, the issue's own priority else the nearest
-// ancestor's that has one, beside `priority`, the issue's own, with `priority_from`, the issue it
-// comes from. A P0 issue for admission is one Dispatch resolves to P0, directly or by inheritance;
-// where Dispatch sends no `resolved_priority` only an issue's own P0 is, and no Legion tree fallback
-// makes one. Every resolved value is taken from p0Priorities, never a sample of it.
-
-// outside is the issue an inherited priority comes from in these cases: an ancestor in another
-// project, which the daemon records nothing of.
 const outside = "OTHER-5"
 
-// resolvedFrom is the resolved priority Dispatch sends for an issue whose own is none: priority,
-// coming from outside, or a present null.
 func resolvedFrom(priority record.Priority) record.Resolved {
 	if priority == record.NoPriority {
 		return record.Resolved{Known: true}
@@ -41,8 +30,6 @@ func resolvedFrom(priority record.Priority) record.Resolved {
 	return record.Resolved{Priority: priority, From: outside, Known: true}
 }
 
-// resolvedPayload is the `resolved_priority` and `priority_from` of an event's payload for
-// resolved: both absent where Dispatch resolves nothing, else the level, null for none.
 func resolvedPayload(resolved record.Resolved) string {
 	if !resolved.Known {
 		return ""
@@ -57,9 +44,6 @@ func resolvedPayload(resolved record.Resolved) string {
 	return fmt.Sprintf(`,"resolved_priority":%s,"priority_from":%s`, level, from)
 }
 
-// resolvedEvent is a Dispatch issue event of key with no priority of its own, decoded by the
-// daemon's own decoder (intake.DecodeDispatchEvent) from the bytes Dispatch writes: resolved is
-// its resolved priority as resolvedPayload writes it, and changed its `changed`.
 func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved record.Resolved, changed ...string) intake.DispatchIssue {
 	t.Helper()
 	names, err := json.Marshal(changed)
@@ -77,21 +61,16 @@ func resolvedEvent(t *testing.T, key, status, rank string, seq int64, resolved r
 	return fact.(intake.DispatchIssue)
 }
 
-// inheritedQueued records key as a root handed to Legion that never ran, with no priority of its
-// own and the resolved priority resolved.
 func inheritedQueued(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	p0Queued(t, pool, key, rank, record.NoPriority, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// inheritedHolder records key as a started root holding a slot, with no priority of its own and the
-// resolved priority resolved.
 func inheritedHolder(t *testing.T, pool *pgxpool.Pool, key, rank string, resolved record.Resolved) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Admitted, func(issue *record.Issue) { issue.Resolved, issue.LastDispatchSeq = resolved, 1 })
 }
 
-// stateBody is the state the projection gives now, as `legion state --json` writes it.
 func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -111,7 +90,6 @@ func stateBody(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return body
 }
 
-// issueView is key's issue in body.
 func issueView(t *testing.T, body map[string]any, key string) map[string]any {
 	t.Helper()
 	view, ok := body["issues"].(map[string]any)[key].(map[string]any)
@@ -334,8 +312,6 @@ func TestTheFirstBootListingAfterDispatchResolvesTakesAnInheritedP0AtItsOwnSeque
 		admission := quiet(t, 1)
 		inheritedHolder(t, pool, "LEGION-1", "A", record.Resolved{})
 		holder := issue(t, pool, "LEGION-1")
-		// The record stands as the listing shows it but for the resolved priority, so the listing
-		// changes that alone: its own sequence, status and fields are the record's.
 		holder.LastDispatchSeq, holder.DispatchStatus = 2, holder.Status
 		putIssue(t, pool, holder)
 		p0Queued(t, pool, "LEGION-9", "C", record.P2, nil)
@@ -440,8 +416,6 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
-	// The grant to the member that inherits P0 changed the holders the decision was read for, so the pass asked for
-	// a fresh read (record.LineFacts.RankRefresh), which the next pass orders the line by.
 	tick(t, pool, admission, "tick-2")
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")

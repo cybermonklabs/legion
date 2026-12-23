@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// memoryDir is where the operator mounts the ConfigMap holding the project's memory overlays, and
-// memoryOverlays are the `memory.config_files` of every test here, in the order the operator wrote
-// them.
 const memoryDir = "/etc/legion-memory"
 
 var memoryOverlays = []string{memoryDir + "/memory.yml", memoryDir + "/recall.yml"}
 
-// memoryMount is that ConfigMap's volume and its mount at dir, which the operator's pod block adds
-// to every pod, as the volume holding a role's own overlays does (roleconfig_test).
 func memoryMount(dir string) (corev1.Volume, corev1.VolumeMount) {
 	volume := corev1.Volume{Name: "operator-memory", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-memory"},
@@ -33,10 +28,6 @@ func memoryMount(dir string) (corev1.Volume, corev1.VolumeMount) {
 	return volume, corev1.VolumeMount{Name: volume.Name, MountPath: dir, ReadOnly: true}
 }
 
-// memoryRuntime is the test runtime over the operator's pod, which mounts the memory ConfigMap at
-// memoryDir and names roleFiles as role_config_files, given files as the project's memory
-// overlays. A nil list is a daemon whose project names no `memory` block at all, whose arms
-// name no file (memoryVariants).
 func memoryRuntime(t *testing.T, files []string) *Runtime {
 	t.Helper()
 	return runtimeWithOptions(t, func(o *Options) {
@@ -48,13 +39,6 @@ func memoryRuntime(t *testing.T, files []string) *Runtime {
 	})
 }
 
-// memoryVariants are the two arms the `memory` block declares
-// (config.Project.ExperimentsDeclared): memory, carrying the block's overlays and the key the
-// operator wrote them under, and none, carrying nothing, both marked as the block's own
-// (runtime.Variant.MemoryBlock). A nil list stands for a project that names neither the block nor
-// `experiments.memory`: every project declares the memory experiment, and such a project declares
-// it at mode off with two arms that name no file, which add no PI_CONFIG_FILES value and no mount
-// (runtime.RoleOverlayValues), so the runtime is handed nothing it would read.
 func memoryVariants(files []string) []runtime.Variant {
 	if files == nil {
 		return nil
@@ -65,8 +49,6 @@ func memoryVariants(files []string) []runtime.Variant {
 	}
 }
 
-// memorySpec is a launch for an issue whose tree was drawn into the memory group: the block's own
-// memory arm, as the draw hands it to a launch.
 func memorySpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)

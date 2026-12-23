@@ -31,10 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own Postgres service
-// (services = ["postgres"]), which sets it, and a silent skip would let this test stop running
-// unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -149,8 +145,6 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 }
 
-// proofClaims is a DPoP proof's claims, read without checking its signature: the broker's own
-// tests judge whether a proof verifies, and this one what it names.
 func proofClaims(t *testing.T, compact string) map[string]any {
 	t.Helper()
 	parts := strings.Split(compact, ".")

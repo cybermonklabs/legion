@@ -43,7 +43,6 @@ func TestStartFailureIsFencedByTheLiveEpisodeAndClaim(t *testing.T) {
 			t.Fatalf("A failure %q found=%t err=%v", text, found, err)
 		}
 	})
-	// The same claim is now serving B. A late callback for A must not annotate either episode.
 	c.Start.Obligation = b
 	must(t, st.PutClaim(ctx, c))
 	inTx(t, st, func(tx pgx.Tx) {
@@ -60,8 +59,6 @@ func TestStartFailureIsFencedByTheLiveEpisodeAndClaim(t *testing.T) {
 		if !written {
 			t.Fatal("B's own failure was not recorded")
 		}
-		// An old asynchronous retry arriving after a newer real launch must not replace its
-		// error, even while both name the same live obligation.
 		_, err = tx.Exec(ctx, `update claims set generation=4 where token=$1`, token)
 		must(t, err)
 		secret := "ghp_" + strings.Repeat("a1", 20)

@@ -13,22 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// blockedCycleWayBackSQL is the procedure's executable artifact, shared with operators.
 const blockedCycleWayBackSQL = "blocked_cycle_way_back.sql"
 
-// blockedRowBeforeTheCycle is record.BlockedIssue as the release before this one declares it:
-// every field of this release's row but Cycle. It is a copy because that release's type is not in
-// the tree. That release decodes a controller_notice row strictly (record.DecodeOutboxPayload,
-// DisallowUnknownFields), so a row whose `blocked` holds an element this shape refuses is a row it
-// fails at every attempt. The notice's other fields are this release's and that release's alike, so
-// the test decodes `blocked` alone.
 type blockedRowBeforeTheCycle struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
 }
 
-// blockedBeforeTheCycle is the release before's strict decode of a controller notice's `blocked`:
-// the rows it reads, and the error where it refuses one.
 func blockedBeforeTheCycle(payload []byte) ([]blockedRowBeforeTheCycle, error) {
 	var notice struct {
 		Blocked json.RawMessage `json:"blocked"`

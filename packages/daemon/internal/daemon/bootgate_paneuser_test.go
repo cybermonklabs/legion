@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// disabledPluginRefusal is what the boot gate answers where the Oh My Pi profile a pane loads
-// disables pi-legion (pluginLane.notLoaded), which the boot rows hand the boot as the gate's
-// answer.
 const disabledPluginRefusal = "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
 
 // A pane cannot stop a boot through the boot gate. Under a pane user the gate reads that user's
@@ -79,7 +76,6 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	t.Setenv("OMP_PROFILE", "gate")
-	// One step for each run of the load probe, in order: the boot's gate, then three launches.
 	f := newFakeOmp(t, "no", "no", "yes-then-die", "yes-resolved")
 	getenv := func(name string) string {
 		if name == "LEGION_OMP_PATH" {
@@ -173,8 +169,6 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
-			// A run that waits on the helper past its own bound waits the gate op's hour, past the
-			// end of Ended's wait (testwait.Receive), which catches it.
 			err = paneusertest.Ended(t, paneuser.OpGate, func() error { return gate.verifyBeforeLaunch(context.Background()) })
 
 			var ended *paneuser.BoundError
@@ -224,12 +218,6 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	}
 	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
-	// The gate as the boot runs it, whose answer the row reads once the daemon serves: what the
-	// gate answered, or, where it had not answered by half the test binary's remaining time, that
-	// wait, which the boot is handed as the gate's refusal and goes on past. Half, so the daemon
-	// still has time to serve and the row names the gate, not the daemon's start, which waits to
-	// the deadline itself. A gate that waits on the helper past the one attempt's bound waits the
-	// gate op's hour.
 	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)
 	booted := fakeRuntime(fake.NewRuntime(), &built{})
@@ -267,14 +255,9 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	}
 }
 
-// heldGates is the pane user's helper as a switch whose every gate op waits until the row
-// answers it (answer), so a row reads which runs of the gate the daemon started, and when.
-// Capability reads go to run, which executes the request as the helper does (theHelpersWork).
 type heldGates struct {
-	mu  sync.Mutex
-	run paneuser.Switch
-	// runs is each gate op the daemon sent, in order, by the refusal it answers ("" for none),
-	// and ended how many of them ended unanswered, their context done.
+	mu    sync.Mutex
+	run   paneuser.Switch
 	runs  []chan string
 	ended int
 }
@@ -305,15 +288,12 @@ func (h *heldGates) Host(ctx context.Context, op string, request any, answer fun
 	}
 }
 
-// started is how many gate ops the daemon has sent, and unanswered how many of them ended with
-// no answer.
 func (h *heldGates) started() (started, unanswered int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.runs), h.ended
 }
 
-// answer has the run'th gate op the daemon sent answer refusal.
 func (h *heldGates) answer(run int, refusal string) {
 	h.mu.Lock()
 	answered := h.runs[run]
@@ -321,8 +301,6 @@ func (h *heldGates) answer(run int, refusal string) {
 	answered <- refusal
 }
 
-// launchGateOver is the gate each launch of a boot under a pane user runs, as prepare builds it,
-// over helper.
 func launchGateOver(t *testing.T, helper paneuser.Switch) func(context.Context) error {
 	t.Helper()
 	f := newFakeOmp(t, "yes")
@@ -361,8 +339,6 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 		helper := &heldGates{run: &theHelpersWork{t: t}}
 		launchGate := launchGateOver(t, helper)
 		synctest.Test(t, func(t *testing.T) {
-			// Every launch asks on the test's own context, which ends as the test does, so a row
-			// that fails leaves no launch waiting in the bubble.
 			ctx := t.Context()
 			first := make(chan error, 1)
 			go func() { first <- launchGate(ctx) }()
@@ -440,11 +416,6 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 	})
 }
 
-// runOnlySwitch sends the boot's host model-fallback read (`config get retry.modelFallback`) to
-// read and every other run op to rest, and answers the gate and configure-credential ops done: the
-// boot's own gate — its gate op, and its run of `--help`, which reads that the pane user's Oh My Pi
-// takes --resume-in-cwd (checkPaneResumeInCWD) — and its credential fix-up pass, and its
-// model-fallback read alone hits read.
 type runOnlySwitch struct{ read, rest paneuser.Switch }
 
 func (s runOnlySwitch) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
@@ -487,7 +458,6 @@ func (s runOnlySwitch) Host(ctx context.Context, op string, request any, answer 
 func TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers(t *testing.T) {
 	budget := bootTimeout
 	t.Cleanup(func() { bootTimeout = budget })
-	// The budget holds the boot's steps on a loaded machine; the run op's bound outlasts it.
 	bootTimeout = 5 * paneusertest.RowBound
 	bound := bootTimeout + paneusertest.RowBound
 	paneusertest.Bound(t, paneuser.OpRun, bound)

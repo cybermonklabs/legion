@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// plan answers one outcome per attempt, repeating the last, and counts the attempts.
 type plan struct {
 	outcomes []Outcome
 	attempts int
@@ -31,7 +30,6 @@ func waiting(detail string) Outcome { return Outcome{Waiting: detail} }
 
 var passed = Outcome{Passed: true}
 
-// quick is a policy whose waits cost the suite nothing: 1 ms doubling to a 4 ms cap.
 func quick(attempts int) Retry {
 	return Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond, Attempts: attempts}
 }
@@ -209,15 +207,11 @@ func TestRunReturnsARefusalAfterACapacityWait(t *testing.T) {
 	}
 }
 
-// rateLimited is an attempt GitHub's rate limit refused, to run again at until, the start having
-// waited waited for the limit so far: the wait outcome of the start's App calls (internal/daemon's
-// appAttempt).
 func rateLimited(until time.Time, waited time.Duration) Outcome {
 	return Outcome{RateLimit: `403 (Retry-After "", X-RateLimit-Remaining "0", X-RateLimit-Reset "1790000000", X-RateLimit-Resource "core")`,
 		Until: until, Waited: waited, Detail: "GitHub App bot identity lookup failed (403)"}
 }
 
-// rateLimitWaitLine is the line Run logs for each wait for GitHub's rate limit.
 const rateLimitWaitLine = "boot probe waits out GitHub's rate limit; it runs again at the time GitHub names"
 
 // A wait for GitHub's rate limit says nothing about the probed thing, so it counts against no
@@ -340,9 +334,6 @@ func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	}
 }
 
-// oldOKLine is the line a CLI that predates the discovery-on pod lane and the capability check
-// prints: no extensions mark, no capabilities mark, no model-fallback mark. The daemon still parses
-// what it does carry.
 const oldOKLine = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed agent-models=resolved daemon-api-version=5"
 
 // The daemon reads whether the image's probe ran the pod's lane with extension discovery on from
@@ -424,12 +415,8 @@ func TestCapabilityMarksAreReadFromTheOKLine(t *testing.T) {
 	}
 }
 
-// lineBeforeTheOmpMarks is the OK line a CLI that predates the omp-version, omp-session-id and
-// omp-resume-in-cwd marks prints: every other mark of the current line, and none of those three.
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=5"
 
-// lineBeforeTheResumeMark is the OK line of the release before the omp-resume-in-cwd mark: the
-// omp-version and omp-session-id marks, and no omp-resume-in-cwd mark.
 const lineBeforeTheResumeMark = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken daemon-api-version=5"
 
 // The daemon reads which Oh My Pi the image carries and whether it takes --session-id and

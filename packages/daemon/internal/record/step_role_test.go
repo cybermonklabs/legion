@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// checkerPlan is the plan `implementer checker` of issue at generation, its one task a in state at
-// place: the implementer at step 1, then checker, a role of the deployment, at step 2.
 func checkerPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -24,9 +22,6 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// stepRun starts the run of the step at place of task of issue at generation, by the claim of
-// agent, as the delivered start of that step opens it, and answers it: the run the issue's step
-// role is read from (stepRoleSQL).
 func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, agent claim.Agent) Run {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
@@ -171,7 +166,6 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	})
 }
 
-// roleAtStep is the role of issue's first running step at step, "" where none runs there.
 func roleAtStep(issue Issue) claim.Role {
 	if at := issue.RunningAt(phase.Step); len(at) > 0 {
 		return at[0].Role
@@ -257,8 +251,7 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 	records := NewStore()
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
 	for _, tc := range []struct {
-		key string
-		// a and b are the roles of the second steps of tasks a and b, each after the implementer's.
+		key  string
 		a, b string
 		want claim.Role
 	}{
@@ -320,8 +313,7 @@ func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
-		key string
-		// places is the place of each task of the issue, in task id order.
+		key    string
 		places []TaskPlace
 		copied phase.Phase
 		want   claim.Role

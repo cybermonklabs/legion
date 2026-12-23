@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// phaseEntryVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseEntryVersion = 20261111225552
 
 // 20261111225552 puts the phase entry where the assignment stood, and takes the assignment away:
@@ -58,10 +56,6 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	// The start the issue still owes its implementer: the row the waiting line orders the issue
-	// by and the row the fill reads entry 1's work from. It carries the token the implementer's
-	// phases row names, as every start that release wrote carried the token of the entry it
-	// handed (its workflow started, through StartOrOwe), because the fill matches the row by it.
 	var owedRow, owedMark int64
 	if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('supervise', 'LEGION-208', $1, 0, now(), '') returning id, write_mark`,
@@ -74,8 +68,6 @@ func TestThePhaseEntryColumnsReplaceTheAssignmentColumnsWith20261111225552(t *te
 		t.Fatalf("record the row the claim queued a task from: %v", err)
 	}
 
-	// The write the daemon makes once a transition raises an entry, against the schema before the
-	// migration: the row the migration exists for.
 	_, err := store.Pool().Exec(ctx, "update phases set entry = 1 where issue = 'LEGION-208' and role = 'implementer'")
 	if err == nil || !strings.Contains(err.Error(), "entry") {
 		t.Fatalf("raising a phases row's entry before the migration = %v, want the column to be unknown", err)

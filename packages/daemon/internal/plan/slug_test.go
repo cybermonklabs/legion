@@ -42,7 +42,6 @@ func TestASlugIsTheIdOrAHashOfIt(t *testing.T) {
 	if got := TaskSlug(hashOfD); !hashShape.MatchString(got) {
 		t.Fatalf("TaskSlug(%q) = %q, want t- and 12 hex", hashOfD, got)
 	}
-	// Only the hash's own shape is hashed: an id that starts with t- and is no hash stays whole.
 	for _, id := range []string{"t-d", "t-0123456789a", "t-0123456789abc"} {
 		if got := TaskSlug(id); got != id {
 			t.Errorf("TaskSlug(%q) = %q, want the id itself", id, got)

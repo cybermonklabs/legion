@@ -34,13 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// slotsProject is the Dispatch project of TestTheSlotsLineTheJSONAndTheTickAgree's daemon.
 const slotsProject = "ACME"
 
-// slotsStateSource is the state route's source for that test's daemon: the daemon's own
-// projection (projection.Project) over the test's database, read in the transaction the route
-// opens, with the admission cap the daemon's own source writes beside it. No claim of the test's
-// project is stopped, so it hands the projection no stranded claims.
 type slotsStateSource struct {
 	store *store.Store
 	steps []record.DesignStep
@@ -88,10 +83,6 @@ func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclai
 	return s.store.ClaimOfProjectTx(ctx, tx, project, token)
 }
 
-// slotsLinePattern is the slots line as the spec writes it, with a group for every number
-// and every oldest time it prints, the number of P0 holders after the slots in use included. A
-// count with no known time prints no oldest, and the last sentence names the first issue that
-// waits for a slot, says that none waits, or says that the count waits for Dispatch's decision.
 var slotsLinePattern = regexp.MustCompile(`^slots: (\d+) of (\d+) in use \((\d+) P0\): ` +
 	`(\d+) working(?: \(oldest ([^)]+)\))?, (\d+) stopped(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) person(?: \(oldest ([^)]+)\))?, (\d+) issue(?: \(oldest ([^)]+)\))?, ` +
@@ -100,8 +91,6 @@ var slotsLinePattern = regexp.MustCompile(`^slots: (\d+) of (\d+) in use \((\d+)
 	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.|` +
 	`The count of holders below the first waiting issue waits for Dispatch's delivery rank decision\.)$`)
 
-// slotsReadingJSON is a slots reading as JSON, its line left out where withLine is false: what
-// the comparisons below read, so a difference prints as the wire carries it.
 func slotsReadingJSON(t *testing.T, reading record.SlotsReading, withLine bool) string {
 	t.Helper()
 	if !withLine {
@@ -114,7 +103,6 @@ func slotsReadingJSON(t *testing.T, reading record.SlotsReading, withLine bool) 
 	return string(encoded)
 }
 
-// slotsLineMinute is an oldest time as the slots line prints it, "" for none.
 func slotsLineMinute(at *time.Time) string {
 	if at == nil {
 		return ""
@@ -170,9 +158,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt),
-	// its lifecycle open under the workflow, with its design gate approved where gateOpen says so,
-	// holding a slot taken three hours ago where slotted says so.
 	running := func(ctx context.Context, tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
@@ -220,7 +205,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		if err := running(ctx, tx, held, true, true); err != nil {
 			return err
 		}
-		// No gate row stands for ACME-3, so the pass's reconciliation answers nothing of its wait.
 		asking := root("ACME-3", "in_progress", phase.AwaitingPerson, "d")
 		asking.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: before(2 * time.Hour)}}
 		if err := running(ctx, tx, asking, false, true); err != nil {
@@ -229,8 +213,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		if err := running(ctx, tx, root("ACME-4", "in_progress", phase.Implementing, "e"), true, true); err != nil {
 			return err
 		}
-		// The two holders the cap does not count: P0 by the priority Dispatch resolves for it,
-		// with none of its own, and P0 by its own priority.
 		resolved := root("ACME-8", "in_progress", phase.Implementing, "h")
 		resolved.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 		if err := running(ctx, tx, resolved, true, true); err != nil {
@@ -245,8 +227,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	claimOf("ACME-8", legionclaim.RoleImplementer, supervise.StateWorking, before(30*time.Minute), time.Time{})
 	claimOf("ACME-9", legionclaim.RoleImplementer, supervise.StateIdle, before(30*time.Minute), before(10*time.Minute))
 	seed("the line", func(ctx context.Context, tx pgx.Tx) error {
-		// Each released root took a slot and gave it back for its wait, which is the one write of
-		// the mark (record.Store.ReleaseSlotForWait).
 		for _, released := range []struct {
 			key, rank, blocker, status string
 			at                         time.Time
@@ -272,7 +252,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		return err
 	})
 	seed("Dispatch's decision", func(ctx context.Context, tx pgx.Tx) error {
-		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.
 		d := &record.RankDecision{
 			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
 			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
@@ -296,7 +275,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("register the controller = %t, %v", ok, err)
 	}
 
-	// The tick, through the daemon's own chain.
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, slotCap, slotsProject, quiet)
 	admission.UseClock(func() time.Time { return now })
@@ -318,8 +296,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("the tick notice decoded to %T", decoded)
 	}
 
-	// The state, through the real route, as `legion state` and `legion state --json` read it, with
-	// the operator's bearer, which every state read presents (contract entry 20261130025255).
 	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
 		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
@@ -347,7 +323,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("read legion state --json: %v", err)
 	}
 
-	// Each surface carries the reading.
 	jsonReading, tickReading := served.Admission.Slots, notice.Slots
 	lines := stateLines(text, "slots: ")
 	if jsonReading == nil {
@@ -366,7 +341,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.FailNow()
 	}
 
-	// The JSON gives the numbers the records give.
 	want := record.SlotsReading{
 		InUse: 6, Cap: slotCap, P0: 2,
 		Working:            record.StateCount{Count: 2, Oldest: new(before(50 * time.Minute))},
@@ -380,20 +354,14 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
 	}
-	// The tick notice gives the same reading, its line included.
 	if got, stated := slotsReadingJSON(t, *tickReading, true), slotsReadingJSON(t, *jsonReading, true); got != stated {
 		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", got, stated)
 	}
-	// The P0 holders are one count wherever they are read: the reading's `p0` in the JSON and in
-	// the tick notice, and the state's own `admission.p0Holders`, which counts them with the same
-	// rule (record.SlotHolders.Add) over the same records.
 	if got := *served.Admission.P0Holders; got != jsonReading.P0 || tickReading.P0 != jsonReading.P0 {
 		t.Errorf("the P0 holders are admission.p0Holders %d, the tick notice's slots.p0 %d and legion state --json's admission.slots.p0 %d: one count",
 			got, tickReading.P0, jsonReading.P0)
 	}
 
-	// The text is the JSON's line, printed as the first line after the admission count line, and
-	// every number and oldest time in it is the JSON's.
 	line := lines[0]
 	if line != jsonReading.Line {
 		t.Errorf("legion state printed the slots line %q and legion state --json's line is %q", line, jsonReading.Line)

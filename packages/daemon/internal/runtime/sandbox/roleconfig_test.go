@@ -19,14 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// roleFiles are role_config_files for the tester and the daemon-launched controller, each a file
-// the operator's creds Secret volume holds (operatorPod).
 var roleFiles = map[claim.Role][]string{
 	claim.RoleTester:     {"/etc/legion-operator/creds/fallback.yml", "/etc/legion-operator/creds/tester.yml"},
 	claim.RoleController: {"/etc/legion-operator/creds/fallback.yml"},
 }
 
-// runtimeWithRoleFiles is the test runtime over the operator's pod, given files as role_config_files.
 func runtimeWithRoleFiles(t *testing.T, files map[claim.Role][]string) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -100,16 +97,11 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 }
 
-// proberOverlay is the overlay role_config_files names for the deployment's prober
-// (withDeploymentProber), a file the operator's creds Secret volume holds (operatorPod).
 const proberOverlay = "/etc/legion-operator/creds/prober.yml"
 
-// withDeploymentProber is the operator's pod, with a deployment that defines the role prober,
-// acting as the implement App, and names proberOverlay as that role's own overlay.
 func withDeploymentProber(o *Options) {
 	o.Pod = operatorPod()
 	o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Implement}
-	// The deployment's prober acts as the implement App, so its gh files are the implementer's.
 	o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		if role == "prober" {
 			role = claim.RoleImplementer
@@ -375,7 +367,6 @@ func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
 	}
 }
 
-// runtimeWithOptions is the test runtime over the operator's pod, changed by change.
 func runtimeWithOptions(t *testing.T, change func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()

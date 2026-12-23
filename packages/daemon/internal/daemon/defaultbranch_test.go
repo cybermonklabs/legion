@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// repositoryGitHub is GitHub's REST API answering GET /repos/acme/widgets with defaultBranch, or
-// with status when it is not 200. It counts its reads and records how each was authorized; release,
-// when set, holds every read until it is closed.
 type repositoryGitHub struct {
 	url           string
 	reads         atomic.Int32

@@ -16,25 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// nextBranch is the issue branch of every StartAtBranch test.
 const nextBranch = "legion/ACME-1"
 
-// branchFixture is a remote and a role's workspace laid out as provisioning lays them out: a
-// colocated clone that tracks the remote's main and the issue's branch and keeps unreachable
-// commits, and the issue's workspace added to it, both where Location puts them, whose working copy
-// stands on the issue's pushed commit O and holds nothing of its own yet. The seed is the
-// repository that writes the remote, as GitHub's merge and a move of the branch for the next change
-// write it. Every command is the real git or jj under the fixture's own home.
 type branchFixture struct {
 	t                               *testing.T
 	jj                              string
 	run                             fixturegit.Runner
 	root, home, remote, seed, clone string
 	ws                              string
-	// mergedHead is the issue's branch head when the fixture was laid out: the final head of the
-	// pull request whose merge the next change starts from, not the merge or squash commit GitHub
-	// writes on the base. Every start reads it, and leftBehindRevset subtracts its ancestry.
-	mergedHead string
+	mergedHead                      string
 }
 
 func newBranchFixture(t *testing.T) *branchFixture {
@@ -79,8 +69,6 @@ func newBranchFixture(t *testing.T) *branchFixture {
 	return f
 }
 
-// squashMerge is GitHub's squash merge of the branch into main, then a move of the branch to main's
-// new head for the next change, which does not descend from the merged head. It answers main's head.
 func (f *branchFixture) squashMerge() string {
 	f.t.Helper()
 	f.writeIn(f.seed, "feature.txt")
@@ -91,7 +79,6 @@ func (f *branchFixture) squashMerge() string {
 	return f.git("rev-parse", "HEAD")
 }
 
-// advanceMain is a later merge of another issue into main, which leaves the branch where it is.
 func (f *branchFixture) advanceMain() string {
 	f.t.Helper()
 	f.writeIn(f.seed, "other.txt")
@@ -101,20 +88,16 @@ func (f *branchFixture) advanceMain() string {
 	return f.git("rev-parse", "HEAD")
 }
 
-// start is StartAtBranch of the issue's branch in the fixture's workspace (startAt).
 func (f *branchFixture) start() (StartedAt, error) {
 	f.t.Helper()
 	return f.startAt(nextBranch)
 }
 
-// startAt is StartAtBranch of bookmark in the fixture's workspace, as the shim runs it (runner).
 func (f *branchFixture) startAt(bookmark string) (StartedAt, error) {
 	f.t.Helper()
 	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
 }
 
-// runner runs one command in the fixture's workspace as the shim does: RunCommand in the workspace,
-// under the fixture's own environment.
 func (f *branchFixture) runner() func(args ...string) (string, error) {
 	env := fixtureenv.Isolated(f.home)
 	return func(args ...string) (string, error) {
@@ -122,8 +105,6 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 	}
 }
 
-// work is the work ReadWork counts in the fixture's workspace, the read the idle release and the
-// pod update round make.
 func (f *branchFixture) work() []string {
 	f.t.Helper()
 	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, f.t.TempDir(), nil)
@@ -133,14 +114,11 @@ func (f *branchFixture) work() []string {
 	return work
 }
 
-// read is the commit ids revset names in the workspace, read without a snapshot, so it is the
-// state StartAtBranch left.
 func (f *branchFixture) read(revset string) string {
 	f.t.Helper()
 	return f.inWorkspace("log", "-r", revset, "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy")
 }
 
-// workingCopy is the working copy's commit, read with a snapshot, as a role's own jj reads it.
 func (f *branchFixture) workingCopy() string {
 	f.t.Helper()
 	return f.inWorkspace("log", "-r", "@", "--no-graph", "-T", "commit_id")
@@ -530,8 +508,6 @@ func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T)
 			t.Fatalf("the start took %d snapshots of the working copy, want 1, its first read's", snapshots)
 		}
 	})
-	// A move refuses to leave an edit its first read snapshots, so the edits begin after that read,
-	// whose snapshot then reads no change and records nothing.
 	refusedAfterOneSnapshot := func(t *testing.T, f *branchFixture) {
 		t.Helper()
 		started, snapshots, err := f.snapshotsOfStart(1)
@@ -559,10 +535,6 @@ func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T)
 	})
 }
 
-// snapshotsOfStart is StartAtBranch of the issue's branch in which each command from the first-th
-// on (0 for every one) runs with a file in the working copy that no snapshot has read, and how
-// many snapshots of the working copy those commands took: jj records an operation for each
-// snapshot that reads a change, so each such command that snapshots records one.
 func (f *branchFixture) snapshotsOfStart(first int) (StartedAt, int, error) {
 	f.t.Helper()
 	run, ran := f.runner(), 0
@@ -578,7 +550,6 @@ func (f *branchFixture) snapshotsOfStart(first int) (StartedAt, int, error) {
 	return started, f.snapshots() - before, err
 }
 
-// snapshots is how many snapshots that read a change the clone's operation log holds.
 func (f *branchFixture) snapshots() int {
 	f.t.Helper()
 	ops := OutputLines(f.inWorkspace("op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy"))
@@ -669,8 +640,6 @@ func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 	}
 }
 
-// conflictedOriginRun wraps run so the one jj bookmark list StartAtBranch makes answers a conflicted
-// origin row, here adding merged and removing pushed. Every other command runs for real.
 func conflictedOriginRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		out, err := run(args...)
@@ -713,10 +682,6 @@ func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
 	}
 }
 
-// conflictedBothRun wraps run so the one jj bookmark list StartAtBranch makes answers both rows
-// conflicted: the local row and origin's each add merged and remove pushed. Every other command
-// runs for real. The test feeds the rows to exercise the refusal, without depending on the timing
-// of the fetches that could leave them.
 func conflictedBothRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		out, err := run(args...)
@@ -786,7 +751,6 @@ func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.
 	} else if want := "Bookmark " + nextBranch + " is not tracked in " + f.ws + "."; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the first refusal %q does not say %q", err, want)
 	}
-	// The role tracks the branch, which jj leaves conflicted, then sets it to origin's new head.
 	f.inWorkspace("bookmark", "track", nextBranch+"@origin")
 	f.inWorkspace("bookmark", "set", nextBranch, "-r", nextBranch+"@origin", "--allow-backwards")
 
@@ -826,10 +790,6 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	}
 }
 
-// recreateBranch is GitHub's merge of the branch into main, which deletes the branch, then an
-// earlier fetch that deletes the local bookmark the branch tracked, then the daemon's recreation of
-// the branch at main's head for the next change, which a second fetch brings back as an untracked
-// origin row with no local row. It answers main's head.
 func (f *branchFixture) recreateBranch() string {
 	f.t.Helper()
 	f.writeIn(f.seed, "feature.txt")
@@ -918,7 +878,6 @@ func TestStartAtBranchDoesNotTrackAConflictedOriginRow(t *testing.T) {
 		if err != nil || len(args) < 3 || args[1] != "bookmark" || args[2] != "list" {
 			return out, err
 		}
-		// Keep only origin's row, present, conflicted and untracked, with no local row.
 		return "origin|1|1|0|" + merged + "|" + pushed, nil
 	}
 	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)

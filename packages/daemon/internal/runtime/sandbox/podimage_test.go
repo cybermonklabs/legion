@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// podImageNames are the three answers of IssuePodImage as a failure prints them.
 var podImageNames = map[runtime.PodImage]string{
 	runtime.PodImageUnread:     "unread",
 	runtime.PodImageConfigured: "configured",
@@ -64,11 +63,8 @@ func TestTheImageReadAnswersThreeWays(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// issue is the key the read asks for: testTree where it is empty.
-		issue string
-		// change is what the row does to the launched pod or its Sandbox, named name, and waits
-		// for in the runtime's stores; nil leaves both as the launch made them.
+		name   string
+		issue  string
 		change func(t *testing.T, g *rig, name string)
 		want   runtime.PodImage
 	}{

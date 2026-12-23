@@ -23,8 +23,6 @@ func TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot(t *testing.T) {
 		root:   {Key: root, Tree: root},
 		orphan: {Key: orphan, Tree: root},
 	}
-	// The child's own architect holds its role, as a newly started one does, and as one does until
-	// its stop runs.
 	runs := func(token claim.Token) bool {
 		return token == architectToken(t, root) || token == architectToken(t, orphan)
 	}

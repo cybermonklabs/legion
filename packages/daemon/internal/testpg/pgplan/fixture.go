@@ -2,15 +2,6 @@ package pgplan
 
 import _ "embed"
 
-// The fixtures of the plan rows, each one statement over a database the daemon's migrations built,
-// followed by `analyze claims`. Each fixture's SQL is embedded from its file in testdata/.
-
-// historyClaims are the claims of a long-running deployment's finished work: 10,000 retired claims
-// of project legion on 2,000 issues (LEGION-1000 to LEGION-2999, five roles each) under 500 trees
-// (each fourth issue a root), two of them recording the sessions ses-77384 and ses-78507, whose
-// hashtext is equal, and 1,000 claims of project other, whose tokens sort after every legion
-// token in byte order.
-//
 //go:embed testdata/history-claims.sql
 var historyClaims string
 
@@ -21,9 +12,6 @@ var historyClaims string
 // 500 (LEGION-208, not LEGION-1 or LEGION-101).
 var HistoryFixture = historyClaims + "analyze claims"
 
-// liveFixture is what ClaimsFixture writes after historyClaims: its live claims and its issues
-// rows.
-//
 //go:embed testdata/live-fixture.sql
 var liveFixture string
 

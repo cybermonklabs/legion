@@ -1,22 +1,5 @@
 package sandbox
 
-// The cover of a pod by a stop of a project's pause, on the launch's
-// side: a launch removes a pod in which a project's pause stopped a role only after a launcher of
-// the pod has read every head of its disk and found nothing that origin lacks. The daemon says
-// whether a stop of a pause covers the pod (Options.PauseStopCovers); here a stand-in answers that
-// one stop covers P, the pod of each case. Two acts of a launch's own are held to it: (k) the
-// replacement of P for a reason of the launch's own, the reviewer's launcher Secret bound to
-// another pod (launcherBound), which reaches no update round; and (l) the suspension of P's
-// Sandbox that relabels it for the issue's new tree (ensureSandbox), with no process of the old
-// tree left in P. Each act is tried with a commit origin lacks that no bookmark names, which only
-// the read of every head counts; with a launcher whose reply does not affirm that read, as an older
-// launcher gives; and with a clean read of every head. The first two keep P: the launch touches
-// nothing and waits for P's update round (runtime.AwaitingPodRound). The third lets the act go on,
-// and its line names P's uid, the read's scope and what it found. A stop made during the
-// replacement's ordinary read, after its first question found none, keeps P too, since no read of
-// every head was made; the relabel makes no read of its own, so it asks once. A control has no
-// stop cover P, and the act goes on as it does where no pause stopped a role.
-
 import (
 	"context"
 	"errors"
@@ -36,26 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// stoppedHead is the working-copy commit each launcher's read here names.
 const stoppedHead = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
 
-// The launcher's answers to a read: unbookmarkedRead finds tookCommit, a commit origin lacks that no
-// bookmark names; unaffirmedRead finds nothing and does not affirm the read of every head, as a
-// launcher older than that read answers, and it is the clean answer to an ordinary read; cleanRead
-// affirms the read of every head and finds nothing.
 var (
 	unbookmarkedRead = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead, Count: 1, Commits: []string{tookCommit}, AllHeads: true}
 	unaffirmedRead   = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead}
 	cleanRead        = shimwire.WorkspaceWorkResult{OK: true, Head: stoppedHead, AllHeads: true}
 )
 
-// stopAsk is one question a launch asked the daemon's PauseStopCovers: the issue and the pod.
 type stopAsk struct{ issue, pod string }
 
-// pauseStops is a PauseStopCovers that answers as the daemon's reading of the stops of a
-// project's pauses answers where one stop names one pod and nothing keeps that pod now: a read of
-// every head for the pod the case names (cover), from the question the stop is made at on, and no
-// stop for any other pod. It counts and records each question.
 type pauseStops struct {
 	mu    sync.Mutex
 	pod   string
@@ -63,7 +36,6 @@ type pauseStops struct {
 	asked []stopAsk
 }
 
-// cover has a stop name pod from the from-th question on, counted from 1.
 func (p *pauseStops) cover(pod string, from int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -86,23 +58,12 @@ func (p *pauseStops) questions() []stopAsk {
 	return slices.Clone(p.asked)
 }
 
-// The question of the daemon at which the stop over P of a case is made (stoppedLaunchCase.stopAt).
 const (
-	// noStop is the control: no stop covers P.
-	noStop = 0
-	// stopBefore is a stop made before the launch: the first question finds it.
-	stopBefore = 1
-	// stopDuringRead is a stop made during the launch's read, after its first question found none:
-	// the second question finds it.
+	noStop         = 0
+	stopBefore     = 1
 	stopDuringRead = 2
 )
 
-// stoppedLaunchCase is one reading of the stops over P and the read of P's disk a launch makes
-// before its act: the launcher's answer, the question the stop over P is made at (noStop,
-// stopBefore, stopDuringRead), whether P is not live (notLive: its workspace-init failed, so no
-// launcher of it reads anything), whether the launch keeps P, what the read of every head's line
-// says it found (launchRead.attrs), or, for a stop made during the read, what the launch's
-// ordinary read found, and, for a read that could not be made, what its error says (because).
 type stoppedLaunchCase struct {
 	name    string
 	answer  shimwire.WorkspaceWorkResult
@@ -123,9 +84,6 @@ var stoppedLaunchCases = []stoppedLaunchCase{
 	{name: "control:_no_stop_covers_the_pod_that_is_not_live", answer: cleanRead, stopAt: noStop, notLive: true},
 }
 
-// failWorkspaceInit has P, the pod name, show its workspace-init failed past its restart grace
-// (initRestartGrace), so it is not live (podLiveness), and waits for the runtime's pod store to
-// hold it so.
 func failWorkspaceInit(g *rig, name string) {
 	g.t.Helper()
 	g.editPod(name, "the pod store to see P's failed workspace-init", func(p *corev1.Pod) {
@@ -139,14 +97,10 @@ func failWorkspaceInit(g *rig, name string) {
 	}
 }
 
-// withStoppedLaunch hands the runtime stops as its PauseStopCovers, has its log written as JSON to
-// logs, and has every fake launcher read the workspace and answer answer.
 func withStoppedLaunch(stops *pauseStops, logs *lockedLog, answer shimwire.WorkspaceWorkResult) []rigOption {
 	return withStoppedLaunchOf(stops, logs, func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
 }
 
-// withStoppedLaunchOf is withStoppedLaunch with each launcher's answer made from the read it
-// answers (withWorkspaceReadOf).
 func withStoppedLaunchOf(stops *pauseStops, logs *lockedLog, answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) []rigOption {
 	return []rigOption{withWorkspaceReadOf(answer), withOptions(func(o *Options) {
 		o.PauseStopCovers = stops.covers
@@ -154,8 +108,6 @@ func withStoppedLaunchOf(stops *pauseStops, logs *lockedLog, answer func(shimwir
 	})}
 }
 
-// readScopes is the scope of each workspace read the launchers of tokens were sent, in order: true
-// for the read of every head, false for the ordinary read.
 func readScopes(g *rig, tokens ...claim.Token) []bool {
 	var scopes []bool
 	for _, token := range tokens {
@@ -168,22 +120,6 @@ func readScopes(g *rig, tokens ...claim.Token) []bool {
 	return scopes
 }
 
-// wantStoppedRead holds the launch of tc over pod P of issue to its questions to the daemon about
-// P, to the reads it sent the launchers of tokens, and to its lines. ordinary is the scopes of the
-// reads the act makes of its own with no stop over P (false for the ordinary read): one for a
-// replacement of a live pod (launchTaken), none for a relabel or for a pod that is not live. An act
-// that makes a read of its own asks the daemon again after that read where its first question
-// found no stop; one that makes none asks once.
-//
-//   - A stop made before the launch: one question, the one read of every head of P's disk with no
-//     ordinary read, and one line of that read, which names P's uid, the read's scope and what it
-//     found: the keep's line where tc keeps P, the clean read's otherwise. Over a P that is not
-//     live no read is sent, and the keep's line names a read of every head that failed.
-//   - A stop made during the read (a replacement's alone): two questions, the first answered no and
-//     the second, after the ordinary read, yes; and one line that says the stop came during the
-//     read, which names P's uid and the ordinary read and what it found.
-//   - No stop: the questions above, each answered no, the act's own reads, and no line of a covered
-//     pod.
 func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, tc stoppedLaunchCase, issue, pod string, ordinary []bool, tokens ...claim.Token) {
 	t.Helper()
 	asks := 1
@@ -234,14 +170,11 @@ func wantStoppedRead(t *testing.T, g *rig, logs *lockedLog, stops *pauseStops, t
 	}
 }
 
-// stringOf is a logged value as text, "" for none.
 func stringOf(value any) string {
 	text, _ := value.(string)
 	return text
 }
 
-// wantWaitsForP holds err, a launch's answer, to the refusal that keeps P and waits for its update
-// round: runtime.AwaitingPodRound naming P, with why the pause's stop keeps it.
 func wantWaitsForP(t *testing.T, err error, pod string) {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound
@@ -250,8 +183,6 @@ func wantWaitsForP(t *testing.T, err error, pod string) {
 	}
 }
 
-// wantPKept holds the issue's pod, the pod named name, to P, pod, kept: there, still P, and not
-// being deleted.
 func wantPKept(t *testing.T, g *rig, name, pod string) {
 	t.Helper()
 	switch p := g.pod(name); {
@@ -262,7 +193,6 @@ func wantPKept(t *testing.T, g *rig, name, pod string) {
 	}
 }
 
-// sandboxState is the Sandbox name as a failure names it: its tree label and its mode.
 func sandboxState(g *rig, name string) string {
 	s := g.sandbox(name)
 	if s == nil {
@@ -271,7 +201,6 @@ func sandboxState(g *rig, name string) string {
 	return fmt.Sprintf("the Sandbox of tree %s, %s", s.Labels[labelTree], s.mode())
 }
 
-// suspensions is how many of g's writes suspend the Sandbox name.
 func suspensions(t *testing.T, g *rig, name string) int {
 	t.Helper()
 	count := 0
@@ -283,7 +212,6 @@ func suspensions(t *testing.T, g *rig, name string) int {
 	return count
 }
 
-// relabelsOf is how many of g's writes are patches of a Sandbox that relabel it for a tree.
 func relabelsOf(g *rig) int {
 	relabels := 0
 	for _, w := range g.writes() {
@@ -506,14 +434,10 @@ func TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses(t *testing.T) 
 	}
 }
 
-// debugLog is a log written as JSON to logs from Debug up, so a test reads a keep's Debug line.
 func debugLog(logs *lockedLog) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// stopAnswers is a PauseStopCovers that answers a launch's questions in turn from answers, the last
-// of them again once they run out, and a PauseStopKept that keeps each keep the runtime hands it.
-// It records each question.
 type stopAnswers struct {
 	mu      sync.Mutex
 	answers []runtime.PauseStopAnswer
@@ -547,11 +471,6 @@ func (s *stopAnswers) keeps() []runtime.KeptPod {
 	return slices.Clone(s.kept)
 }
 
-// keptStops answers a launch as the daemon does over P, a pod one stop of a project's pause covers
-// (internal/daemon's pauseStopCovers), and takes each keep the runtime hands it as the daemon
-// records the issue's decline of the pod (internal/daemon's recordPauseStopKept): a read of every
-// head while no keep stands, and a keep now, with no read, while one does. changed ends the keep,
-// as a live claim's turn or a start of a claim's process ends the decline.
 type keptStops struct {
 	mu     sync.Mutex
 	pod    string
@@ -559,10 +478,8 @@ type keptStops struct {
 	kept   []runtime.KeptPod
 }
 
-// keptStopsWhy is keptStops' reason for a keep now.
 const keptStopsWhy = "the issue's decline of the pod stands"
 
-// cover has the stop cover pod.
 func (k *keptStops) cover(pod string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -588,7 +505,6 @@ func (k *keptStops) record(_ context.Context, kept runtime.KeptPod) {
 	k.stands = true
 }
 
-// changed ends the keep that stands.
 func (k *keptStops) changed() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -601,10 +517,6 @@ func (k *keptStops) keeps() []runtime.KeptPod {
 	return slices.Clone(k.kept)
 }
 
-// stagedAct is a launch's own act over P, the issue's pod, staged and not yet launched: the rig,
-// P's Sandbox name and uid, the issue, the launching claim, the claims whose launchers a read of P
-// can go through, spawn, which starts the act's launch once more, and touched, how many of the
-// rig's writes so far would end P.
 type stagedAct struct {
 	g         *rig
 	name, pod string
@@ -615,8 +527,6 @@ type stagedAct struct {
 	touched   func() int
 }
 
-// stageOwnReplacement stages (k): the tester runs in P, and the reviewer's launcher Secret binds
-// another pod (launcherBound), so the reviewer's start would replace P for a reason of its own.
 func stageOwnReplacement(t *testing.T, opts []rigOption) stagedAct {
 	t.Helper()
 	g := newRig(t, nil, opts...)
@@ -635,9 +545,6 @@ func stageOwnReplacement(t *testing.T, opts []rigOption) stagedAct {
 		touched: func() int { return len(g.sandboxWrites()) }}
 }
 
-// stageRelabel stages (l): the Sandbox a closed tree left Running holds P, live, with no process of
-// the old tree in it, so a launch of the re-admitted root would suspend the Sandbox to relabel it
-// for the issue's new tree.
 func stageRelabel(t *testing.T, opts []rigOption) stagedAct {
 	t.Helper()
 	orphan := claim.Token("legion-legion-legion-209-architect")
@@ -661,8 +568,6 @@ func stageRelabel(t *testing.T, opts []rigOption) stagedAct {
 		touched: func() int { return relabelsOf(g) + suspensions(t, g, name) }}
 }
 
-// wantKeptNowForP holds err, a launch's answer, to the refusal of a launch that keeps P because the
-// daemon keeps it now: runtime.AwaitingPodRound naming P, with the daemon's reason, why.
 func wantKeptNowForP(t *testing.T, err error, pod, why string) {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound

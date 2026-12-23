@@ -2,13 +2,6 @@
 
 package dispatch
 
-// scripts/e2e/composed-workflows.sh copies this file alone onto the previous producer's archive
-// and builds that package's test binary there, so PlanDocument below is the previous release's
-// unchanged daemon client. The reader case of composed_workflows_live_test.go runs the binary
-// against the current Dispatch, which serves a version holding an issue scalar, and compares what
-// this client decoded with the handler's answer. In this checkout it compiles against the current
-// client and skips without the driver's variables. It writes nothing to Dispatch.
-
 import (
 	"encoding/json"
 	"os"

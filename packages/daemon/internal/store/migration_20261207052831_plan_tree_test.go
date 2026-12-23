@@ -7,16 +7,10 @@ import (
 	"testing"
 )
 
-// planTreeColumns is each column of plan_tasks that holds a copy of the plan's task tree or a
-// start held on a task, which 20261207052831_step_runs drops: the part, the owner's role and the
-// `parent` of a task's block, and the four columns of a task's held start. It reads
-// information_schema, so a later migration that adds one of them back under any type is read too.
 const planTreeColumns = `select coalesce(string_agg(column_name, ',' order by column_name), '') from information_schema.columns
 	where table_schema = current_schema() and table_name = 'plan_tasks'
 	and (column_name in ('part_of', 'owner_role', 'parent_ref') or column_name like 'children\_wait\_%')`
 
-// planTreeColumnsBefore is what planTreeColumns reads where every one of them stands: on the store
-// of the release before 20261207052831, and after its way back.
 const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,children_wait_start,children_wait_task,owner_role,parent_ref,part_of"
 
 // 20261207052831 keeps no copy of the plan's task tree and no start held on a task: after every
@@ -48,8 +42,6 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{planTreeColumnsBefore}) {
 		t.Fatalf("the columns of the task tree and the held start before the migration = %v, want %s", got, planTreeColumnsBefore)
 	}
-	// The issue's task a holds a start of its own, as a release before wrote one on a task of a plan
-	// of several, with a parent its block named.
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'reviewing', 1, 'in_progress', 'A', 1)`,

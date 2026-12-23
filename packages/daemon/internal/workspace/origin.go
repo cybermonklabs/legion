@@ -43,11 +43,7 @@ const (
 // exactly the URLs, the commands and the git environment it got before either existed: URL is
 // GitHubURL, trust adds no pair, and configureOrigin runs nothing on a clone that never had one.
 type GitOrigin struct {
-	// Base is the https base URL with no trailing slash, under which <owner>/<name> is a
-	// repository (ParseGitBaseURL); "" is GitHub.
-	Base string
-	// CAFile is the PEM bundle git trusts for Base alone, at the path this process reads it at;
-	// "" for none, and always "" where Base is.
+	Base   string
 	CAFile string
 }
 
@@ -124,14 +120,10 @@ func (o GitOrigin) CAPair() ([2]string, bool) {
 	return [2]string{caKey(o.Base), o.CAFile}, true
 }
 
-// caKey is the configuration key that names a CA bundle for every URL under base.
 func caKey(base string) string {
 	return "http." + base + "/.sslCAInfo"
 }
 
-// trust is env with the origin's CA bundle added as one more GIT_CONFIG_COUNT pair, after every
-// pair env already counts, for a git that reaches the origin from provisioning: env itself, the
-// same slice, where the origin names no bundle.
 func (o GitOrigin) trust(env []string) []string {
 	pair, ok := o.CAPair()
 	if !ok {
@@ -153,20 +145,12 @@ func (o GitOrigin) trust(env []string) []string {
 	})
 }
 
-// The files a clone keeps of the origin in its own git directory: originBaseName, the base URL the
-// clone's configuration was last set for, which says what of that configuration is this setting's
-// own; originCAName, the copy of the bundle that configuration names; and originGitHubName, the
-// record that this setting added the clone's GitHub remote beside origin (keepGitHubRemote). Every
-// role of a pod sees the issue's volume at one path, where the file workspace-init read the bundle
-// from is mounted in that container alone, so the clone names its own copy.
 const (
 	originBaseName   = "legion-origin"
 	originCAName     = "legion-origin-ca.pem"
 	originGitHubName = "legion-origin-github"
 )
 
-// keptOriginCA is the copy of the origin's CA bundle the clone at cloneDir keeps, which its
-// configuration names for the base (configureOrigin), and whether the clone keeps one.
 func keptOriginCA(cloneDir string) (string, bool) {
 	path := filepath.Join(cloneDir, ".git", originCAName)
 	if _, err := os.Lstat(path); err != nil {
@@ -175,19 +159,6 @@ func keptOriginCA(cloneDir string) (string, bool) {
 	return path, true
 }
 
-// configureOrigin sets the clone at cloneDir to reach origin, so a clone made before the setting,
-// or under another base, takes this one at its next provision: remote.origin.url is origin's URL
-// of repository, and where origin names a bundle, a copy of it in the clone's git directory is
-// named by http.<Base>/.sslCAInfo in the clone's own configuration, so each later fetch and push
-// of the clone, a role's among them, trusts it for that base and no other host. Under a base, the
-// clone also keeps a remote of repository on GitHub (keepGitHubRemote), from which gh takes the
-// repository of a command in a workspace of the clone that names none: gh reads only remotes on
-// github.com. What it removes is this setting's own and nothing else: the CA key of the base the
-// clone was last set for, where that base changed or no longer names a bundle, its copy, and,
-// where the setting is gone, the GitHub remote it added (dropGitHubRemote) and the base it pointed
-// remote.origin.url at, which it points back at GitHub. A clone that was never set for a base (no
-// originBaseName and no originGitHubName) under the zero origin runs no command and writes
-// nothing.
 func configureOrigin(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, origin GitOrigin) error {
 	gitDir := filepath.Join(cloneDir, ".git")
 	markerPath := filepath.Join(gitDir, originBaseName)
@@ -248,22 +219,8 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 	return nil
 }
 
-// gitHubRemote names the remote of the issue's repository on GitHub that a clone under a git base
-// keeps beside origin (keepGitHubRemote): gh takes a command's own repository from a remote on
-// github.com alone (internal/ghroute's ReadGitRemotes), so it finds that repository here, marked
-// as gh's default (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const gitHubRemote = "github"
 
-// keepGitHubRemote keeps, in the clone at cloneDir that a base moved origin off GitHub, a remote of
-// repository on GitHub (gitHubRemote): its URL, no fetch refspec, and gh's mark of it as the
-// default repository, so gh, which reads only remotes on github.com, still takes the issue's
-// repository from every workspace of the clone. With no fetch refspec, a bare `git fetch github`
-// takes GitHub's HEAD into FETCH_HEAD alone, and `git remote add`'s wildcard refspec, by which it
-// would fetch every branch, is never set. It is excluded from `git fetch --all` and `git remote
-// update` (remote.<name>.skipFetchAll), which then fetch from origin alone. A remote of that name
-// the clone already holds that this setting did not add (added: no originGitHubName) is a
-// person's, and is left as they set it. The record is written before the remote, so a provision
-// stopped between the two still owns the remote at the next one.
 func keepGitHubRemote(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, added bool) error {
 	if !added {
 		held, err := holdsRemote(ctx, run, cloneDir, gitHubRemote)
@@ -285,9 +242,6 @@ func keepGitHubRemote(ctx context.Context, run Runner, cloneDir string, reposito
 	})
 }
 
-// dropGitHubRemote removes, where added says this setting added it (keepGitHubRemote), the
-// clone's GitHub remote, its whole section, and then the record of it. A remote a person added
-// under that name is never touched.
 func dropGitHubRemote(ctx context.Context, run Runner, cloneDir string, added bool) error {
 	if !added {
 		return nil
@@ -308,9 +262,6 @@ func dropGitHubRemote(ctx context.Context, run Runner, cloneDir string, added bo
 	return nil
 }
 
-// holdsRemote is whether the clone at cloneDir's own configuration holds any setting of the remote
-// name. git config exits 1, printing nothing, where no key matches, and any other answer but 0 is
-// a failure.
 func holdsRemote(ctx context.Context, run Runner, cloneDir, name string) (bool, error) {
 	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--local", "--get-regexp", `^remote\.` + regexp.QuoteMeta(name) + `\.`}
 	result, err := runCommand(ctx, run, argv, nil, cloneDir)

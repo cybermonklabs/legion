@@ -78,18 +78,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
-// after SIGTERM, before the group is SIGKILLed. Oh My Pi's own exit on a shutdown is under a
-// second once it is idle; a turn in flight takes the longer path.
 const localStopGrace = 15 * time.Second
 
-// localObserveInterval is how often the observation sweep reports every tracked process. The
-// supervisor's own probe interval is the configuration's (ProbeInterval); this is the stream of
-// unsolicited observations beside it.
 const localObserveInterval = 2 * time.Second
 
-// localPane is one running worker: the command, the locator the runtime minted for it, and the
-// channel its Wait goroutine closes when the process group's leader has gone.
 type localPane struct {
 	spec    runtime.SpawnSpec
 	cmd     *exec.Cmd
@@ -99,8 +91,6 @@ type localPane struct {
 	done    chan struct{}
 }
 
-// running is whether the pane's process group's leader still runs: its Wait goroutine has not
-// closed done.
 func (p *localPane) running() bool {
 	select {
 	case <-p.done:
@@ -110,60 +100,27 @@ func (p *localPane) running() bool {
 	}
 }
 
-// localRuntime is the runtime itself. Conns is the daemon's own connection directory, which the
-// runtime factory hands every runtime; a stop sends the shutdown frame over the claim's connection
-// before it signals anything, as the tmux runtime's stop does.
 type localRuntime struct {
-	t        *testing.T
-	stateDir string
-	legion   string
-	omp      string
-	// claude is the Claude Code launch a spawn on runtime.BackendClaude runs, as the daemon's own
-	// boot resolves one (resolveClaude). A proof that drives no Claude Code pane leaves it zero.
-	// Such a spawn is then refused, as a daemon that resolved no Claude Code launch refuses it.
-	claude    tmux.ClaudeLaunch
-	home      string
-	profile   string
-	daemonURL string
-	envoyURL  string
-	natsURLs  []string
-	// dispatchURL and dispatchTokenFile are the Dispatch every pane is told as DISPATCH_URL and
-	// DISPATCH_TOKEN_FILE, as the tmux runtime tells a pane its daemon's configured Dispatch
-	// (tmux.Options.DispatchURL): both or neither, and with neither a pane's Dispatch is off.
+	t                              *testing.T
+	stateDir                       string
+	legion                         string
+	omp                            string
+	claude                         tmux.ClaudeLaunch
+	home                           string
+	profile                        string
+	daemonURL                      string
+	envoyURL                       string
+	natsURLs                       []string
 	dispatchURL, dispatchTokenFile string
-	// overlays answers the Oh My Pi overlay files one claim's pane is told, in PI_CONFIG_FILES
-	// order. A pane's overlays are the operator's (runtime.tmux.pi_config_files) and its role's
-	// (role_config_files) in production; this proof routes each claim to a stand-in of its own, and
-	// two claims of the proof share a role, so the choice is per claim here.
-	overlays func(claim.Token) []string
-	// environment is what a proof gives its panes beyond what a pane is told: the model key of a
-	// proof whose panes call a real model, which reaches the pane's process and nothing else.
-	environment []string
-	// claimEnvironment is what a proof gives one claim's pane after environment, nil for none: a
-	// Claude Code pane's own model endpoint. No other pane of the proof shares it.
-	claimEnvironment func(claim.Token) []string
-	// standsIn says whether the proof stands in for a claim's agent itself, nil for none. Such a
-	// launch writes the claim's boot-token file as every launch does. Its process is a placeholder
-	// (standInCommand) that runs no agent and no shim. The proof dials the worker stream with the
-	// boot token Launches names and registers over the daemon's routes, as the package's
-	// fake-runtime walks do. The placeholder gives the runtime a process to observe, stop and reap
-	// as it does a pane's.
-	standsIn func(claim.Token) bool
-	conns    runtime.Conns
-	stream   string
-	// paneLogs is the directory each worker's stdout and stderr is written under, one file per
-	// launch, kept for the run's evidence.
-	paneLogs string
-	// secretFiles answers the files one launch writes under runtime.SecretsDir and names to its
-	// pane beside the boot token's, which every launch writes and hands the shim (bootTokenFile,
-	// agentCommand); nil writes the boot token's alone. The rig writes every other secret of the
-	// spec (rigSecretFiles).
-	secretFiles func(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile
-	// stateHome answers the state home every pane of one claim keeps, nil for none. A launch then
-	// makes it, tells its pane it as XDG_STATE_HOME, and ends what the pane's generation left
-	// under it once the pane's process group has ended (endRoleProcesses). The rig keeps one for
-	// each claim (rigRoleStateHome).
-	stateHome func(stateDir string, token claim.Token) string
+	overlays                       func(claim.Token) []string
+	environment                    []string
+	claimEnvironment               func(claim.Token) []string
+	standsIn                       func(claim.Token) bool
+	conns                          runtime.Conns
+	stream                         string
+	paneLogs                       string
+	secretFiles                    func(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile
+	stateHome                      func(stateDir string, token claim.Token) string
 
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
@@ -171,16 +128,9 @@ type localRuntime struct {
 	seq     int
 	obs     chan runtime.Observation
 	stopped bool
-	// held is the claims a step has taken the hold over, by token (hold). It stands beside the
-	// panes rather than on one, because what it holds back is everything this runtime would say
-	// about the claim, and a pane that has been killed under it says the most.
-	held map[claim.Token]*localHold
+	held    map[claim.Token]*localHold
 }
 
-// newLocalRuntime builds the runtime and registers the cleanup that kills every process group it
-// ever started: a proof that fails part way leaves no Oh My Pi running. Each worker's own output
-// is written beside the daemon's log, in the directory the run's script keeps as its evidence
-// (liveDaemonLogEnv), since the state directory goes with the test.
 func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) *localRuntime {
 	t.Helper()
 	logs := filepath.Join(stateDir, "panes")
@@ -200,13 +150,6 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 	return r
 }
 
-// daemonOverrides is the daemon a proof boots over this runtime, and the one place that wiring is
-// written. Its runtime factory hands the daemon's worker stream to this runtime and answers rt,
-// which is this runtime or a proof's wrapper around it (sessionsRuntime). The API listener is the
-// one the fixture holds (heldListen). The scripts of the panes' launcher directory exec this
-// runtime's legion (paneLegion). Without it the boot writes its own executable there, this test
-// binary. A pane's `jj`, where the boot writes one, then runs the package's tests. A proof adds
-// what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
@@ -219,29 +162,14 @@ func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	}
 }
 
-// localHoldDetail is what this runtime answers a read of a claim a step holds: a detail of its
-// own, so the daemon's own line about that read names the hold rather than a process the test is
-// standing in the way of.
 const localHoldDetail = "a step of this proof holds the claim: the runtime is saying nothing about its process"
 
-// localHold is one step's hold over one claim, which hold takes and release ends. While it
-// stands this runtime tells the daemon nothing about that claim and answers every read of its
-// process uncertain, which is the window a lifecycle refusal or a daemon restart leaves: a
-// process died and no report of that death ever reached the daemon
-// (claim_compaction_live_test.go's step 8, supervise.Claim.ProcessGone).
-//
-// swept counts the sweep's own reports the hold has dropped, which is how a step tells a pass
-// has just run: a held claim's observation is this runtime's uncertain answer, where the pane's
-// Wait goroutine reports the death itself, so the uncertain ones are the sweep's and nothing
-// else's (observation, report, Observe).
 type localHold struct {
 	rt    *localRuntime
 	token claim.Token
 	swept int
 }
 
-// hold takes the hold over token. One claim is held once at a time: a second hold over the same
-// claim would be two steps standing in each other's way, which no proof means to do.
 func (r *localRuntime) hold(token claim.Token) *localHold {
 	r.t.Helper()
 	r.mu.Lock()
@@ -254,9 +182,6 @@ func (r *localRuntime) hold(token claim.Token) *localHold {
 	return h
 }
 
-// release puts the claim back to the truthful answers: a read of a killed process group answers
-// gone from here on, and the sweep reports it. It is run twice over by a step that releases its
-// hold and defers the release as well, so a second one does nothing.
 func (h *localHold) release() {
 	h.rt.mu.Lock()
 	defer h.rt.mu.Unlock()
@@ -265,25 +190,18 @@ func (h *localHold) release() {
 	}
 }
 
-// sweeps is how many of the observation sweep's own passes over the claim this hold has dropped.
 func (h *localHold) sweeps() int {
 	h.rt.mu.Lock()
 	defer h.rt.mu.Unlock()
 	return h.swept
 }
 
-// holding is the hold over token, and nil when no step holds it.
 func (r *localRuntime) holding(token claim.Token) *localHold {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.held[token]
 }
 
-// killProcessGroup SIGKILLs the whole process group of the pane loc names and waits for the
-// child to end, which is a pane's process dying out from under the daemon: the shim, Oh My Pi
-// and whatever Oh My Pi started go together, as they go under this runtime's own stop. It
-// answers the pid it killed, and fails the step when loc names no process this runtime records
-// as the claim's current one.
 func (r *localRuntime) killProcessGroup(loc runtime.Locator) int {
 	r.t.Helper()
 	pane, ok := r.pane(loc)
@@ -299,9 +217,6 @@ func (r *localRuntime) killProcessGroup(loc runtime.Locator) int {
 	return pane.pid
 }
 
-// killEverything SIGKILLs every process group this runtime started that is still alive. It runs
-// from the test's cleanup, after the daemon has stopped, so nothing it kills is still being
-// supervised.
 func (r *localRuntime) killEverything() {
 	r.mu.Lock()
 	r.stopped = true
@@ -319,9 +234,6 @@ func (r *localRuntime) killEverything() {
 	}
 }
 
-// startedPanes is a copy of every launch this runtime made, oldest first, taken under its lock:
-// each the pane it started, with the spec it was started from (its generation and boot token
-// among it).
 func (r *localRuntime) startedPanes() []*localPane {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -350,7 +262,6 @@ func (r *localRuntime) LaunchesOf(token claim.Token) []runtime.SpawnSpec {
 	return specs
 }
 
-// current is token's latest launch, and nil before its first.
 func (r *localRuntime) current(token claim.Token) *localPane {
 	for _, pane := range slices.Backward(r.startedPanes()) {
 		if pane.spec.Claim == token {
@@ -360,8 +271,6 @@ func (r *localRuntime) current(token claim.Token) *localPane {
 	return nil
 }
 
-// bootTokenOf is the claim and generation the launch that minted token was started for: what
-// the relay names a connection by, since a boot token is a secret and is never printed.
 func (r *localRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
 	for _, spec := range r.Launches() {
 		if spec.BootToken == token {
@@ -384,8 +293,6 @@ func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec r
 			return runtime.Locator{}, err
 		}
 	}
-	// The claim resumes the agent it recorded or none, as every runtime does: a session file that
-	// is not there is a refusal, charged as any launch failure is.
 	if spec.ResumeSessionFile != "" {
 		if _, err := os.Stat(spec.ResumeSessionFile); err != nil {
 			return runtime.Locator{}, fmt.Errorf("resume %s: the recorded session file is missing: %s", spec.Claim, spec.ResumeSessionFile)
@@ -394,10 +301,6 @@ func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec r
 	return r.launch(ctx, spec)
 }
 
-// launch starts one worker: its working directory and secret files written (the boot token's
-// alone unless secretFiles names more), then its child in a process group of its own
-// (agentCommand). A claim whose process still runs is refused, one claim and one process, as the
-// tmux runtime refuses it.
 func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
 		return runtime.Locator{}, err
@@ -415,10 +318,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	seq := r.seq
 	r.mu.Unlock()
 
-	// The daemon's own controller works on no issue, so it runs in a window and a working
-	// directory of its own, named as the tmux runtime names them (its controllerWindow): a locator
-	// whose window is empty is one the store refuses to read back. Every other pane runs in the
-	// issue's workspace that the tmux runtime gives it (tmux.WorkspaceDir).
 	window, workDir := "controller", filepath.Join(r.stateDir, "controller")
 	if spec.Role != claim.RoleController {
 		dir, err := tmux.WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
@@ -455,11 +354,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	// This runtime makes each claim's working directory itself, as a pod does
-	// (ProvisionsWorkspaces), so the daemon leaves a review role's recorded commits to it as it
-	// leaves them to the Sandbox runtime (specs' reviewerEnvironment runs for a host workspace
-	// alone). It tells them as a pod tells them (sandbox's agentEnv), so the legion tool's
-	// submit_review sends the head the pane reviews (LEGION_REVIEW_HEAD).
 	if spec.ReviewHead != "" {
 		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
 	}
@@ -468,11 +362,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// With stateHome, each claim keeps a state home of its own, as the sandbox runtime gives each
-	// role one (roleStateHome), so its Oh My Pi runs a worker-daemon broker of its own;
-	// endRoleProcesses ends what the pane's generation left under it once the pane's process group
-	// has ended. XDG_STATE_HOME comes after every pair a pane is told, the XDG directories among
-	// them, so it is the one the pane reads.
 	var stateHome string
 	if r.stateHome != nil {
 		stateHome = r.stateHome(r.stateDir, spec.Claim)
@@ -492,7 +381,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
@@ -535,8 +423,6 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	return pane.locator, nil
 }
 
-// bootTokenFile is the file a launch writes the spec's boot token to and names to its pane as
-// LEGION_BOOT_TOKEN, under runtime.SecretsDir and named `<claim>`, as the tmux runtime names it.
 func bootTokenFile(stateDir string, spec runtime.SpawnSpec) runtime.SecretFile {
 	return runtime.SecretFile{
 		Variable: "LEGION_BOOT_TOKEN",
@@ -545,25 +431,8 @@ func bootTokenFile(stateDir string, spec runtime.SpawnSpec) runtime.SecretFile {
 	}
 }
 
-// standInCommand is the placeholder process of a claim the proof stands in for (standsIn). It
-// runs no agent and no shim, and lasts longer than any proof. So the runtime observes, stops and
-// reaps it as it does a pane's process, and the claim's stop ends it.
 var standInCommand = []string{"sleep", "86400"}
 
-// agentCommand is the child one spawn runs, and the environment pairs that harness carries beyond
-// what a pane is told. The child is the shim around the agent either way, as a pane runs it. A
-// claim the proof stands in for runs the placeholder instead (standInCommand).
-//
-// On Oh My Pi the shim's argv names the Oh My Pi this runtime was given, which needs no shell. A
-// resume of it carries the pair runtime.SessionExclusiveVariable, as tmux's ompLauncher gives a
-// resumed pane, and no other launch carries it. On Claude Code the inner command is the one
-// `internal/runtime/tmux`'s own launcher builds (claudeLauncher.Launch). That launch makes the
-// claim's Claude Code directory, writes its MCP configuration and starts or continues its
-// session. The inner command's words are already quoted for a pane's shell. So it is spliced after
-// the shim's `--` unquoted, and the whole is run by `sh -c`, as shimShellCommand splices it into a
-// pane's command. Launch's pairs are tmux's `-e NAME=VALUE` form, which this runtime has no tmux
-// for. Each value is a pair of the child's own environment, after the ones a pane is told, as tmux
-// puts them after the operator's.
 func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.SecretFile, promptFile string) (argv, pairs []string, err error) {
 	if r.standsIn != nil && r.standsIn(spec.Claim) {
 		return slices.Clone(standInCommand), nil, nil
@@ -599,10 +468,6 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 	return []string{"sh", "-c", command}, pairs, nil
 }
 
-// workDir is the working directory launch gives every pane of issue in repository (owner/name),
-// the issue's workspace that the tmux runtime starts each of its panes in (tmux.WorkspaceDir): the
-// roles of one issue share it, as they share the issue's jj workspace in a pod. A proof makes it
-// ready before the first launch.
 func (r *localRuntime) workDir(repository, issue string) string {
 	r.t.Helper()
 	repo, err := ghrepo.Parse("the proof's repository", repository)
@@ -616,15 +481,6 @@ func (r *localRuntime) workDir(repository, issue string) string {
 	return dir
 }
 
-// paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
-// the PATH a pane is told (the daemon's launcher directory first, as workerbin.Path puts it). It
-// holds the HOME and OMP_PROFILE that select the run's own Oh My Pi profile. Under tmux those
-// reach a pane from the daemon's own environment through the tmux server. TMPDIR is outside the
-// workspace so temporary files such as shell snapshots do not enter the pane's commits. The
-// proof also supplies environment for all panes and claimEnvironment for this pane alone.
-// Nothing of the test process's own environment rides through. This test runs
-// inside a Legion pod, whose environment names that pod's workspace, daemon and credentials. A
-// pane that inherited them would register with the wrong daemon.
 func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, issue string) []string {
 	tmpDir := filepath.Join(r.stateDir, "tmp", issue)
 	env := []string{
@@ -657,10 +513,6 @@ func (r *localRuntime) Release(ctx context.Context, k runtime.Known) error {
 	return r.stop(ctx, *k.Locator)
 }
 
-// stop ends the locator's process: the shutdown frame over the claim's connection first, so the
-// shim ends Oh My Pi itself, then SIGTERM and finally SIGKILL to the whole process group. A
-// locator that no longer names the claim's current process is already stopped, and nothing is
-// signalled for it.
 func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 	pane, ok := r.pane(loc)
 	if !ok {
@@ -687,8 +539,6 @@ func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 	return fmt.Errorf("stop %s: pid %d is still running after SIGKILL", loc.Claim, pane.pid)
 }
 
-// awaitGone waits out the stop grace for prev's process, as a resume over a previous incarnation
-// must before it starts a second one.
 func (r *localRuntime) awaitGone(ctx context.Context, prev runtime.Locator) error {
 	pane, ok := r.pane(prev)
 	if !ok {
@@ -709,8 +559,6 @@ func waitGone(pane *localPane, within time.Duration) bool {
 	}
 }
 
-// pane is the running pane loc names, and false when loc names no process this runtime still
-// records as that claim's current one.
 func (r *localRuntime) pane(loc runtime.Locator) (*localPane, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -731,14 +579,6 @@ func (r *localRuntime) Probe(_ context.Context, loc runtime.Locator) (runtime.Ob
 	return r.observation(loc), nil
 }
 
-// observation is what this runtime can say about loc now: the process it recorded running, gone,
-// or some other process on that pid — and, for a claim a step holds, nothing at all.
-//
-// The hold is read first, before the pane and before /proc, because what it holds back is every
-// answer this runtime has about the claim. Uncertain is the one verdict that is no statement
-// about a process: the machine records nothing of it and asks again at the probe interval
-// (supervise's judge, ProcessUnanswered), which is exactly a daemon that has heard nothing of
-// the death the step is about to kill the pane into (hold).
 func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 	now := time.Now()
 	if r.holding(loc.Claim) != nil {
@@ -763,9 +603,6 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 		return runtime.Observation{Locator: loc, Kind: runtime.NotRecordedProcess, At: now,
 			Detail: fmt.Sprintf("pid %d started at %d ticks, and the locator records %d", pid, ticks, recordedTicks)}
 	}
-	// A process that has exited but whose status this runtime has not reaped is a zombie, which
-	// /proc still shows at its recorded start ticks: the Wait goroutine's channel is the one
-	// reading that tells it from a live worker.
 	select {
 	case <-pane.done:
 		return runtime.Observation{Locator: loc, Kind: runtime.Gone, At: now, Detail: fmt.Sprintf("pid %d has exited", pid)}
@@ -820,15 +657,6 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 	return out, nil
 }
 
-// report puts one observation on the channel, dropping it when nothing is reading: an observation
-// the supervisor missed is re-reported by the next sweep, and a blocked send would stall a Wait
-// goroutine for the whole run.
-//
-// An observation of a claim a step holds is dropped too, and counted when it is the sweep's own
-// (localHold.swept): while the hold stands neither the sweep nor a pane's Wait goroutine tells
-// the daemon anything, so a process that dies under it dies unreported. The hold is read and
-// the count raised in one section of the lock, so a release that lands between the two never
-// leaves the count on a hold the runtime no longer holds.
 func (r *localRuntime) report(o runtime.Observation) {
 	r.mu.Lock()
 	held := r.held[o.Locator.Claim]
@@ -900,8 +728,6 @@ func (r *localRuntime) ReplacePod(context.Context, runtime.Known, func(context.C
 // CleanupTree holds nothing per tree.
 func (r *localRuntime) CleanupTree(context.Context, string) error { return nil }
 
-// parseLocalIncarnation reads the `<pid>:<start ticks>` an incarnation is, as the tmux runtime
-// spells it.
 func parseLocalIncarnation(s string) (pid int, ticks uint64, err error) {
 	pidText, ticksText, ok := strings.Cut(s, ":")
 	pid, pidErr := strconv.Atoi(pidText)
@@ -912,9 +738,6 @@ func parseLocalIncarnation(s string) (pid int, ticks uint64, err error) {
 	return pid, ticks, nil
 }
 
-// startTicks is pid's start ticks — field 22 of /proc/<pid>/stat, counted after the parenthesised
-// command name, which may itself hold spaces and brackets — or running=false when the process is
-// gone.
 func startTicks(pid int) (ticks uint64, running bool, err error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -927,7 +750,6 @@ func startTicks(pid int) (ticks uint64, running bool, err error) {
 	if !ok {
 		return 0, false, fmt.Errorf("malformed /proc/%d/stat line: %s", pid, strings.TrimSpace(string(stat)))
 	}
-	// Field 3 (state) onwards, so starttime (field 22) is index 22-3.
 	fields := strings.Fields(rest)
 	const starttime = 22 - 3
 	if len(fields) <= starttime {
@@ -939,7 +761,6 @@ func startTicks(pid int) (ticks uint64, running bool, err error) {
 	return ticks, true, nil
 }
 
-// alive is whether pid names a process at all.
 func alive(pid int) bool {
 	_, running, err := startTicks(pid)
 	return err == nil && running

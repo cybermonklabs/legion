@@ -93,8 +93,6 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
 	}
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each released claim as the idle release leaves it: suspended with the source `released`,
-	// serving the issue's generation.
 	agents := map[claim.Role]claim.Agent{claim.RoleImplementer: "implementer-a", claim.RoleReviewer: "reviewer-b"}
 	var want []string
 	for role, agent := range agents {
@@ -157,8 +155,6 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 				version := record.PlanVersion{Issue: pauseIssue, Generation: issue.Generation, Version: 1,
 					ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-				// b waits on a, so the plan has one task that no task needs, as intake requires
-				// (record.HoldPlanSinks).
 				tasks := []record.PlanTask{
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -169,8 +165,6 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "implementer"},
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				}
-				// The keyed claim works the reviewer's step: its stored run names it, the claim every
-				// reader after the start reads, whatever claim a start of that step would choose.
 				if err := seedRunningPlan(ctx, tx, r.pauses.records, version, tasks, steps,
 					map[string]record.RunEntry{"a": {Entry: 2}}, map[string]claim.Token{"a": token}); err != nil {
 					return err

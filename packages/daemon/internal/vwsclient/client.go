@@ -20,9 +20,6 @@ import (
 // sidecar, workspace-init and the roles mount at /vws.
 const RunDir = "/vws/run"
 
-// maxFrame bounds the length of an answer the client reads. A status answer lists one entry for
-// each mount, and a mount answer is a few numbers, so no answer vwsd sends comes near it; a length
-// past it is refused before a byte of its body is read.
 const maxFrame = 1 << 20
 
 // Client calls vwsd's admin socket in one run directory, one request per connection, each message
@@ -81,9 +78,6 @@ func (c *Client) Mount(ctx context.Context, request *vwsv1.MountRequest) (*vwsv1
 	return mounted, nil
 }
 
-// call sends request on a connection of its own to the admin socket and reads the one answer, a
-// Response or an Error (Error). ctx ends the dial and, through the connection's close, any read or
-// write it is waiting in.
 func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Response, error) {
 	socket := c.adminSocket()
 	var dialer net.Dialer
@@ -111,7 +105,6 @@ func (c *Client) call(ctx context.Context, request *vwsv1.Request) (*vwsv1.Respo
 	return response, nil
 }
 
-// exchange writes envelope as one frame on conn and reads one frame back.
 func exchange(conn io.ReadWriter, envelope *vwsv1.Envelope) (*vwsv1.Envelope, error) {
 	body, err := proto.Marshal(envelope)
 	if err != nil {

@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// onGitCache serves the volume's remote as a git cache (fixturegit.ServeGitCache), which admits
-// the provisioning token alone, and points the volume's environment at it as a virtual pod's
-// launch does: its repository's address there (workspace.GitCacheURLVariable) and the file of its
-// CA (workspace.GitCacheCAFileVariable).
 func (v *issueVolume) onGitCache(t *testing.T) *fixturegit.GitCache {
 	t.Helper()
 	cache := fixturegit.ServeGitCache(t, "ghs_test", map[string]string{winitRepo: v.env["WINIT_REMOTE"]})
@@ -28,8 +24,6 @@ func (v *issueVolume) onGitCache(t *testing.T) *fixturegit.GitCache {
 	return cache
 }
 
-// writeGitCacheCA writes a git cache's CA, the certificate of a fake git cache, to a file of its
-// own and answers the file.
 func writeGitCacheCA(t *testing.T) string {
 	t.Helper()
 	return fixturegit.ServeGitCache(t, "ghs_test", nil).CAFile
@@ -70,8 +64,6 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 			if last, want := lines[len(lines)-1], "workspace-init: "+v.workspace("LEGION-42")+" on legion/LEGION-42 from main"; last != want {
 				t.Errorf("the last line is %q, want %q", last, want)
 			}
-			// A --virtual provision, its fallback checkout included, sets no file monitor; the
-			// control, without --virtual, sets watchman's (workspace.UseWatchman).
 			calls := v.jjCalls(t)
 			if sets := slices.ContainsFunc(calls, func(call string) bool { return strings.Contains(call, "fsmonitor") }); sets == virtual {
 				t.Errorf("the provision (--virtual %t) set the file monitor: %t; want it set only without --virtual. Its jj commands:\n%s", virtual, sets, strings.Join(calls, "\n"))
@@ -85,8 +77,6 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 				}
 				return
 			}
-			// A step's line is written as the next step begins, so vws-status's comes once the
-			// checkout begins its first.
 			order := []string{
 				"workspace-init: virtual workspace unavailable (" + reason + "); checking out",
 				"workspace-init: step vws-status took ",

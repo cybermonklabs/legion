@@ -39,7 +39,6 @@ func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *test
 			controllerReceive := func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
 				return receive(ctx, "", token, podUID, report)
 			}
-			// Only the appropriate receiver exists: routing to the other pod kind cannot pass.
 			launchers := newLaunchers(testLeakCheck, nil, nil, receive, nil, nil, slogTo(&logs))
 			if tc.issue == "" {
 				launchers = newLaunchers(testLeakCheck, nil, nil, nil, controllerReceive, nil, slogTo(&logs))

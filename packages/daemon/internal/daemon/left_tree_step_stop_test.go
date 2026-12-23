@@ -56,7 +56,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 			{Issue: childKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: childKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		// The child's plan first, so its seed finds its task where the plan puts it.
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
@@ -92,8 +91,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	}
 
-	// The child's implementer runs the first step of task a, in the root's tree: the seed opened
-	// that step's run, as the entry into implementing opens it.
 	implementer := launchedClaim(t, sup, rootKey, childKey, claim.RoleImplementer)
 	machine, _ := sup.Machine(implementer)
 	stepRun := func() string {
@@ -109,7 +106,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the implementer's step run = %q; want it open", run)
 	}
 
-	// The owner stops task a while the tree runs.
 	apply("stop-task", intake.TaskStopped{Issue: childKey, Task: "a", By: owner, Generation: 1})
 	var stops int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'step_stop'
@@ -126,10 +122,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the step records queued %d ends of task a's step 1, stopped, %v; want one", ended, err)
 	}
 
-	// Before the outbox runs the stop, the root finishes, its linger runs out, and its hand-over at
-	// the linger's expiry carries the child into a tree of its own. The hand-over row stands only
-	// once the linger has ended (workflow's lingerExpired), so the deadline is the outbox's clock at
-	// start, which the engine's wall clock has passed too.
 	until := start
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -153,7 +145,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
 		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
 	}
-	// The promotion brings back the held member's roles that have run, the stopped step's among them.
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {

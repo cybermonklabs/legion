@@ -11,26 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// childrenWaitOwnerVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it.
 const childrenWaitOwnerVersion = 20261209072212
 
-// childrenWaitOwnerRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const childrenWaitOwnerRelease = "the release that names the owner of a wait on open children"
 
-// ownerWaits is the wait of each issue that holds one, and its owner where the column stands, by
-// key.
 const ownerWaits = `select concat_ws(' ', key, phase, children_wait_start, children_wait_task, children_wait_reason,
 	children_wait_since::text, children_wait_children::text) from issues where children_wait_start is not null order by key`
 
-// ownerColumn reads whether issues.children_wait_owner stands.
 const ownerColumn = `select count(*)::text from information_schema.columns where table_schema = current_schema()
 	and table_name = 'issues' and column_name = 'children_wait_owner'`
 
-// waitingIssueSQL is plain SQL, not a write of the daemon: an issue of the release before this
-// migration standing at phase with a wait on its open child that holds the start of start, as that
-// release's write of a wait leaves its row.
 func waitingIssueSQL(key, phase, start string) string {
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at)
@@ -38,8 +28,6 @@ func waitingIssueSQL(key, phase, start string) string {
 		'a child of %[1]s is open', '2026-12-08T12:00:00Z', '{%[1]s-C}', '2026-12-08T12:00:00Z')`, key, phase, start)
 }
 
-// planSQL is plain SQL: the plan of key at generation 1, version 1 of its owner's document, holding
-// each of tasks, each `task:state:kind:position`.
 func planSQL(key string, tasks ...string) []string {
 	statements := []string{fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ('%[1]s', 1, 1, 'owner', 'doc-%[1]s', 'legion-legion-%[2]s-architect', now())`, key, strings.ToLower(key))}
@@ -51,8 +39,6 @@ func planSQL(key string, tasks ...string) []string {
 	return statements
 }
 
-// defaultPlanSQL is plain SQL: the plan of one task, default, that 20261207052831_step_runs wrote
-// for key's run with no plan rows, its task running at its reviewer's step.
 func defaultPlanSQL(key string) []string {
 	return []string{
 		fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -62,10 +48,6 @@ func defaultPlanSQL(key string) []string {
 	}
 }
 
-// provableWaits is the store of the release before this migration holding plain-SQL waits each of
-// whose owner the store proves: one with its plan of one task a, waiting holding reviewing; one
-// with the task default 20261207052831_step_runs wrote, waiting holding reviewing; and one
-// implementing with no wait.
 func provableWaits() []string {
 	statements := []string{waitingIssueSQL("LEGION-801", "awaiting_children", "reviewing"),
 		waitingIssueSQL("LEGION-802", "awaiting_children", "reviewing"),
@@ -75,8 +57,6 @@ func provableWaits() []string {
 	return append(statements, defaultPlanSQL("LEGION-802")...)
 }
 
-// ownerStore is a store of every migration before this one, holding the plain-SQL rows statements
-// write.
 func ownerStore(t *testing.T, statements ...string) *Store {
 	t.Helper()
 	store := emptyStore(t)
@@ -85,8 +65,6 @@ func ownerStore(t *testing.T, statements ...string) *Store {
 	return store
 }
 
-// migrateChildrenWaitOwner is Migrate over the embedded migrations through this one alone
-// (pg.Pool.Migrate), the set the release that ships it deploys, and answers how many it applied.
 func migrateChildrenWaitOwner(t *testing.T, store *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()
@@ -100,7 +78,6 @@ func migrateChildrenWaitOwner(t *testing.T, store *Store) (int, error) {
 	return store.migrate(context.Background(), all[:through])
 }
 
-// refusedByCheck says whether err is the refusal of the check named constraint.
 func refusedByCheck(err error, constraint string) bool {
 	return err != nil && strings.Contains(err.Error(), constraint)
 }

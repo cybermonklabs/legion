@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// commenting is a fake GitHub over g's real repository that also takes a comment on a pull request,
-// the one call g leaves to its caller: it keeps each comment's body, in order, answers each its id,
-// 7 for the first and one more for each after it, and keeps each request's method and path.
 func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requests func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -63,7 +60,6 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 	return api, read(&bodies), read(&seen)
 }
 
-// openPull opens the pull request #1 of legion/ACME-1.e against main on the fake at api.
 func openPull(t *testing.T, g *githubtest.GitRepo, api string) {
 	t.Helper()
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")

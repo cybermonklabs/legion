@@ -14,8 +14,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// raisedTo is the raise of each step of versions to its version from whatever the row took
-// (Postgres.RaiseTold with no From): what a case seeds a told row with.
 func raisedTo(versions map[DesignStep]int) []NewsItem {
 	items := make([]NewsItem, 0, len(versions))
 	for step, version := range versions {
@@ -51,8 +49,6 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
-		// row read back below keeps the first one's version and moment.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
@@ -336,7 +332,6 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	writer, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = writer.Rollback(ctx) }()
-	// The queue moves no row: only its read can hold the row.
 	must(t, QueueDesignNews(ctx, records, writer, root.Key, now))
 	claimHeldBy(t, st, id, "the writer whose queue found it waiting")
 	must(t, writer.Commit(ctx))
@@ -563,8 +558,6 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		return len(rows)
 	}
 
-	// The clear runs forget over what it is owed before it deletes the gates; nothing is kept here,
-	// so the forget has nothing to delete.
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := records.ClearGeneration(ctx, tx, child, forgetNothing)
 		must(t, err)

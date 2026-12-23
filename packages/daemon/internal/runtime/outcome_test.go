@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// minted is a refusal carrying the member its minter gave it, as the stream's refusal does.
 type minted struct{ outcome Outcome }
 
 func (m minted) Error() string           { return "refused as " + string(m.outcome) }

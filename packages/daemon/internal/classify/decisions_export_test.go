@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pushOrders is every order of pushes.
 func pushOrders(pushes []record.ClassifiedPush) [][]record.ClassifiedPush {
 	if len(pushes) <= 1 {
 		return [][]record.ClassifiedPush{append([]record.ClassifiedPush{}, pushes...)}
@@ -125,7 +124,7 @@ func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 	for i := 1; i <= 80; i++ {
 		pr = AdvancePullRequestHead(pr, Arrival{}, fmt.Sprintf("c%d", i))
 		if i%2 == 0 {
-			continue // this move's push webhook is lost
+			continue
 		}
 		var dropped Dropped
 		pr, dropped = ApplyPushDropping(pr, record.ClassifiedPush{SHA: fmt.Sprintf("c%d", i-1), Before: fmt.Sprintf("c%d", i-2)})
@@ -136,8 +135,6 @@ func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 			t.Fatalf("after %d moves %d pushes are kept, want at most %d", i, len(pr.Pushes), maxWaitingPushes)
 		}
 	}
-	// The one push left waiting is c-1..c0, whose move the record never made; the line's pushes
-	// then wait behind it, and each past the bound lets the oldest go, never the one just recorded.
 	waiting := pushKeys(pr.Pushes)
 	for i := 1; i <= 40; i++ {
 		push := record.ClassifiedPush{SHA: fmt.Sprintf("a%d", i), Before: fmt.Sprintf("a%d", i-1)}
@@ -161,9 +158,9 @@ func TestPushesWaitingForALinkAreBounded(t *testing.T) {
 // from the head stays until its move is made, however many waiting pushes arrive behind it.
 func TestTheBoundKeepsPushesOnTheirWay(t *testing.T) {
 	kept := []record.ClassifiedPush{
-		{SHA: "h1", Before: "h0"},                    // code on its way from the head
-		{SHA: "h2", Before: "h1", ByReviewApp: true}, // the review App's red tests on their way after it
-		{SHA: "h3", Before: "h2"},                    // and a fix after them
+		{SHA: "h1", Before: "h0"},
+		{SHA: "h2", Before: "h1", ByReviewApp: true},
+		{SHA: "h3", Before: "h2"},
 	}
 	pr := record.PullRequest{HeadSHA: "h0"}
 	for _, p := range kept {
@@ -188,7 +185,6 @@ func TestTheBoundKeepsPushesOnTheirWay(t *testing.T) {
 	}
 }
 
-// pushKeys is the identities of pushes, in order.
 func pushKeys(pushes []record.ClassifiedPush) [][2]string {
 	keys := make([][2]string, 0, len(pushes))
 	for _, p := range pushes {

@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// boundSpec is consumerSpec with the bound shortened: a message is given up at its delivery
-// deliveries once its first failure is after old, and naked at delays doubling from 20 ms to a cap
-// of 160 ms.
 func boundSpec(logs *lockedBuffer, deliveries int, after time.Duration) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.NakDelay, spec.NakDelayCap = 20*time.Millisecond, 160*time.Millisecond
@@ -45,15 +42,6 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := boundSpec(logs, 6, time.Second)
-	// The loop below measures the nak schedule: each delivery must come no sooner than the nak
-	// delay before it. A lapsed acknowledgement window is a second way the message falls due
-	// again, and that redelivery races the nak (the comment on ConsumerSpec.HandlerLimit), so a
-	// window the machine can outrun lets the machine decide a gap. consumerSpec's 200 ms is of the
-	// size of this consumer's own work outside the progress keeper: the redelivery note's
-	// transaction and the keeper's first tick before its first report, and the failure record's
-	// transaction after the keeper stops. So the window is testwait.Remaining, and only the nak
-	// makes the message due again. The handler limit stays the one the 200 ms window derives, so no
-	// other bound of this test grows.
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
@@ -109,8 +97,7 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// refuseCommit refuses the commit of the first give-up the delivery after the third tries.
+		name         string
 		refuseCommit bool
 	}{
 		{name: "the give-up commits"},
@@ -136,7 +123,6 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 				}
 				return runConsumers(t, consumers, handler)
 			}
-			// The durable is made before the message is stored, so it delivers it.
 			stop := run()
 			sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 			for delivery := 1; delivery <= 3; delivery++ {
@@ -230,7 +216,6 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 		data    []byte
 		header  nats.Header
 		headers string
-		// decodes is a message the handler fails, given up at its second delivery.
 		decodes bool
 	}{
 		{name: "a decoded failing message with a header", data: capturedIssueUpdatedEnvelope(t), decodes: true,
@@ -279,7 +264,6 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	}
 }
 
-// waitEntered waits for a handler to send on entered that delivery what reached it.
 func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 	t.Helper()
 	select {
@@ -341,8 +325,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 //nolint:paralleltest // it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
 func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// taken is how many deliveries a client takes after the stop and never handles.
+		name  string
 		taken int
 	}{
 		{name: "the restart falls between two deliveries"},
@@ -380,8 +363,6 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			if handled != 2 {
 				t.Fatalf("the handler ran %d times before the restart, want the 2 before the pause", handled)
 			}
-			// The flush orders the stopped consumers' unsubscribe before the resume, so the pull
-			// each left waiting on the server has no interest when the message falls due again.
 			if err := js.Conn().FlushWithContext(ctx); err != nil {
 				t.Fatalf("flush the stopped consumers' unsubscribe: %v", err)
 			}
@@ -419,8 +400,6 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 	}
 }
 
-// takeDelivery takes the next delivery of consumer as a client that never handles it would, and
-// leaves it unacknowledged, so JetStream delivers it again once its acknowledgement window ends.
 func takeDelivery(t *testing.T, consumer jetstream.Consumer) {
 	t.Helper()
 	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
@@ -510,9 +489,7 @@ func TestAnotherProjectsUndecodableIssueEventMakesNoRecord(t *testing.T) {
 func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// remade makes the durable again, at the position of a fact applied before the failing
-		// message, before the failing message applies.
+		name   string
 		remade bool
 	}{
 		{name: "a fact that applies at its third delivery"},

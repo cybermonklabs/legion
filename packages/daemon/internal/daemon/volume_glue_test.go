@@ -111,15 +111,11 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 			t.Errorf("the notice the architect reads does not carry %q of what the launcher reported: %q", want, first[0].Reason)
 		}
 	}
-	// The size's refused read crosses the glue with it, so the notice never tells a size the
-	// launcher could read only in part as the directory's whole (volumeSizes).
 	if volume := first[0].Volume; volume == nil || len(volume.Sizes) != 1 ||
 		volume.Sizes[0] != (record.VolumeSize{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000, Refused: "/legion/scratch/tmp/locked", Refusals: 1}) {
 		t.Errorf("the notice carries sizes %+v, want the launcher's own size with its refused read", volume)
 	}
 
-	// The same volume an hour and more later, still full and not changing: the same numbers,
-	// which is the pod this whole notice exists for.
 	now = now.Add(2 * time.Hour)
 	if err := reports.report(ctx, "LEGION-208", "pod-uid-1", sweep); err != nil {
 		t.Fatalf("the glue refused the second sweep's report: %v", err)

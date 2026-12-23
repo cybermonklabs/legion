@@ -74,8 +74,6 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 			t.Errorf("decoded delivery identity = %+v, want raw dispatch-301 and the watched event's foreign key and sequence", got)
 		}
 	}
-	// Another project's message is never this daemon's give-up: one that does not decode is no
-	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)

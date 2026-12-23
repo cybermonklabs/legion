@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// observedGatePool is the daemon's pool (testpg.ForProject), which counts its connections in facts
-// and names the project whose barrier its transactions take, counting the fact gates taken and
-// released on it.
 type observedGatePool struct {
 	*store.Pool
 	taken     atomic.Int32

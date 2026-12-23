@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// included is a GraphQL response as `gh api --include` prints it: the status line, the headers,
-// with remaining points left and graphQLReset as the reset, then extra headers, a blank line and
-// body.
 func included(status string, remaining int, body string, extra ...string) string {
 	headers := []string{status, "Content-Type: application/json; charset=utf-8", "X-Ratelimit-Limit: 12500",
 		fmt.Sprintf("X-Ratelimit-Remaining: %d", remaining), fmt.Sprintf("X-Ratelimit-Reset: %d", graphQLReset.Unix()),
@@ -54,11 +51,9 @@ func TestVisibilityTakesOnlyAnAnswerGraphQLGives(t *testing.T) {
 		exit    int
 		printed string
 		stderr  string
-		// want is the answer; limit, where want is empty, is a refusal for a rate limit; fails is
-		// what any other refusal says.
-		want  Visibility
-		limit bool
-		fails string
+		want    Visibility
+		limit   bool
+		fails   string
 	}{
 		{name: "PUBLIC", printed: included(ok, 12221, answerBody(theRepo, "PUBLIC")), want: Public},
 		{name: "PRIVATE", printed: included(ok, 12221, answerBody(theRepo, "PRIVATE")), want: Private},
@@ -155,11 +150,9 @@ func TestVisibilityReadsGraphQLThroughGh(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		graphql func(record string) string
-		// want is the answer, empty where the call is refused; source where the answer came from;
-		// fails what a refusal says of GraphQL.
-		want   Visibility
-		source VisibilitySource
-		fails  string
+		want    Visibility
+		source  VisibilitySource
+		fails   string
 	}{
 		{name: "an answer", graphql: func(r string) string { return graphQLAnswers(r, "PRIVATE") }, want: Private, source: VisibilityFromGraphQL},
 		{
@@ -290,8 +283,6 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	spent := func(reset time.Time) string {
 		return fmt.Sprintf("'X-Ratelimit-Remaining: 0' 'X-Ratelimit-Reset: %d' ", reset.Unix())
 	}
-	// limitNamed answers the REST read with a 403 whose message says limit, as "secondary rate
-	// limit" or "secondary rate-limit", with headers beside it.
 	limitNamed := func(limit string) func(headers string) func(reads string) string {
 		return func(headers string) func(reads string) string {
 			return func(reads string) string {
@@ -304,13 +295,10 @@ func TestVisibilityReadsASecondaryRateLimitWithLsRemote(t *testing.T) {
 	}
 	secondary, hyphenated := limitNamed("secondary rate limit"), limitNamed("secondary rate-limit")
 	for _, tc := range []struct {
-		name string
-		rest func(reads string) string
-		git  string
-		// room is whether the caller's bound has room for a wait (boundPastAWait) or not (bound).
-		room bool
-		// want is the answer, empty where the call is refused; reads how many REST reads ran, waits
-		// the waits made, gitRuns how many times git ran, and fails what a refusal says.
+		name    string
+		rest    func(reads string) string
+		git     string
+		room    bool
 		want    Visibility
 		reads   int
 		waits   []time.Duration
@@ -553,15 +541,11 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 		return func(record string) string { return graphQLAnswers(record, visibility) }
 	}
 	for _, tc := range []struct {
-		name string
-		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
-		// in, and git what the stand-in git does after it records its call.
+		name    string
 		graphql func(record string) string
 		git     string
-		// gitRuns is how many times git runs: once where GraphQL is rate-limited, else never.
 		gitRuns int
-		// check reads the push's answer and the sources the guard reported.
-		check func(t *testing.T, err error, sources []VisibilitySource)
+		check   func(t *testing.T, err error, sources []VisibilitySource)
 	}{
 		{name: "GraphQL answers public", graphql: answers("PUBLIC"), git: answersTheRefs, check: scanned(VisibilityFromGraphQL)},
 		{name: "GraphQL answers private", graphql: answers("PRIVATE"), git: answersTheRefs, check: unscanned},
@@ -608,8 +592,6 @@ func TestVisibilityWithoutRESTDecidesThePush(t *testing.T) {
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir())),
 			})
-			// A ref the push deletes, named for a host the rules refuse: its name is the push's one
-			// record, so a scan refuses the push and no scan passes it, and no git reads a commit.
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     t.TempDir(),
 				Remote:  "origin",
@@ -713,8 +695,6 @@ func TestVisibilityKeepsAnAnswerWithoutRESTAsItKeepsGhs(t *testing.T) {
 		name    string
 		graphql func(record string) string
 		want    Visibility
-		// reads is how many times each of gh's two reads runs over the two calls, and gitRuns how
-		// many times git does.
 		reads   int
 		gitRuns int
 		sources []VisibilitySource

@@ -15,27 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldImplementer is the root issue's implementer as servingReleasedClaim seeds it, as a pause's
-// stop names it.
 var heldImplementer = PauseStopClaim{Claim: "legion-legion-legion-208-implementer", Tree: rootIssue, Issue: rootIssue,
 	Role: claim.RoleImplementer, Generation: 1}
 
-// heldWakeTask is the task the start of a wake of the implementer carries when it is queued, and
-// retellHeldWake the words a finish that took the pod tells it in instead.
 const heldWakeTask = "the wake's task"
 
 func retellHeldWake(kind, detail, task string) string {
 	return "the replacement's " + kind + " wake of " + detail + ": " + task
 }
 
-// The records here are written over the clean read of every head of the disk of their pod
-// (RecordPodReplacement's allHeadsClean), which no stop refuses: the replacements here are of a pod
-// a pause's stop of the implementer covers (stopAndHold names no pod), and such a pod may go over
-// that read alone.
-
-// stopAndHold records pause's stop of the implementer at at, with the hold of its pod, as a
-// pause's stop transaction records them (LockIssueForPause, RecordPauseStopTx), and answers the
-// hold's id.
 func stopAndHold(t *testing.T, st *Store, pause Pause, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -55,10 +43,6 @@ func stopAndHold(t *testing.T, st *Store, pause Pause, at time.Time) int64 {
 	return h.ID
 }
 
-// takeHeldWake takes, through tx, a CI settlement's wake of the implementer as the workflow takes
-// one (PodRecords.PauseOfWake, then TakePodWake), and queues its start with heldWakeTask, as the
-// workflow's wake queues it in the same transaction. It answers the pause the wake read as what
-// stopped the role.
 func takeHeldWake(t *testing.T, st *Store, tx pgx.Tx) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -82,7 +66,6 @@ func takeHeldWake(t *testing.T, st *Store, tx pgx.Tx) int64 {
 	return stopping
 }
 
-// heldWakeStartTask is the task the queued start of the implementer's wake carries.
 func heldWakeStartTask(t *testing.T, st *Store) string {
 	t.Helper()
 	var task string
@@ -93,7 +76,6 @@ func heldWakeStartTask(t *testing.T, st *Store) string {
 	return task
 }
 
-// stoppingPause is the pause a wake of the implementer reads as what stopped it (StoppingPauseTx).
 func stoppingPause(t *testing.T, st *Store) int64 {
 	t.Helper()
 	var pause int64
@@ -107,7 +89,6 @@ func stoppingPause(t *testing.T, st *Store) int64 {
 	return pause
 }
 
-// holdEnd is why hold id ended, "" while it stands.
 func holdEnd(t *testing.T, st *Store, id int64) string {
 	t.Helper()
 	var end string
@@ -118,7 +99,6 @@ func holdEnd(t *testing.T, st *Store, id int64) string {
 	return end
 }
 
-// standingReplacement is the one record of a pod replacement that stands.
 func standingReplacement(t *testing.T, st *Store) PodReplacement {
 	t.Helper()
 	standing, err := st.PodReplacements(context.Background(), "legion")
@@ -128,8 +108,6 @@ func standingReplacement(t *testing.T, st *Store) PodReplacement {
 	return standing[0]
 }
 
-// sameJSON is whether a and b encode the same JSON value: the store holds a record as jsonb, which
-// keeps the value and not its spacing.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any
@@ -154,16 +132,10 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// launchHeld is whether the launch's record is written under the later hold, and the round's
-		// under the earlier; otherwise the launch's is written before any hold and the round's under
-		// one.
+		name       string
 		launchHeld bool
-		// combined is whether the round's call yields nothing before the launch's finish, which then
-		// takes both records itself.
-		combined bool
-		// moved is the record the yield answers, nil for none.
-		moved []byte
+		combined   bool
+		moved      []byte
 	}{
 		{name: "the_launch's_finish_takes_the_round's_record_with_its_own", combined: true},
 		{name: "the_round's_record_names_the_hold,_and_the_yield_writes_no_record"},
@@ -246,18 +218,10 @@ func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// recordFirst writes the record before the pause's stop opens the hold; takesVolume makes the
-		// act a delete of the issue's Sandbox and its volume with no pod; endFirst ends the hold
-		// before the finish as a role's ready ends it, and holdAgain opens a later hold after that.
-		// ahead stamps the stop, and so its hold and the hold's ready, an hour ahead of the
-		// database's clock, as a daemon whose clock runs ahead does, so that a later hold begins
-		// before the hold the record names.
+		name                                                 string
 		recordFirst, takesVolume, endFirst, holdAgain, ahead bool
-		// end is how the stop's hold ends, "" for still standing; retold is whether the wake's start
-		// is told in the replacement's words.
-		end    string
-		retold bool
+		end                                                  string
+		retold                                               bool
 	}{
 		{name: "the_hold_the_record_names_stands", end: "deleted", retold: true},
 		{name: "that_hold_ended_before_the_finish", endFirst: true, end: "ready"},

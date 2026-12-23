@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The daemon's race regressions that need no hold point: each leaves the daemon's database and the
-// stream as a race or a kill leaves them, boots the daemon, and checks what the next boot does. On
-// main's code each fails (durable_names_mode_test.go says how that run is made): main creates a
-// missing consumer at the next message, or at the stored time, under the fixed name.
-
-// openIntake boots the daemon's intake once and fails t when it refuses.
 func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec) *Consumers {
 	t.Helper()
 	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)

@@ -208,8 +208,6 @@ func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
 		t.Fatalf("version 2, which leaves key k out: names %q and %q, want implementer-2, a name of its own beside key k's, and reviewer",
 			v2[0].Agent, v2[1].Agent)
 	}
-	// The version written replaces the steps of the task it gives, so the rows version 3 is named
-	// from are version 2's.
 	v3 := NameAgents(v2, nil, nil, []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "k"},
 		{Generation: 1, Task: "a", Position: 2, Role: "reviewer"},
@@ -223,9 +221,6 @@ func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
 	}); other[0].Agent != "implementer-2" {
 		t.Errorf("key j in the place of key k: name %q, want implementer-2, since key k held implementer", other[0].Agent)
 	}
-	// Generation 1 ran task a with a step with no key named implementer, and generation 2 gave
-	// that place to key k, which took the name. A later version of generation 2 that takes the key
-	// off again finds the place's name of generation 1, which key k holds now.
 	keyed := []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer", Agent: "implementer"},
 		{Generation: 1, Task: "a", Position: 2, Role: "reviewer", Agent: "reviewer"},
@@ -485,7 +480,6 @@ func TestAStepNamesTheAgentItsRowHolds(t *testing.T) {
 	}
 }
 
-// ofGeneration is steps as rows of generation gen of an issue's plan.
 func ofGeneration(gen uint64, steps []PlanStep) []PlanStep {
 	rows := make([]PlanStep, len(steps))
 	for i, step := range steps {
@@ -495,7 +489,6 @@ func ofGeneration(gen uint64, steps []PlanStep) []PlanStep {
 	return rows
 }
 
-// agentNames is the name of each step of named, in order.
 func agentNames(named []PlanStep) []claim.Agent {
 	got := make([]claim.Agent, len(named))
 	for i, step := range named {
@@ -783,7 +776,6 @@ func TestPlaceAgentsNamesTheClaimThatRunsTheStep(t *testing.T) {
 	}
 }
 
-// threeImplementers is a plan of three tasks, each with one implementer step and no key.
 var threeImplementers = []PlanStep{
 	{Task: "a", Position: 1, Role: "implementer"},
 	{Task: "b", Position: 1, Role: "implementer"},
@@ -827,9 +819,6 @@ func TestEachSecondAgentOfARoleTakesANumberedName(t *testing.T) {
 	}
 }
 
-// exampleSteps is the steps of the spec's example plan, in the order of
-// its tasks: a and b run `implementer reviewer` with no key, c and d `implementer:cd reviewer:r`,
-// and e `tester`.
 var exampleSteps = []PlanStep{
 	{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"},
 	{Task: "b", Position: 1, Role: "implementer"}, {Task: "b", Position: 2, Role: "reviewer"},
@@ -896,8 +885,6 @@ func TestAPlanOfOneTaskNamesEachRoleOnce(t *testing.T) {
 func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
-	// The named steps are the rows of version 1 of key's plan at generation 1 (PutPlan refuses a
-	// step of another issue or generation).
 	named := NameAgents(nil, nil, nil, threeImplementers)
 	for i := range named {
 		named[i].Issue, named[i].Generation = key, 1

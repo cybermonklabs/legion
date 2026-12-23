@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// lookup is os.LookupEnv over exactly values, whatever the shell running the test set.
 func lookup(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -166,7 +165,6 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 				t.Fatalf("DaemonCredential of the row's seeds: %v", err)
 			}
 			nc, err := chooseNATSConnection(credential, tc.paneUser)
-			// Named, never printed: a failure message is no place for a seed.
 			name := map[string]string{daemonSeed: "the daemon seed", paneSeed: "the pane seed", "": "none"}
 			if err != nil || nc.seed != tc.seed {
 				t.Fatalf("chooseNATSConnection = %s, %v; want %s", name[nc.seed], err, name[tc.seed])
@@ -192,7 +190,6 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 				t.Fatalf("DaemonCredential of nats_daemon_service_token_file: %v", err)
 			}
 			nc, err := chooseNATSConnection(credential, tc.paneUser)
-			// Named, never printed: a failure message is no place for a seed.
 			name := map[string]string{daemonSeed: "the daemon seed", paneSeed: "the pane seed", "": "none"}
 			if err != nil || nc.seed != "" {
 				t.Fatalf("chooseNATSConnection = %s, %v; want no seed beside the service token", name[nc.seed], err)

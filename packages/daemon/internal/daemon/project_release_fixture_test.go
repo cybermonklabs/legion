@@ -19,22 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseRecord is a project release's store with the release's own record in memory: the start
-// records release 1 with the stop set it is given and answers takenOver as the idle releases it
-// took over, the finish hands its result to finished, and the claims are the ones the machines
-// store (claims), after claimsFails reads of them that fail, each with claimsErr where it is set,
-// and each read of one issue's claims refused with issueClaimsErr where it is set.
-// finishFails is how many finish writes it refuses before it takes one, and with loseFinishAnswer
-// the write it takes answers an error all the same, as one whose answer the connection lost; once
-// a write was taken, every later one is refused as the store refuses a write of a finished
-// release. finishes counts the writes asked, and reads the reads of the claims. holds is the
-// session names each claim holds, each read of them refused with holdsErr where it is set, and
-// merged whether the record holds the pull request of every issue merged, each read of it refused
-// with mergedErr where it is set. replacements is the standing records of the replacements of the
-// project's issue pods, each read of them refused with replacementsErr where it is set, each
-// forget refused with forgetErr where it is set, and forgot is each operation forgotten. Each read
-// of a claim's activity report calls activityRead, where it is set, with the claim's token once
-// the report is read.
 type releaseRecord struct {
 	mergedHeads      []string
 	mergedHeadsErr   error
@@ -218,22 +202,7 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 	return nil
 }
 
-// releasePods is a runtime's part of a project release over the Sandboxes it lists: each issue
-// pod's delete asks its authorize, then runs each settle under it with the read of a recorded act
-// that acts scripts (readAct), and records the issue it deleted; each other Sandbox's delete
-// records its name, and each release of the controller's claim records the claim and answers
-// releaseErr; with deleteErr set, each delete of either kind is refused with it, once an issue
-// pod's authorize and settle said yes. Each read of an issue pod's workspace is recorded (reads),
-// with the claim it was asked of (readClaims), and refused with readErr where it is set, answered
-// with unpushed where that is set, and refused otherwise, and each read through a pod's launcher
-// is recorded (launcherReads) and answers launcherAnswers where they are set, the nth read of any
-// pod the nth answer and every read after the last the last answer, and a refusal otherwise, as a
-// pod with no launcher connected answers. The runtime's store lists the Sandboxes after
-// storeListFails lists of it that fail, each with storeListErr where it is set, and the API server
-// lists the same Sandboxes as its store after listFails lists of it that fail; storeLists and
-// lists count the lists asked of each.
 type releasePods struct {
-	// launcherHeads is the merged heads each launcher read was sent, one entry per read.
 	launcherHeads   [][]string
 	sandboxes       []runtime.ProjectSandbox
 	storeListFails  int
@@ -277,9 +246,6 @@ func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authori
 	return nil
 }
 
-// readAct is the runtime's read of a recorded act under the pod's launch turn (runtime.ActRead):
-// actErr where it is set, and otherwise the state acts names for act, uncertain for one it does
-// not name.
 func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runtime.ActState, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -363,11 +329,6 @@ func (p *releasePods) ReleaseProjectController(_ context.Context, token claim.To
 	return p.releaseErr
 }
 
-// releaseRetry is the first wait before a failed write of a release a test builds is tried again,
-// the pause between two tries of its read of the claims or of its arm of a backstop, and the pause
-// between two of its lists of the project: short, so a test that fails a write, a read, an arm or
-// a list waits milliseconds rather than the daemon's seconds, and never zero, which would make a
-// try follow a failed one at once.
 const releaseRetry = 10 * time.Millisecond
 
 func testReleaser(ctx context.Context, mark *projectRelease, st projectReleaseStore, sup *supervisor, pods *releasePods) *projectReleaser {
@@ -376,11 +337,6 @@ func testReleaser(ctx context.Context, mark *projectRelease, st projectReleaseSt
 		retry: releaseRetry, listPause: releaseRetry, now: time.Now, log: quietLogger()}
 }
 
-// runRelease runs a project release of the project legion over sup's machines, pods and records,
-// whose finished channel it reads, with a bound of a second, and answers the result its finish
-// recorded. A claim that never settles costs the bound and then the stop timeout before its pod is
-// left (stopDeadline), so both are short. Each of configure is applied to the releaser before it
-// starts.
 func runRelease(t *testing.T, records *releaseRecord, sup *supervisor, pods *releasePods, configure ...func(*projectReleaser)) api.ProjectReleaseResult {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -404,8 +360,6 @@ func runRelease(t *testing.T, records *releaseRecord, sup *supervisor, pods *rel
 	return result
 }
 
-// answerAtOnce has a release write its asks as an outbox does, and has each asked role's session
-// answer at once, as a role the ask reached answers it.
 func answerAtOnce(sup *supervisor) func(*projectReleaser) {
 	return func(r *projectReleaser) {
 		r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {

@@ -17,222 +17,51 @@ import (
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
-	Kind NoticeKind `json:"kind"`
-	Role claim.Role `json:"role,omitempty"`
-	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim      claim.Token    `json:"claim,omitempty"`
-	Phase      phase.Phase    `json:"phase,omitempty"`
-	Summary    string         `json:"summary,omitempty"`
-	Verdict    string         `json:"verdict,omitempty"`
-	Version    int            `json:"version,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
-	Topic      string         `json:"topic,omitempty"`
-	Obligation *ObligationRef `json:"obligation,omitempty"`
-	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
-	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
-	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
-	// the daemon recorded no cause for the failure, and absent from the two held notices that
-	// report no failure at all: the escalation's (workflow's retryOrEscalate) and the
-	// re-admission's (workflow's HeldNotice).
-	//
-	// One nested record rather than seven fields beside Reason, because a count means nothing
-	// apart from the limit it ran out against and the four counts do not have four limits:
-	// deaths are measured against the launch failure limit, as launch failures are. So each
-	// count travels inside the pair that names its own limit, where no reader has to pair them
-	// up, and a notice of anything else costs one absent key rather than seven. Reason is left
-	// to its one value `escalated`; the failure's own sentence is Failure.Detail.
-	Failure *NoticeFailure `json:"failure,omitempty"`
-	// Escalation is the architect's own words for the escalation it made, carried by the held
-	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
-	// controller woken by an escalated hold acts on it, and the words that say why the
-	// architect escalated are what it acts on. It is absent for an escalation whose
-	// retry_or_escalate named no reason, which is every escalation until an architect names one.
-	//
-	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
-	Escalation string `json:"escalation,omitempty"`
-	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
-	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
-	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
-	// so the daemon's notice executor publishes the notice only when the architect the issue's
-	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
-	// copy is judged the same way.
-	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
-	// Resends counts the times the notice was queued again after the listener could not forward
-	// it to its architect's session (the daemon's rehold), which stops at a cap.
-	Resends int `json:"resends,omitempty"`
-	// PacedAt is the moment the daemon's wake pacing let out a catch-up it held to its turn: the
-	// catch-up the outbox writes in place of a launch when a start row finds an architect already
-	// running (the outbox's start, workflow's claimReady). Reading that catch-up is a wake of the
-	// architect, and what the organization's per-minute cap counts is the context it reads, so the
-	// row waits its turn in the pacing's second queue as a launch does.
-	// It is CatchUpHeldAt while the row waits there, the let-out's moment once the pacer has let
-	// the row out (ReleaseHeldCatchUp), and the zero value on every other notice.
-	//
-	// The moment is kept here rather than read back from the row's next_at because the two part
-	// company: a failed attempt rewrites next_at to its backoff (RetryOutbox), while the turn the
-	// pacing gave this wake never moves. The outbox writes that wake's one line from it, on
-	// whichever attempt publishes (the daemon's wakeRan), and a ready that releases the
-	// architect's waiting notices leaves the row where it stands only while the moment is still
-	// ahead (the daemon's releaseWaiting), so a catch-up still held stays held, and one whose turn
-	// has come is released like any other notice rather than waiting out a backoff the pacing
-	// never asked for. It is the daemon's own bookkeeping, so the publish drops it (Published) as
-	// it drops ResendOf; a re-held copy keeps it for that one line alone, its next_at being the
-	// re-send delay (the daemon's noticeAnswered).
-	PacedAt time.Time `json:"paced_at,omitzero"`
-	// PacedFrom is the moment the engine wrote the row held, on the clock the let-out is read on,
-	// and the two travel together: PacedAt less PacedFrom is how long the pacing held this wake,
-	// which is what the line it writes reports (the daemon's wakeRan). The wait is read from this
-	// pair rather than from PacedAt less the row's created_at, which is two clocks subtracted from
-	// each other: created_at is the database's now() at the start of the fact's transaction
-	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
-	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
-	// that came between the write and the join is not read as a wait; its PacedAt is still the
-	// real let-out moment (ReleaseHeldCatchUp).
-	PacedFrom time.Time `json:"paced_from,omitzero"`
-	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
-	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
-	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy.
-	PacedTurns int `json:"paced_turns,omitempty"`
-	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
-	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
-	// pacer estimated for the row's place as it joined
-	// the queue, how many wakes went ahead of it after that join and how many waiting ahead of it
-	// gave their place up, and how long after the moment the limiter reserved for its turn that
-	// turn came (wakepace.Let.Late). The line its wake writes names them beside the moment the
-	// outbox published it (the daemon's wakeRan). The let-out writes them with PacedAt
-	// (ReleaseHeldCatchUp) for a row that waited in the queue, and none of them for a row the
-	// pacer let out at its join, which was given no due time; they go where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy. A release before these fields refuses a row that
-	// carries them (DisallowUnknownFields), so the way back of
-	// 20261205212853_claim_launch_failure_times takes them off every notice.
-	PacedDue       time.Time     `json:"paced_due,omitzero"`
-	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
-	PacedLate      time.Duration `json:"paced_late,omitempty"`
-	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (Notice.PublishKey: that row's id, and its created_at, which the copy's row takes
-	// as its own), so the listener's report of a failed forward names the original row, whichever
-	// copy failed (exceptionNotice), and the listener's role lane drops a copy that reaches the
-	// holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
-	// bookkeeping: the executor publishes the notice without it.
-	ResendOf int64 `json:"resend_of,omitempty"`
-	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
-	CatchUp *CatchUp `json:"catch_up,omitempty"`
-	// OpenCapabilities names every open row of the deployment's capability report
-	// (capabilities.Deployment.Open) when the daemon reports them: a deployment row with no
-	// decision, or a live row a live session's check failed. Only a tick controller
-	// notice carries it (admit.Admission.ReportCapabilities), and a tick with no open row carries
-	// none. The controller reads each row's detail in `legion state`, and on a deployment row alone
-	// the legion.yaml line that records a decision; a gap is the operator's to close or decide, a
-	// live row's the session's environment to fix, and neither is the controller's.
-	OpenCapabilities []string `json:"openCapabilities,omitempty"`
-	// Question is an agent-question notice's account of the question the answer loop passed on,
-	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
-	// question was passed on.
-	Question *AgentQuestion `json:"question,omitempty"`
-	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
-	// passed on, and absent from every other kind; the notice's Role is the agent's.
-	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
-	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for,
-	// one it has still to start or one it started that gave its admission slot back for the wait,
-	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
-	// does. A tick with nothing blocked carries none.
-	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	// Held is every issue of the project the daemon's own record holds in the workflow that
-	// stands in neither the active set nor the waiting line, with the one word for why,
-	// in the shape the state carries them (api.Admission.Held, an alias of this row).
-	// Only a tick controller notice carries it, as OpenCapabilities and
-	// Blocked are: the tick is the turn that posts the day's report, so the controller reads
-	// there what nothing starts beside what waits on a Dispatch issue. A tick with nothing held
-	// carries none.
-	Held []HeldIssue `json:"held,omitempty"`
-	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
-	// background work running for longer than its bound, which the daemon never prompts
-	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
-	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
-	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
-	// carries none. The architect that owns the issue is told of each of these by a `worker-silent`
-	// or `worker-background-stalled` notice of its own, judged by the same rules, with the two
-	// differences admit.Admission.silentWorkers sets out: a handler also refuses a fact whose run
-	// is not the issue's current generation, a term the tick does not weigh, since it reads the
-	// worker's claim by its token alone and that claim carries no serving run; and the sweep that
-	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
-	// its architect is told. The controller is the second reader, because the notice can reach
-	// nobody: a child's architect that does not hold its role is passed over for the one above
-	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
-	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
-	Silent []SilentIssue `json:"silent,omitempty"`
-	// StalledMerges is the tick's list of merge tasks whose recorded pull request is overdue and open.
-	// The prior release decodes strictly, so its rollback strips this field from unsent ticks first
-	// (docs/rollbacks/sections/rolling-back-the-release-that-lists-overdue-merges.md).
-	StalledMerges []StalledMerge `json:"stalledMerges,omitempty"`
-	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
-	// spent on, the started work that waits without a slot and the holders that rank below the
-	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
-	// controller notice carries it, as Silent is carried: the tick is the turn that posts the
-	// day's report, and the reading is read there from the same function the state reads it from.
-	Slots *SlotsReading `json:"slots,omitempty"`
-	// Actor is who made the spec decision a design-approved, design-changes-requested or
-	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
-	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
-	// gates.design off opened the gate. A basis notice (basisNoticeKinds) may carry the person
-	// whose act on the ancestor's document it reports.
-	Actor string `json:"actor,omitempty"`
-	// Ref is that decision's Dispatch reference: the document of the design-gate step a design
-	// decision is of (workflow's stepRef), `dispatch://<KEY>/spec` for the spec step,
-	// `dispatch://<KEY>/ask/<id>` for an answer or a resolution, `dispatch://<KEY>/comment/<id>`
-	// for a reply. A basis notice may carry the reference of the ancestor's document it is about.
-	Ref string `json:"ref,omitempty"`
-	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
-	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
-	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
-	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
-	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
-	// parked-decision controller notice that relays one of those two carries it as the notice did,
-	// and the publish of a relayed changes request asks again of it whether the review stands (the
-	// daemon's controllerNotice). A basis-changes-requested notice carries it of the person's
-	// changes request on the ancestor's document it reports, which its delivery asks again as it
-	// asks a design-changes-requested notice (ChangesRequest). Every other kind carries none.
-	Review EventMark `json:"review,omitzero"`
-	// Artifact is the Dispatch artifact id of the document that review is of, carried by the same
-	// kinds: a step's gate can move to another document while its reference (Ref) stays the
-	// step's, and the person's approval of the new document answers no review of the old one
-	// (workflow.SupersedingApproval). A notice an earlier release queued carries none.
-	Artifact string `json:"artifact,omitempty"`
-	// Decision is what a parked-decision notice relays, and Root the root of the tree it was made
-	// on. Every other kind carries neither.
-	Decision DecisionKind `json:"decision,omitempty"`
-	Root     string       `json:"root,omitempty"`
-	// Update is an update-stalled notice's account of the round that is not finishing, and is
-	// absent from every other kind. Only an UpdateStalledNotice carries one.
-	Update *UpdateStalled `json:"update,omitempty"`
-	// Pause is a project-paused or project-resumed notice's account of the act, and is absent
-	// from every other kind. Only those two kinds carry one.
-	Pause *ProjectPause `json:"pause,omitempty"`
-	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
-	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
-	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and
-	// GiveUps names the first of them, at most giveUpNoticeNames (Postgres.countIntakeGiveUp). Only
-	// that kind carries either: the controller reads the rest in the state.
-	Count   int            `json:"count,omitempty"`
-	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
-	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
-	// the count of starts that began its run. Every owner-step carries it, and no other kind does
-	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
-	// run that ended is stale, and the daemon's executor finishes it undelivered.
-	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	Kind             NoticeKind      `json:"kind"`
+	Role             claim.Role      `json:"role,omitempty"`
+	Claim            claim.Token     `json:"claim,omitempty"`
+	Phase            phase.Phase     `json:"phase,omitempty"`
+	Summary          string          `json:"summary,omitempty"`
+	Verdict          string          `json:"verdict,omitempty"`
+	Version          int             `json:"version,omitempty"`
+	Reason           string          `json:"reason,omitempty"`
+	Topic            string          `json:"topic,omitempty"`
+	Obligation       *ObligationRef  `json:"obligation,omitempty"`
+	Failure          *NoticeFailure  `json:"failure,omitempty"`
+	Escalation       string          `json:"escalation,omitempty"`
+	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
+	Resends          int             `json:"resends,omitempty"`
+	PacedAt          time.Time       `json:"paced_at,omitzero"`
+	PacedFrom        time.Time       `json:"paced_from,omitzero"`
+	PacedTurns       int             `json:"paced_turns,omitempty"`
+	PacedDue         time.Time       `json:"paced_due,omitzero"`
+	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
+	PacedLate        time.Duration   `json:"paced_late,omitempty"`
+	ResendOf         int64           `json:"resend_of,omitempty"`
+	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
+	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
+	Question         *AgentQuestion  `json:"question,omitempty"`
+	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
+	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
+	Held             []HeldIssue     `json:"held,omitempty"`
+	Silent           []SilentIssue   `json:"silent,omitempty"`
+	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
+	Slots            *SlotsReading   `json:"slots,omitempty"`
+	Actor            string          `json:"actor,omitempty"`
+	Ref              string          `json:"ref,omitempty"`
+	Review           EventMark       `json:"review,omitzero"`
+	Artifact         string          `json:"artifact,omitempty"`
+	Decision         DecisionKind    `json:"decision,omitempty"`
+	Root             string          `json:"root,omitempty"`
+	Update           *UpdateStalled  `json:"update,omitempty"`
+	Pause            *ProjectPause   `json:"pause,omitempty"`
+	Volume           *VolumeNearFull `json:"volume,omitempty"`
+	Count            int             `json:"count,omitempty"`
+	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
+	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
 }
 
-// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
-// owner notice without its obligation or without a recipient claim of issue's project, and a claim
-// on any other kind.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
@@ -280,14 +109,10 @@ type NoticeGiveUp struct {
 // and the reason it was given; a project-resumed notice names the pause
 // the act ended, which is its why, and carries no reason of its own.
 type ProjectPause struct {
-	// ID is the pause: the one begun, or the one ended (store's Pause, its id).
-	ID int64 `json:"id"`
-	// By is who acted: who paused, or who resumed.
-	By PauseActor `json:"by"`
-	// At is when the act was done.
-	At time.Time `json:"at"`
-	// Reason is why the project was paused, on a project-paused notice alone.
-	Reason string `json:"reason,omitempty"`
+	ID     int64      `json:"id"`
+	By     PauseActor `json:"by"`
+	At     time.Time  `json:"at"`
+	Reason string     `json:"reason,omitempty"`
 }
 
 // PauseActor is who paused a project or ended its pause: the kind `controller` with the
@@ -304,9 +129,6 @@ const (
 	PauseByOperator   = "operator"
 )
 
-// validate holds the account to its kind's fields: an id, an actor of one of the two shapes, a
-// moment, and a reason with words in it on a project-paused notice and none on a
-// project-resumed notice.
 func (p ProjectPause) validate(kind NoticeKind) error {
 	if p.ID <= 0 || p.At.IsZero() {
 		return fmt.Errorf("a %s notice names its pause and when it was acted on", kind)
@@ -522,24 +344,14 @@ func cutNoticeText(text, ref, what string) string {
 // Every count is named, zero or not: `deaths 0 of 3` is what tells the reader the deaths are not
 // what ran out, which an absent key would leave it to guess.
 type NoticeFailure struct {
-	Cause  string `json:"cause"`
-	Detail string `json:"detail,omitempty"`
-	// The four counts of supervise.Budgets, each against the limit of supervise.Limits it runs
-	// out at: LaunchFailures and Deaths both run out at the launch failure limit, and the
-	// prompt counts at one of their own.
+	Cause          string        `json:"cause"`
+	Detail         string        `json:"detail,omitempty"`
 	LaunchFailures FailureBudget `json:"launchFailures"`
 	Deaths         FailureBudget `json:"deaths"`
 	PromptFailures FailureBudget `json:"promptFailures"`
 	PromptRetires  FailureBudget `json:"promptRetires"`
-	// Death is why the claim's process was last found gone and StartFailure why its last start
-	// produced no running agent, each as the claim recorded it and each absent where it recorded
-	// none. They are two answers to two questions and are never merged
-	// into one sentence: a claim that cannot start and a claim that keeps dying are different
-	// faults, and an agent deciding between a retry and an escalation reads them apart. Cause
-	// above says which of them ended this claim; these say what the runtime and the launcher
-	// last said, which no other surface tells the architect or the controller.
-	Death        string `json:"death,omitempty"`
-	StartFailure string `json:"startFailure,omitempty"`
+	Death          string        `json:"death,omitempty"`
+	StartFailure   string        `json:"startFailure,omitempty"`
 }
 
 // FailureBudget is one of a failed claim's counts beside the limit it is measured against, both

@@ -52,8 +52,6 @@ func TestTheStepsReadsOfAListOfIDsStayUnderTheBound(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("%040x", i)
 	}
-	// behind is a prefix of a revision's word that puts the word of every id behind it at size
-	// bytes.
 	behind := func(size int) string { return strings.Repeat("n", size-len(strings.Join(ids, " | "))-1) + "=" }
 	for _, row := range []struct {
 		name           string

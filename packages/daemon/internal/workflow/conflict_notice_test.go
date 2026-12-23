@@ -58,8 +58,6 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			}
 			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
 
-			// A repeated read and a clean answer followed by another conflict on the same head
-			// do not tell the role again, even though the latter needs its own two reads.
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(rules))
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestMergeability{
 				Repo: pr.Repo, Number: pr.Number, Base: pr.Base, HeadSHA: conflictHead,
@@ -70,7 +68,6 @@ func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
 			applyRefusingNothing(t, pool, readsAfter(4*time.Minute+conflictConfirmWait), conflictingRead(rules))
 			assertRoleMessages(t, pool, key, []record.RoleMessage{notice(conflictHead)})
 
-			// With no required checks on this base, the new head also needs no merge forward.
 			applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.PullRequestSynchronized{
 				Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, HeadSHA: forwardHead})
 			next := conflictingRead(&record.BaseRules{})
@@ -198,13 +195,6 @@ func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
 	}
 }
 
-// twoRepositoryTasks is twoAgentTasks at testing, with b's agents impl-b, test-b and rev-b, and a
-// pull request the issue links (record.Store.ReplacePullRequestLinks), acme/other#45, open at b's
-// head ownTaskHeadB on the issue's branch and confirmed conflicting with main: two repositories of
-// the issue each hold an open pull request of that one number at that one head, b's own #45 in
-// sjawhar/legion, the issue's repository, and the link in acme/other. The link is no task's,
-// whatever its branch's name (record.StoredPlan.TaskOfBranch holds a task's branch to the issue's
-// repository), so a's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
@@ -222,10 +212,6 @@ func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	return engine
 }
 
-// noticeOnItsOwnRowAlone fails the test unless, after what after names, the issue's pull request
-// #45 in repo, read by its repository and number, holds the notice want, and its #45 in peer, read
-// the same way at the same head, holds none; and unless each of tasks a's and b's own pull requests
-// (ownTaskPullRequest) holds want where it is that row of repo and none otherwise.
 func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string, want record.ConflictNoticeState, after string) {
 	t.Helper()
 	for _, of := range []string{repo, peer} {
@@ -335,9 +321,6 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 	}
 }
 
-// conflictNoticeRowDelivered is the daemon's executor delivering LEGION-208's one queued conflict
-// notice to launch 1 of its owner's claim: under the fact lock (the project barrier) the row
-// leaves the outbox, and the workflow records its delivered end (ConflictNoticeEnded).
 func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -413,15 +396,8 @@ func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(
 	}
 }
 
-// conflictChecker and conflictLinter are the roles of the deployment whose steps follow the
-// implementer's on LEGION-208's task in the tests of a conflict notice at step
-// (conflictAtTheCheckersStep).
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 
-// conflictAtTheCheckersStep seeds LEGION-208 at step on the task `implementer checker linter`,
-// its task at the checker's step with the checker's phase row, and confirms a conflict that needs
-// no merge (the one required check is green), which queues one conflict notice, to the checker
-// (Walk.endingRole). It answers the pool, the recorded pull request and that notice.
 func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -440,8 +416,6 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 	return pool, pr, toChecker
 }
 
-// checkersPass applies the checker's pass of its step on LEGION-208, as engine reads the record,
-// and holds the task to the linter's step after it.
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -453,9 +427,6 @@ func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	assertWalksAt(t, pool, engine, key, phase.Step, stepPlace(3))
 }
 
-// conflictNoticeRowsDeliver is, by the claim each conflict notice LEGION-208's outbox holds is
-// addressed to, whether the daemon's executor delivers that row as engine reads the record
-// (ConflictNoticeAt).
 func conflictNoticeRowsDeliver(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]bool {
 	t.Helper()
 	const key = "LEGION-208"

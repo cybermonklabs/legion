@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// closeCommentIssue writes the issue a close comment row names, which the table refers to.
 func closeCommentIssue(t *testing.T, st *store.Store, key string) {
 	t.Helper()
 	inTx(t, st, func(tx pgx.Tx) {

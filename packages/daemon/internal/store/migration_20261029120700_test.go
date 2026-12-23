@@ -52,8 +52,6 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 			t.Fatalf("%q failed with %v, want a check constraint violation", statement, err)
 		}
 	}
-	// The stopped columns keep what they hold, so a rollback to a daemon that reads them finds its
-	// data: neither is dropped.
 	for _, column := range []struct{ table, name string }{
 		{"issues", "ready_pending_version"},
 		{"phases", "merge_note"},

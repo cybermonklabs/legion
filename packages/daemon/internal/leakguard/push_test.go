@@ -27,8 +27,6 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
-	// The fixture's own git runs under an environment that reaches no repository, remote,
-	// credential or configuration but the test's (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
@@ -47,7 +45,6 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	}
 	write(t, "README.md", "one\n")
 	base := commit(t, "the commit the destination holds")
-	// The destination advertises the base on main.
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
 	branch := func(t *testing.T, name string) {
 		t.Helper()
@@ -55,17 +52,11 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		// build makes the case's commit on a branch of its own and answers its sha.
-		build func(t *testing.T) string
-		// ref is the ref the destination would hold, "refs/heads/main" where the case leaves it
-		// empty.
-		ref string
-		// newRef means the update names no remote SHA. The destination still advertises main.
+		name   string
+		build  func(t *testing.T) string
+		ref    string
 		newRef bool
-		// want is the report, "<record>: <class>" a line, as a function of the commit's sha, and
-		// nil where the push passes.
-		want func(head string) []string
+		want   func(head string) []string
 	}{
 		{
 			name: "the message names a host",
@@ -195,13 +186,10 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		// build makes the case's commits on a branch of their own and answers the head's sha.
+		name  string
 		build func(t *testing.T) string
-		// ref is a new ref the push creates, and empty for a push to main.
-		ref string
-		// want is the whole report, as a function of the head's sha.
-		want func(head string) []string
+		ref   string
+		want  func(head string) []string
 	}{
 		{
 			name: "the commit message",
@@ -238,8 +226,6 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 				write(t, "notes.md", "the merged first\nsecond\nthird\nfourth\nfifth\n")
 				commit(t, "the merged branch's commit")
 				fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
-				// The resolution replaces the second line, which both parents hold: it stands at
-				// the merge's file's second line, after the first parent's first.
 				write(t, "notes.md", "the merged first\nthe resolution answers at "+host+"\nthird\nthe side's fourth\nfifth\n")
 				head := commit(t, "the merge")
 				if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
@@ -322,8 +308,7 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
-		// want is the whole report.
-		want []string
+		want  []string
 	}{
 		{
 			name:  "a path the path rule matches",
@@ -447,13 +432,11 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 	fixture.Run(repo, "git", "add", "-A")
 	fixture.Run(repo, "git", "commit", "--quiet", "-m", "a commit naming "+leakguardtest.RulesHost)
 	head := fixture.Run(repo, "git", "rev-parse", "HEAD")
-	// Use the destination path as the remote name, as Git does for a push by URL.
 	remote := filepath.Join(root, "remote with a space.git")
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	noAutoMaintenance(fixture, "git", remote)
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	// The destination holds the commit on main. Only the new ref name needs to be read.
 	err := guard.Push(bound(t), PushRequest{
 		Dir:     repo,
 		Remote:  remote,
@@ -494,17 +477,13 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 	const branch = "refs/heads/legion/LEGION-1"
 	write(t, "README.md", "one\n")
 	old := commit(t, "the main the branch was cut from")
-	// The destination holds main and the branch, both at that old main.
 	fixture.Run(repo, "git", "remote", "add", "origin", remote)
 	fixture.Run(repo, "git", "push", "--quiet", "origin", "main", "main:"+branch)
-	// Main moves on at the destination, and this repository's origin/main moves with it, as a
-	// fetch would leave it. The first of those commits has an author a rule refuses.
 	write(t, "README.md", "one\ntwo\n")
 	commit(t, "a main commit", "GIT_AUTHOR_EMAIL=builder@"+leakguardtest.RulesHost)
 	write(t, "README.md", "one\ntwo\nthree\n")
 	commit(t, "a later main commit")
 	fixture.Run(repo, "git", "push", "--quiet", "origin", "main")
-	// The branch is based on today's main, and the destination still holds it at the old one.
 	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "legion/LEGION-1", "origin/main")
 	push := func(t *testing.T, head string) error {
 		t.Helper()
@@ -523,7 +502,6 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 	}
 	write(t, "work.md", "a line of the branch's own\nand another\n")
 	named := commit(t, "a second commit of the branch's own", "GIT_AUTHOR_EMAIL=builder@"+leakguardtest.RulesHost)
-	// One line, the push's own commit, and none of main's.
 	reports(t, refusal(t, push(t, named)).Lines, "commit "+short(named)+" author: "+leakguardtest.RulesHostClass)
 }
 
@@ -553,7 +531,6 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
-			// The destination is empty and the push creates its first ref.
 			err := guard.Push(bound(t), PushRequest{
 				Dir:     repo,
 				Remote:  "origin",
@@ -601,8 +578,6 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 			fixture.Run(repo, "git", "checkout", "--quiet", "main")
 			write("main.md", "a line of the main branch\n")
 			commit("the main commit")
-			// The merge itself is clean; what the resolution adds is this file, which stands in
-			// neither parent and is the whole of what the merge commit publishes of its own.
 			fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
 			write("resolution.md", "the runner answers at "+leakguardtest.RulesHost+"\n")
 			head := commit("the merge")
@@ -624,8 +599,6 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 	}
 }
 
-// outputEncodings are the encoding settings a push is read under. A `git -c` on the push reaches
-// the pre-push hook as GIT_CONFIG_PARAMETERS (env; measured with git 2.47.3).
 var outputEncodings = []struct {
 	name   string
 	config []string
@@ -669,7 +642,6 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	fixture.Run(repo, "git", "checkout", "--quiet", "main")
 	write("main.md", "the runner answers at "+leakguardtest.RulesHost+"\n")
 	commit("a commit of the default branch")
-	// The destination advertises the old tip of work and the default branch.
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main", "work")
 	fixture.Run(repo, "git", "checkout", "--quiet", "work")
 	fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "-m", "merge main into work", "main")
@@ -683,7 +655,6 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		head string
-		// want is the report, "<record>: <class>" a line, and nil where the push passes.
 		want []string
 	}{
 		{name: "the merge alone", head: merge},
@@ -712,8 +683,6 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	}
 }
 
-// readCommits are the commits a push reads, each as a report names it (short), in the order it
-// reads them: one per commit's author record, which every commit read has exactly one of.
 func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	t.Helper()
 	var commits []string
@@ -784,7 +753,6 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "work")
 	write(t, "work.md", "a line the destination holds\n")
 	dest := commit(t, "the commit the destination holds at work")
-	// The destination is seeded by its path, so the push writes no remote-tracking ref.
 	fixture.Run(repo, "git", "push", "--quiet", destination, "main", "work")
 	fixture.Run(repo, "git", "remote", "add", "origin", destination)
 	fixture.Run(repo, "git", "remote", "add", "other", another)
@@ -796,11 +764,8 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 	fixture.Run(repo, "git", "update-ref", "refs/remotes/other/side", side)
 	write(t, "own.md", "a line of the push's own\n")
 	own := commit(t, "the push's own commit")
-	// tips are the commits the destination advertises, and destinationRefs the refs it holds.
 	tips := []string{mainTip, dest}
 	destinationRefs := []string{"HEAD", "refs/heads/main", "refs/heads/work"}
-	// The keep refs, as jj leaves them: loose files, which `git update-ref --stdin` writes, at the
-	// commits of the repository.
 	var keep strings.Builder
 	commits := []string{first, mainTip, dest, side, own}
 	for i := range 500 {
@@ -817,12 +782,8 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 
 	subcommands := map[string]bool{}
 	for _, tc := range []struct {
-		name string
-		// remote is what git hands the hook in the remote's place: a remote's name, or for a push
-		// to a URL, that URL.
-		remote string
-		// remoteSHA is the destination's commit at the pushed ref, noSHA for a ref the push
-		// creates.
+		name      string
+		remote    string
 		remoteSHA string
 	}{
 		{name: "origin by name, at a ref the destination has", remote: "origin", remoteSHA: dest},
@@ -841,9 +802,6 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: own, RemoteRef: "refs/heads/work", RemoteSHA: tc.remoteSHA}},
 			})
 
-			// git's own walk of the commits the destination does not hold, run by the test in the
-			// same repository; and the same walk of the clone's remote-tracking refs, which the
-			// fixture makes answer other commits.
 			walk := []string{"git", "rev-list", "--reverse", "--parents", own, "--not"}
 			held := map[string]bool{}
 			if tc.remoteSHA != noSHA {
@@ -933,9 +891,6 @@ func TestPushListsNoRefOfTheClone(t *testing.T) {
 	}
 }
 
-// subcommandOf is the subcommand of a recorded git's arguments after the guard's pins, and the
-// arguments after it: the -c settings in front of it, as the read of the destination carries the
-// pod's credential (heldReadCredential), are skipped.
 func subcommandOf(args []string) (string, []string) {
 	for len(args) >= 2 && args[0] == "-c" {
 		args = args[2:]
@@ -946,8 +901,6 @@ func subcommandOf(args []string) (string, []string) {
 	return args[0], args[1:]
 }
 
-// walked are the commits `git rev-list --parents` printed in out, each as a report names it
-// (short), in its order: the first field of each line, which the commit's parents follow.
 func walked(t *testing.T, out string) []string {
 	t.Helper()
 	commits := []string{}
@@ -961,10 +914,6 @@ func walked(t *testing.T, out string) []string {
 	return commits
 }
 
-// listsRefs is the argument among args, a recorded git's arguments after its subcommand, that
-// lists refs of the repository it runs in, and empty where none does: a pseudo-option of a
-// revision walk, which reads every ref of the repository to keep those it matches, or a name
-// under refs/jj.
 func listsRefs(args []string) string {
 	for _, arg := range args {
 		name, _, _ := strings.Cut(arg, "=")
@@ -975,23 +924,11 @@ func listsRefs(args []string) string {
 	return ""
 }
 
-// gitCall is one git a recording stand-in (recordingGit) was started as: its arguments, the
-// program's name not among them, and what it read on its standard input.
 type gitCall struct {
 	args  []string
 	stdin string
 }
 
-// recordingGit writes into dir a git that runs real with the arguments it was started with,
-// handing real its standard input as real reads it, and once real has exited appends to log those
-// arguments and the input real was handed: a stand-in a test puts first on a guard's PATH to read
-// every git the guard starts (gitCalls). The input goes through tee rather than being read whole
-// first, because a git that answers each line before it reads the next, as cat-file --batch does,
-// would otherwise wait for an end of input its caller sends only after the answers. A record is
-// the count of the arguments, the arguments and the length of the input, each ended by a zero
-// byte, and then the input, so arguments and an input of any bytes read back as they were; it is
-// built in a file of its own and appended by one write, so two gits that run at once each leave a
-// whole record. The stand-in exits with real's status.
 func recordingGit(t *testing.T, dir, real, log string) {
 	t.Helper()
 	writeProgram(t, dir, "git", "in="+shQuote(log+".")+`$$
@@ -1003,7 +940,6 @@ exit "$status"
 `)
 }
 
-// gitCalls are the gits recorded in log (recordingGit), in the order they ended.
 func gitCalls(t *testing.T, log string) []gitCall {
 	t.Helper()
 	data, err := os.ReadFile(log)
@@ -1040,9 +976,6 @@ func gitCalls(t *testing.T, log string) []gitCall {
 	return calls
 }
 
-// refsReached are the refs the ref iterations of the GIT_TRACE_REFS log at path reached
-// (`iterator_advance: <ref> (0)`), as git 2.47.3's refs/debug.c writes them after its trace
-// prefix of the time and the source line.
 func refsReached(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -1091,7 +1024,6 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 		fixture.With(env...).Run(repo, "git", "commit", "--quiet", "-m", message)
 		return fixture.Run(repo, "git", "rev-parse", "HEAD")
 	}
-	// The seed's main is m1 to m7. Its base forks from m3 and merges m7 back in.
 	write(t, seed, "main.md", "1\n")
 	commit(t, seed, "m1")
 	write(t, seed, "main.md", "1\n2\n")
@@ -1111,9 +1043,6 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 	b2 := fixture.Run(seed, "git", "rev-parse", "HEAD")
 	fixture.Run(seed, "git", "push", "--quiet", remote, "main")
 
-	// The clone holds main two deep, and the base three deep at FETCH_HEAD, on no tracking ref, as
-	// a fetch of one branch of a clone of another leaves it. Three deep from b2 is m3 on the
-	// base's side and m6 on main's: both are shallow commits, and m4 and m5 are not here.
 	fixture.Run(root, "git", "clone", "--quiet", "--depth=2", "--branch=main", "file://"+remote, clone)
 	noAutoMaintenance(fixture, "git", clone)
 	fixture.Run(clone, "git", "fetch", "--quiet", "--depth=3", "file://"+seed, "base")
@@ -1145,7 +1074,6 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 		t.Errorf("the plain branch's push from a shallow clone: %v", err)
 	}
 
-	// Redirect only the stand-in's advertisement to the local destination.
 	git := shQuote(fixturegit.CompiledGit(t))
 	tokenGuard := gitFirst(t, `case " $* " in
 *" ls-remote "*) exec `+git+` ls-remote --heads --tags -- `+shQuote(remote)+` ;;
@@ -1188,18 +1116,6 @@ exec `+git+` "$@"
 	}
 }
 
-// noAutoMaintenance turns git's automatic maintenance off in each of repos, a fixture's
-// repositories, by its own configuration: gc.auto=0 and maintenance.auto=false, the pair
-// internal/workspace's isolation_test.go (TestProvisionStartsNoGitMaintenance) pins for a
-// provision's gits. Every git repository a fixture of this package makes, by init or clone, is
-// pinned right after it is made, before anything runs in it or is pushed into it: under git 2.47 a
-// commit, a merge or a fetch in a repository, and a push into one, each start `git maintenance run
-// --auto --detach`, which outlives the command and makes and removes objects/maintenance.lock
-// behind it, so a test that walks the repository's objects (cloneState) can list the lock and then
-// find it gone, and the removal of the test's TempDir can meet it. A jj repository's own store is
-// not pinned: jj writes its commits without git, and a push out of a repository starts no
-// maintenance in it (measured with git 2.47.3 and jj 0.46.0); the bare remote a jj push lands in is
-// pinned like any other.
 func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
 	fixture.TB.Helper()
 	for _, repo := range repos {
@@ -1208,8 +1124,6 @@ func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
 	}
 }
 
-// commitFiles writes files into repo's working tree, each path to its content, a directory a path
-// names made where it is not there, commits the working tree with message, and answers the commit.
 func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
 	t.Helper()
 	for name, content := range files {
@@ -1288,7 +1202,6 @@ func TestAFailedGitReadQuotesItsCappedStandardErrorAlone(t *testing.T) {
 				len(said), said[:min(len(said), 40)], said[max(0, len(said)-40):], gitErrorBytes)
 		}
 	})
-	// Two-byte characters then one byte put the cut on the second byte of a character.
 	t.Run("a cut inside a character moves to the next one", func(t *testing.T) {
 		said := gitSaid(strings.Repeat("é", gitErrorBytes) + "x")
 		if want := "(4098 bytes left out) …" + strings.Repeat("é", gitErrorBytes/2-1) + "x"; said != want {
@@ -1296,7 +1209,6 @@ func TestAFailedGitReadQuotesItsCappedStandardErrorAlone(t *testing.T) {
 				len(said), said[max(0, len(said)-25):], len(want), want[len(want)-25:])
 		}
 	})
-	// Bytes that start no character still leave gitErrorBytes of them quoted, never none.
 	t.Run("a run that starts no character keeps the whole cap", func(t *testing.T) {
 		said := gitSaid(strings.Repeat("\x80", gitErrorBytes+10))
 		if want := "(10 bytes left out) …" + strings.Repeat("\x80", gitErrorBytes); said != want {

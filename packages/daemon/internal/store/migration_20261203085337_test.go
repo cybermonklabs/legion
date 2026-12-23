@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// phaseStepKeyVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseStepKeyVersion = 20261203085337
 
-// phaseStepKeyRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const phaseStepKeyRelease = "the release that keys a phases row by its step"
 
 // 20261203085337 keys phases by the issue, the role and the step the row runs, so the run of each
@@ -34,8 +30,6 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseStepKeyVersion-1)
-	// The release before's one write of a phases row, with the columns this test reads (record's
-	// PutPhase names every column, and the same conflict target).
 	const releaseBeforesUpsert = `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place) values `
 	const releaseBeforesTarget = ` on conflict (issue, role) do update set claim = excluded.claim, entry = excluded.entry`
 	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -46,8 +40,6 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0)`); err == nil {
 		t.Fatal("a second row of the implementer was taken before the migration, want the key (issue, role) to refuse it: the fixture is not the old shape")
 	}
-	// Only through this migration: a later one moves a role's row of no step onto its step (the
-	// step runs' stamp of the default task, 20261207052831), which this test does not read.
 	if applied := migrateThrough(t, store, phaseStepKeyVersion); applied != 1 {
 		t.Fatalf("migrate through the phase step key applied %d migrations, want this one", applied)
 	}
@@ -64,9 +56,6 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the rows after the migration = %v, want each as the release before left it: %v", got, before)
 	}
-	// The row of the implementer's retro, at place 0 of the task, is a row of its own beside the row
-	// of its step, and so is a reviewer's row on the same entry at a later step, which the way back
-	// keeps over the earlier one.
 	execAll(t, store, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place)
 		values ('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0), ('LEGION-208', 'reviewer', 'r', '', 0, '', 2, 't', 4)`)
 	_, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-209', 'tester', 'te', '', 0, '', 2, '', 0)`+releaseBeforesTarget)

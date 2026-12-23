@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// backwardMovesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const backwardMovesVersion = 20261110225246
 
 // The counts of the moves back a hook's prompt is fired by ride on the implementer's phase row. A
@@ -37,7 +35,6 @@ func TestThePhaseTakesItsCountsOfMovesBackWith20261110225246(t *testing.T) {
 	}
 	t.Logf("before the migration the count is refused: %v", err)
 
-	// Through this migration alone: the round counts leave the record at 20261217084908.
 	migrateThrough(t, store, backwardMovesVersion)
 
 	var moves string

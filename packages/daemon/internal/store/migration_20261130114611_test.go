@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimStartWorkVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimStartWorkVersion = 20261130114611
 
-// claimStartWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const claimStartWorkRelease = "the release that keeps the work of a claim's start with the claim"
 
 // 20261130114611 adds claims.start_phase and claims.start_generation at their defaults, the empty

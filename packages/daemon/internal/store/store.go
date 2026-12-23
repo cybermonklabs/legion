@@ -24,31 +24,14 @@ import (
 // it wraps is this package's alone, so no caller can ask for a connection past the refusal a
 // caller holding one gets (ErrNestedAcquire).
 type Store struct {
-	pool *Pool
-	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
-	// daemon turns the publication on, and while it is nil no claim write queues one.
-	roleHoldersQueued atomic.Pointer[func(issue string)]
-	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
-	controllerPublish atomic.Pointer[controllerPublication]
-	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
-	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
-	// none of it.
-	idleRecords atomic.Pointer[IdleRecords]
-	// leftSessionsQueued is ReleaseLeftSessionClaims' wake, read at each claim write. It is nil
-	// until the daemon turns the release on, and while it is nil no claim write queues one.
-	leftSessionsQueued atomic.Pointer[func(issue string)]
-	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
-	// turns the state events on, and while it is nil no claim write queues one.
-	stateQueued atomic.Pointer[statePublication]
-	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
-	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
-	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
-	// between that read and the record it writes.
+	pool                    *Pool
+	roleHoldersQueued       atomic.Pointer[func(issue string)]
+	controllerPublish       atomic.Pointer[controllerPublication]
+	idleRecords             atomic.Pointer[IdleRecords]
+	leftSessionsQueued      atomic.Pointer[func(issue string)]
+	stateQueued             atomic.Pointer[statePublication]
 	afterConfirmationClaims func(ctx context.Context)
-	// releasing holds each tree whose reserved cleanup a caller runs now (CleanupReservedTree), by
-	// releasingTree. A daemon keeps one store and holds its project alone (TakeProject), so these
-	// are every cleanup of the project's trees that is running.
-	releasing sync.Map
+	releasing               sync.Map
 }
 
 // Open connects to dsn and waits for the server to answer.
@@ -118,9 +101,6 @@ func schemaVersion(ctx context.Context, tx pgx.Tx) (int, error) {
 	if !recorded {
 		return 0, nil
 	}
-	// The cast holds this statement's result at bigint whichever type the column
-	// has, so a connection that read the version before a timestamped migration
-	// widened it is not left with a cached plan whose result type changed.
 	var version int
 	if err := tx.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_version").Scan(&version); err != nil {
 		return 0, fmt.Errorf("read schema_version: %w", err)
@@ -182,8 +162,6 @@ func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.
 	return id, nil
 }
 
-// insertBoot writes the daemon_boot row of a boot of project that started at at,
-// in tx, and returns its id.
 func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)

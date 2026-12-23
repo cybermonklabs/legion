@@ -36,8 +36,6 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 	return result, nil
 }
 
-// errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
-// the commit hooks of its carriers would have no commit to wait on.
 var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.Transact)")
 
 // ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
@@ -106,7 +104,6 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 	return delivered, nil
 }
 
-// held is what core_subjects holds of a subject, read under its row's lock.
 type held struct {
 	now    core.Time
 	minted core.EffectID
@@ -130,13 +127,6 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 	return h, nil
 }
 
-// apply applies e under key to subject in tx at now, holding h. now is the time the caller read
-// once, at or above the subject's: a point's delivery applies at the time its due check read, so
-// a clock that steps back between the two applies no point below its due time. The subject's time
-// and minted id are recorded before the effects are carried, so a carrier's apply to the same
-// subject in tx mints after this apply's ids rather than over them. A load that refuses a subject
-// the core holds (HeldSubject) steps, saves, carries and spends nothing: the apply settles its fact,
-// so what the load wrote of the hold stands, and answers the hold's words (Result.Held).
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
@@ -193,10 +183,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
-	// Every settled row goes and every kept effect is stored before the first carrier runs. Save
-	// has already written each obligation the step opened, and a carrier may apply to subject again
-	// in tx (ApplyIn): that apply's load must find each such obligation with its kept detail,
-	// though an effect later in this step keeps it, and a row that apply settles must stay gone.
 	for i, f := range effects {
 		view := views[i]
 		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
@@ -237,8 +223,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	return Result[F]{At: at, Effects: effects, Spent: spent}, nil
 }
 
-// mintedInOrder refuses effects whose ids do not rise from stored, the last id the subject's state
-// minted before the step, to minted, the next state's: a reused id would name two effects.
 func mintedInOrder(stored core.EffectID, views []Effect, minted core.EffectID) error {
 	last := stored
 	for _, v := range views {
@@ -256,7 +240,6 @@ func mintedInOrder(stored core.EffectID, views []Effect, minted core.EffectID) e
 	return nil
 }
 
-// end deletes the kept effect id of subject, which an event names or an effect settles; 0 is none.
 func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id core.EffectID) error {
 	if id == 0 {
 		return nil

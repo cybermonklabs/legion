@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// servingReleasedClaim is role's claim of the root issue as a release left it: suspended as
-// `released`, serving the issue's generation 1, which is the claim a cancel resumes or, while the
-// project is paused, records stopped by the pause.
 func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
@@ -32,8 +29,6 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// openWorkers reads each open run's actual claim, so a keyed or numbered agent is not replaced by
-// the token of the role it currently runs.
 func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	records := record.NewStore()
 	read, err := records.Issue(ctx, tx, issue)
@@ -56,14 +51,10 @@ func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, e
 	return workers, nil
 }
 
-// getsBackstop stands in for the daemon's rule of whether an open step's worker gets a backstop
-// (ReleaseCancelPause.GetsBackstop): every claim these tests stop gets one, as a claim of a role
-// with no phases row and no pull request owes its phase.
 func getsBackstop(context.Context, pgx.Tx, phase.Phase, uint64, supervise.Claim) (bool, error) {
 	return true, nil
 }
 
-// endPause ends pause at at as the operator, as the resume's transaction writes the end.
 func endPause(t *testing.T, st *Store, pause int64, at time.Time) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `update project_pauses
@@ -142,19 +133,8 @@ func TestAReleaseCheckIsCancelledWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// otherIssue is an issue of another project whose pod this project's daemon runs: the operator's
-// spawn (`legion claims spawn`) makes a claim of any issue key under the daemon's own project
-// token, and such a claim is part of this project's pause as every other claim is. No production
-// row reaches a release's check or its cancel for such an issue (IssueReleaseCheck,
-// CancelIssueRelease): a release's rows are keyed by its issue, the release queues no row keyed by
-// another project's issue (insertOutboxRow, claim.KeyOfProject) and so marks no release of it, and
-// the daemon's outbox runs only the rows of its own project's keys. The tests below write the mark
-// by hand (markReleaseOf) and hold only the reading of the pause by the project's token that the
-// two make, which is the right reading and costs nothing.
 const otherIssue = "OTHER-5"
 
-// The rows of the hand-written mark of otherIssue's release: its first row and its boundary, the
-// role stop.
 const otherFirst, otherBoundary = 18, 20
 
 // For the pod of another project's issue, the check of its
@@ -653,8 +633,6 @@ func TestAReleaseCancelWithNoMomentIsRefused(t *testing.T) {
 	}
 }
 
-// heldOpenResume is the pause that holds role's open resume, and whether role has an open resume,
-// read as the delivery wake reads it (OpenPodResume).
 func heldOpenResume(t *testing.T, st *Store, role claim.Role) (int64, bool) {
 	t.Helper()
 	_, pause, open, err := st.OpenPodResume(context.Background(), "legion", rootIssue, rootToken(role))
@@ -717,7 +695,6 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 		t.Fatalf("start the architect's stuck clock at its let-out: %v", err)
 	}
 
-	// Ten minutes after the wake, but before the clock: the wake waited its turn and is not stuck.
 	if stuck, unfinished := reads(woke.Add(10 * time.Minute)); len(stuck) != 0 || len(unfinished) != 0 {
 		t.Fatalf("before the stuck clock the reads = %+v and %+v, want neither", stuck, unfinished)
 	}
@@ -1063,12 +1040,10 @@ func TestTheSweepsReadOfTheHoldsCarriesTheLatestLetOutOfTheirPause(t *testing.T)
 		}
 	}
 	for _, resume := range []struct {
-		issue   string
-		role    claim.Role
-		letOut  time.Duration
-		byPause bool
-		// launched is whether the launch took its first turn a minute after its let-out
-		// (MarkPodResumeFirstTurn), which ends the resume's wait.
+		issue    string
+		role     claim.Role
+		letOut   time.Duration
+		byPause  bool
 		launched bool
 	}{
 		{rootIssue, claim.RoleImplementer, 3 * time.Minute, true, true},
@@ -1202,8 +1177,6 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	later, _ := pauseLegion(t, st, resumedAt.Add(time.Minute))
 	endPause(t, st, later.ID, resumedAt.Add(2*time.Minute))
 
-	// resume writes the resume of issue's role that held held, with its stuck clock letOut after
-	// the resume, and answers its id.
 	resume := func(issue string, role claim.Role, held Pause, letOut time.Duration) int64 {
 		t.Helper()
 		var id int64
@@ -1236,8 +1209,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	owed := fmt.Sprint([]claim.Role{claim.RoleImplementer, claim.RoleTester})
 	for _, tc := range []struct {
 		since time.Duration
-		// want is each hold the read returns, by issue, with the roles its pause owes a launch.
-		want map[string]string
+		want  map[string]string
 	}{
 		{since: -time.Minute, want: map[string]string{rootIssue: owed, nothingOwed: fmt.Sprint([]claim.Role(nil))}},
 		{since: 10 * time.Minute, want: map[string]string{rootIssue: owed}},
@@ -1275,9 +1247,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	ended := pausedAt.Add(time.Minute)
 	endPause(t, st, pause.ID, ended)
-	// Claims that may run, so the pod is not unused for other reasons. The reviewer claim's token
-	// is the one the held role_message names: the exception #7658 removed skipped such a row only
-	// where a reviewer claim of the issue holds that token, so without it that case cannot fail.
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-" + string(role)))
 		c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, role, supervise.StateIdle
@@ -1288,7 +1257,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 
 	assertNotClaimsOnly := func(when string) {
 		t.Helper()
-		// One-issue read.
 		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{rootIssue})
 		if err != nil || len(filtered) != 1 {
 			t.Fatalf("%s: one-issue read = %+v, %v; want one hold", when, filtered, err)
@@ -1296,7 +1264,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 		if !filtered[0].ClaimsOnlySince.IsZero() {
 			t.Errorf("%s: one-issue ClaimsOnlySince = %s, want zero (held outbox blocks)", when, filtered[0].ClaimsOnlySince)
 		}
-		// Sweep.
 		all, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 		if err != nil || len(all) != 1 {
 			t.Fatalf("%s: sweep = %+v, %v; want one hold", when, all, err)
@@ -1306,7 +1273,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 		}
 	}
 
-	// Plant a held merge_forward for the reviewer.
 	if _, err := st.Pool().Exec(ctx, `insert into outbox
 		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
 		values ('merge_forward', $1, '{"role":"reviewer"}'::jsonb, 0, $2, '', '', $3)`,
@@ -1315,7 +1281,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	assertNotClaimsOnly("held merge_forward for reviewer")
 
-	// Replace with a held role_message to the reviewer's token.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
@@ -1328,7 +1293,6 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	assertNotClaimsOnly("held role_message to reviewer token")
 
-	// Control: remove all held outbox rows; now ClaimsOnlySince must be set.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
 		t.Fatal(err)
 	}

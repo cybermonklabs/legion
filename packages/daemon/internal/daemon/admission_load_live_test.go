@@ -1,23 +1,5 @@
 //go:build e2e
 
-// The admission-pass load rig's driver: one test per mode, each run once per arm by
-// scripts/e2e/admission-pass-load.sh with that arm's `legion` (scripts/e2e/docs/admission-pass-load.md
-// says what each mode drives and how its log is read). Each mode boots the arm's daemon over the
-// rig (admission_load_rig_live_test.go), drives it, and writes a report of what it read into the
-// arm's output; TestAdmissionPassLoadJudge reads both arms' reports and prints one
-// `RESULT <check> <arm> pass|fail|not-run <reason>` line for each check and arm, and the VERDICT.
-//
-// The modes:
-//
-//   - TestAdmissionPassLoadSmoke, both arms at a small seed: every part of the rig once, the
-//     owed pass's planted failure and its retry, a few completions, a short load, and the daemon's
-//     account of a consumer whose nats-server stopped.
-//   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
-//     facts, then 10 minutes of Dispatch events at 1/s.
-//   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, with a dump after
-//     each one.
-//   - TestAdmissionPassLoadKeepsUp (c-keeps-up): 30 minutes at R3's rates with 20 completions.
-
 package daemon
 
 import (
@@ -42,92 +24,62 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The pass lines' fact names of the kinds the rig drives (admit's PassReport.Fact, the fact's Go
-// type).
 var (
 	loadOwedFact     = fmt.Sprintf("%T", intake.OwedPass{})
 	loadDispatchFact = fmt.Sprintf("%T", intake.DispatchIssue{})
 )
 
-// loadListedFacts is each listed fact c-coalesce drives, in its order, by its pass line's fact. The
-// controller's tick is the restart's boot's first tick, a minute after its runtime starts, so it
-// comes after the facts of the restart.
 var loadListedFacts = []string{
 	fmt.Sprintf("%T", intake.P0BoundChanged{}), loadDispatchFact, fmt.Sprintf("%T", intake.ProjectUpdated{}),
 	fmt.Sprintf("%T", intake.DaemonBooted{}), fmt.Sprintf("%T", intake.RankDecisionRead{}),
 	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ControllerTick{}),
 }
 
-// loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
-// rest, one pass, one rank read and its pass at INFRA's size. The daemon's rest is twice the summed
-// passes of its cycle, never less than 2 s, so at X = 1.5 s that is about 2 × (2.3 + 2.5) + 2.3 +
-// 2.5 ≈ 14.4 s, and 30 s leaves it a margin.
 const loadSettle = 30 * time.Second
 
-// loadRun is what every mode's report starts with: the arm, its binary, the rig's model of
-// production's pass (the round-trip delay, Y inside each live records read, X inside each pass's
-// read, and the sha256 of the patch that adds both and of the turn and rank patches the arm ran
-// with, none for none), the seed, the boots, launches, rank fallbacks and controller ticks of the
-// run, with the rates its publishers reached over its load window.
 type loadRun struct {
-	Arm             string            `json:"arm"`
-	Legion          string            `json:"legion"`
-	Commit          string            `json:"commit"`
-	DelayMs         int64             `json:"delayMs"`
-	LiveIssuesSleep float64           `json:"liveIssuesSleepSeconds"`
-	PassReadSleep   float64           `json:"passReadSleepSeconds"`
-	SleepPatch      string            `json:"sleepPatch"`
-	TurnPatch       string            `json:"turnPatch"`
-	RankPatch       string            `json:"rankPatch"`
-	Scale           float64           `json:"scale"`
-	Shape           map[string]int    `json:"shape"`
-	Boots           int               `json:"boots"`
-	Launched        int               `json:"launched"`
-	RankFallbacks   int               `json:"rankFallbacks"`
-	Rates           []loadRateReading `json:"rates,omitempty"`
-	GitHubMix       *loadGitHubMix    `json:"githubMix,omitempty"`
-	Started         time.Time         `json:"started"`
-	Ended           time.Time         `json:"ended"`
-	SchemaVersion   []int64           `json:"schemaVersions"`
-	LiveReads       loadStatementSum  `json:"liveReads"`
-	RefreshLines    int               `json:"refreshLines"`
-	// These measurements come only from the base arm's retained stage sample.
-	StageFacts    int     `json:"stageFacts"`
-	MedianHandler float64 `json:"medianHandlerSeconds"`
-	// BootFree is the free slots the state route showed at the first boot's settle, which the
-	// seed's free must equal (freeAtBoot).
-	BootFree int `json:"bootFree"`
-	// Ticks is every controller tick the daemon applied in the run (loadRig.ticks).
-	Ticks []loadTick `json:"ticks"`
-	// TurnHoldLong is the turn patch's threshold, and TurnHolds and LongestTurnHolds its lines:
-	// how many facts held the fact turn longer, and the ten that held it longest.
-	TurnHoldLong     float64        `json:"turnHoldLongSeconds"`
-	TurnHolds        int            `json:"turnHolds"`
-	LongestTurnHolds []loadTurnHold `json:"longestTurnHolds"`
-	// RankReads is every line of the rank patch: each ask the rank reader took, in the log's order.
-	RankReads []loadRankRead `json:"rankReads"`
-	// NotStored is the lines of the daemon's log naming a Dispatch event it dropped because its
-	// read-back found no event Dispatch stores of that id (loadNotStoredMsg): load the run
-	// published that the daemon never applied, so the judge records the arm as not run
-	// (notStoredResult).
-	NotStored int `json:"notStored"`
+	Arm              string            `json:"arm"`
+	Legion           string            `json:"legion"`
+	Commit           string            `json:"commit"`
+	DelayMs          int64             `json:"delayMs"`
+	LiveIssuesSleep  float64           `json:"liveIssuesSleepSeconds"`
+	PassReadSleep    float64           `json:"passReadSleepSeconds"`
+	SleepPatch       string            `json:"sleepPatch"`
+	TurnPatch        string            `json:"turnPatch"`
+	RankPatch        string            `json:"rankPatch"`
+	Scale            float64           `json:"scale"`
+	Shape            map[string]int    `json:"shape"`
+	Boots            int               `json:"boots"`
+	Launched         int               `json:"launched"`
+	RankFallbacks    int               `json:"rankFallbacks"`
+	Rates            []loadRateReading `json:"rates,omitempty"`
+	GitHubMix        *loadGitHubMix    `json:"githubMix,omitempty"`
+	Started          time.Time         `json:"started"`
+	Ended            time.Time         `json:"ended"`
+	SchemaVersion    []int64           `json:"schemaVersions"`
+	LiveReads        loadStatementSum  `json:"liveReads"`
+	RefreshLines     int               `json:"refreshLines"`
+	StageFacts       int               `json:"stageFacts"`
+	MedianHandler    float64           `json:"medianHandlerSeconds"`
+	BootFree         int               `json:"bootFree"`
+	Ticks            []loadTick        `json:"ticks"`
+	TurnHoldLong     float64           `json:"turnHoldLongSeconds"`
+	TurnHolds        int               `json:"turnHolds"`
+	LongestTurnHolds []loadTurnHold    `json:"longestTurnHolds"`
+	RankReads        []loadRankRead    `json:"rankReads"`
+	NotStored        int               `json:"notStored"`
 }
 
-// loadTick is one controller tick the daemon applied: its processed event
-// (controller-tick:<project>:<boot>:<ns>, daemon's applyControllerTick) and the start of the
-// transaction that applied it.
 type loadTick struct {
 	EventID string    `json:"eventId"`
 	At      time.Time `json:"at"`
 }
 
-// loadStatementSum is the live records read's counter over the run.
 type loadStatementSum struct {
 	Calls   int64   `json:"calls"`
 	TotalMs float64 `json:"totalMs"`
 }
 
-// newRun starts the mode's run: the inputs, the rig over shape and its first boot.
 func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadRun) {
 	t.Helper()
 	in := loadInputsOf(t)
@@ -140,8 +92,6 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
-	// The boot's first tick applies before any step begins, so no tick falls inside a burst or a
-	// load window: the next comes loadControllerWake later, after the run's longest window.
 	r.step("boot", func() {
 		r.boot()
 		r.settleBoot()
@@ -151,11 +101,6 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	return r, run
 }
 
-// settleBoot waits for the boot's own work to end: the boot's two facts applied (bootApplied),
-// every consumer made, the Dispatch consumer holding nothing back, and the boot's rank read
-// answered (no rank still asked for), within 15 minutes, and fails the run where it does not. It
-// reads JetStream alone, not the state route or pg_stat_statements, which the settle needs nothing
-// of.
 func (r *loadRig) settleBoot() {
 	started := time.Now()
 	if !testwait.Holds(15*time.Minute, time.Second, func() bool {
@@ -171,9 +116,6 @@ func (r *loadRig) settleBoot() {
 	r.note("the boot settled in %s (consumers caught up and the boot's facts applied)", time.Since(started).Round(time.Second))
 }
 
-// awaitFirstTick waits up to 5 minutes for the last boot's first controller tick, which the daemon
-// applies a minute after its runtime starts (firstControllerTick), and answers it. It fails the
-// run where none applies.
 func (r *loadRig) awaitFirstTick() loadTick {
 	var tick loadTick
 	if !testwait.Holds(5*time.Minute, time.Second, func() bool {
@@ -191,8 +133,6 @@ func (r *loadRig) awaitFirstTick() loadTick {
 	return tick
 }
 
-// ticks is every controller tick the daemon applied, oldest first: the processed events of the
-// controller's source whose id is a tick's, each with its transaction's start.
 func (r *loadRig) ticks() []loadTick {
 	rows, err := r.pool.Query(r.t.Context(), `select event_id, processed_at from processed_events
 		where source = 'controller' and event_id like 'controller-tick:%' order by processed_at`)
@@ -209,7 +149,6 @@ func (r *loadRig) ticks() []loadTick {
 	return ticks
 }
 
-// ticksWithin is the event ids of the ticks applied in [from, to].
 func ticksWithin(ticks []loadTick, from, to time.Time) []string {
 	var within []string
 	for _, tick := range ticks {
@@ -220,17 +159,6 @@ func ticksWithin(ticks []loadTick, from, to time.Time) []string {
 	return within
 }
 
-// bootApplied is whether every boot of the run has applied its own facts: internal/daemon's
-// runBooted applies the boot's DaemonBooted fact, under an id of the boot (`boot:<project>:<n>`),
-// and then the repair of the owners' acceptances, beside the serving API and under the fact lock.
-// The repair is applied under the one id the project keeps for it (`owners-acceptance-repair:
-// <project>`, repairOwnersAcceptances), so the first boot writes its processed_events row and
-// every later boot's apply is a duplicate that writes none; an arm whose daemon still names the
-// repair by its boot (`owners-acceptance-repair:<project>:<n>`) writes one a boot. So each boot's
-// own boot fact and at least one repair row must be there. At INFRA's size the boot fact's pass
-// over the whole project holds the fact lock for tens of seconds, and tens of seconds more for
-// each millisecond of round trip, so a reading before it ends reads a daemon whose every fact
-// still waits behind its boot.
 func (r *loadRig) bootApplied() bool {
 	var boots, repairs int
 	if err := r.pool.QueryRow(r.t.Context(), `select count(*) filter (where event_id like $1),
@@ -242,11 +170,6 @@ func (r *loadRig) bootApplied() bool {
 	return boots >= r.boots && repairs > 0
 }
 
-// freeAtBoot is the free slots the state route shows once the first boot's own passes have run
-// (one settle after the boot settled): its admission block's cap, less the slots in use,
-// plus the P0 slots, which start outside the cap. Only the roots a step mints may take a free
-// slot, since every root of the seeded line waits on a blocker, so the count must be the seed's
-// free on both arms; a run where it is not fails, naming the count.
 func (r *loadRig) freeAtBoot() int {
 	time.Sleep(loadSettle)
 	var state struct {
@@ -275,7 +198,6 @@ func (r *loadRig) freeAtBoot() int {
 	return free
 }
 
-// finish writes the run's common readings onto run at the run's end.
 func (r *loadRig) finish(run *loadRun) {
 	r.stop()
 	log := r.readLog()
@@ -311,10 +233,6 @@ func (r *loadRig) finish(run *loadRun) {
 	r.copyStandinLog()
 }
 
-// ---- the burst and the listed facts -------------------------------------------------------------
-
-// loadBurst is a burst of Dispatch issue events: each event's id and its class, when the first was
-// published, when the last was applied, and the live records read's counter around it.
 type loadBurst struct {
 	Events       []loadBurstEvent      `json:"events"`
 	FirstPublish time.Time             `json:"firstPublish"`
@@ -323,15 +241,12 @@ type loadBurst struct {
 	Samples      []loadStatementSample `json:"samples"`
 }
 
-// loadBurstEvent is one event of a burst.
 type loadBurstEvent struct {
 	ID    string    `json:"id"`
 	Key   string    `json:"key"`
 	Class loadClass `json:"class"`
 }
 
-// burst publishes counts[class] events of each class within spread, sampling the live records
-// read's counter every 100 ms from before the first publish to after the last event's commit.
 func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurst {
 	var order []loadClass
 	for _, class := range []loadClass{classLine, classHolder, classOther, classOutOfTodo, classTodoUnlabelled, classNewRoot} {
@@ -372,9 +287,6 @@ func (r *loadRig) burst(counts map[loadClass]int, spread time.Duration) loadBurs
 	return b
 }
 
-// awaitPass waits up to bound for a pass line of fact, not owed, that began at or after since,
-// and answers the pass lines of that fact since then. A base daemon writes none, so it waits the
-// bound out.
 func (r *loadRig) awaitPass(fact string, since time.Time, bound time.Duration) []loadPass {
 	log, _ := r.awaitLog(bound, func(log loadLog) bool {
 		for _, p := range passesSince(log, since) {
@@ -393,7 +305,6 @@ func (r *loadRig) awaitPass(fact string, since time.Time, bound time.Duration) [
 	return found
 }
 
-// completionRoots is the seed's completion roots, whose planners the load completes.
 func (r *loadRig) completionRoots() []*loadIssue {
 	roots := make([]*loadIssue, 0, len(r.seed.completions))
 	for _, key := range r.seed.completions {
@@ -402,23 +313,13 @@ func (r *loadRig) completionRoots() []*loadIssue {
 	return roots
 }
 
-// driveListed drives c-coalesce's listed facts in their order (loadListedFacts): the operator's P0
-// bound set to the P0 holders seeded, the first unblocked root of the line (firstWaiting) moved
-// under a running tree, Dispatch's project.updated, a restart with a new root published while the
-// daemon is down, so the boot's catch-up holds it until the consumer reads the stream, the rank
-// read the boot asks for, the Dispatch consumer position that releases the hold, and the restart's
-// first controller tick, a minute after its runtime starts (awaitFirstTick), measured from its
-// processed event as each Dispatch fact is from its own.
 func (r *loadRig) driveListed() []loadListed {
 	var listed []loadListed
 	record := func(fact, source, eventID string, driven time.Time, bound time.Duration) {
 		l := loadListed{Fact: fact, Driven: driven, EventID: eventID}
 		if r.in.arm == "base" {
-			// The base writes no pass line: its wait is a settle.
 			bound = min(bound, 10*time.Second)
 		}
-		// A fact with a processed event waits for a pass from its own transaction on (listedOwnPass):
-		// another fact of its type may run a pass between when it was driven and that transaction.
 		since := driven
 		if eventID != "" {
 			l.Processed, _ = r.processedAt(source, eventID)
@@ -448,7 +349,6 @@ func (r *loadRig) driveListed() []loadListed {
 	r.awaitProcessed("dispatch", 2*time.Minute, project)
 	record(loadListedFacts[2], "dispatch", project, driven, time.Minute)
 
-	// The held root is a root the step mints while the daemon is down, so no blocker holds it.
 	held := r.seed.newRoot(false)
 	r.stop()
 	behind := r.publishIssue(held)
@@ -464,9 +364,6 @@ func (r *loadRig) driveListed() []loadListed {
 	return listed
 }
 
-// ---- the smoke ----------------------------------------------------------------------------------
-
-// loadSmokeReport is what the smoke read of one arm.
 type loadSmokeReport struct {
 	loadRun
 	Burst           loadBurst               `json:"burst"`
@@ -482,10 +379,6 @@ type loadSmokeReport struct {
 	CompletionLines []loadCompletion        `json:"completionLines"`
 }
 
-// loadPlantedFailure is the planted failure of a pass: the owing event, the backends ended, the
-// failure lines the head wrote, the timer's owed pass that retried the failed pass after the rest
-// (retryOf), how long the failed pass's read ran before its backend was ended, every attempt the
-// head took before that retry, and whether the event was applied in the end.
 type loadPlantedFailure struct {
 	EventID    string            `json:"eventId"`
 	Published  time.Time         `json:"published"`
@@ -535,21 +428,6 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 	r.writeReport("smoke", report)
 }
 
-// plantFailure plants a failure of the pass a recorded slot holder's event owes, as c-same-decisions
-// adds it. The live records read of a small project ends in a millisecond, too soon to be caught,
-// so the driver holds the slots table locked while it plants the failure: every read of the live
-// records waits on the lock, running, and the driver ends the backend that runs one
-// (pg_terminate_backend), as a database failure ends a pass.
-//
-// On the base the event runs its own pass in its own transaction: the driver locks before the
-// event and ends the backend running that read, ending the transaction and its pass, then lets the
-// lock go and waits for the event's retry. On the head the event owes its pass, which the timer
-// runs after the rest from the last pass; the failed pass leaves it owed, and the plan reads the
-// timer's own owed pass after the rest as its retry. A listed fact's own pass that comes first pays
-// the owe too, which is right but exercises no retry, so the head plants only once its launches
-// have settled (launchesUnsettled), publishes nothing else until the retry is read, and plants
-// again, up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each
-// attempt.
 func (r *loadRig) plantFailure() loadPlantedFailure {
 	if r.in.arm == "base" {
 		return r.plantOnce(0)
@@ -581,8 +459,6 @@ func (r *loadRig) plantFailure() loadPlantedFailure {
 	return loadPlantedFailure{}
 }
 
-// plantOnce is one planted failure, on the attempt-th pair of slot holders after the middle of the
-// seed's: a priming event and the failing one, the same on both arms.
 func (r *loadRig) plantOnce(attempt int) loadPlantedFailure {
 	middle := len(r.seed.holders)/2 + 2*attempt
 	holder, prime := r.seed.byKey[r.seed.holders[middle]], r.seed.byKey[r.seed.holders[middle+1]]
@@ -631,12 +507,6 @@ func (r *loadRig) plantOnce(attempt int) loadPlantedFailure {
 	return failure
 }
 
-// retryOf is the pass that paid the owe a pass that failed at failedAt left: the first pass line
-// that began after it with a paid count above the last pass's that committed before it. The paid
-// count only grows within a boot and starts again at each boot, so the count paid at the failure is
-// the last committed pass's, not the largest of the log's. The failed owed pass leaves its count
-// owed; the timer's next owed pass pays it after the rest, unless a listed fact's own pass comes
-// first and pays it (plantFailure plants again then).
 func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	var last *loadPass
 	for i := range passes {
@@ -656,21 +526,6 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	return nil
 }
 
-// launchesUnsettled is why something the daemon's own launches bring may still pay an owe before
-// the timer, "" for nothing: a claim of the project mid-launch (queued, launching, launch
-// uncertain, its shim connected or its agent registered but not yet ready); a claim the seed
-// starts, each completion root's planner, whose current task's confirmation (TaskConfirmed, a fact
-// that owes a pass) neither committed, in processed_events, nor failed since the last boot, in the
-// daemon's log (confirmationsSettled); or a task confirmation of any claim, such as the architect
-// of a root a step admitted, whose processed_at falls in, or that failed in, the last 5 s. A
-// planner's confirmation is read under the daemon's own event id,
-// task-confirmed:<claim>:<the id of its pending delivery> or, with no pending delivery,
-// :<the claim's generation> (workflow_supervision.go's taskConfirmed),
-// whenever it committed: a restart sends a task whose confirmation it holds in doubt again under
-// the same delivery id, and that confirmation is then the row an earlier boot committed. A failed
-// confirmation is dropped for the next tick to decide (taskConfirmed), and at INFRA's hourly wake
-// no tick comes within the wait, so a planner whose confirmation failed waits on nothing the
-// timer's retry could be paid by.
 func (r *loadRig) launchesUnsettled() string {
 	var tokens []string
 	for _, key := range r.seed.completions {
@@ -709,9 +564,6 @@ func (r *loadRig) launchesUnsettled() string {
 	return strings.Join(why, "; ")
 }
 
-// readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer
-// names what NATS did not answer (api.ConsumerLagView's Unavailable), within 2 minutes, and keeps
-// that reading's consumers.
 func (r *loadRig) readUnavailable() json.RawMessage {
 	if !r.stopNATS() {
 		r.note("the nats-server was not stopped (%s names none, or it did not end)", loadNATSPIDEnv)
@@ -738,9 +590,6 @@ func (r *loadRig) readUnavailable() json.RawMessage {
 	return found
 }
 
-// ---- c-coalesce ---------------------------------------------------------------------------------
-
-// loadCoalesceReport is what c-coalesce's run read of one arm.
 type loadCoalesceReport struct {
 	loadRun
 	Burst       loadBurst    `json:"burst"`
@@ -786,20 +635,12 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 	r.writeReport("c-coalesce", report)
 }
 
-// ---- c-same-decisions ---------------------------------------------------------------------------
-
-// loadDump is the state c-same-decisions compares after a step: every issue's key, phase, status,
-// tree, whether it holds a slot, its hold and its awaiting kind; the admission block of the state
-// route with its times removed and its lists sorted; and the set of notices the daemon published
-// to the project's controller role topic during the step (kind and issue), excluding other topics.
 type loadDump struct {
 	Issues    []string        `json:"issues"`
 	Admission json.RawMessage `json:"admission"`
 	Notices   []string        `json:"notices"`
 }
 
-// loadStepReport is one step of c-same-decisions: its name, when it began, when its dump began
-// to be read, the dump, and what the step drove.
 type loadStepReport struct {
 	Name   string    `json:"name"`
 	Began  time.Time `json:"began"`
@@ -808,7 +649,6 @@ type loadStepReport struct {
 	Note   string    `json:"note,omitempty"`
 }
 
-// loadSameDecisionsReport is what c-same-decisions read of one arm.
 type loadSameDecisionsReport struct {
 	loadRun
 	Steps   []loadStepReport   `json:"steps"`
@@ -817,9 +657,6 @@ type loadSameDecisionsReport struct {
 	Passes  []loadPass         `json:"passes"`
 }
 
-// loadRestartReading is the restart while a pass is owed: the root the pass owed, whether the
-// head's log shows the pass still owed at the stop (no pass line from the owing event's commit to
-// the stop), and the pass line that admitted the root after the boot.
 type loadRestartReading struct {
 	Root       string    `json:"root"`
 	Released   string    `json:"released"`
@@ -904,7 +741,6 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 	r.writeReport("c-same-decisions", report)
 }
 
-// nonP0Holder is the n-th slot holder that is neither P0 nor a completion root nor in reviewing.
 func (r *loadRig) nonP0Holder(n int) *loadIssue {
 	for _, key := range r.seed.holders {
 		i := r.seed.byKey[key]
@@ -919,15 +755,7 @@ func (r *loadRig) nonP0Holder(n int) *loadIssue {
 	return nil
 }
 
-// restartOwed stops the daemon while a pass is owed and boots it again: it waits for an owed pass
-// (the head) or a settle (the base) so the next owe falls inside the rest, then publishes a slot
-// holder's move to done, which releases its slot in the pass it owes and lets the first root of the
-// line in, waits for the event's commit, and stops the daemon at once. After the boot it publishes
-// nothing, and reads whether the root was admitted and, on the head, by which pass.
 func (r *loadRig) restartOwed() loadRestartReading {
-	// Queue an unblocked non-P0 root for the slot this step releases. If the preceding parent
-	// move left capacity, fill it one root per settle first, so stopping with debt cannot merely
-	// find the target already admitted. At most cap holders can take slots before one waits.
 	for n := 0; n <= r.seed.shape.cap; n++ {
 		root := r.seed.newRoot(false)
 		r.awaitProcessed("dispatch", 2*time.Minute, r.publishIssue(root))
@@ -959,8 +787,6 @@ func (r *loadRig) restartOwed() loadRestartReading {
 	}
 	holder.status = "done"
 	id := r.publishIssue(holder)
-	// The stop must follow the event's commit at once, so the wait polls every 5 ms, for at most
-	// the 2 minutes every other wait of an event gives it.
 	if !testwait.Holds(2*time.Minute, 5*time.Millisecond, func() bool {
 		var ok bool
 		reading.Committed, ok = r.processedAt("dispatch", id)
@@ -986,9 +812,6 @@ func (r *loadRig) restartOwed() loadRestartReading {
 	return reading
 }
 
-// firstWaiting is the first non-P0 root of the admission line, as the state route shows it, that
-// waits on no blocker: a root a step minted, never a root of the seeded line. A P0 root held at
-// its bound cannot use the non-P0 slot the restart step releases.
 func (r *loadRig) firstWaiting() string {
 	var state struct {
 		Admission struct {
@@ -1007,7 +830,6 @@ func (r *loadRig) firstWaiting() string {
 	return ""
 }
 
-// dump is the step's dump (loadDump), the notices those published since the sent-th.
 func (r *loadRig) dump(sent int) loadDump {
 	var d loadDump
 	rows, err := r.pool.Query(r.t.Context(), `select i.key, i.phase, i.status, i.tree,
@@ -1047,22 +869,18 @@ func (r *loadRig) dump(sent int) loadDump {
 	return d
 }
 
-// acceptedCount is how many publishes the listener took.
 func (l *noticeListener) acceptedCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.accepted)
 }
 
-// acceptedSince is every publish the listener took after the first sent, oldest first.
 func (l *noticeListener) acceptedSince(sent int) []listenerPublish {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.accepted[sent:])
 }
 
-// timeless is raw with every member whose value is a time or holds one removed, and every list
-// sorted, so two runs' admission blocks compare by their decisions alone.
 func timeless(raw json.RawMessage) json.RawMessage {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
@@ -1105,8 +923,6 @@ func stripTimes(value any) any {
 	}
 }
 
-// holdsTime says whether text is a time, or a summary line that names one (the slots line's
-// `oldest <time>`).
 func holdsTime(text string) bool {
 	if _, err := time.Parse(time.RFC3339Nano, text); err == nil {
 		return true
@@ -1114,11 +930,6 @@ func holdsTime(text string) bool {
 	return strings.Contains(text, "oldest ")
 }
 
-// ---- c-keeps-up ---------------------------------------------------------------------------------
-
-// loadKeepsUpReport is what c-keeps-up read of one arm: each minute's consumer readings, the
-// completions and their starts, and the live records refresher's medians from its temporary
-// timing line, where the arm's tree writes it (a base through LOAD_BASE_PATCH).
 type loadKeepsUpReport struct {
 	loadRun
 	Window         float64                 `json:"windowSeconds"`
@@ -1171,8 +982,6 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 	r.writeReport("c-keeps-up", report)
 }
 
-// loadNineXReport is what c-keeps-up-9x read of the head: each minute's JetStream readings of the
-// consumers and the daemon's minute lines, with the measured GitHub mix in loadRun.
 type loadNineXReport struct {
 	loadRun
 	Window      float64                 `json:"windowSeconds"`
@@ -1200,8 +1009,6 @@ func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
 		report.Readings = append(report.Readings, r.jetStreamReadings())
 		run.Rates = r.rates(window)
 	})
-	// The line of the window's last whole minute is written at that minute's end, which can come a
-	// little after the window; a daemon that writes no minute line at all is not waited for.
 	lastMinute := report.LoadStarted.Add(window).Truncate(time.Minute).Add(-time.Minute)
 	log, _ := r.awaitLog(2*time.Minute, func(l loadLog) bool {
 		return len(l.Minutes) == 0 || !l.Minutes[len(l.Minutes)-1].Minute.Before(lastMinute)
@@ -1212,9 +1019,6 @@ func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
 	r.writeReport("c-keeps-up-9x", report)
 }
 
-// headOnlyRefusal is why a head-only check's run is no measurement, or "": it names no measured
-// GitHub mix, its window is not want, it is not at the Verification's run line (loadMeasuredShapeRefusal), or
-// its stated GitHub rate is not factor times the mix's (loadMixRateRefusal).
 func headOnlyRefusal(check string, run loadRun, window float64, want time.Duration, factor float64) string {
 	if run.GitHubMix == nil {
 		return "no measured GitHub mix"
@@ -1262,15 +1066,13 @@ func judgeKeepsUp9x(t *testing.T, dir string) []loadResult {
 
 type loadHotTreeReport struct {
 	loadRun
-	Window     float64             `json:"windowSeconds"`
-	BurstStart time.Time           `json:"burstStart"`
-	BurstEnd   time.Time           `json:"burstEnd"`
-	HotTree    string              `json:"hotTree"`
-	Events     []loadObservedEvent `json:"events"`
-	AckPatch   string              `json:"ackPatch"`
-	// StoppedAtBurstEnd is the stop-before-drain control (loadHotTreeStopEnv): the daemon stopped
-	// at the burst's end with no drain wait.
-	StoppedAtBurstEnd bool `json:"stoppedAtBurstEnd"`
+	Window            float64             `json:"windowSeconds"`
+	BurstStart        time.Time           `json:"burstStart"`
+	BurstEnd          time.Time           `json:"burstEnd"`
+	HotTree           string              `json:"hotTree"`
+	Events            []loadObservedEvent `json:"events"`
+	AckPatch          string              `json:"ackPatch"`
+	StoppedAtBurstEnd bool                `json:"stoppedAtBurstEnd"`
 }
 
 //nolint:paralleltest // this arm owns its PostgreSQL, JetStream and tmux server.
@@ -1288,8 +1090,6 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 		start := time.Now()
 		report.BurstStart = start.Add(5 * time.Minute)
 		report.BurstEnd = report.BurstStart.Add(time.Minute)
-		// The burst's start, for a control's scratch commit to gate its hold on
-		// (loadBurstStartDaemonEnv): written before the burst begins.
 		if err := os.WriteFile(r.loadBurstStartFile(), []byte(report.BurstStart.UTC().Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -1312,8 +1112,6 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 		}()
 		loaded := window
 		if stop {
-			// The control's publishers stop with the burst, and the daemon stops at once after:
-			// no drain wait, so whatever the burst left unfinished stays unfinished.
 			loaded = report.BurstEnd.Sub(start)
 		}
 		r.load(loaded, loadMixOf(t), nil, time.Minute, nil)
@@ -1321,9 +1119,6 @@ func TestAdmissionPassLoadHotTree(t *testing.T) {
 			<-burstDone
 			r.stop()
 		} else {
-			// The run ends when every envelope published by the window's end has completed, or
-			// loadHotTreeDrain after it: an envelope published in the window's last second has had
-			// no time to complete, and one still without a completion then counts as a failure.
 			testwait.Holds(loadHotTreeDrain, 100*time.Millisecond, func() bool { return r.observer.unfinished() == 0 })
 		}
 		cancel()
@@ -1371,7 +1166,6 @@ func judgeHotTree(t *testing.T, dir string) []loadResult {
 	return []loadResult{{"c-hot-tree", "head", outcome, reason}}
 }
 
-// medianOf is the median of of's durations over items, in seconds, 0 for none.
 func medianOf[T any](items []T, of func(T) time.Duration) float64 {
 	if len(items) == 0 {
 		return 0
@@ -1387,23 +1181,16 @@ func medianOf[T any](items []T, of func(T) time.Duration) float64 {
 	return (values[len(values)/2-1] + values[len(values)/2]) / 2
 }
 
-// ---- the judge ----------------------------------------------------------------------------------
-
-// loadResult is one RESULT line.
 type loadResult struct {
 	check, arm, outcome, reason string
 }
 
-// loadReadBackNote ends every RESULT line: the board answers the daemon's read-back of each
-// Dispatch event in the driver's process (startBoard), so no run measures Dispatch's API time for
-// that read, which the daemon takes before the fact's transaction, outside the fact lock.
 const loadReadBackNote = "read-back: in-process stand-in, Dispatch API time not measured"
 
 func (l loadResult) String() string {
 	return fmt.Sprintf("RESULT %s %s %s %s; %s", l.check, l.arm, l.outcome, l.reason, loadReadBackNote)
 }
 
-// readReport reads the arm's report of mode under dir, and whether there is one.
 func readReport[T any](t *testing.T, dir, arm, mode string) (T, bool) {
 	var report T
 	raw, err := os.ReadFile(filepath.Join(dir, arm, mode+".json"))
@@ -1475,8 +1262,6 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 				}
 			}
 		}
-		// Each result names the model it was read under, as the plan asks, and an arm whose
-		// daemon dropped Dispatch events as not stored is not run, whatever its rule read.
 		var baseRun *loadRun
 		if haveBase {
 			baseRun = &base
@@ -1522,8 +1307,6 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	fmt.Printf("VERDICT %s\n", verdict)
 }
 
-// printTurns prints a TURNS line naming how many facts of run held the fact turn longer than the
-// turn patch's threshold, and one for each of the ten that held it longest.
 func printTurns(what string, run loadRun) {
 	fmt.Printf("TURNS %s %d fact(s) held the turn over %gs (turn patch %s)\n", what, run.TurnHolds, run.TurnHoldLong, run.TurnPatch)
 	for n, hold := range run.LongestTurnHolds {
@@ -1531,9 +1314,6 @@ func printTurns(what string, run loadRun) {
 	}
 }
 
-// printRanks prints a RANKS line naming how many asks the rank reader of run took and how each
-// read ended, with the median and longest time from an ask's commit to the apply of the first
-// taken read at or after it (askGaps), and one line for each of the five that waited longest.
 func printRanks(what string, run loadRun) {
 	taken, answered := 0, 0
 	for _, r := range run.RankReads {
@@ -1561,15 +1341,10 @@ func printRanks(what string, run loadRun) {
 	}
 }
 
-// isControl says whether result is a base run whose check's negative control expects it to fail
-// the rule: a failure there is the control holding, and a pass is a control that did not fail, so
-// the check is not run.
 func isControl(result loadResult) bool {
 	return result.arm == "base" && (result.check == "c-coalesce" || result.check == "c-keeps-up")
 }
 
-// notRun is the reason a run cannot be judged, "" where it can: a publisher under 95% of its stated
-// rate, or a daemon that took the rank fallback.
 func notRun(run loadRun) string {
 	for _, rate := range run.Rates {
 		if !rate.Met {
@@ -1582,11 +1357,6 @@ func notRun(run loadRun) string {
 	return ""
 }
 
-// judgeSmoke holds each arm's smoke to the parts it ran: the boots, the burst applied, the
-// completions answered with their next start queued, the rates, the rank route, the consumer read
-// unavailable, and, on the head, the owed pass, the listed facts' own passes, and the planted
-// failure's line and retry. It counts the refresh timing lines and needs none, since a tree
-// without the temporary instrumentation writes none.
 func judgeSmoke(t *testing.T, dir string) []loadResult {
 	var results []loadResult
 	for _, arm := range []string{"base", "head"} {
@@ -1651,11 +1421,6 @@ func sumValues(counts map[string]int) int {
 	return n
 }
 
-// modelOf names the rig's model of production's pass that run was read under: its round-trip
-// delay, Y inside each live records read, X inside each pass's read and the patch that adds both,
-// the turn and rank patches the run ran with, and the base's commit and median handler stage for
-// record-writing Dispatch facts at X, from base's own report where it has stage lines, else from
-// c-keeps-up's base report where present.
 func modelOf(run loadRun, base, keepsUpBase *loadRun) string {
 	compared := "no base report"
 	if base != nil {
@@ -1672,7 +1437,6 @@ func modelOf(run loadRun, base, keepsUpBase *loadRun) string {
 		run.PassReadSleep, run.SleepPatch, run.TurnPatch, run.RankPatch, compared)
 }
 
-// judgeCoalesce applies c-coalesce's pass rule to the head, and its negative control to the base.
 func judgeCoalesce(t *testing.T, dir string) []loadResult {
 	base, haveBase := readReport[loadCoalesceReport](t, dir, "base", "c-coalesce")
 	head, haveHead := readReport[loadCoalesceReport](t, dir, "head", "c-coalesce")
@@ -1751,8 +1515,6 @@ func judgeCoalesce(t *testing.T, dir string) []loadResult {
 	return results
 }
 
-// burstCalls is the live records read's calls from the sample before the burst's first publish to
-// the first sample at or after its last event's commit.
 func burstCalls(b loadBurst) int64 {
 	var first, last *loadStatementSample
 	for n := range b.Samples {
@@ -1770,10 +1532,6 @@ func burstCalls(b loadBurst) int64 {
 	return last.Calls - first.Calls
 }
 
-// restViolations is each owed pass of passes beginning in [from, to) that began sooner than R1's
-// floor, max(2 s, the last pass's duration), after the last pass of any kind before it ended. The
-// daemon's rest is longer (twice the summed passes of its cycle, never less than 2 s), so a rest
-// it keeps always holds the floor this checks.
 func restViolations(passes []loadPass, from, to time.Time) []string {
 	sorted := slices.Clone(passes)
 	sort.Slice(sorted, func(a, b int) bool { return sorted[a].Began.Before(sorted[b].Began) })
@@ -1791,7 +1549,6 @@ func restViolations(passes []loadPass, from, to time.Time) []string {
 	return violations
 }
 
-// countOwed is the owed passes beginning in [from, to).
 func countOwed(passes []loadPass, from, to time.Time) int {
 	n := 0
 	for _, p := range passes {
@@ -1802,8 +1559,6 @@ func countOwed(passes []loadPass, from, to time.Time) int {
 	return n
 }
 
-// judgeSameDecisions compares the head's dump after each step with the base's, and holds both arms
-// to the restart's admission by the boot's own passes.
 func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 	base, haveBase := readReport[loadSameDecisionsReport](t, dir, "base", "c-same-decisions")
 	head, haveHead := readReport[loadSameDecisionsReport](t, dir, "head", "c-same-decisions")
@@ -1831,7 +1586,6 @@ func judgeSameDecisions(t *testing.T, dir string) []loadResult {
 			continue
 		}
 		if diff := dumpDiff(base.Steps[n].Dump, step.Dump); diff != "" {
-			// The rank reads around each arm's dump: the ask, the read and its outcome.
 			failed = append(failed, fmt.Sprintf("%s: %s; at the head's dump (%s) %s; at the base's dump (%s) %s", step.Name, diff,
 				step.Dumped.UTC().Format(time.RFC3339Nano), rankReadingAt(head.RankReads, step.Dumped),
 				base.Steps[n].Dumped.UTC().Format(time.RFC3339Nano), rankReadingAt(base.RankReads, base.Steps[n].Dumped)))
@@ -1866,17 +1620,6 @@ func factOf(p *loadPass) string {
 	return p.Fact
 }
 
-// plantedRetryBroken is what of R2's retry the head's planted failure f does not show, "" where it
-// shows all of it: the owed pass's failure line, and the timer's own owed pass that paid the owe
-// the failure left, beginning at least max(2 s, the failed pass's read) after the failure. Where a
-// listed fact's own pass paid the owe first in every attempt, it names each. The timer counts a
-// failed apply of the owed pass in its rest's cycle, by the time from just before the apply to its
-// return, as it counts a committed pass, and applies again once the rest from the failure has
-// passed: twice the cycle's work, the failed apply's among it, and never less than 2 s
-// (wakeForOwedPasses, owedPassTimer.failedApply; an apply whose commit's outcome the store could not
-// say is counted once it settles instead). The planted read runs inside that failed apply, so a
-// retry that keeps the timer's rest begins past this floor; the message names both the rest the
-// timer kept and the planted read's duration.
 func plantedRetryBroken(f loadPlantedFailure) string {
 	switch {
 	case len(f.Failures) == 0:
@@ -1891,7 +1634,6 @@ func plantedRetryBroken(f loadPlantedFailure) string {
 	return ""
 }
 
-// dumpDiff is the first difference of two dumps, "" where they are equal.
 func dumpDiff(base, head loadDump) string {
 	if !slices.Equal(base.Issues, head.Issues) {
 		for n := range max(len(base.Issues), len(head.Issues)) {
@@ -1916,10 +1658,6 @@ func dumpDiff(base, head loadDump) string {
 	return ""
 }
 
-// judgeKeepsUp applies c-keeps-up's pass rule to each arm: over the last 20 minutes each consumer's
-// next message under 60 s old, its final pending count no greater than its first, and the next
-// role's start within 5 s at p95 (the 19th of 20). The base must show the specified lag-and-growth
-// negative control; a failure of another criterion alone is not that control.
 func judgeKeepsUp(t *testing.T, dir string) []loadResult {
 	var results []loadResult
 	baseControl := false
@@ -1953,7 +1691,6 @@ func judgeKeepsUp(t *testing.T, dir string) []loadResult {
 	return results
 }
 
-// keepsUp is what of c-keeps-up's rule report breaks, and a summary of its readings.
 func keepsUp(report loadKeepsUpReport) ([]string, string) {
 	var failed []string
 	from := report.LoadStarted.Add(time.Duration(report.Window*float64(time.Second)) - 20*time.Minute)
@@ -2015,9 +1752,6 @@ func keepsUp(report loadKeepsUpReport) ([]string, string) {
 	return failed, fmt.Sprintf("%s; start p95 %.3fs over %d completions", strings.Join(lags, ", "), p95, len(latencies))
 }
 
-// keepsUpControlFailed is the negative control the plan requires, independent of completion
-// latency or missing data, over each minute's consumer readings: Dispatch or wake must grow
-// pending and exceed 60 s of lag.
 func keepsUpControlFailed(readings [][]loadConsumerReading) bool {
 	for _, name := range []string{loadConsumers[0], loadConsumers[2]} {
 		var first, last *loadConsumerReading

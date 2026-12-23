@@ -12,24 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// startTask is the task a start row of the given run and entry gives token's claim, as the
-// daemon's outbox hands it over (RequestDeliver.Row, ID). An entry of 0 is a start of no entry.
 func startTask(token claim.Token, row int64, generation uint64, entry int64) RequestDeliver {
 	return RequestDeliver{Claim: token, ID: fmt.Sprintf("outbox:%d", row), Row: row,
 		Task: fmt.Sprintf("the work of generation %d, entry %d", generation, entry), Generation: generation, Entry: entry}
 }
 
-// wakeTask is the task a wake's start row gives the root architect's claim (the workflow's
-// wakeRow): of the root's run at generation, naming no phase and no entry, carrying the sentence
-// that says why the pod came back.
 func wakeTask(row int64, generation uint64) RequestDeliver {
 	return RequestDeliver{Claim: rootToken, ID: fmt.Sprintf("outbox:%d", row), Row: row,
 		Task: "Your pod was released and has come back: a message was published to your role.", Generation: generation}
 }
 
-// takeTurn is the agent working the task it was sent, delivery: the turn its prompt starts and
-// that turn's end, behind which the prompt's own result arrives (handle), after which the claim
-// holds no delivery.
 func takeTurn(h *harness, delivery string) {
 	h.t.Helper()
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery})
@@ -39,23 +31,17 @@ func takeTurn(h *harness, delivery string) {
 	}
 }
 
-// holding is one way a claim comes to hold a task it has not confirmed, with no send of it in
-// flight and no prompt of it waiting on a result.
 type holding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
 }
 
 var holdings = []holding{
-	// The start's task reached a claim whose launch has not come up, so nothing has sent it.
 	{"queued while the launch runs", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.launch()
 		h.must(task)
 	}},
-	// The defect's own shape (dispatch://INFRA-2614): the task was sent and acknowledged, no turn
-	// took it, and the daemon's suspension of the lingering tree let the process go, and with it
-	// the wait for that prompt's result (letGo).
 	{"sent and acknowledged, then suspended before any turn", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
@@ -69,8 +55,6 @@ var holdings = []holding{
 	}},
 }
 
-// bringUp has the claim's agent come up, which is where a pending task is sent: a suspended claim
-// is resumed by rule first, as the start of the tree's next run resumes it.
 func bringUp(h *harness) {
 	h.t.Helper()
 	if h.state() == StateSuspended {
@@ -79,8 +63,6 @@ func bringUp(h *harness) {
 	h.relaunched()
 }
 
-// heldUnconfirmed fails the test unless the claim holds task, unconfirmed, with nothing of it in
-// the agent's hands: the shape the rule is about.
 func heldUnconfirmed(h *harness, task RequestDeliver) {
 	h.t.Helper()
 	if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || len(h.outstanding()) != 0 {
@@ -231,9 +213,6 @@ func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T)
 	}
 }
 
-// unheardRootTask is a tree root architect's claim that is ready and holds task unsent, because
-// its root had no architect to hear it (Deps.RootHears), and whose root hears from here on: the
-// claim a start of the root's run reaches (StartedBy).
 func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -262,9 +241,8 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	t.Parallel()
 	held, newer, noEntry := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2), startTask(rootToken, 15, 2, 0)
 	for _, c := range []struct {
-		name string
-		task *RequestDeliver
-		// first is the delivery the start's own work leaves the agent prompted with.
+		name  string
+		task  *RequestDeliver
 		first string
 	}{
 		{"a start of a newer entry", &newer, newer.ID},
@@ -278,8 +256,6 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if c.task != nil {
-				// The start's own task follows, as the outbox delivers it once the claim is
-				// brought back; behind a held task it is refused, and its row retried.
 				if err := h.handle(*c.task); err != nil && !errors.Is(err, ErrDeliveryPending) {
 					t.Fatalf("deliver the start's own task: %v", err)
 				}

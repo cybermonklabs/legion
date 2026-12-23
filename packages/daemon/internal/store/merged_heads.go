@@ -7,30 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mergedHeadsSQL is MergedHeads' one statement, over the issue's row ($2) of the project whose
-// token is $1, which every part reads through an index:
-//
-//   - the merge snapshot's head (issues.merge_head, record.Merge.Head), on the issue's row read by
-//     its key (issues_pkey) and held to the project as projectRecordsIssue holds it: issues.project
-//     is the Dispatch key the project's token lowercases;
-//   - the head of the merge the issue's newest next change starts its branch from
-//     (issues.next_change_start_head, record.Issue.NextChangeStart.Head), on the same row: the
-//     snapshot can be a linked merge of another repository, and once the change's start has
-//     cleared the run's rows and its start's queued row and delivery have ended, no other place
-//     names that head of the issue's own repository;
-//   - the head a start was written with in each queued start of the issue (the `supervise` outbox
-//     rows' startAt.mergedHead, record.SuperviseRequest.StartAt), read by outbox_issue (issue, id);
-//   - the same head as a claim's pending task delivery keeps it (pending_task_deliveries.start_at's
-//     mergedHead, supervise.Delivery.StartAt), of each claim of the issue: the claims of the issue
-//     the call names ($2) under the project's token (claims.project), read once by claims_issue
-//     (issue, project) in a materialized common table (held), and each one's delivery by that
-//     table's key (claim_token). The arm holds those claims to the issue's tree (claims.tree)
-//     outside the common table, so the issue row's tree never keys the read of claims;
-//   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
-//     by pull_requests_issue (issue).
-//
-// Only a value of a commit id's shape is a head, so a null, an empty value and anything else a row
-// holds there answer none. Each head is answered once, in byte order.
 const mergedHeadsSQL = `with held as materialized (
 		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
 	select heads.head from issues i

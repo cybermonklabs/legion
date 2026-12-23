@@ -83,7 +83,6 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 		t.Fatalf("the upgraded tree owes %+v, want nothing: its work stands on the version the record shows it took", news)
 	}
 
-	// The negative control: a new version of the spec closes the gate.
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		closed := classify.ApplyDesignGateEvent(gates[record.DesignStepSpec], classify.DesignGateVersion, 4, record.EventMark{})
 		if err := records.PutGate(ctx, tx, closed); err != nil {

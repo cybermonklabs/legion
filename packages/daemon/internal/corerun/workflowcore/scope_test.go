@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunClaim is the claim of the issue's open run of role, the run the seed opened at its phase,
-// which no start raised an entry for.
 func (r *rig) openRunClaim(role string) string {
 	r.t.Helper()
 	var token string

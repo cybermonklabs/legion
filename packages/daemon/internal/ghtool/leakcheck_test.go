@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// standInSource is the Kubernetes runtime's reader of the shared check as these tests serve it
-// (LeakCheckSource): body, packed, and its manifest digest, at any tag, with each tag it was read
-// at recorded.
 type standInSource struct {
 	body     []byte
 	manifest string
@@ -30,9 +27,6 @@ func (s *standInSource) Get(_ context.Context, tag string) (leakguard.Served, er
 	return leakguard.Served{Tag: tag, Body: s.body, ManifestSHA256: s.manifest}, nil
 }
 
-// servedSource is the reader serving check, the leak-check directory's files by name, packed and
-// digested as the daemon's reader packs GitHub's tarball of the check's repository
-// (leakguard.PackTarballManifest).
 func servedSource(t *testing.T, check map[string]leakguardtest.Member) *standInSource {
 	t.Helper()
 	body, manifest, err := leakguard.PackTarballManifest(bytes.NewReader(leakguardtest.GitHubTarball(t, check)))
@@ -42,24 +36,16 @@ func servedSource(t *testing.T, check map[string]leakguardtest.Member) *standInS
 	return &standInSource{body: body, manifest: manifest}
 }
 
-// refusingSource is a reader whose every read fails with err, as GitHub's refusal of the read
-// reaches installLeakCheck.
 type refusingSource struct{ err error }
 
 func (s refusingSource) Get(context.Context, string) (leakguard.Served, error) {
 	return leakguard.Served{}, s.err
 }
 
-// servedCheck is the leak-check directory the daemon serves: a launcher that answers the install's
-// one `--help` run as the real check does, counting it in runs (leakguardtest.AnswersHelp), and
-// clears every call it is handed after, recording it in record (checkPasses, recordsIn), beside
-// the three other files of its manifest (leakguard.ManifestFiles).
 func servedCheck(runs, record string) map[string]leakguardtest.Member {
 	return checkFiles("#!/bin/sh\nif [ \"$1\" = --help ]; then\n" + leakguardtest.AnswersHelp(runs) + "fi\n" + recordsIn(record, checkPasses))
 }
 
-// checkFiles is a leak-check directory whose launcher is launcher, beside leakguardtest's stand-in
-// program, README and must-pass lines, the four files of its manifest.
 func checkFiles(launcher string) map[string]leakguardtest.Member {
 	return map[string]leakguardtest.Member{
 		leakguardtest.CheckName:    {Body: launcher, Mode: 0o755},
@@ -69,16 +55,10 @@ func checkFiles(launcher string) map[string]leakguardtest.Member {
 	}
 }
 
-// installedAt is a Kubernetes daemon's check once an install landed at check (LeakCheck.Install).
 func installedAt(check string) *LeakCheck {
 	return &LeakCheck{tag: "leak-check-v18", installed: check}
 }
 
-// daemonEnviron is a daemon's own environment as the guard's children start from it (Host.Environ)
-// with extra after it, and with no extra one holding none of the three places the guard resolves a
-// check from: no PUBLIC_LEAK_CHECK, a PATH of the system's own directories, and a configuration
-// home with no pointer file. That is a Kubernetes daemon's, whose image carries the check's pin and
-// not the check. It carries a state home of its own.
 func daemonEnviron(t *testing.T, extra ...string) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -118,7 +98,6 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 
 	t.Run("the installed check clears the call and gh runs", func(t *testing.T) {
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-		// The installed check records in the file written into it, which is what f.checked reads.
 		f.record = record
 		f.answer.host.LeakCheck, f.answer.host.Environ = installedAt(check), daemonEnviron(t)
 		f.answer.host.LeakCheckManifestSHA256 = source.manifest
@@ -245,8 +224,6 @@ func TestACallAfterTheInstallStoppedIsRefusedSayingTheNextBootTriesAgain(t *test
 	}
 }
 
-// noCheck is a host's check that answers no path and no error, which no check of the daemon's
-// answers (LeakChecker).
 type noCheck struct{}
 
 func (noCheck) Check() (path, bytecodeEnv string, err error) { return "", "", nil }
@@ -361,7 +338,6 @@ func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *tes
 	environ := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "XDG_STATE_HOME=" + t.TempDir(),
 		leakguard.CheckVar + "=" + named}
 	f.answer.host.LeakCheck, f.answer.host.Environ = MachineLeakCheck{Environ: environ}, environ
-	// Resolved in the guard's environment, the check would be the one in gh's directory.
 	if resolved, err := leakguard.New(leakguard.Options{Env: f.answer.guardEnv(t.TempDir(), "")}).Resolve(); err != nil || filepath.Dir(resolved) != f.stand {
 		t.Fatalf("the guard's environment resolves %q, %v; want the check in gh's directory %s", resolved, err, f.stand)
 	}
@@ -422,7 +398,6 @@ func TestAnInstallAtANewPinReplacesTheOneBefore(t *testing.T) {
 func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-	// The fixture's check with the three other files of its manifest beside it, so it has one.
 	leakguardtest.Companions(t, f.check, leakguardtest.Program)
 	own, err := leakguard.Manifest(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
 	if err != nil {
@@ -518,10 +493,6 @@ func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testi
 
 const installedBytecodeFile = "__pycache__/public_leak_check.cpython-313.pyc"
 
-// servedBytecodeCheck adds the optional build to servedCheck's stand-in: a synthetic pair whose
-// hash file is valid for its module and bytecode, as leakguard's bytecode install tests construct.
-// A guarded run records whether the pair was copied beside it; it still clears calls without the
-// pair, so the refusal regressions depend on the real install and guard validation, not this script.
 func servedBytecodeCheck(runs, record string) map[string]leakguardtest.Member {
 	return checkFiles("#!/bin/sh\nhere=\"$(dirname \"$0\")\"\n" +
 		"if [ \"$1\" = --help ]; then\n" +

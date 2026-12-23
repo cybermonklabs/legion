@@ -73,23 +73,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// conflictTestedHead is the head the proof drives: the issue's seeded head, which the tester tests
-// and the push onto the base leaves conflicting.
 const conflictTestedHead = "1111111111111111111111111111111111111111"
 
-// conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
-// each role topic (conflictLive), the issue it drives, and the two roles the driver acts as over
-// the worker stream.
 type conflictNoTakeoverLive struct {
 	conflictLive
-	// imp and test are the implementer and the tester as their agents reach the daemon, and
-	// delivery the delivery of the tester's testing task, whose turn runs from step 1 to step 4.
 	imp, test *liveClaimant
 	delivery  string
-	// suspends is how many suspensions the fake runtime had been asked for when step 2 began, which
-	// sets the role topics' baseline (heard) too, so the steps after it read what the conflict's
-	// reads sent apart from anything before them.
-	suspends int
+	suspends  int
 }
 
 // TestAConflictKeepsThePhaseAndTakesNoTurnOverLive drives the four steps of the proof against one
@@ -108,10 +98,6 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	r.step("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
 }
 
-// newConflictNoTakeoverLive boots the daemon over the script's broker with the issue already
-// recorded (seed), and its implementer's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches. That last one is how the proof reaches a live implementer
-// session, serving run 1, without an operator's spawn.
 func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	t.Helper()
 	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-no-takeover.sh",
@@ -122,31 +108,14 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	return r
 }
 
-// seed records the issue as seedImplementing does, on an open pull request at the head the tester
-// tests, onto a base that requires ci and a current head, with no CI run recorded for that head.
-// The implementer's phases row is left unwritten, as a daemon that minted no assignment for that
-// phase would leave it, which is why its completion is not held to one (rule 8 of the workflow
-// core's report compares entries only where both are above 0); the tester's assignment is
-// minted live, by the start that completion makes. A session holds the issue's architect role on
-// the Envoy stand-in, with no architect claim this daemon supervises, so the stand-in, which
-// refuses a publish to a role no session holds (conflictLive's bootLogged), takes the architect's
-// notices.
 func (r *conflictNoTakeoverLive) seed() {
 	r.t.Helper()
 	r.seedImplementing(conflictTestedHead)
-	// An architect session holds the issue's architect role topic, as one does in production. The
-	// daemon supervises no architect claim here, and a notice needs none: its publish compares no
-	// holder the listener names to a claim's session, which only a held message does (the daemon's
-	// deliverHeld).
 	r.notices.holds(string(r.token(claim.RoleArchitect)), "ses_architect")
 	r.note("seeded: %s implementing on pull request #%d at %s onto %s, which requires a current head and [%s], with no CI run",
 		r.key, r.number, conflictTestedHead, conflictBase, conflictRequiredCheck)
 }
 
-// Step 1. The seeded implementer completes implementing, naming a handoff record of its own,
-// which hands the testing phase to the tester with an assignment of its own and starts it. The
-// tester registers, takes that task and works it: a claim working a delivery it confirmed, which is
-// the turn the conflict of the steps after it must leave alone.
 func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
@@ -172,15 +141,6 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 		working.State, working.Pending.ID, working.Pending.Phase, working.Pending.ConfirmedAt.UTC().Format(time.RFC3339Nano))
 }
 
-// Step 2. Another pull request lands on the base and GitHub answers the issue's head conflicting
-// with it, while the tester's turn runs. The push onto the base asks the daemon to read every open
-// pull request on that base (workflow's basePush, mergeStateOwed: the issue stands in testing),
-// and this read of the issue's head is its first conflicting one: the daemon records it, queues its
-// second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
-// issue is sent anything on its role topic, the architect's included, taken or refused, and
-// neither the tester's connection nor the implementer's is sent anything at all; the issue stays
-// in testing, the tester's claim stays working on the delivery it confirmed, and nothing is
-// suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
 	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
@@ -215,18 +175,6 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	r.heldOn("the first read")
 }
 
-// Step 3. The second read, the row the first one queued, runs a minute on, and GitHub still
-// answers the head conflicting with the same base: the conflict is confirmed. The base requires ci
-// and a current head, and ci is not green on the head, but the issue stands in testing, and a
-// merge the daemon asks for would stop the tester's round, so it asks none whatever the base's
-// rules say (classify.ConflictNeedsMerge). The daemon logs a confirmed conflict that needs no merge
-// yet, naming ci required and nothing green. It tells the tester once, on its own role topic, that
-// the head conflicts and that no merge forward request is open (record.ConflictNotice), and that is
-// the one message any role topic of the issue takes: the implementer's takes no ask, the tester's
-// no hold and the architect's no checks-red notice, and no role topic refuses a publish. The
-// record holds the conflict at the head and no merge forward. The tester's connection is sent
-// nothing at all — no abort, no prompt — its claim stays working on the delivery it confirmed in
-// step 1, nothing is suspended, and the issue stays in testing.
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
@@ -268,16 +216,6 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	r.heldOn("the second read")
 }
 
-// Step 4. The tester completes at the head it tested, in the turn its step 1 assignment began,
-// naming a handoff record of its own, while that head still conflicts with its base. The
-// completion is taken and moves the issue to reviewing, which starts the reviewer. That move asks
-// for no merge forward either, since a merge the daemon asks for would stop the reviewer's round:
-// nothing is asked of the implementer, the reviewer is not held, and the architect takes no
-// checks-red notice. Nobody is told of the conflict again: the tester's notice was the one of its
-// head, and the reviewer's role topic, which no session holds, takes no publish and refuses none.
-// The conflict stays on the record at the head, with no merge forward, for a later step that needs
-// a head that merges; the ask a review may need and the merger's ask in merging are not driven
-// here.
 func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
@@ -319,10 +257,6 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
 }
 
-// nothingAsked holds that the daemon asked no merge forward of issue over the whole run: it logged
-// no merge forward asked of it and no merge-forward message to any role (mergeForwardsLogged), the
-// outbox holds no merge-forward row of it, and its pull request's record holds the conflict at head
-// and no merge forward. The record is what shows no ask was made, since a published row is deleted.
 func (r *conflictNoTakeoverLive) nothingAsked(issue, head string) {
 	t := r.t
 	t.Helper()
@@ -344,9 +278,6 @@ func (r *conflictNoTakeoverLive) nothingAsked(issue, head string) {
 		issue, pr.ConflictingHead, pr.Base)
 }
 
-// heldOn holds that the tester's turn of step 1 runs on after what: its claim is still working on
-// the delivery it confirmed then, and the fake runtime was asked to suspend nothing since the
-// conflict began.
 func (r *conflictNoTakeoverLive) heldOn(what string) {
 	t := r.t
 	t.Helper()

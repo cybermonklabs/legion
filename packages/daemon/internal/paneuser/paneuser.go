@@ -75,11 +75,8 @@ func Lookup(name string) (Account, error) {
 	return Account{Name: found.Username, UID: uid, GID: gid, Home: found.HomeDir}, nil
 }
 
-// userNameShown stands for a user name that holds a token's run in Lookup's refusals.
 const userNameShown = "[a name that holds a token's run]"
 
-// userNamed is name as Lookup's refusals print it: quoted as written, or userNameShown where it
-// holds a token's run (redact.TokenShaped, the daemon's one token rule).
 func userNamed(name string) string {
 	if redact.TokenShaped(name) {
 		return userNameShown

@@ -91,7 +91,6 @@ func ForProject(pool store.TxPool) store.TxPool {
 	return pool
 }
 
-// projectPools holds the daemon pool ForProject answered for each raw fixture pool.
 var projectPools sync.Map
 
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming

@@ -117,17 +117,6 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	return act, nil
 }
 
-// issueStopFences are three checks a close's authorizer and a release's both make (a close's
-// last), in the order both make them and against the caller's own transaction: the tree's cleanup
-// reservation, the issue's own unfinished role stops, and a stored claim of the issue that may
-// still hold a process. what is the noun the caller's waits are read with ("suspension",
-// "release").
-//
-// It answers false with no error for a reserved cleanup, which deletes the Sandbox the caller
-// would and so finishes the caller without acting, and a wait error for each of the other two,
-// which the caller is retried on. A close and a release order against each other here: both read
-// the same `suspend`, `step_stop`, `issue_close` and `release` ops, so each waits on the other's
-// role stops, and on the stop of a stopped task's step (workflow's stopTask).
 func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what string, row int64, generation uint64) (bool, error) {
 	var reserved bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles

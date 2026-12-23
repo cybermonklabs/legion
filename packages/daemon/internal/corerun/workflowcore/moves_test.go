@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerFail is the tester's fail of the issue's step at testing under its run of entry 1.
 func testerFail(t *testing.T, r *rig) workflow.Report {
 	t.Helper()
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
@@ -45,7 +44,6 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	}
 }
 
-// countsOf is the counts of returns of the rig's one task at its generation.
 func countsOf(r *rig) record.ReturnCounts {
 	r.t.Helper()
 	var counts record.ReturnCounts

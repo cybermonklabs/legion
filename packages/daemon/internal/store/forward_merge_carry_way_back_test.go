@@ -54,7 +54,6 @@ func TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes(t *testing
 		}
 		return row, true
 	}
-	// The release before decodes the payload strictly into a forward-merge read with no carry field.
 	decodeBefore := func(row record.OutboxRow) error {
 		var before struct {
 			ID         string `json:"id"`

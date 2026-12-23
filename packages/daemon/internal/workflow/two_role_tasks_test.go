@@ -1,11 +1,5 @@
 package workflow
 
-// The work of each task of a plan of several stands on its own when the steps that run are of
-// different roles, so every fact of a role reaches the step of one task: a stop or a failed claim
-// holds its own task alone, a task starts once its needs are done, a version adds, changes, removes
-// and starts tasks again by the state of each, a parent's wait holds the start of the one task its
-// children hold, each task keeps its own counts, and a retry is told its own task's new text.
-
 import (
 	"context"
 	"reflect"
@@ -23,15 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startsOfTask is each start of role in key's outbox of plan task task, oldest first.
 func startsOfTask(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, task string) []record.SuperviseRequest {
 	t.Helper()
 	return slices.DeleteFunc(roleStartsOf(t, pool, key, role), func(start record.SuperviseRequest) bool { return start.PlanTask != task })
 }
 
-// seedRolesAToE writes the plan a to e of one step each, of three roles: a, `implementer:a`, and
-// b, `tester:b`, need nothing; c, `reviewer:c`, needs b; d, `tester:d`, needs a and c; and e,
-// `implementer:e`, needs d, so e is the task that merges.
 func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -43,8 +33,6 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
 }
 
-// stoppedC runs the plan seedRolesAToE writes to where c is stopped by its owner: the first step
-// starts a and b, b's pass leaves b done and starts c, and the owner stops c while a runs.
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedRolesAToE(t, pool, root)
@@ -255,8 +243,6 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 		t.Fatalf("%s while e implements stands in %s, want implementing", root.Key, issue.Phase)
 	}
 
-	// e passes on its own pull request on its own branch: the implementer's pass moves a task only
-	// on an open or merged pull request of its own (hasOpenOrMergedPR).
 	seedTaskPRs(t, pool, root.Key, "e")
 	taskMoves(t, pool, engine, root.Key, "e", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -309,7 +295,6 @@ func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing
 	}
 }
 
-// planReadCount is a store that counts its reads of a plan (record.Store.Plan).
 type planReadCount struct {
 	record.Store
 	reads int
@@ -443,8 +428,6 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
-	// With both a and b held, a retry that names no task is refused, changing nothing; then naming a
-	// and b releases each one and starts its own role.
 	const lastRetry = "try both again"
 	mustRefuse(t, "a retry that names no task", apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
 		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
@@ -474,8 +457,6 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 	}
 }
 
-// childrenTasks seeds the owner migration's state: b's review start is held, a implements,
-// and c waits for both. No register_plan can add those tasks after b's wait begins.
 func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)

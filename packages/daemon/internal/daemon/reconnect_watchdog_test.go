@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeConnStatus is reconnectWatchdog's test double for *nats.Conn: a test sets connected and err
-// directly, without a real connection or a NATS server.
 type fakeConnStatus struct {
 	mu        sync.Mutex
 	connected bool
@@ -145,9 +143,6 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	logBuf.Reset()
 	conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 
-	// With a broken reset, disconnectedSince and warnedAt would still be the first outage's —
-	// already more than warnEvery stale by now — so the very next poll tick would warn. A quarter
-	// of warnEvery is many poll ticks (poll interval is 5ms here), long enough to catch that.
 	time.Sleep(warnEvery / 4)
 	if strings.Contains(logBuf.String(), secondOutage) {
 		t.Fatalf("warned about the second outage before its own fresh warnEvery elapsed (the reset is broken): %q", logBuf.String())
@@ -165,9 +160,6 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse downtime %q: %v", match[1], err)
 	}
-	// Counted from the second disconnect alone, downtime is close to warnEvery. Counted
-	// cumulatively from the first disconnect (connected interval included, as a broken reset
-	// would), it would be well over twice that.
 	if downtime >= 2*warnEvery {
 		t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
 	}

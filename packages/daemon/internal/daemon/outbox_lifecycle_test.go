@@ -85,9 +85,6 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 			t.Fatalf("%s: %v", observed.Status, err)
 		}
 	}
-	// The two refused spawns filled the implementer's hour of failed launches. Generation 2 is the
-	// person's re-admission of the root, the todo at sequence 7, and its start of the implementer
-	// names it, which starts that hour over at once (record.SuperviseRequest.Readmission).
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2,
 		Readmission: &record.Readmission{Issue: root.Key, Seq: 7}}, time.Now())
 	start.ID = 9001
@@ -102,8 +99,6 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 		t.Fatalf("ready: %v", err)
 	}
 
-	// The first run creates the re-admitted root's branch, which its architect's start waits for;
-	// the second runs that start.
 	for range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the generation-1 linger rows: %v", err)
@@ -164,9 +159,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
-	// The issue is at work, so it holds one of the cap's slots: a phase worker's start is one
-	// row, which carries the task and runs when the issue holds a slot (workflow.StartOrOwe).
-	// This test runs no admission pass of its own, so the slot is seeded here.
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
@@ -198,7 +190,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	// The linger outlasts the test's clock, so the close's suspends are all the close does here.
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
@@ -226,7 +217,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		}
 		return got
 	}
-	// stops counts the runtime's stops and relaunches of the planner's process.
 	stops := func() (suspends, releases, launches int) {
 		t.Helper()
 		for _, call := range rt.Calls() {
@@ -246,8 +236,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("the planner before its completion is %+v, want working on a live process with its capability", before)
 	}
 
-	// Inside that turn the planner reports planning complete, and the issue moves to implementing:
-	// the implementer is started while the planner's turn still runs, and no stop is queued.
 	if result, err := complete(t, ctx, pool, "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1},
 		engine); err != nil || result.Refusal != nil {
 		t.Fatalf("complete planning = %+v, %v", result.Refusal, err)
@@ -282,8 +270,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("the runtime suspended the planner %d times, released it %d times and launched it %d times, want once launched and never stopped", suspends, releases, launches)
 	}
 
-	// Another role's question arrives through Envoy, which starts a turn of the planner's own with no
-	// delivery behind it; then its architect asks one through the daemon, a task of no phase.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("answer the Envoy question: %v", err)
 	}
@@ -301,7 +287,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("answer the architect's question: %v", err)
 	}
 	endTurn(ctx, t, machine, planner)
-	// Answering, it completes again, and the completion changes nothing.
 	result, err := complete(t, ctx, pool, "handoff:planner:after", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-2", HandoffVersion: 2},
 		engine)
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
@@ -320,8 +305,6 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("answering suspended the planner %d times, released it %d times and launched it %d times, want once launched and never stopped", suspends, releases, launches)
 	}
 
-	// A person closes the issue: its tree lingers, and the close suspends the planner, keeping its
-	// session for a re-admission to resume.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
@@ -381,7 +364,6 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
@@ -429,8 +411,6 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
-	// The issue is at work in testing and at work in implementing after the move back, so it holds
-	// its admission slot throughout: the implementer's task is delivered rather than held for one.
 	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1",
@@ -476,7 +456,6 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		}
 		return machine, conn
 	}
-	// The implementer finished implementing and is idle; the tester is in its testing turn.
 	implementer, implementerConn := boot(claim.RoleImplementer, "", "")
 	tester, _ := boot(claim.RoleTester, "Continue Workflow. Issue: LEGION-208. Phase: testing.", phase.Testing)
 	before := tester.Claim()
@@ -558,8 +537,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
-	// (workflowRuntime.attach), so the notice below names each count against its own limit.
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -594,7 +571,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	boot()
 	launched := machine.Claim()
 
-	// The finished planner's process dies while it is idle: the same session is relaunched.
 	if err := die(); err != nil {
 		t.Fatalf("the planner's process dies: %v", err)
 	}
@@ -608,7 +584,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatalf("the relaunched planner is %+v with %d prompts, want ready on its session in a new launch, handed nothing", relaunched, len(conn.Prompts()))
 	}
 
-	// It dies again, and every relaunch is refused: the claim fails.
 	rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")}, fake.SpawnResult{Err: errors.New("the pod did not start")})
 	if err := die(); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
@@ -617,12 +592,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	if failed.State != supervise.StateFailed {
 		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
 	}
-	// The worker-died carries the failure with it: the cause the relaunch of the death recorded,
-	// the sentence the supervisor wrote beside it, the counts that failure left against the
-	// deployment's limits, and the two the claim itself recorded — why its process was last found
-	// gone and why its last start produced no agent (record.NoticeFailure, workflow's
-	// noticeFailure, dispatch://INFRA-714 R6). The deaths are not counted here — a parked agent
-	// holding no task dies uncounted — which the record says in as many words.
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
 		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
 		Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: failed.Failure,
@@ -655,8 +624,6 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		return len(notices) > 0
 	})
 	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		// The failure record is behind a pointer, so it is printed beside each notice: a diff of
-		// two addresses says nothing to the reader of a failing run.
 		var got *record.NoticeFailure
 		if notice, ok := notices[0].(record.Notice); ok && len(notices) == 1 {
 			got = notice.Failure
@@ -756,10 +723,6 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	parent := "LEGION-208"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "child", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V", LastDispatchSeq: 1})
-	// The tree runs: its lifecycle is open (openTree), which is what says so (record.TreeLive),
-	// and each of its two issues holds the admission slot its work holds — the root implementing
-	// and the child testing. Without the lifecycle admission would find a root in the workflow
-	// that no slot can reach and take the whole tree out of it, which is not what this test moves.
 	openTree(t, pool, "LEGION", "LEGION-208")
 	holdSlot(t, pool, "LEGION-208", "LEGION-209")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -835,11 +798,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
-	// An issue in retro holds no admission slot (record.KeepsSlot), and the move back to
-	// implementing writes a start that waits for one (workflow.StartOrOwe). This row stands for
-	// the grant the admission pass gives that start, which this test does not run: what it proves
-	// is the handoff between two phases of one worker, so the implementing task is given its row
-	// up front and waits for nothing.
 	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "claim"})
@@ -866,7 +824,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	// takeTask is the agent starting a turn on a task it was sent and has not yet taken.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
@@ -879,7 +836,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 			}
 		}
 	}
-	// boot is a launched process's agent coming up: its shim's hello, its registration, ready.
 	boot := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
@@ -895,7 +851,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		}
 	}
 
-	// The implementer works on its retro.
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)); err != nil {
 		t.Fatalf("start the implementer's retro: %v", err)
@@ -907,7 +862,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("implementer = %s, want working on its retro", got)
 	}
 
-	// It asks to go back to implementing while the runtime cannot stop its pane.
 	rt.FailSuspend(errors.New("the pane did not stop"))
 	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}, engine); err != nil {
 		t.Fatalf("move back to implementing: %v", err)
@@ -924,7 +878,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	endTurn(ctx, t, machine, token)
 	run()
 
-	// The runtime recovers, and every row runs to its end.
 	rt.FailSuspend(nil)
 	run()
 	if state := machine.Claim().State; state == supervise.StateLaunching {
@@ -980,8 +933,6 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	now := time.Now().UTC()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	// The re-entry's stop, refused by the runtime for as long as it likes, and then the start of
-	// the run that replaces it.
 	rt.FailSuspend(errors.New("the pane will not stop"))
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
 	stop.ID = 41
@@ -994,7 +945,6 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 		t.Fatalf("the new run's start: %v", err)
 	}
 
-	// The runtime recovers and the stop is retried. It is the old run's, and the old run is over.
 	rt.FailSuspend(nil)
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
@@ -1010,10 +960,6 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 		t.Errorf("Suspend calls = %d, want the one refused attempt", suspends)
 	}
 
-	// The process that survived is the one launched before the re-entry, and it is now serving the
-	// new run's task: Spawn once, Resume never. So the completion it reports for that task belongs
-	// to the new run, and the one it would have reported for the task it held before does not —
-	// which is what the delivery's generation says, and the pane's own environment cannot.
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
 		t.Fatalf("spawns=%d resumes=%d, want the pane launched before the re-entry still serving", spawns, resumes)
 	}
@@ -1051,7 +997,6 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	// ready is a worker of issue running and ready, as it is between two of its turns.
 	ready := func(issue string) *supervise.Machine {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
@@ -1095,8 +1040,6 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	}
 }
 
-// heldImplementer is a claim held after its agent kept dying in a turn of its task: failed, its
-// session kept, and the task it was given still pending, marked interrupted.
 func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept supervise.Delivery) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -1113,7 +1056,6 @@ func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept sup
 	return machine
 }
 
-// retryHeldPhase is the start the architect's retry of the held phase writes for the implementer.
 func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
@@ -1341,11 +1283,10 @@ func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	machine, _ := sup.Machine(tester)
 
-	// Generation 1's task is sent and not yet started when the operator suspends the tester.
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester, Task: "Test generation 1.", ID: "outbox:7", Phase: phase.Testing, Generation: 1}); err != nil {
 		t.Fatalf("deliver generation 1's task: %v", err)
 	}
@@ -1354,7 +1295,6 @@ func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
 		t.Fatalf("after the operator's suspend pending %+v, want generation 1's task kept", pending)
 	}
 
-	// The issue is re-admitted and restarts in testing at generation 2.
 	issue.Generation = 2
 	putOutboxIssue(t, pool, records, issue)
 	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {

@@ -8,12 +8,8 @@ import (
 	"testing"
 )
 
-// dropMergeHoldsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const dropMergeHoldsVersion = 20261129041016
 
-// dropMergeHoldsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const dropMergeHoldsRelease = "the release that removes the project merge holds"
 
 // 20261129041016 removes what the project merge holds left in the store: each queued
@@ -94,8 +90,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind(t *testing.T) {
 	refused("after the roll-forward")
 }
 
-// admittedOutboxKinds is each kind the outbox's kind check names, in the order
-// pg_get_constraintdef renders the check.
 func admittedOutboxKinds(t *testing.T, store *Store) []string {
 	t.Helper()
 	var check string

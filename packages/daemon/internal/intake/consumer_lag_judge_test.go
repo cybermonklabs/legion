@@ -61,9 +61,6 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 	}
 }
 
-// judgeConsumerLagSample runs scripts/e2e/consumer-lag-judge.sh over one sample of project's daemon
-// built from lags as consumer-lag-sample.sh records `legion state --json`'s view of them (the state
-// route's ConsumerLagView), over the 24 hours from the sample's minute, and answers its verdict line.
 func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) string {
 	t.Helper()
 	type entry struct {
@@ -76,8 +73,6 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 	}
 	at := time.Now().UTC()
 	stamp := at.Format(time.RFC3339Nano)
-	// The daemon this test opens has given nothing up: its state's intakeGiveUps.consumers is an empty
-	// list, which the sampler records as one.
 	sample := struct {
 		At            string     `json:"at"`
 		Project       string     `json:"project"`
@@ -105,8 +100,6 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The window is the 24 hours from the minute the sample is in, as the judge requires: the sample's
-	// minute is counted and the 1,439 after it have no sample.
 	from := at.Truncate(time.Minute)
 	judge := exec.Command("bash", filepath.Join("..", "..", "..", "..", "scripts", "e2e", "consumer-lag-judge.sh"), "--project", project,
 		"--from", from.Format(time.RFC3339Nano), "--to", from.Add(24*time.Hour).Format(time.RFC3339Nano), "--started", stamp)

@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// secretLikeName is a trailing credential segment, optionally followed by _FILE, or PRIVATE_KEY
-// anywhere, in any case. The segment must end the name: TOKENIZER, X_PATH, and X_KEYBOARD are not
-// credentials.
 var secretLikeName = regexp.MustCompile(`(?i)(?:_SECRET|_TOKEN|_GRANT|_KEY|_SEED|_PASSWORD|_PASSWD|_PAT|_CREDENTIALS)(?:_FILE)?$|PRIVATE_KEY`)
 
 // IsSecretLikeName reports whether an environment variable's name is shaped like a credential's.
@@ -23,8 +20,6 @@ func HoldsSecretValue(name string) bool {
 	return IsSecretLikeName(name) && !strings.HasSuffix(name, "_FILE")
 }
 
-// natsSeedVariables are the variables a process holds a NATS nkey seed's value in: the pane seed's
-// and the daemon's own (natsauth.SeedVariable, natsauth.DaemonSeedVariable).
 var natsSeedVariables = []string{"NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"}
 
 // WithoutNATSSeeds is environ, in os.Environ() form, less the variables holding a NATS nkey seed's

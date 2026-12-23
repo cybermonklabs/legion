@@ -9,16 +9,6 @@ import (
 	"testing"
 )
 
-// roleTempDir is a directory at least as long as the TMPDIR a Legion role is told, made
-// under the machine's own temporary directory, which on a machine whose temporary directory is
-// already longer is that directory's own length. It exists so a test can be run where a role runs
-// without a volume named `/legion` under it. The rendered TMPDIR is `/legion/scratch/tmp`, 19
-// bytes, since the roles of an issue share one scratch (roleEnvironment, manifest.go); the
-// fixture is 31 bytes, the length of the longest per-role path that scratch ever had. That margin
-// is deliberate and kept: the fence guards the sun_path limit, so measuring it against a longer
-// directory than the runtime renders can only make the test stricter, and the shared scratch left
-// twelve bytes of headroom this fixture spends rather than banks. The literal below is the
-// fixture's length, not a path anything renders.
 func roleTempDir(t *testing.T) string {
 	t.Helper()
 	const want = len("/legion/scratch/implementer/tmp")

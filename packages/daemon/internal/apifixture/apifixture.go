@@ -92,14 +92,11 @@ func WithoutContractMarks(t testing.TB, body []byte, names ...string) (json.RawM
 	return encoded, taken
 }
 
-// jsonMember is one member of a JSON object: its key and its value as written.
 type jsonMember struct {
 	key   string
 	value json.RawMessage
 }
 
-// jsonObject is a JSON object as its members, in the order they are written, so a member can be
-// taken out of a golden and every other key stays where the writer put it.
 type jsonObject []jsonMember
 
 func (o *jsonObject) UnmarshalJSON(data []byte) error {
@@ -161,7 +158,6 @@ func LoadSettings(t testing.TB, body string) config.Config {
 	return cfg
 }
 
-// pauseSince is when the fixtures' pause began, and pauseEnded when its resume ended it.
 var (
 	pauseSince = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	pauseEnded = time.Date(2026, 11, 15, 9, 41, 30, 0, time.UTC)

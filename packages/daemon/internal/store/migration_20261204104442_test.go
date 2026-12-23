@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskPullRequestRows keeps every queued row field that these upgrade and rollback consumers
-// compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
 func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
@@ -114,7 +112,6 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			shape := schemaShape(t, st)
 			if historicalCatalog {
 				execAll(t, st, wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease))
-				// This is the table an earlier feature build held, not a compatibility writer.
 				execAll(t, st, `insert into outbox_kinds (kind) values
 					('task_pull_requests_close'), ('task_copy_remove'), ('wait_due')`)
 			}

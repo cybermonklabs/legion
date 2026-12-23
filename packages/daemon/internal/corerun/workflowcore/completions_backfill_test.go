@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// backfill runs the statements of migrations.PhaseCompletedAtBackfill on r's database, as the
-// migration runs them.
 func backfill(t *testing.T, r *rig) {
 	t.Helper()
 	all, err := migrations.All()
@@ -162,8 +160,6 @@ func TestTheBackfillsWayBackFindsARowTheCoreWroteAgain(t *testing.T) {
 	}
 }
 
-// roundedUp is t rounded up to the whole millisecond, as the backfill rounds a raise (the store
-// keeps a microsecond).
 func roundedUp(t time.Time) time.Time {
 	return t.Add(999 * time.Microsecond).Truncate(time.Millisecond)
 }

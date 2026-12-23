@@ -44,7 +44,6 @@ const (
 // its body. In a role lookup a 404 selects the role-refusal body, which
 // EnvoyRoleRefusalBody reads. EnvoyPublishFailure reads a publish's refusal.
 func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
-	// A 200 needs a body for every operation; only a kept publish accepts 202.
 	if status == http.StatusOK {
 		return EnvoyWithBody, Error{Boundary: EnvoyBoundary, Op: op}
 	}
@@ -140,8 +139,6 @@ func parseEnvoyPublishInput(status int, body []byte) envoyPublishInput {
 		input.sendFailure = decodeEnvoyPublishAnswer[listenerwire.RoleSendFailure](body)
 	case http.StatusForbidden:
 		input.capability = decodeEnvoyPublishAnswer[listenerwire.CapabilityRefusal](body)
-		// The decodes are independent: a malformed capability field need not
-		// invalidate an APIError, and a valid capability refusal wins.
 		if !envoyCapabilityRefused(input) {
 			input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 		}
@@ -234,7 +231,6 @@ const (
 
 var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}
 
-// The caller must read the body: a lapsed holder may be stalled rather than gone.
 var envoyRoleRefusalStatus = rule[int]{
 	input: envoyRoleRefusalRule, class: Transient, code: "404", matches: envoyStatusIs(http.StatusNotFound),
 }
@@ -247,14 +243,9 @@ var envoyStatusRows = [...]ruleRow[int]{
 	}},
 	{EnvoyRoleLookup, Architect, []rule[int]{
 		envoyRoleRefusalStatus,
-		// A claim record the listener cannot decode is a lasting refusal, not an outage.
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
 	}},
-	// The boot asks one lookup only to learn whether the listener takes the daemon's credential.
-	// FaultStatus is the listener's own lasting fault, which it answers only once that check
-	// passed. Of the outages, only the listener's own and a gateway's or a limiter's can clear
-	// while the boot waits; the rest come from something in front of the listener that is not it.
 	{EnvoyBootRoleLookup, Log, []rule[int]{
 		{input: "500, the listener's own fault after its credential check", matches: envoyStatusIs(listenerwire.FaultStatus)},
 		{input: "429, 502, 503 or 504", class: Transient, matches: func(status int) bool {
@@ -269,14 +260,10 @@ var envoyStatusRows = [...]ruleRow[int]{
 	}},
 	{EnvoyControllerProbe, Controller, []rule[int]{
 		envoyRoleRefusalStatus,
-		// The liveness client follows no redirects and does not treat them as a death verdict.
 		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
 			return status >= 300 && status < 400
 		}, codeFrom: strconv.Itoa},
 	}},
-	// A direct message (notify's HTTPPublisher.Send). An outage (listenerwire.Outage, a 408 and a
-	// 429 among them) may clear for a later send; any other 4xx, such as the listener's 404, refuses
-	// that send again. An answer of neither kind is read as one a later send may outlast.
 	{EnvoyMessageSend, Architect, []rule[int]{
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other 4xx refusal", class: Permanent, matches: func(status int) bool {

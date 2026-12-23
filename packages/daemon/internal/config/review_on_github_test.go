@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// reviewOnGitHubFile is minimalFile with value as DEMO's `review_on_github`, and minimalFile
-// itself for the empty value, which is the project that names no key.
 func reviewOnGitHubFile(value string) string {
 	if value == "" {
 		return minimalFile

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noOpenRuns is a record.Store of an issue with no open runs, so each step's holder is the claim
-// its start will run it on (record.PlaceAgents), the role's own for an issue with no plan rows. It
-// answers that one read alone.
 type noOpenRuns struct{ record.Store }
 
 func (noOpenRuns) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
@@ -146,9 +143,6 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	}
 }
 
-// readsByIssue is a record.Store that counts its reads of each issue's open runs
-// (record.Store.OpenRuns) and phases rows (record.Store.Phases), by issue, and its reads of entry
-// runs (record.Store.EntryRuns), by read.
 type readsByIssue struct {
 	record.Store
 	openRuns, phases map[string]int
@@ -270,9 +264,6 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 	}
 }
 
-// runOn starts the open run of role's step of issue again under token, as a start of that step on
-// another claim does: the run ends and its place starts at the next count under token, keeping the
-// record the run kept, renamed for the new run, and raising no entry.
 func (r *newsReconcileRig) runOn(issue string, role claim.Role, token claim.Token) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -307,8 +298,6 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	keyed := mustClaimToken(t, reconcileRoot, claim.RoleImplementer)
 	r.runOn(reconcileRoot, claim.RoleTester, keyed)
-	// The tester's entry 1 is raised on the run of its step, under that run's claim, the keyed
-	// agent's (seedEntryRun); the tester's own claim is given that entry too.
 	own := r.holder(reconcileRoot, claim.RoleTester, supervise.StateIdle, "", 1)
 	r.inTx(func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -439,19 +428,12 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 	t.Fatalf("the summary's members = %+v, want a line for %s", drafts, reconcileChild)
 }
 
-// runningTask is one task of a plan runningPlan writes: its id, its steps as a plan writes them
-// (`tester+reviewer` joins two), and the step place it runs at.
 type runningTask struct {
 	id    string
 	steps string
 	at    int
 }
 
-// runningPlan writes the plan the owner gave the rig's root for generation 1 in place of the
-// default plan the root's seed wrote: each of tasks, in order, running at its place. Each step has
-// the type plan.BuiltinRoles gives its role and keeps its join (record.PlanStep.Together).
-// record.NameAgents names the agents as it names a given plan's. It answers the named steps of each
-// task, by task id, in place order.
 func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record.PlanStep {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -494,8 +476,6 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 	return named
 }
 
-// stepRow writes a step's run and its phases row. A worker's entry belongs to its run, not the row.
-// A row of no step represents an older cleared row and starts no run.
 func (r *newsReconcileRig) stepRow(role claim.Role, token claim.Token, task string, place int, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -515,14 +495,11 @@ func (r *newsReconcileRig) stepRow(role claim.Role, token claim.Token, task stri
 	})
 }
 
-// planAgent is the claim agent a planned step starts with.
 func planAgent(step record.PlanStep) claim.Agent {
 	_, agent := record.PlaceAgents(step, true, claim.Role(step.Role))
 	return agent
 }
 
-// owedHoldersOf is the holder of each told row of agents on the rig's root (record.ReadOwedHolders),
-// by agent, read in one transaction. An agent whose holder cannot be named is absent.
 func (r *newsReconcileRig) owedHoldersOf(root record.Issue, agents ...claim.Agent) map[claim.Agent]record.OwedHolder {
 	r.t.Helper()
 	keys := make([]record.ToldKey, 0, len(agents))
@@ -544,7 +521,6 @@ func (r *newsReconcileRig) owedHoldersOf(root record.Issue, agents ...claim.Agen
 	return byAgent
 }
 
-// agentToken is the claim token of agent on the rig's root, as record.PlaceClaim builds it.
 func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", reconcileRoot, agent)
@@ -607,7 +583,6 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					_, laterAgent, _ = override.Cut()
 				case "cleared row":
 					r.stepRow(join.later, override, "", 0, 3)
-					// The cleared row supplies no run entry.
 				}
 				holdsAt := func(when string, holder record.OwedHolder, held bool, role claim.Role, token claim.Token, entry int64, task string) {
 					t.Helper()

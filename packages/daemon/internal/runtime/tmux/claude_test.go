@@ -128,9 +128,7 @@ func TestWriteClaudeMCPConfig(t *testing.T) {
 func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant puts the shape at path and answers the check, made once the write answered, of
-		// what it must leave as it was, or nil.
+		name  string
 		plant func(t *testing.T, path string) (kept func(t *testing.T))
 	}{
 		{"a fifo", func(t *testing.T, path string) func(t *testing.T) {
@@ -196,8 +194,6 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	}
 }
 
-// daemonsOwnConfig stands in for what a file of the daemon's own holds, which a write that
-// followed a pane user's symlink would overwrite: the database URL its legion.yaml carries.
 const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
 
 // Under a pane user the MCP configuration is written through no symlink the pane could have put
@@ -212,10 +208,7 @@ const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?ss
 func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant puts the pane user's symlink in the `claude` directory and answers the claim's
-		// directory as the launch names it, with the check, made once the launch answered, of
-		// what the symlink leads to in the daemon's own directory.
+		name  string
 		plant func(t *testing.T, claude, daemons string) (configDir string, kept func(t *testing.T))
 	}{
 		{"a symlink at the configuration's own name", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
@@ -255,7 +248,6 @@ func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testi
 			if err := os.Mkdir(claude, 0o770); err != nil {
 				t.Fatal(err)
 			}
-			// The directory the daemon's legion.yaml stands in: the daemon's alone.
 			daemons := filepath.Join(root, "daemons-own")
 			if err := os.Mkdir(daemons, 0o700); err != nil {
 				t.Fatal(err)
@@ -312,7 +304,6 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if configDir != filepath.Join(host.StateDir, "claude", string(spec.Claim)) {
 		t.Errorf("ClaudeConfigDir = %s", configDir)
 	}
-	// The launch is shell text, so the path under the test's temporary directory is one shell word.
 	if !strings.Contains(inner, " claude-bridge -- ") || !strings.Contains(inner, "--mcp-config "+shellprefix.Word(filepath.Join(configDir, "mcp.json"))) ||
 		!strings.Contains(strings.Join(pairs, " "), "CLAUDE_CONFIG_DIR="+configDir) {
 		t.Errorf("Launch = %s, %q", inner, pairs)
@@ -320,7 +311,6 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	if want := " --append-system-prompt-file /state/secrets/c-system-prompt.md"; !strings.HasSuffix(inner, want) {
 		t.Errorf("Launch = %s, want it to end %s", inner, want)
 	}
-	// A role whose spec names its model runs it on the pane's Claude Code.
 	spec.Model = "checker-model"
 	modelled, _, err := launcher.Launch(spec, host, "/state/secrets/c-system-prompt.md")
 	if err != nil {

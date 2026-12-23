@@ -42,34 +42,20 @@ const (
 
 // LeftSetting is one entry of LeftSettings.
 type LeftSetting struct {
-	// Name is the parameter's name as pg_settings spells it, "role" for the current role, or
-	// "temporary table <table>" for a temporary table at the name of a store table.
-	Name string
-	// Kind is what the client does about the entry.
-	Kind Kind
-	// Form is how the openings set a SetInOpening entry, and "" for an entry of another kind.
-	Form Form
-	// ReadValue and WriteValue are the text after SET LOCAL <Name> in each read and write message:
-	// "TO DEFAULT" for a SetConfig entry, whose statement sets the parameter's reset value, and ""
-	// for an entry the openings do not set.
+	Name                  string
+	Kind                  Kind
+	Form                  Form
 	ReadValue, WriteValue string
-	// Reason is why the entry has its kind. An Exempt entry's starts with one of the two reasons
-	// an entry may be exempt for, and says why it holds for the package's statements.
-	Reason string
-	// Left is the session-level statement that leaves the entry on a server connection.
-	Left string
-	// Servers names the supported servers that have the parameter, "" where every one does.
-	Servers Servers
+	Reason                string
+	Left                  string
+	Servers               Servers
 }
 
-// The two reasons an entry may be Exempt for. Each exempt entry's Reason is one of them followed
-// by why it holds for the package's own statements.
 const (
 	cannotChange = "It cannot change a result, an error or the durability of a statement of the client: "
 	actsBetween  = "It acts only while no transaction of the client runs on the connection: "
 )
 
-// The reasons several entries share.
 const (
 	planReason = "It changes how the server plans a statement of the client, and so how long the statement runs " +
 		"though not what it returns: a write holds its SELECT … FOR UPDATE row lock while its statements run, and a " +
@@ -107,59 +93,45 @@ const (
 		"writes a temporary table at a store table's name."
 )
 
-// temporaryTable is how an entry names a temporary table at a store table's name.
 const temporaryTable = "temporary table "
 
-// leftBy is the left statement SET <name> = <value>, which lasts for the session.
 func leftBy(name, value string) string { return "SET " + name + " = " + value }
 
-// setLocal is an entry both openings set by SET LOCAL <name> <value>, left by SET <name> = <left>.
 func setLocal(name, value, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: SetInOpening, Form: SetLocal, ReadValue: value, WriteValue: value, Reason: reason, Left: leftBy(name, left)}
 }
 
-// toDefault is an entry both openings set by SET LOCAL <name> TO DEFAULT, which keeps a default of
-// the login or the database.
 func toDefault(name, reason, left string) LeftSetting {
 	return setLocal(name, "TO DEFAULT", reason, left)
 }
 
-// setConfig is an entry some supported server lacks, which the openings' set_config statement sets
-// to its reset value on a server that has it.
 func setConfig(name, reason, left string, servers Servers) LeftSetting {
 	s := toDefault(name, reason, left).on(servers)
 	s.Form = SetConfig
 	return s
 }
 
-// byBegin is an entry the openings' BEGIN clause sets, left by the statement left.
 func byBegin(name, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: SetByBegin, Reason: reason, Left: left}
 }
 
-// noLonger is an entry no statement of the client depends on now, left by the statement left.
 func noLonger(name, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: NoLongerADependency, Reason: reason, Left: left}
 }
 
-// exempt is an entry that cannot change a result, an error or the durability of a statement of the
-// client, for the reason why.
 func exempt(name, why, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: Exempt, Reason: cannotChange + why, Left: leftBy(name, left)}
 }
 
-// exemptBetween is an entry that acts only while no transaction of the client runs, for the reason why.
 func exemptBetween(name, why, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: Exempt, Reason: actsBetween + why, Left: leftBy(name, left)}
 }
 
-// on is setting on the supported servers servers alone.
 func (s LeftSetting) on(servers Servers) LeftSetting {
 	s.Servers = servers
 	return s
 }
 
-// temporary is the entry of a temporary table at the store table table's name.
 func temporary(table string) LeftSetting {
 	return noLonger(temporaryTable+table, temporaryReason, "CREATE TEMPORARY TABLE "+table+" (path text)")
 }

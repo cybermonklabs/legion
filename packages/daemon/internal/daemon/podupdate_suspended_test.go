@@ -1,20 +1,5 @@
 package daemon
 
-// A claim the daemon suspended holds no pod update round (dispatch://INFRA-4109 R1, R3,
-// verification's c-suspended-asked). Such a claim, suspended by the daemon's own rule, by a
-// root's exit, by an idle release or by an unknown source (supervise's Claim.PassedOverByRound),
-// runs no process and no turn in the pod. So the round does not ask it, wait for it, wake it or
-// resume it. What it left unpushed is on the pod's disk, which the replacement reads first,
-// through a role whose process runs in the pod (R7 of #5285): the replacement
-// names on its line each claim it did not wait for and what the read found. A read that finds
-// work, or that fails, keeps the pod over a drift its roles can keep working under
-// (round_unread_disk_test.go holds that); over a drift that breaks the pod the replacement is
-// made, and the issue's architect is told what it took. An operator's suspension still holds the
-// round past its bound.
-//
-// These cases drive the pod-update rig of podupdate_test.go. The suspended claims are seeded in
-// the store and restored as a boot restores them (newPodUpdateRig's sup.restore).
-
 import (
 	"context"
 	"errors"
@@ -35,43 +20,21 @@ import (
 )
 
 const (
-	// passedOverHead is the working-copy commit every read these tests script answers.
-	passedOverHead = "3f9a0c4e1b7d52a8c6e0f1d2b3a4c5d6e7f80912"
-	// passedOverCommit is the one commit that no branch or tag on origin holds, where a read
-	// finds one.
+	passedOverHead   = "3f9a0c4e1b7d52a8c6e0f1d2b3a4c5d6e7f80912"
 	passedOverCommit = "8c2e4a6b0d1f3e5a7c9b1d3f5a7c9e1b3d5f7a9c"
 )
 
-// errPassedOverRead is a read of the workspace that fails, as the Sandbox runtime answers a read
-// the role's shim refused.
 var errPassedOverRead = errors.New("the shim refused workspace-work: jj log: the working copy is stale")
 
 var (
-	// passedOverWorkers are the two ready workers of R3's round, each with a process in the pod.
-	passedOverWorkers = []claim.Role{claim.RoleImplementer, claim.RoleTester}
-	// passedOverSuspended are its two claims the daemon suspended: the planner by the daemon's
-	// own rule and the reviewer by an idle release (replacedOverPassedOverClaims).
+	passedOverWorkers   = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	passedOverSuspended = []claim.Role{claim.RolePlanner, claim.RoleReviewer}
 )
 
-// suspendedRole is a claim with a session that by suspended, as the store holds it and a boot
-// restores it: the session is kept, and no process runs.
 func suspendedRole(role claim.Role, by supervise.SuspendSource) podUpdateRole {
 	return podUpdateRole{role: role, state: supervise.StateSuspended, session: true, contract: api.DaemonAPIVersion(), suspendedBy: by}
 }
 
-// replacedOverPassedOverClaims carries R3's round to its replacement: two ready workers and two
-// claims the daemon suspended (passedOverSuspended). script gives the issue's workspace what the
-// read finds there, and drift is what the round is opened over. The round opens, both workers are
-// asked and answer, and the sweep replaces the pod. What every such round shows whatever the read
-// found is held here, and the replacement's line is returned:
-//
-//   - the pod is replaced once, at the held clock the round opened at, long before its bound;
-//   - the workspace is read once, through the worker whose process the pod is replaced through,
-//     and the replacement made comes straight after that read, with no refusal between;
-//   - neither suspended claim is asked (no update-ask row, no publish to its topic), woken or
-//     resumed (no Resume call), and each is still suspended once the round is over;
-//   - no decline is recorded: the round replaced the pod, so it kept none.
 func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUpdateRig)) (*podUpdateRig, map[string]any) {
 	t.Helper()
 	rig := newPodUpdateRig(t,
@@ -96,9 +59,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	for _, role := range passedOverWorkers {
 		rig.signal(role, "a1b2c3d")
 	}
-	// Nothing is deciding when the sweep reads the claims, so the first sweep after the answers
-	// is the one that replaces the pod, and the read cannot be followed by a refusal that a
-	// machine mid-decision would cause (masked).
 	rig.settleAll()
 	replaced := rig.awaitReplacement(1, "once both workers answered")
 
@@ -212,8 +172,6 @@ func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 // to do that work again.
 func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 	t.Parallel()
-	// commitRead scripts a read that finds one unpushed commit, and foundCommit holds the
-	// replacement's line to that read, whatever the disk.
 	commitRead := func(rig *podUpdateRig) {
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	}
@@ -223,25 +181,16 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 			t.Errorf("the replacement's line names the read %+v, want one that found the commit %s", line, passedOverCommit)
 		}
 	}
-	// madeBefore and madeAfter are when the issue's Sandbox made its kept volume: before the
-	// round opened, and after it.
 	madeBefore, madeAfter := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
-		name   string
-		script func(*podUpdateRig)
-		// line holds the replacement's line to what the read found.
-		line func(t *testing.T, line map[string]any)
-		// says is what the message must carry of the read.
-		says string
-		// keptVolumeAt is when the issue's Sandbox made the kept volume that is the pod's disk, as
-		// roundKeptVolume reads it. nil is an ephemeral disk, which goes with the pod. Only a kept
-		// volume made before the round opened is one that the issue's next pod mounts.
+		name         string
+		script       func(*podUpdateRig)
+		line         func(t *testing.T, line map[string]any)
+		says         string
 		keptVolumeAt *time.Time
 	}{
 		{name: "an unpushed commit", script: commitRead, line: foundCommit, says: passedOverCommit},
 		{name: "an unpushed commit on a kept volume", script: commitRead, line: foundCommit, says: passedOverCommit, keptVolumeAt: &madeBefore},
-		// A Sandbox made after the round opened holds a new volume, which holds nothing of the
-		// round's pod.
 		{name: "an unpushed commit on a kept volume made after the round opened", script: commitRead, line: foundCommit, says: passedOverCommit, keptVolumeAt: &madeAfter},
 		{
 			name:   "a read that fails",
@@ -275,8 +224,6 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 					t.Errorf("the message does not name %q:\n%s", want, messages[0])
 				}
 			}
-			// kept is whether the disk is a kept volume that the issue's next pod mounts
-			// (roundKeptVolume): one made before the round opened.
 			kept := tc.keptVolumeAt != nil && tc.keptVolumeAt.Before(podUpdateStart)
 			if kept {
 				if line["keptVolume"] != true {
@@ -345,8 +292,6 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's answer at, want none", n)
 	}
 
-	// The lock is taken on a context the pool sees no hold on, as a second session of the
-	// database takes it, and it is let go before the rig stops the machines.
 	lock, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the locking transaction: %v", err)
@@ -437,8 +382,6 @@ func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T
 // through: a turn after a read voids it, so no read is kept for a later sweep.
 func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 	t.Parallel()
-	// No claim is passed over: two workers that answer, and a failed claim the round does not
-	// wait for either. The line names the failed claim and the read, which found nothing.
 	t.Run("no claim passed over", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
 			podUpdateRole{role: claim.RolePlanner, state: supervise.StateFailed, session: true, contract: api.DaemonAPIVersion()})
@@ -461,12 +404,6 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 	})
 
-	// A claim the daemon suspended, the architect, sorts first in the group and has no process.
-	// The one worker, the implementer, runs in the pod. Nothing is read while the implementer has
-	// not answered. Once it answers, the last word refuses the replacement three times, each time
-	// over a turn that starts while the replacement waits for the pod's launch turn, and then the
-	// runtime fails the replacement once. The workspace is read before each of the five asks,
-	// through the implementer, and nobody is told: each read found nothing.
 	t.Run("before each of the sweeps that replace nothing", func(t *testing.T) {
 		rig := newPodUpdateRig(t, suspendedRole(claim.RoleArchitect, supervise.SuspendedByDaemon), readyWorker(claim.RoleImplementer))
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead})
@@ -521,8 +458,6 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 		wantField(t, lines[0], "notWaitedFor", claim.RoleArchitect)
 	})
 
-	// The round's bound lets the replacement through over a worker that never answered. The read
-	// is made all the same, past the bound, and it found nothing, so nobody is told.
 	t.Run("at the bound over a claim that has not answered", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
 			suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))

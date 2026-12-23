@@ -44,8 +44,6 @@ func TestAReleaseThatSuspendsNoRoleEndsNoWake(t *testing.T) {
 			t.Fatalf("record the release of the pod no claim owns: %v", err)
 		}
 
-		// Every wake runs through here, the workflow's four inside a fact's transaction and the
-		// outbox's delivery wake in one of its own, so one pairing holds for all of them.
 		records := podRecords(t, st)
 		inTx(t, st, func(tx pgx.Tx) error {
 			taken, err := records.TakePodWake(ctx, tx, rootIssue, "legion-legion-legion-208-architect", claim.RoleArchitect, pods.WakeDelivery, at, 0)
@@ -82,10 +80,6 @@ func TestAReleaseThatSuspendsNoRoleEndsNoWake(t *testing.T) {
 			t.Fatalf("record the wake of the architect: %v", err)
 		}
 
-		// The premise of reading the newest release alone is that the claim of an older one has
-		// been released again since. A release that changes no claim makes that premise false:
-		// the architect is still released, still woken, and still without a first turn, which is
-		// exactly the stranded claim the report is for.
 		if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue,
 			Generation: 1, At: at.Add(30 * time.Minute)}); err != nil {
 			t.Fatalf("record the release of the pod no claim owns: %v", err)

@@ -35,8 +35,6 @@ func TestTheProjectKindDueIndexMatchesTheCodeDefinition(t *testing.T) {
 		t.Fatalf("outbox_project_kind_due index not found: %v", err)
 	}
 	t.Logf("index predicate: %s", predicate)
-	// pg_get_expr returns either '{kind1,kind2}'::text[] or ARRAY['kind1'::text, 'kind2'::text, ...].
-	// Extract kind names from both forms.
 	re := regexp.MustCompile(`'([a-z_]+)'`)
 	matches := re.FindAllStringSubmatch(predicate, -1)
 	if len(matches) == 0 {

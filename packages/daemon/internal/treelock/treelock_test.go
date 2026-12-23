@@ -21,8 +21,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testpg.Main("legion_treelock_test", func() int { return testwait.Run(m) }))
 }
 
-// runnerHeld is ctx carrying a held record of one transaction of project, opened at iso, marked as
-// the runner's: the test's own transaction stands for one store.TransactScoped opened.
 func runnerHeld(ctx context.Context, project string, iso pgx.TxIsoLevel) context.Context {
 	ctx = treelock.WithHeld(ctx, project, iso)
 	treelock.HeldOf(ctx).MarkRunner()
@@ -192,7 +190,6 @@ func TestASavepointRolledBackForgetsItsTreeKeys(t *testing.T) {
 	ctx := context.Background()
 	innerFailure := errors.New("roll back the joined write")
 	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The outer transaction stands for the runner's, which takes nothing before this join.
 		treelock.HeldOf(ctx).MarkRunner()
 		before := treelock.HeldOf(ctx).Mark()
 		err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -434,7 +431,6 @@ func TestATakeOnAConnectionNotCountedInFactsIsRefusedBeforeItSends(t *testing.T)
 	}
 }
 
-// advisoryLocks is how many advisory locks tx's backend holds or waits for.
 func advisoryLocks(t *testing.T, ctx context.Context, tx pgx.Tx) int {
 	t.Helper()
 	var n int
@@ -444,7 +440,6 @@ func advisoryLocks(t *testing.T, ctx context.Context, tx pgx.Tx) int {
 	return n
 }
 
-// twoCallsDeep is take behind two calls of helpers, as a *Tx helper's take sits under its caller.
 func twoCallsDeep(take func(context.Context, pgx.Tx) error) func(context.Context, pgx.Tx) error {
 	inner := func(ctx context.Context, tx pgx.Tx) error { return take(ctx, tx) }
 	return func(ctx context.Context, tx pgx.Tx) error { return inner(ctx, tx) }

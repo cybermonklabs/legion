@@ -72,8 +72,6 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 	}
 }
 
-// listingManager is a key-mode Manager whose GitHub lists the App's installations as listing, one
-// page of them, and answers nothing else.
 func listingManager(t *testing.T, listing string) *Manager {
 	t.Helper()
 	_, key := testAppKey(t)
@@ -137,8 +135,6 @@ func TestAPermissionThatIsNoStringFailsNoListing(t *testing.T) {
 	}
 }
 
-// grantOf is the contents access the listing test's nth installation is granted, read or write by
-// turns, so each installation's permissions are its own.
 func grantOf(n int) string {
 	if n%2 == 0 {
 		return "read"

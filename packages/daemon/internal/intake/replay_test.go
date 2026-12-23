@@ -22,15 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replayNow is the clock of the replay tests: the give-ups are recorded before it, and every
-// replay and discard happens at it.
 var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// replaySpec is consumerSpec at replayNow, for the replay tests that t runs, reading each Dispatch
-// fact back from feed, the fake Dispatch the test stores its events in. Its acknowledgement window
-// is a hang guard, not the subject: it bounds each statement a replay makes, which consumerSpec's
-// 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is
-// testwait.Remaining (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
@@ -39,8 +32,6 @@ func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSp
 	return spec
 }
 
-// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, counted as the daemon's own
-// pool is (testpg.ForProject), applying with handlers.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
 	giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
@@ -50,16 +41,11 @@ func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...H
 	return giveUps
 }
 
-// storedGiveUp records data, the message consumer delivered on subject at stream sequence seq, as
-// the intake records a decoded message it gives up at its bound after deliveries deliveries
-// (NoteFailure, then GiveUpIntakeMessage), with the fact's source and event id, and answers the
-// record.
 func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, deliveries int) record.IntakeFailure {
 	t.Helper()
 	return storedGiveUpOf(t, pool, intakeTestMessage(consumer, subject, data, seq), deliveries)
 }
 
-// storedGiveUpOf is storedGiveUp of message, which the test built.
 func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, deliveries int) record.IntakeFailure {
 	t.Helper()
 	consumer, seq := message.Consumer, message.StreamSeq
@@ -88,9 +74,6 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 	return given
 }
 
-// storedUndecodable records data, the message consumer delivered on subject at stream sequence
-// seq, as given up at its first delivery for not decoding, with decodeError as its error
-// (RecordUndecodable), and answers the record.
 func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, decodeError string) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -114,8 +97,6 @@ func intakeTestMessage(consumer, subject string, data []byte, seq uint64) record
 		StoredAt: replayNow.Add(-2 * time.Hour), Payload: data}
 }
 
-// replayIssueEnvelope is Dispatch's event id on CAPTURE issue key, under the event id
-// dispatch-<id>, once feed stores it.
 func replayIssueEnvelope(t *testing.T, feed *dispatchFeed, key string, id int64) []byte {
 	t.Helper()
 	return feed.published(t, fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated",`+
@@ -123,14 +104,10 @@ func replayIssueEnvelope(t *testing.T, feed *dispatchFeed, key string, id int64)
 		`"labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key))
 }
 
-// replayIssueSubject is the subject of replayIssueEnvelope's event on key.
 func replayIssueSubject(key string) string {
 	return "notifications.dispatch.issue." + key + ".issue.updated"
 }
 
-// replayedRecord is give-up id as the record keeps it after a replay or a discard, read through the
-// record's own read (intakeRecords): its error, its claim, its latest close and its discard are
-// what the tests here read of it.
 func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFailure {
 	t.Helper()
 	for _, f := range intakeRecords(t, pool) {
@@ -142,7 +119,6 @@ func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFai
 	return record.IntakeFailure{}
 }
 
-// processedFacts is how many facts processed_events holds, and how many of source's eventID.
 func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (all, these int) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2) from processed_events`,
@@ -152,8 +128,6 @@ func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (a
 	return all, these
 }
 
-// keysHandler is a handler that keeps the issue key of each Dispatch issue fact it is handed, in
-// order, and fails the keys in fail.
 type keysHandler struct {
 	mu   sync.Mutex
 	keys []string
@@ -318,9 +292,7 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 		consumer string
 		subject  string
 		data     func(t *testing.T, feed *dispatchFeed) []byte
-		// heard is the repositories GitHub intake hears at the replay, the spec's when nil; the
-		// message was given up while sjawhar/legion was heard (storedGiveUp).
-		heard []ghrepo.Repository
+		heard    []ghrepo.Repository
 	}{
 		{name: "a review of another repository's pull request, which decodes to no fact", consumer: githubConsumerName("CAPTURE"),
 			subject: "notifications.github.sjawhar.legion.pr.42.review", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "review.json") },
@@ -606,8 +578,6 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 	}
 }
 
-// beginCountingPool counts the transactions it begins, which a refusal made before any statement
-// begins none of.
 type beginCountingPool struct {
 	*pgxpool.Pool
 	begun atomic.Int32

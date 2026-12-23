@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// probeBootConfig is a Kubernetes daemon's configuration over the cluster at server, with the whole
-// workflow configured, whose Postgres cannot be reached, whose NATS listens nowhere and whose
-// Dispatch counts every request it gets: a probe-boot that opened its store, connected to NATS or
-// asked Dispatch anything would fail or show it.
 func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32) {
 	t.Helper()
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
@@ -34,16 +30,12 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(dispatch.Close)
-	// On dispatch_token_broker, as every daemon that configures dispatch_url is (readBoot): a
-	// probe-boot trades nothing and reads no Dispatch credential, so the broker is never asked.
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatch.URL, true
 	cfg.NatsURLs = []string{"nats://127.0.0.1:1"}
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	return cfg, &dispatched
 }
 
-// agentSandboxCluster is an API server with Agent Sandbox installed and no Sandbox in the
-// namespace, recording each request it is sent.
 func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,8 +65,6 @@ func agentSandboxCluster(t *testing.T, requests *[]string, mu *sync.Mutex) *http
 	return server
 }
 
-// recordedProber is the image probe probeBoot is handed: it records what it was built from and
-// probed with, and answers report.
 type recordedProber struct {
 	report bootprobe.ImageReport
 	probed []sandbox.ImageProbe

@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdingBroker is POST /v1/oauth/exchange/pod-sessions as a server serves it, with the pod
-// and session the test registers: each write is committed, its thumbprint becoming the row's
-// binding, and then answered. When holdNext is set, the next write is held open until release
-// closes, and committed then — whether or not the caller is still waiting, as a server that
-// received a write commits it — and committed closes once it has been.
 type holdingBroker struct {
 	t         *testing.T
 	pod       string
@@ -72,9 +67,6 @@ func (b *holdingBroker) seen() ([]string, string) {
 	return slices.Clone(b.events), b.row
 }
 
-// renewalTimers is the clock the registrations renew by, fired by hand: firing a timer advances
-// the shared machine clock to that timer's due moment without firing unrelated machine timers,
-// so the client's limiter sees the elapsed wait.
 type renewalTimers struct {
 	clock   *fakeClock
 	mu      sync.Mutex
@@ -106,7 +98,6 @@ func (r *renewalTimers) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the earliest timer neither fired nor stopped.
 func (r *renewalTimers) fire() {
 	_ = r.fireNextBefore(time.Time{})
 }
@@ -146,8 +137,6 @@ func (r *renewalTimers) armedCount() int {
 	return n
 }
 
-// clientRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as the
-// daemon's adapter wires it, on the test's renewal timers.
 type clientRegistrar struct {
 	client *cipher.Client
 	timers *renewalTimers
@@ -268,8 +257,6 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	}
 }
 
-// keyRecorder is a Registrar that records the thumbprint, the generation and the claim's-current-
-// generation reader of every registration a machine starts.
 type keyRecorder struct {
 	mu      sync.Mutex
 	keys    []string
@@ -395,7 +382,6 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 		t.Fatalf("after the relaunch the first process's registration reads the claim's generation as %d, want 2, the claim's current one", got)
 	}
 
-	// Read while a decision holds the machine's lock: it must not wait on it.
 	h.m.mu.Lock()
 	read := make(chan uint64, 1)
 	go func() { read <- first() }()

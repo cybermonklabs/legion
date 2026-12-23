@@ -79,7 +79,6 @@ func AppRoleFor(role claim.Role, deployed DeploymentApps, planned Planned) (AppR
 	return "", fmt.Errorf("the role %s is none of Legion's, and %w", role, ErrRoleNotDefined)
 }
 
-// legionTypes is Legion's five types (plan.BuiltinTypes), which LeaseRoleFor reads.
 var legionTypes = plan.BuiltinTypes()
 
 // LeaseRoleFor is the role a lease of role tells its token_command (TokenCommandRole), the one
@@ -120,12 +119,8 @@ func LeaseRoleFor(role claim.Role, deployed DeploymentApps, types DeploymentType
 // roleApps), whose Plan is the daemon's one reader of a role of a plan.
 type RoleApps struct {
 	Deployed DeploymentApps
-	// Types is the type of each role of Deployed, which names such a role to a token_command
-	// (LeaseRoleFor); nil knows none.
-	Types DeploymentTypes
-	// Plan is what the plan in force of issue says of role; nil reads no plan, so a role of a plan
-	// acts as no App.
-	Plan func(ctx context.Context, issue string, role claim.Role) (Planned, error)
+	Types    DeploymentTypes
+	Plan     func(ctx context.Context, issue string, role claim.Role) (Planned, error)
 }
 
 // Of is the App of role for a claim of issue: AppRoleFor, with the plan of issue read once for
@@ -142,10 +137,6 @@ func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRol
 	return AppRoleFor(role, a.Deployed, planned)
 }
 
-// lease is role's App for a claim of issue (Of) and the role its leases tell that App's
-// token_command (LeaseRoleFor), from one read of the plan. named says whether the App's leases
-// tell their role (leaseRoleNamer); where it says not, as for an App the daemon holds a key for, no
-// role is chosen and none is answered, so the App alone decides that role's bundle.
 func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, error) {
 	planned, err := a.planned(ctx, issue, role)
 	if err != nil {
@@ -162,8 +153,6 @@ func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, name
 	return app, leaseRole, nil
 }
 
-// planned is what the plan in force of issue says of role, read for a role that is none of
-// Legion's on a claim of an issue (Of), and nothing otherwise.
 func (a RoleApps) planned(ctx context.Context, issue string, role claim.Role) (Planned, error) {
 	if a.Plan == nil || issue == "" || plan.IsLegionName(string(role)) {
 		return Planned{}, nil

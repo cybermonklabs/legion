@@ -108,9 +108,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	claims := make(map[claim.Token]struct{})
 	launch := func(issue string, role claim.Role) claim.Token {
 		t.Helper()
-		// The root's roles keep the session named for their role, which the ask below names as its
-		// author; a child's claim of the same role registers a session of its own, since the
-		// daemon holds each session id to the first claim that recorded it.
 		session := "ses-" + string(role)
 		if issue != root {
 			session = "ses-" + issue + "-" + string(role)
@@ -224,15 +221,9 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	putOutboxIssue(t, pool, records, runningIssue)
 	working(tester, "running-task", phase.Testing)
 	working(implementer, "check-task", "")
-	// The check names the run it opened in, as every check workflow's openCheck opens does
-	// (Generation and OpenedGeneration): a check of no generation is one an older binary opened,
-	// which no close of an earlier run's checks takes (workflow's ofRunBefore).
 	check := openCheck(issues[4], "merged")
 	check.Generation, check.OpenedGeneration = issues[4].Generation, issues[4].Generation
 	putProductionCheck(t, pool, records, check)
-	// The check is of the child's merge, which the record keeps whole (its final head and base): the
-	// todo on the merged child starts its next change at once, which closes the open check not_run
-	// and stops no claim (D6 and D17 of the done-by-checks plan).
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.PutMergeSnapshot(ctx, tx, checking, record.Merge{Number: check.Number, Head: "head-42", SHA: check.MergeSHA,
 			Base: "main", Repo: check.Repo, MergedAt: time.Now().Add(-time.Hour)})
@@ -247,9 +238,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 
 	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
 	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	// The todo on the merged child is a request that starts its next change, which closes the check
-	// not_run (D6); a re-entry, which keeps the check open through the new run, takes a child whose
-	// work never merged.
 	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
 		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
 	}
@@ -264,13 +252,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen("boot, tick, and outbox drain")
 
-	// The idle release is the one exception that acts on an issue still in the workflow, so a
-	// pass of the tick with release on has to leave this tree as it found it: every pod here took
-	// a turn a moment ago, so none of them is idle. The inputs the rule reads outside the issue
-	// record are all given to it — the Envoy listener reporting itself ready, the pods on the
-	// configured image, and every claim on the daemon's plugin contract having reported what it
-	// is doing since its last turn — so what keeps these pods is the rule itself, not an input it
-	// could not read.
 	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
 		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
 		t.Fatalf("seed the listener's report: %v", err)
@@ -341,10 +322,6 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 		})
 	}
 
-	// The owner's stop of a task stops the process of the step it ran and keeps the session, in
-	// one op of its own, step_stop, so it is told from the suspend of an issue the workflow takes
-	// out: the issue stays in the workflow, held from the step's phase for the stopped task. An
-	// issue with no plan rows has no task to stop, so the same stop writes nothing.
 	for _, planned := range []bool{true, false} {
 		name := "a stopped task"
 		if !planned {
@@ -364,9 +341,6 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil || !planned {
 					return err
 				}
-				// Task a needs the issue seed's default task, so a is the plan's one task that no task
-				// needs, as intake requires (record.HoldPlanSinks): a plan of two such tasks holds
-				// the issue, and its owner's stop of a task is refused for the hold.
 				v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
 				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
 					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{stepplan.DefaultTask}}
@@ -419,11 +393,6 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 		})
 	}
 
-	// The idle release, the other exception that acts on an issue still in the workflow: its pod has
-	// had no turn in progress and no turn due for the idle period, so every live claim of it is
-	// suspended with the source `released` and its session kept. It writes neither the `suspend`
-	// op of a stop that ends a phase nor the `issue_close` of an issue that left the workflow,
-	// but its own: one `release` supervise row per live role, then the `issue_release` teardown.
 	t.Run("idle release", func(t *testing.T) {
 		ctx := context.Background()
 		rig := newIdleRig(t)

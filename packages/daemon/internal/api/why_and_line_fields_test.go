@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// whyAndLineFieldsState is waitingLineState carrying both halves of whyAndLineFieldsContract:
-// every member of the line carries the sentence the projection renders for it
-// (WaitingLineView.Reason) beside the part, kind, ranks and slot it already had, and its issue
-// carries that same answer under `why`; LEGION-60, an issue whose claim has stopped, carries a
-// `why` and stands in no line at all, so the strip is read on an issue of each kind — one that
-// keeps a `waitingLine` the earlier contract describes, and one that keeps no key of either.
 func whyAndLineFieldsState() State {
 	state := waitingLineState()
 	reasons := map[string]string{
@@ -26,8 +20,6 @@ func whyAndLineFieldsState() State {
 	issues := make(map[string]Issue, len(state.Issues)+1)
 	for key, issue := range state.Issues {
 		if issue.WaitingLine != nil {
-			// The member is rebuilt rather than written through: waitingLineState's own views
-			// are what TestWaitingLinePartAndKeyAreServedOnTheWire holds to the wire.
 			member := *issue.WaitingLine
 			member.Reason = reasons[key]
 			issue.WaitingLine = &member
@@ -42,11 +34,6 @@ func whyAndLineFieldsState() State {
 	return state
 }
 
-// whysServed is the `why` of every issue of a state body that carries one, by issue key. The
-// key is read by name out of the marshalled body, as waitingLinesServed reads the places,
-// because whether the key is on the wire at all is what the strip is read by: an issue served
-// to a caller below whyAndLineFieldsContract is to carry no such key, whether that caller's own
-// schema would refuse one it does not name or quietly drop it.
 func whysServed(t *testing.T, body []byte) map[string]WhyView {
 	t.Helper()
 	answers := make(map[string]WhyView)
@@ -60,11 +47,6 @@ func whysServed(t *testing.T, body []byte) map[string]WhyView {
 	return answers
 }
 
-// jsonFields is one JSON object as the keys it writes, each left as the JSON text that stands
-// for it, which is the shape both readers of a member of the line work in (lineFieldsOf and
-// waiting_line_parts_test.go's waitingLineFieldsServed). what names the object in a failure,
-// since the two reach it from different places: one off the wire by issue key, the other from
-// the view the fixture holds.
 func jsonFields(t *testing.T, what string, object []byte) map[string]string {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -78,9 +60,6 @@ func jsonFields(t *testing.T, what string, object []byte) map[string]string {
 	return written
 }
 
-// lineFieldsOf is one member view as the keys it writes on the wire, in the shape
-// waitingLineFieldsServed reads a served member in: the fields the view holds facts for, each
-// left as its JSON text, which is what a caller at the contract is to be served.
 func lineFieldsOf(t *testing.T, view WaitingLineView) map[string]string {
 	t.Helper()
 	encoded, err := json.Marshal(view)
@@ -90,8 +69,6 @@ func lineFieldsOf(t *testing.T, view WaitingLineView) map[string]string {
 	return jsonFields(t, "the member read back", encoded)
 }
 
-// fieldNames is the keys of one served member, sorted, for a failure that names what reached the
-// wire rather than printing two objects to be compared by eye.
 func fieldNames(fields map[string]string) []string {
 	return slices.Sorted(maps.Keys(fields))
 }
@@ -117,8 +94,6 @@ func TestWaitingLineContractBands(t *testing.T) {
 		}
 	}
 
-	// The first band: below the contract that added the field, no member of the line and no
-	// issue carries a key of either half.
 	below := stateFrom(t, state, statePodAddr+":4100", podClaims(waitingLineContract-1))
 	if served := waitingLineFieldsServed(t, below); len(served) != 0 {
 		t.Errorf("the pod below %d is served the members %+v, want none: the field is not its contract's",
@@ -129,10 +104,6 @@ func TestWaitingLineContractBands(t *testing.T) {
 			waitingLineContract, answers)
 	}
 
-	// The second band: from the contract that added the field to the one below the contract
-	// that added these, the member carries its place and its length and nothing else, and no
-	// issue carries an answer. Both edges of the band are read, since a strip applied at the
-	// wrong edge would serve one of them a body of the band beside it.
 	for _, contract := range []int{waitingLineContract, whyAndLineFieldsContract - 1} {
 		body := stateFrom(t, state, statePodAddr+":4100", podClaims(contract))
 		served := waitingLineFieldsServed(t, body)
@@ -159,8 +130,6 @@ func TestWaitingLineContractBands(t *testing.T) {
 		}
 	}
 
-	// The third band: at the contract that added them, every field the member holds a fact for
-	// reaches the wire, `reason` among them, and so does the answer of every issue carrying one.
 	at := stateFrom(t, state, statePodAddr+":4100", podClaims(whyAndLineFieldsContract))
 	served := waitingLineFieldsServed(t, at)
 	for _, key := range state.Admission.Waiting {

@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The two experiments every test here declares, each with one arm that names an overlay and an
-// instructions file and one control arm that names neither: alpha's overlays and beta's are two
-// lists of their own, so the order of the two in a launch's values can only come from the order
-// the project's file declares them in.
 var (
 	alphaOverlays = []string{"/etc/legion-alpha/alpha.yml", "/etc/legion-alpha/alpha-extra.yml"}
 	betaOverlays  = []string{"/etc/legion-beta/beta.yml"}
 )
 
-// twoExperimentVariants are the arms of the two experiments as the runtime is handed them
-// (Options.ExperimentVariants, experiment.DeclaredVariants' order): every arm of the first
-// experiment, then every arm of the second.
 func twoExperimentVariants() []runtime.Variant {
 	return []runtime.Variant{
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
@@ -33,11 +26,6 @@ func twoExperimentVariants() []runtime.Variant {
 	}
 }
 
-// twoExperimentRuntime is a fake server runtime of a deployment declaring both experiments, on
-// stateDir, with the operator's own overlay and baselineRoleFiles as role_config_files, so two
-// launches over one state directory differ by the spec alone. reversed is the same deployment
-// whose file declares beta before alpha: the negative control, which the runtime is handed in
-// that order and nothing else distinguishes.
 func twoExperimentRuntime(t *testing.T, stateDir string, reversed bool) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
@@ -51,10 +39,6 @@ func twoExperimentRuntime(t *testing.T, stateDir string, reversed bool) *fakeSer
 	})
 }
 
-// drawnIntoBoth is f's launch of role for a tree drawn into the `on` arm of both experiments,
-// with the daemon's copies of the two arms' instructions written under dir, since a pane's
-// launch reads every prompt file. reversed is the same launch under the file that declares beta
-// first: the arms reach the spec in the file's order, which is the one thing the two differ by.
 func drawnIntoBoth(t *testing.T, f *fakeServerRuntime, dir string, role claim.Role, reversed bool) runtime.SpawnSpec {
 	t.Helper()
 	write := func(name, text string) string {
@@ -83,14 +67,8 @@ func drawnIntoBoth(t *testing.T, f *fakeServerRuntime, dir string, role claim.Ro
 	return spec
 }
 
-// armInstructions are the texts drawnIntoBoth writes as the two `on` arms' instructions, by file
-// name, each written with a trailing newline the composed prompt drops.
 var armInstructions = map[string]string{"alpha-on.md": "Alpha instructions.", "beta-on.md": "Beta instructions."}
 
-// panePrompt is the system prompt the pane's Oh My Pi is started with: the contents of the file
-// the one --append-system-prompt word of the pane's shell command names, read as Oh My Pi reads
-// it. The word is the command's last, and is unquoted as the pane's shell unquotes it
-// (shellprefix.Word: bare, or single-quoted with each `'` closed, escaped and reopened).
 func panePrompt(t *testing.T, role claim.Role, argv []string) string {
 	t.Helper()
 	_, word, ok := strings.Cut(argv[len(argv)-1], "--append-system-prompt ")
@@ -169,13 +147,11 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	// One spec for both launches, so the two differ by the arms the spec carries alone.
 	control := twoExperimentRuntime(t, stateDir, false).spec(t, claim.RoleTester)
 	control.Variants = []runtime.Variant{{Experiment: "alpha", Name: "off"}, {Experiment: "beta", Name: "off"}}
 	none := control
 	none.Variants = nil
 
-	// Both launches write the one prompt file of the claim, so each is read before the next.
 	withControl, controlPairs := newWindow(t, twoExperimentRuntime(t, stateDir, false), control)
 	controlPrompt := panePrompt(t, claim.RoleTester, withControl)
 	without, nonePairs := newWindow(t, twoExperimentRuntime(t, stateDir, false), none)

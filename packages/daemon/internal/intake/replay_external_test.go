@@ -40,8 +40,6 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 	records := record.NewStore()
 	seedRunningTree(t, pool, project, root, repo)
 
-	// The event Dispatch wrote at sequence 3, given up and kept whole; Dispatch has run to 9 since,
-	// and the child's title changed.
 	event, err := json.Marshal(map[string]any{"id": 30, "issue_key": child, "seq": 3, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "user", "id": "a-person"},
 		"payload": map[string]any{"key": child, "status": "todo", "title": "the title of the old event", "rank": "A", "parent": root,
@@ -70,8 +68,6 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 
 	var prepared atomic.Int32
 	rootKey := root
-	// Dispatch stores the given-up event still, under its id and its issue, so the replay reads it
-	// back (ConsumerSpec.ReadDispatchEvent) and applies it.
 	spec := intake.ConsumerSpec{Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the child replay's spec"),
 		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

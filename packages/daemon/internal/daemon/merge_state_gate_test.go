@@ -121,8 +121,6 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 
 	gate := newQueryGate(0.25)
 	ctx := context.Background()
-	// The query times itself, from its first statement to its last: the gate's own timing, which
-	// it paces by, begins before the first and ends after the last, so it is no shorter.
 	var end, start time.Time
 	var took time.Duration
 	err := gate.run(ctx, func() error {

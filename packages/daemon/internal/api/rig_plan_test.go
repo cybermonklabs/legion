@@ -59,19 +59,11 @@ func TestRigPlanCheck(t *testing.T) {
 		holds  string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader gives this plan to learn whether the label refuses an
-		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
-		// above, whose reviewer attests the task, is its control.
 		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
-		// A step of a role neither the deployment nor the plan defines is refused at every label
-		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
-		// of one plan takes one.
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
-		// The same plan with the role given as the deployment's is taken.
 		{"a deployment role given in the request is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, []rigPlanRole{{Name: "rig-prober", Type: plan.TypeReview, PromptFile: "/roles/prober.md"}}, http.StatusOK, `"id":"rig-a"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// register_plan takes a document by its Dispatch id, a UUID.
 			got := rigPlanCheck(t, rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks, Roles: tc.roles})
 			if got.Status != tc.want || !strings.Contains(got.Body, tc.holds) {
 				t.Fatalf("register_plan answered %d %s, want %d with a body holding %s", got.Status, got.Body, tc.want, tc.holds)
@@ -80,8 +72,6 @@ func TestRigPlanCheck(t *testing.T) {
 	}
 }
 
-// rigPlanRequest is the request of label-texts.sh plan-check (PlanRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
 type rigPlanRequest struct {
 	ArtifactID    string         `json:"artifactId"`
 	Version       int            `json:"version"`
@@ -97,23 +87,17 @@ type rigPlanBlock struct {
 	Text       string            `json:"text"`
 }
 
-// rigPlanRole is the launch request's deployment-role context. Plan admission needs
-// its name and type, not the prompt's contents.
 type rigPlanRole struct {
 	Name       string    `json:"name"`
 	Type       plan.Type `json:"type"`
 	PromptFile string    `json:"promptFile"`
 }
 
-// rigPlanAnswer is the answer of label-texts.sh plan-check (PlanAnswer): the route's status and
-// its body as text.
 type rigPlanAnswer struct {
 	Status int    `json:"status"`
 	Body   string `json:"body"`
 }
 
-// decodeRigPlanRequest reads a plan request, refusing a field this test does not handle by its
-// name.
 func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -130,12 +114,6 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 	return req, nil
 }
 
-// rigPlanCheck gives req's blocks to Dispatch as version req.Version of the document req.ArtifactID
-// of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
-// req.LatestVersion, and answers what register_plan answers the root's architect for that version.
-// The route answers on the daemon's own workflow (newWorkflowHarness), which judges the version
-// after the route's checks, attestation among it, so the answer is the one a label's daemon
-// gives. The route and the workflow judge against Legion's roles and the request's roles alike.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	roles := plan.BuiltinRoles()

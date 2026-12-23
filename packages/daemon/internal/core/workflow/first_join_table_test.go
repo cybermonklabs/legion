@@ -5,19 +5,6 @@ import (
 	"testing"
 )
 
-// A request for changes at an attester's first join (LEGION 2026-12-19 11:30:16Z). x implements
-// nothing and waits for its first join, with no run of its reviewer yet, when a maintainer requests changes
-// on its pull request at a's head: a goes back to its implementation and x's attestation wait replaces its
-// join wait, with no joined head (the engine's rejectedAttestation and returnAttested, written here as the
-// record they leave). Once a passes again, no report of x's own can ever make its work stand, since its
-// reviewer's start was the one held behind the join, so the settle joins x again. The copy's
-// FirstJoinRules.lean holds the same states (fjState), and Faults/FirstJoinStalls.lean the settle without
-// the rule, which leaves x waiting for its attestation for good.
-//
-// firstJoinSentBack is that state with a in aState and x's joined head joined: a implements and passed at
-// a1; x needs a, reviews (attesting) then accepts, and waits for its attestation at its review, join
-// attempt 1; x's reviewer's row holds the maintainer's request for changes at a1 and no completion; x's
-// fail evidence of a is at entry 0.
 func firstJoinSentBack(aState TaskState, joined string) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
@@ -40,7 +27,6 @@ func firstJoinSentBack(aState TaskState, joined string) State {
 	}
 }
 
-// joinsOf is each join effects asks for task.
 func joinsOf(effects []Effect, task string) []Join {
 	var joins []Join
 	for _, e := range effects {

@@ -18,23 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The reviewer's read-ahead of dispatch://INFRA-3589, finding 2. A root architect's entry start
-// and a production check's look name no phase and wait for no slot, as a wake's own start does
-// (resumeStartRow). Only the wake's start carries the wake's kind (record.SuperviseRequest.WakeKind,
-// wakeStartRow). The reads of the wakes taken while a release stands read a wake's start by that
-// kind: the teardown's pass-over, the cancel's delete and the two retells. So the entry start and
-// the look are work the pod was given, and no wake's.
-
-// entryTask and lookTask are the tasks of the two starts that are no wake's: the root architect's
-// entry start and a production check's look.
 const entryTask, lookTask = "the architect's entry task", "the check's look task"
 
-// wakesBesideWork is a release of the root's pod whose two stops have recorded the implementer and
-// the architect as `released`, and a wake of each taken since: a CI settlement's of the
-// implementer and a role message's of the architect, each with the start the wake queued
-// (queueWakeStart). With entry, the root architect's entry start is queued beside them, and with
-// look, a production check's look of the implementer. It answers the row of the release's
-// teardown.
 func wakesBesideWork(t *testing.T, st *Store, entry, look bool) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -69,8 +54,6 @@ func wakesBesideWork(t *testing.T, st *Store, entry, look bool) int64 {
 	return last
 }
 
-// startsOfTheRoot is each supervise start of the root the outbox holds, in id order, spelled
-// `role|phase|task|wakeKind|entry|checkLook`.
 func startsOfTheRoot(t *testing.T, st *Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select payload->>'role', coalesce(payload->>'phase', ''),
@@ -95,8 +78,6 @@ func startsOfTheRoot(t *testing.T, st *Store) []string {
 	return starts
 }
 
-// The entry start and the look of the two starts that are no wake's, as startsOfTheRoot spells
-// them: neither names a wake's kind.
 const (
 	entryStart = "architect||" + entryTask + "||2|"
 	lookStart  = "implementer||" + lookTask + "|||1"
@@ -578,10 +559,6 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	}
 }
 
-// earlierDaemonsWakes is a release of the root's pod whose two stops have recorded the implementer
-// and the architect as `released`, and a wake of each taken since, each with its start: the
-// architect's start as this daemon's wake queues it, with the wake's detail (queueWakeStart), and
-// the implementer's as an earlier daemon queued it, before a start carried the detail.
 func earlierDaemonsWakes(t *testing.T, st *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -701,23 +678,15 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 	})
 }
 
-// The words of a wake's start in TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith:
-// the detail of a CI settlement, and the review round's sentences that follow the wake's own words.
 const (
 	settledHead    = "head1 failed build"
 	roundSentences = " The review round's two sentences follow the wake's task."
 )
 
-// renderedWake is a stand-in for the workflow's WakeTask, which the store does not import: the
-// words that open the task of a wake of kind and detail, for a session that stop stopped.
 func renderedWake(kind, detail, stop string) string {
 	return "Your " + stop + " session wakes for a " + kind + " wake: " + detail + "."
 }
 
-// retoldWake is a stand-in for the workflow's retells (retellWakeTask). It cuts the words of a
-// wake of kind and detail for a session that from stopped off the start of task, as one prefix,
-// and puts the words for a session that to stopped in their place. A task that does not begin
-// with those words is answered as it is.
 func retoldWake(from, to string) func(kind, detail, task string) string {
 	return func(kind, detail, task string) string {
 		rest, ok := strings.CutPrefix(task, renderedWake(kind, detail, from))
@@ -728,12 +697,6 @@ func retoldWake(from, to string) func(kind, detail, task string) string {
 	}
 }
 
-// wakeOfAnotherKindUnderTheMark is a release of the root's pod whose two stops have recorded the
-// implementer and the architect as `released`, and two wakes of the implementer taken since. The
-// first is a CI settlement's: its resume, and its start, whose task is rendered for that wake
-// (renderedWake). The second is a backstop's, taken once the first resume was closed, with no
-// start of its own. So the implementer's newest resume under the mark is the backstop's, and its
-// one start is the settlement's. It answers the task of that start.
 func wakeOfAnotherKindUnderTheMark(t *testing.T, st *Store) string {
 	t.Helper()
 	ctx := context.Background()

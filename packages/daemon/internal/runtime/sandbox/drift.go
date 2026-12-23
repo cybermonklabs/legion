@@ -23,84 +23,13 @@ var (
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
 
-// A running issue pod whose configuration has drifted is not replaced where it is found: every
-// role of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
-// deletes the disk they work on, with everything unpushed on it. Each reason PodDrift gives has a
-// kind (runtime.DriftKind), declared as one the pod's roles keep working under, which drains, or
-// one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
-// operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
-// an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
-// working on what it was made with, however long, until a release of it builds the next pod from
-// the configuration then. For a kind that breaks the daemon opens an update round over the pod.
-// The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
-// answer (api's claims/ready-for-update), and replaces the pod once every asked role has
-// answered, no turn runs and no claim's activity report holds it (internal/daemon's
-// roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
-// on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
-// pod to name it through; the round itself, its ask and its sweep are the daemon's
-// (internal/daemon).
-//
-// A launch never replaces a live pod a round covers for one of these reasons (relaunch,
-// roundCovers): it keeps the pod and starts its role in it, where the pod was built with that role
-// (a role the deployment defined since waits, runtime.ErrAwaitsPodUpdate), whatever kind the
-// drift is and however old the pod, since a round, or for drift that drains a release, not the
-// launch, is what ends the roles already running there. The one exception is the round's own:
-// where the round over the pod is over and no role process runs in it (Options.RoundPodEnds), the
-// launch replaces the pod as that round's replacement, under the round's mark, rather than start a
-// role the round would end a moment later. A pod no round covers has no such round to wait for,
-// so its launch replaces it for every kind of drift, as every launch did before the round existed
-// — save a launch installing a stale-plugin pair, which replaces such a pod for its shape only
-// where the pod was built on another image (podImageDrift).
-
-// roundCovers is whether an update round can be opened over a pod of kind: the one predicate that
-// says who replaces such a pod when it has drifted, read by both sides of that answer. PodDrift
-// answers nothing for a pod it excludes, so no round is ever opened over one; a launch into a live
-// pod it excludes replaces that pod for the facets its roles' addresses carry, for the
-// ServiceAccount it runs as and for the shape its template was built from (relaunch, movedInPod,
-// accountDrift, shapeDrift), where a launch into a pod it covers keeps the pod — for the account
-// and the image as for every other kind of drift — and leaves it to a release of it where its
-// drift only drains, or to its round where a kind of it breaks, unless that round is over with no
-// role process in the pod, when the launch makes the round's own replacement
-// (Options.RoundPodEnds). A launch installing a stale-plugin pair reads one key of an excluded
-// pod's shape alone, the image (podImageDrift): it replaces a controller pod built on another
-// image, and keeps a controller pod whose other facets alone drifted — its reservation, an
-// operator volume or mount, its disk — and installs the pair into it. A drifted pod a round
-// covers, every issue pod, it keeps as every launch does, whatever of the shape moved, the image
-// included, and installs the pair into it; where that pod's round is over with no role process
-// in it, it makes the round's replacement as every launch does, and installs nothing.
-//
-// A round covers every issue pod and nothing else. The project controller's pod is the one kind it
-// excludes: the controller holds no issue workspace and has nothing to push, so there is nobody in
-// it to task and no disk to protect, and a drift neither its launch nor a round replaced would
-// leave it in the pod it was created in for ever — with no broker, so the token its slack_post is
-// granted never reaches it, with none of the files role_config_files.controller names, and writing
-// its session against the store that pod projects, while nothing said so.
 func roundCovers(kind podKind) bool {
 	_, controller := kind.(controllerPod)
 	return !controller
 }
 
-// podShapeAnnotation records on a pod template's metadata the configuration the pod was built
-// from (podShape). It is written where the template is built (podTemplate) and reaches the cluster
-// with it, so every write of a template records the shape that template has, and no later sweep
-// has to rebuild a launch to learn it: a launch's inputs are an issue's state and freshly minted
-// GitHub App tokens, which a sweep over every pod of the fleet must not mint.
 const podShapeAnnotation = "legion.dev/pod-shape"
 
-// podShapeRecord is what podShapeAnnotation holds: the configuration a pod is built from that no
-// running pod can be changed to carry, so a pod whose own differs from the runtime's now must be
-// replaced to run as a pod created now does. Each field is the operator's or the deployment's own
-// value, never the daemon's own derivation of it, which the daemon changes with its own releases:
-// volumes and mounts are runtime.kubernetes.pod's alone (Options.Pod), and resources the pod
-// kind's one reservation. Sandbox is where a microVM pod runs (sandboxShape), and nil for a gVisor
-// pod, which so records exactly what it recorded before the sandbox setting existed.
-//
-// The field order is fixed and encoding/json's own: Go sorts a map's keys, so a ResourceList
-// encodes the same whatever order it was built in, and a resource.Quantity marshals as its own
-// canonical string. Two equal configurations must never encode differently — every pod of the
-// fleet would read as drifted at once — which TestPodShapeEncodesEqualConfigurationsIdentically
-// holds this to.
 type podShapeRecord struct {
 	Image     string                      `json:"image"`
 	Resources corev1.ResourceRequirements `json:"resources"`
@@ -110,30 +39,6 @@ type podShapeRecord struct {
 	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
 }
 
-// sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass it
-// runs under and the guest memory it asks Kata for (MicroVM.RuntimeClass, MicroVM.DefaultMemory),
-// the ComputeClass whose
-// nodes run it, the StorageClass its disk is on (diskSpec), whether it keeps its volume
-// (keptVolume), and the metadata endpoint its launcher serves, nil for none — each
-// runtime.kubernetes.sandbox.microvm's own (MicroVM). The StorageClass
-// is a microVM issue pod's alone: the controller's disk stays on runtime.kubernetes.storage_class
-// in either sandbox (diskSpec), so the controller's shape records none, and the key is left out of
-// its encoding (omitempty), which changes no issue pod's, whose class is never empty (New refuses
-// an empty one while an issue pod runs in a microVM). A gVisor pod records none
-// (podShapeRecord.Sandbox), so every gVisor shape encodes byte for byte as it did before the
-// setting existed and the setting's arrival drifts no gVisor pod, and the gVisor pods' storage
-// class stays out of every shape as it always was. KeepVolume is written only when it is true, so
-// a shape with keep_volume off, and the controller's, which ignores the setting (keptVolume),
-// encodes byte for byte as it did before that setting existed. The guest memory is written always,
-// so a microVM pod built before the setting, which carries no Kata annotation, reads as drifted,
-// and its next pod asks for the memory. A change of the microVM block's runtime class, guest
-// memory, storage class, keep_volume or metadata endpoint drifts each microVM issue pod and no
-// other, and a change of an issue's sandbox drifts that issue's pod, from null to a microVM or
-// back: drift of the sandbox kind, which drains, so each such pod keeps working until a release
-// of it and its next pod takes the new block. A change of the block's runtime class, guest memory,
-// metadata endpoint or compute class, or of the project's type, has the controller's next launch
-// that installs nothing replace its pod, and a change of the block's storage class or keep_volume
-// alone does not (relaunch, roundCovers).
 type sandboxShape struct {
 	RuntimeClass  string                `json:"runtime_class"`
 	DefaultMemory int                   `json:"default_memory"`
@@ -143,26 +48,11 @@ type sandboxShape struct {
 	Metadata      *sandboxMetadataShape `json:"metadata,omitempty"`
 }
 
-// sandboxMetadataShape is the metadata endpoint a microVM pod's launcher serves, as its shape
-// records it (MetadataEndpoint).
 type sandboxMetadataShape struct {
 	WorkloadPool     string `json:"workload_pool"`
 	IdentityProvider string `json:"identity_provider"`
 }
 
-// podShape is the configuration a pod of kind is built from now, as its template's annotation
-// records it: the image every container runs, the kind's own reservation (podKind.resources), the
-// operator's volumes and mounts, the size of the pod's disk, and, for a pod that runs in a
-// microVM, where that microVM runs, its RuntimeClass and guest memory, and whether the pod keeps
-// its volume (microVM, launch.microVM; nil for a gVisor pod, which records no sandbox), its disk's
-// class an issue pod's alone (microVMDiskClass). An encoding failure is unreachable — every field
-// is an API object, a string, a number or a bool — and is logged and recorded as no shape, compared
-// by image alone.
-//
-// Every field is settled when the runtime is built and never written again, so the runtime calls
-// this once per kind and sandbox, as it is built, and keeps what it answers (podShapes,
-// r.podShapes): the pod template that records a shape and the sweep that compares one read that
-// string.
 func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 	var where *sandboxShape
 	if microVM != nil {
@@ -189,20 +79,11 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 	return string(encoded)
 }
 
-// podShapeKey is what picks the shape a pod is built from and compared with (r.podShapes): its
-// kind, and the sandbox it runs in. An issue pod has one shape per sandbox, and so has the
-// controller's pod, whose sandbox is the project's type (SandboxConfig.Controller).
 type podShapeKey struct {
 	kind    podKind
 	sandbox SandboxType
 }
 
-// podShapes are the shapes the runtime's pods are built from now, each encoded once (podShape):
-// an issue pod's in gVisor and, where the configuration names a microvm block, in a microVM, and
-// the controller's pod's in gVisor and, where the project's type is microvm
-// (SandboxConfig.Controller), in a microVM. Without that last key a microVM controller's template
-// would record no shape, which podShapeDrift reads as no drift, so no launch would ever move the
-// controller's pod into or out of a microVM.
 func podShapes(r *Runtime) map[podShapeKey]string {
 	shapes := map[podShapeKey]string{
 		{kind: issuePod{}, sandbox: SandboxGVisor}:      podShape(r, issuePod{}, nil),
@@ -217,9 +98,6 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 	return shapes
 }
 
-// shapeKey is the key of the shape l's pod is built from: its kind, in the sandbox prepare decided
-// for it (launch.microVM), an issue pod's from its issue and the controller's from the project's
-// type.
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
 		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM}
@@ -227,22 +105,11 @@ func (l launch) shapeKey() podShapeKey {
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
 
-// storedShapeKey is the key of the shape the issue pod of the stored Sandbox u is compared with
-// now: the issue pod's in the sandbox the configuration now gives the issue the Sandbox is labelled
-// with (labelIssue, SandboxConfig.ofIssueLabel), the issue a launch decides its pod's sandbox from
-// (prepare). PodDrift, its one caller, asks it only of a pod a round covers (roundCovers), an issue
-// pod.
 func (r *Runtime) storedShapeKey(u *unstructured.Unstructured) podShapeKey {
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
 	return podShapeKey{kind: issuePod{}, sandbox: r.sandboxConfig.ofIssueLabel(label)}
 }
 
-// ofIssueLabel is Of for the issue whose legion.dev/issue label holds label. The label holds an
-// issue key as labelValue writes it, which past a label value's 63 characters is a hashed form.
-// So the canary list is matched through that same form, and a key of any length reads as its
-// launch decides it (prepare). Each reader of a stored issue Sandbox that asks where its issue's
-// pod runs asks it: the shape that its pod is compared with (storedShapeKey), and the disk that the
-// boot census compares it with (IssueDisks.templates).
 func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 	issue := label
 	if i := slices.IndexFunc(c.CanaryIssues, func(key string) bool { return labelValue(key) == label }); i >= 0 {
@@ -251,27 +118,6 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 	return c.Of(issue)
 }
 
-// podShapeDrift names what the pod of the Sandbox read as s was built from that the runtime would
-// build a pod from otherwise now (want, podShape), one reason per key, each of the key's own kind:
-// `image`, `resources`, `volumes`, `mounts`, `disk` or `sandbox`, with what the pod holds and
-// would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null for a gVisor
-// pod, so a pod whose issue moved from one sandbox to the other reads null on one side. A
-// recorded shape this daemon cannot read is one reason of its own kind
-// (runtime.DriftUnreadableShape). Nil means nothing drifted.
-//
-// It reads the stored Sandbox's template, never the pod: GKE Autopilot rewrites a pod's
-// requirements at admission, so a pod need not match the template it was made from, which is why
-// the repository cache's own check reads the template too (templateResized).
-//
-// A template carrying no shape at all was written before this release, and is compared here by
-// image alone, exactly as imageDrift compares a pod (its roles are read apart, from its launcher's
-// command, rolesDrift): such a Sandbox never reads as having drifted resources, volumes or mounts,
-// whatever its pod holds, since nothing recorded what it was built from and a guess would replace
-// pods the operator never changed.
-//
-// Equality is semantic, not textual: a quantity spelled otherwise (1024Mi for 1Gi) is the same
-// reservation and the same disk, and a configuration that encodes differently but means the same
-// is no drift.
 func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 	held := s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
 	if held == want {
@@ -308,9 +154,6 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 	return drifted
 }
 
-// shapeValue is one part of a shape as a drift reason names it: its own JSON, which is how the
-// annotation holds it, so a reason names exactly what differs. An unencodable value is
-// unreachable, since the value was decoded from that same JSON.
 func shapeValue(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -319,9 +162,6 @@ func shapeValue(value any) string {
 	return string(encoded)
 }
 
-// sameQuantity is whether two spellings of a quantity are the same amount, so a disk written
-// 1024Mi and one written 1Gi are no drift. A spelling neither Kubernetes nor this daemon can parse
-// is compared as text.
 func sameQuantity(held, want string) bool {
 	if held == want {
 		return true
@@ -331,11 +171,6 @@ func sameQuantity(held, want string) bool {
 	return heldErr == nil && wantErr == nil && heldQuantity.Cmp(wantQuantity) == 0
 }
 
-// templateImageDrift is how a Sandbox written before this release is compared by image (its roles
-// are compared apart, rolesDrift): the first container
-// of its stored template — an init container or the pod's own — running an image other than the
-// one this runtime launches every container with, as one reason of the image's kind. A pod is
-// built whole from one image, so one container's drift is the pod's.
 func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 	if other, drifted := imageOtherThan(&s.Spec.PodTemplate.Spec, image); drifted {
 		return runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image " + other + ", now " + image}}
@@ -343,39 +178,10 @@ func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 	return nil
 }
 
-// shapeDrift is why the pod of the Sandbox read as s, a pod of the kind and sandbox key names, was
-// built from a configuration other than the one such a pod is built from now: podShapeDrift
-// against the shape the runtime computed for that key when it was built (r.podShapes).
-//
-// It is the one reading of a pod's shape, which both sides of a drifted pod's replacement take:
-// the round names its reasons in the task it opens with (PodDrift, storedShapeKey), and a launch
-// into a live pod no round covers that installs nothing replaces that pod when it answers anything
-// (relaunch, launch.shapeKey, roundCovers). So the two can never disagree about whether a pod's
-// shape has moved, or about which kind's shape, in which sandbox, it is compared with. A launch
-// installing a stale-plugin pair into such a pod reads the image key of that same shape alone
-// (podImageDrift).
 func (r *Runtime) shapeDrift(s *sandbox, key podShapeKey) runtime.DriftReasons {
 	return podShapeDrift(s, r.podShapes[key])
 }
 
-// podImageDrift is whether the pod of the Sandbox read as s was built from an image other than the
-// one want names, want being the shape a pod of its kind is built from now (podShape,
-// r.podShapes): the image its recorded shape holds, or, for a Sandbox whose template records no
-// shape, the image a container of that template runs, read as templateImageDrift reads it
-// (imageOtherThan). It is podShapeDrift's image key, read from the shape as data and never from
-// the phrase podShapeDrift names it in.
-//
-// It is what a launch installing a stale-plugin pair into a live pod no round covers, the project
-// controller's, replaces that pod for (relaunch). The install puts the release's plugins under the
-// agent and nothing more: a pod built on another image would go on running another release's
-// legion launcher as its process 1 and another release's Oh My Pi, where a fresh pod on the
-// configured image carries the release's own launcher, Oh My Pi and plugins. A pod whose other
-// facets alone drifted answers false, and that launch keeps it and installs into it.
-//
-// A recorded shape this daemon cannot read answers false as well: it names no image, and this
-// reading guesses none. Such a launch then goes on as it did before this was asked: keptBy reads
-// that same record, cannot read it either, and the launch replaces the pod as it replaces any pod
-// whose template says nothing it can read.
 func podImageDrift(s *sandbox, want string) bool {
 	held := s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
 	if held == want {
@@ -460,10 +266,6 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 	if !roundCovers(podKindFor(role)) {
 		return nil, nil
 	}
-	// The launch waits where the pod lacks the slot of the claim or the role of its step
-	// (runtime.PodLacks, relaunch), so the drift reads both: the slot, and the step's role where the
-	// slot is a numbered agent name whose base role is one of the runtime's (claim.NumberedAgentRole,
-	// such as `implementer-2`'s `implementer`). For a claim named for its role the two are one name.
 	roles := []claim.Role{role}
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
@@ -483,15 +285,6 @@ func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles
 	return r.drift(ctx, name, podUID, roles, issue)
 }
 
-// drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
-// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
-// claim or an issue, in an error.
-//
-// A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
-// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
-// claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
-// gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
-// no read beyond the stored objects, as before.
 func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
@@ -509,42 +302,22 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		if round != podUID {
 			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
 		}
-		// This round's own replacement, between its suspension and the pod's end: the pod is
-		// there, and what it was built from is what the replacement is about to build again.
 		return nil, nil
 	}
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(u)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		// Only a template whose recorded shape differs is decoded. shapeDrift reads that recorded
-		// shape against the one this key records now, and answers nothing where the two are equal,
-		// so the skipped decode hides no reason.
 		s, err := decodeSandbox(u)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 		}
 		drifted = r.shapeDrift(s, shape)
 	}
-	// drift reads an issue pod alone (roundCovers), and a pod built before a role of the
-	// deployment lacks only that role: the pod is read against the roles it is read for, a
-	// claim's or the group's, and drifts on its roles only where one of them is a role the live
-	// pod was built without (rolesDrift over builtRoles). Every other role keeps working in it.
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
 	drifted = append(drifted, rolesDrift(built, lacking)...)
-	// The leak check digest the pod records, read from the same stored template's annotations and,
-	// where the template records none, from the Sandbox's record of the check this daemon pushed
-	// into this very pod (recordedLeakChecker, leakCheckDrift). Such a pod keeps working: its
-	// roles are told the digest it records while they push (keptPod.checker).
 	drifted = append(drifted, r.leakCheckDrift(recordedLeakChecker(annotations, u.GetAnnotations(), string(pod.UID)))...)
-	// The account the pod runs as is read from the live pod this call already holds, and both
-	// sides go through serviceAccountOr, so a configured account left unset matches a pod on
-	// `default` rather than reading every pod of the deployment as drifted (accountDrift). The
-	// kind gate in PodDrift (!roundCovers) is what keeps the controller's pod out of this reason,
-	// as it does of every other. Its kind breaks (runtime.DriftAccount): no role can keep working
-	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
-	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
@@ -563,8 +336,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		holders = read
 		return read, err
 	}
-	// The facets of the pod for each role, lacked where the live pod was built without it
-	// (driftedFacets).
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
@@ -725,8 +496,6 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 	return decide(ctx, state)
 }
 
-// actState is what the API server holds now of act on the Sandbox named name, read under the pod's
-// launch turn its caller holds: ReadAct's, and endIssuePod's for the hooks it runs (runtime.ActRead).
 func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
 	s, err := r.readSandbox(ctx, name)
 	if err != nil {
@@ -766,17 +535,10 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
 	return runtime.ActUncertain, fmt.Errorf("no act takes %q", act.Takes)
 }
 
-// podTaken is whether the pod of uid is taken from the issue's Sandbox s, read from the stores or
-// from the API server: there is no Sandbox, the Sandbox is Suspended — a suspension that landed
-// takes the pod, whether or not the pod is still there to see — or the pod the Sandbox owns is
-// another or none (pod, a same-named pod the Sandbox does not own being none). It is the one test of
-// a taken pod: a round's replacement makes nothing of a pod that is taken (replaceRoundPod), and a
-// recorded act that takes the pod is made once the pod is taken (actState).
 func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
 	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID) || string(pod.UID) != uid
 }
 
-// apiPod is the pod named name as the API server holds it now, nil where it holds none.
 func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
 	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
@@ -788,13 +550,6 @@ func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) 
 	return pod, nil
 }
 
-// replaceRoundPod is the act ReplacePod and ReplaceIssuePod share: under the launch turn of the
-// Sandbox named name, it ends that Sandbox's pod podUID as a finished update round's own
-// replacement and waits until the cluster no longer has it. It answers nil having written nothing
-// for a Sandbox that is absent or already suspended, and for a Sandbox whose own pod is not
-// podUID. due is asked last, one statement before the suspension, and its error is returned
-// having written nothing. key and of name what the caller replaces the pod for, the claim or the
-// issue, in an error and on the line.
 func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due func(context.Context) error, key, of string) error {
 	release, err := r.lockPod(ctx, name)
 	if err != nil {
@@ -805,16 +560,10 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
-	// The pod the Sandbox owns, as every other reader of the two together takes it (viewOf): a
-	// same-named pod it does not own is some earlier Sandbox's, and no pod of this round.
 	v := r.viewOf(name, s)
 	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
-	// A pod the project release holds is not ended for its round: the release reads it and
-	// deletes it itself, and the resumes a replacement leads to would make the pod the release
-	// holds against. The refusal comes last, beside due, so a mark set while this waited for the
-	// pod's launch turn still holds.
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
@@ -831,9 +580,6 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	return nil
 }
 
-// podKindFor is the kind of pod a claim of role runs in, the one decision a launch makes from its
-// claim (prepare) and a round makes again from the locator it holds: the project controller's pod
-// for the controller's claim, and the issue's pod for every workflow role.
 func podKindFor(role claim.Role) podKind {
 	if role == claim.RoleController {
 		return controllerPod{}
@@ -841,14 +587,6 @@ func podKindFor(role claim.Role) podKind {
 	return issuePod{}
 }
 
-// rolesDrift is the one reason a pod built before a role of the deployment drifts by: where the
-// roles the pod is read for hold some that a pod built with the roles built (builtRoles of the live
-// pod's spec) lacks (lacking, drift's lackedRoles), `roles <built>, without <each lacked role>`, of
-// the kind a start waits on (runtime.DriftRoles, which drains). A pod read for roles it was built
-// with lacks none and gets no reason, whatever roles the deployment defined since: those roles keep
-// working in it, and a role it lacks waits for it only once a start or a claim of that role does
-// (the outbox's roleWaitsForItsPod, and a launch's refusal in relaunch). A pod that names no role
-// lacks none, so it gets no reason either.
 func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	if len(lacking) == 0 {
 		return nil
@@ -856,14 +594,6 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
 }
 
-// livePodOf is the issue's live pod (livePod, which also reads the runtime's clock), and nil where
-// the issue has no Sandbox, no live pod, or one livePod excludes (a suspended Sandbox among them,
-// its pod on its way out). It is the one read the by-issue answers of what the pod lacks take,
-// PodSlotsDrift and PodLacks, so each answers from one observation; the launch's refusal reads the
-// pod relaunch already holds, not this. An error naming the issue's Sandbox (issueSandboxName) or
-// decoding it (storedSandbox) is returned: PodSlotsDrift carries it to the round, which reads the
-// pod as unread, and PodLacks answers no lack on it, so a start whose Sandbox cannot be read goes
-// on to its launch, whose own read of the Sandbox fails (relaunch, decodeSandbox).
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
@@ -903,22 +633,6 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 	return r.slotsDrift(ctx, issue, agents, pod)
 }
 
-// slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
-// plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
-// has (agentSlots), and the live pod was built without a slot of that name (builtRoles over
-// lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
-// `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
-// before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
-// (runtime.DriftKind.StartWaits): the pod's roles are its launchers, one for each slot. So the
-// update round opens over the pod, whose read keeps a pod that holds work, and a start of that
-// agent, which waits while its pod lacks its slot (runtime.PodLacks, in the launch and in the
-// outbox's wait for its pod), waits for that round alone. A slot the pod holds and the plan no
-// longer names is no reason, since the pod still runs every agent there is, and neither is a pod no
-// launcher of this layout wrote, which binds none. Where the plan names no agent beside the
-// runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
-// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose own role names
-// no App on issue gets no slot and causes no drift: rebuilding would produce the same pod.
-// A failed plan read is returned, as PodSlotsDrift returns its own.
 func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
 	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
 	if err != nil {
@@ -956,9 +670,6 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 	return string(pod.UID), lack
 }
 
-// podLack is what pod was built without of a launch whose claim runs in slot on a step of role
-// (runtime.PodLacks over builtRoles of the pod's own spec), the one rule PodLacks and
-// the launch's refusal (relaunch) read.
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {
 	built := builtRoles(pod.Spec)
 	return runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)

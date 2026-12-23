@@ -44,14 +44,11 @@ func TestAnIssueLeavingTheWorkflowCarriesNoReleasedForWaitMark(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
-	// The child waits on another issue, so admission took its row and marked it
-	// (record.Store.ReleaseSlotForWait writes exactly this pair: no slot row, and the moment).
 	released := now.Add(-72 * time.Hour)
 	if _, err := pool.Exec(ctx, "update issues set released_for_wait_at = $1 where key = $2", released, child); err != nil {
 		t.Fatalf("mark %s released for its wait: %v", child, err)
 	}
 
-	// A person closes the waiting child in Dispatch.
 	applyFacts(t, pool, engine)("child-closed", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion", Seq: 2,
 		Type: "issue.closed", Status: "done", Title: "child", Rank: "V", Parent: root})
 

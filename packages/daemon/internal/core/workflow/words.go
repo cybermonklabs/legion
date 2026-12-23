@@ -39,8 +39,6 @@ func notCurrentPhaseWords(role string, p Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
 }
 
-// notCurrentStepWords name the place the task stands at, at, of phase stands: its retro or its
-// merge by that name, as returnRefusal names them, and any other place as its step.
 func notCurrentStepWords(role, task, issue string, at int64, stands Phase) string {
 	of := issue
 	if task != "" {
@@ -72,9 +70,6 @@ func runSupersededWords(issue, role string, p Phase, current, superseding int64)
 		issue, role, p, superseding, current) + RunSupersededInstruction
 }
 
-// behindClause is "" where a report behind its role's entry is taken, and otherwise what refuses it:
-// only a phase that ends with a handoff record names the work it is of, and only a verdict on the
-// head the record holds, of an entry no move back raised, answers for the entry that stands.
 func behindClause(recordBacked bool, commit, head string, movedBack bool) string {
 	if !recordBacked {
 		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
@@ -101,10 +96,6 @@ func lingeringWords(tree, role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
 }
 
-// stepWord is the engine's record.PlanStep.Role of step, the word a refusal names it by in
-// "step N (word)" (returnStep): the role the plan names it with. The line's role of the owner's
-// acceptance is its architect (record.PlaceRole), and the plan names it acceptance, the one role the
-// key owner goes with (plan/validate_steps.go:79); every other step's line role is its plan's.
 func stepWord(step LineStep) string {
 	if step.Owner {
 		return "acceptance"
@@ -112,10 +103,6 @@ func stepWord(step LineStep) string {
 	return step.Role
 }
 
-// stepListWord is step's word in a refusal's list of its task's steps (the engine's plan.Words, its
-// plan.Step.String, plan/plan.go:58-63): its stepWord, then ":" and its plan key where it has one
-// (LineStep.Key, which the loader fills from the plan), so the owner's acceptance is
-// "acceptance:owner".
 func stepListWord(step LineStep) string {
 	if step.Key == "" {
 		return stepWord(step)

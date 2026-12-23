@@ -62,9 +62,6 @@ func JoinStart(at int, together func(place int) bool) int {
 	return start
 }
 
-// joins is each join of steps, a run of two or more steps each but the first of which runs
-// together with the step before it (Step.Together), in step order: the part of steps it is and the
-// place (from 1) of its first step. Each join reaches as JoinEnd says.
 func joins(steps []Step) []join {
 	var found []join
 	together := func(place int) bool { return steps[place-1].Together }
@@ -78,19 +75,15 @@ func joins(steps []Step) []join {
 	return found
 }
 
-// join is one join of a task's steps (joins).
 type join struct {
 	steps []Step
 	at    int
 }
 
-// word is the join as the plan writes it, one word (Written), built only for a reason that names
-// it, so a plan of many joins builds no word for a cause past the bound of its kind.
 func (j join) word() string {
 	return strings.Join(Words(j.steps), JoinMark)
 }
 
-// last is the place (from 1) of the join's last step.
 func (j join) last() int {
 	return j.at + len(j.steps) - 1
 }

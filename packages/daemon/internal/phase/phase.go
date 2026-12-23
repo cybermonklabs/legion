@@ -144,18 +144,10 @@ func Pair(from, to Phase) string {
 	return string(from) + "-" + string(to)
 }
 
-// backwardPairs is built once, in the order the backward rows of today's line are generated: each
-// phase of Order paired with every phase before it, 21 pairs. There is no pair beyond the pairs
-// of Order, since the merger merges the head it read and the daemon closes the issue from the
-// merged pull request: no phase of this workflow waits for a merge somebody else makes
-// (dispatch://INFRA-714).
 var backwardPairs = buildBackwardPairs()
 
-// movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
-// it, then step to each phase of Order, each phase of Order to step, and step-step, 57 pairs.
 var movePairs = buildMovePairs()
 
-// movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
 var movePairSet = buildMovePairSet()
 
 func buildBackwardPairs() []string {

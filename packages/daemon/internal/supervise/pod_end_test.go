@@ -1,17 +1,11 @@
 package supervise
 
-// What the claim keeps of the pod end its process died of (Claim.PodEnd): written by each report
-// of a death, cleared at each launch as the failure is, and stored, so the boot's replay of a
-// failure no daemon applied still reports the cause the role never chose (INFRA-2009).
-
 import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// evictedPodEnd is the pod end the runtime reads off an evicted pod
-// (runtime.Observation.PodEnd).
 const evictedPodEnd = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 
 // The end that killed the process is on the claim the workflow is told from. It is cleared by the
@@ -35,8 +29,6 @@ func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 	for death := 1; death < limit; death++ {
 		evicted()
 		h.relaunched()
-		// The relaunch cleared it: this claim is running again and carries nothing of the end
-		// before it, exactly as it carries no failure.
 		if stored := h.store.load(testToken); stored.PodEnd != "" || stored.Failure != "" {
 			t.Fatalf("death %d: the relaunched claim holds pod end %q and failure %q, want both cleared",
 				death, stored.PodEnd, stored.Failure)

@@ -5,11 +5,6 @@ import (
 	"time"
 )
 
-// The pure half of admission by signals: what a pass reads of the signals (Snapshot), the kind of
-// pass that reads it (PassKind), the mode it admits in (Mode), and what the rule decides for one
-// entry below P0 that takes a slot of the cap (Decide). The daemon's admission pass runs it on the
-// snapshot its caller supplies.
-
 // Mode is how a pass admits an entry below P0 that takes a slot of the cap.
 type Mode string
 

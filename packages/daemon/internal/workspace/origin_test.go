@@ -107,7 +107,6 @@ func TestTheZeroOriginIsGitHubAndChangesNothing(t *testing.T) {
 	}
 }
 
-// refusingRunner fails the test at any command: a caller that must run none.
 type refusingRunner struct{ t *testing.T }
 
 func (refusingRunner) Timeout() time.Duration { return testTimeout }
@@ -169,8 +168,6 @@ func TestAClonesOriginTrustsItsBundleForTheBaseAlone(t *testing.T) {
 	refusedOutside(selected, otherHost)
 	refusedOutside(selected, otherPort)
 
-	// The operator selects the other host, then the other port: each is fetched under the same
-	// bundle, and the base selected before it loses its key and is refused in turn.
 	previous := selected
 	for _, next := range []string{otherHost, otherPort} {
 		if err := configureOrigin(context.Background(), run, clone, repo, GitOrigin{Base: next, CAFile: authority.file}); err != nil {
@@ -186,7 +183,6 @@ func TestAClonesOriginTrustsItsBundleForTheBaseAlone(t *testing.T) {
 		previous = next
 	}
 
-	// The operator removes the setting: the clone points at GitHub again and trusts nothing of it.
 	if err := configureOrigin(context.Background(), run, clone, repo, GitOrigin{}); err != nil {
 		t.Fatalf("configure the clone for GitHub: %v", err)
 	}
@@ -210,7 +206,6 @@ func TestAClonesOriginTrustsItsBundleForTheBaseAlone(t *testing.T) {
 	}
 }
 
-// originAuthority is a certificate authority of the test's own, its certificate's PEM in file.
 type originAuthority struct {
 	certificate *x509.Certificate
 	key         *ecdsa.PrivateKey
@@ -241,9 +236,6 @@ func newOriginAuthority(t *testing.T) originAuthority {
 	return originAuthority{certificate: certificate, key: key, file: file}
 }
 
-// serveOrigin serves bare as repo under a real git http-backend over https at a loopback address
-// of its own, its certificate for 127.0.0.1 and for localhost signed by authority, and returns the
-// base URL at 127.0.0.1.
 func serveOrigin(t *testing.T, authority originAuthority, bare string, repo ghrepo.Repository) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -277,8 +269,6 @@ func serveOrigin(t *testing.T, authority originAuthority, bare string, repo ghre
 	return "https://" + server.Listener.Addr().String() + "/git"
 }
 
-// atLocalhost is base, a URL serveOrigin returned, with its host 127.0.0.1 named localhost: the
-// same server, port and path, which its certificate is valid for under either name.
 func atLocalhost(t *testing.T, base string) string {
 	t.Helper()
 	rest, found := strings.CutPrefix(base, "https://127.0.0.1:")

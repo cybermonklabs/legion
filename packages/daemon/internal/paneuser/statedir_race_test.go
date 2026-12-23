@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// paneEntryKinds are what a pane can leave at a name the boot makes a directory of its own at:
-// each makes one under path, and stood is the word the boot's line names it by.
 var paneEntryKinds = []struct {
 	name  string
 	stood string
@@ -35,10 +33,6 @@ var paneEntryKinds = []struct {
 	}},
 }
 
-// paneOwnsWhatThisTestMakes has every directory the rest of t makes stand to the boot as the
-// pane user's own rather than the daemon's. This pod has one user, so the second owner is stood
-// in by moving the uid the daemon takes for its own (daemonUID), as
-// TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn does; t may not be parallel.
 func paneOwnsWhatThisTestMakes(t *testing.T) {
 	t.Helper()
 	own := daemonUID
@@ -46,9 +40,6 @@ func paneOwnsWhatThisTestMakes(t *testing.T) {
 	t.Cleanup(func() { daemonUID = own })
 }
 
-// raceAt has the boot meet a pane's loop at path, as beforeMake lets a test: the first times calls
-// of the boot's own make of that directory find, between the rename aside of what stood there and
-// the mkdir, an entry put back at the name. It answers how many it put back.
 func raceAt(t *testing.T, path string, times int, put func(t *testing.T, path string)) *int {
 	t.Helper()
 	count := 0
@@ -63,8 +54,6 @@ func raceAt(t *testing.T, path string, times int, put func(t *testing.T, path st
 	return &count
 }
 
-// asidesBeside is every name beside path a boot renamed a pane's entry to,
-// `<name>.pane-<UTC time>` and what follows it where two were renamed within one second.
 func asidesBeside(t *testing.T, path string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(path))
@@ -80,7 +69,6 @@ func asidesBeside(t *testing.T, path string) []string {
 	return asides
 }
 
-// linesNaming is every line of logs that holds each of words.
 func linesNaming(logs string, words ...string) []string {
 	var named []string
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
@@ -118,9 +106,6 @@ func TestABootGoesOnWhenAPanePutsAnEntryBackBeforeItMakesItsStateDir(t *testing.
 				if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 					t.Fatalf("the first boot's PrepareStateDir: %v", err)
 				}
-				// What the pane user does between two boots: the name the daemon made, gone, and
-				// an entry of its own there; and, at the boot, the same once more the moment the
-				// boot has renamed that one aside.
 				swapped := filepath.Join(stateDir, below)
 				if err := os.Remove(swapped); err != nil {
 					t.Fatalf("remove %s as the pane user may: %v", swapped, err)
@@ -226,10 +211,7 @@ func TestABootGoesOnWithoutAStateDirAPaneTakesAtEveryAttempt(t *testing.T) {
 func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
 	for _, below := range paneWritableRows {
 		for _, tc := range []struct {
-			name string
-			// leave is what the pane did to swapped, the daemon's directory, between two boots,
-			// answering the entry it left; renamed is whether that entry stood at swapped itself,
-			// which the boot renames aside, or below it, which the boot leaves as it stands.
+			name    string
 			leave   func(t *testing.T, swapped string) string
 			renamed bool
 			stood   string
@@ -298,8 +280,6 @@ func TestABootPassesEachEntryAPaneLeftWhereItMakesItsStateDir(t *testing.T) {
 	}
 }
 
-// removeAsThePaneMay removes the daemon's directory at path, as the pane user may remove a name in
-// a directory it writes.
 func removeAsThePaneMay(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Remove(path); err != nil {

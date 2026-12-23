@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// releasedAgentMessagesVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const releasedAgentMessagesVersion = 20261202073005
 
 // 20261202073005 gives the answer loop what it holds for an agent whose claim the daemon

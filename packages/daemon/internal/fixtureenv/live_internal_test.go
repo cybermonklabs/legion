@@ -13,7 +13,6 @@ import (
 func TestLiveGivesALiveProofTheProcesssOwnEnvironmentForItsRunAlone(t *testing.T) {
 	keep, before := guardedKeep, unguarded
 	t.Cleanup(func() { guardedKeep, unguarded = keep, before })
-	// A process Guard has not run in yet, holding what an operator's shell does.
 	guardedKeep, unguarded = nil, nil
 	own := map[string]string{
 		"GH_TOKEN": "the operator's token", "GIT_CONFIG_GLOBAL": "/home/operator/.gitconfig",
@@ -62,7 +61,6 @@ func TestRealToolsPreservesTheDeclaredGitLauncher(t *testing.T) {
 	t.Setenv("FIXTUREENV_TEST_LOADER", loader)
 	bin := t.TempDir()
 	git := filepath.Join(bin, "git")
-	// The launcher exposes a different executable to discovery, as musl's Git launcher does.
 	if err := os.WriteFile(git, []byte("#!/bin/sh\nprintf '%s\\n' \"$FIXTUREENV_TEST_LOADER\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

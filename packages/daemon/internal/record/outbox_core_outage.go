@@ -26,8 +26,6 @@ type CoreOutage struct {
 
 func (CoreOutage) OutboxKind() OutboxKind { return OutboxKindCoreOutage }
 
-// validate is the row's own check, which validateOutboxPayload runs: a join names its obligation
-// and no "end" does, the identity is complete and positive, and the action is one of the two.
 func (o CoreOutage) validate() error {
 	if o.Project == "" || o.Item <= 0 || o.Effect <= 0 {
 		return fmt.Errorf("a core outage carrier requires its project and a positive item and effect")

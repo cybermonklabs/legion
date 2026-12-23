@@ -25,13 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// deploymentImplementer is the implementer of the rig's issue, LEGION-208.
 var deploymentImplementer = claim.Token("legion-legion-legion-208-implementer")
 
-// deploymentRig is the sandbox rig of a deployment that defines two roles of its own, the
-// checker acting as the implement App and the critic as the review App, with the daemon's own gh
-// answers built over that map (withProjectTokens reads Options.RoleApps, so the rig sets the
-// map first), then options.
 func deploymentRig(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	return newRig(t, nil, append([]rigOption{
@@ -42,11 +37,6 @@ func deploymentRig(t *testing.T, options ...rigOption) *rig {
 	}, options...)...)
 }
 
-// droppedCheckerRig is the sandbox rig of a deployment that defines the critic and no longer the
-// checker, with the daemon's own gh answers built over that map and, where keyed is set, the
-// reviewer's claim stored as a key's at a step of the checker (keyedReviewerAtADroppedStep). It
-// sets the map itself rather than through deploymentRig: withProjectTokens reads
-// Options.RoleApps as it is applied, so the map must be set before it.
 func droppedCheckerRig(t *testing.T, keyed bool) *rig {
 	t.Helper()
 	options := []rigOption{
@@ -59,13 +49,6 @@ func droppedCheckerRig(t *testing.T, keyed bool) *rig {
 	return newRig(t, nil, options...)
 }
 
-// keyedReviewerAtADroppedStep answers a rig option whose runtime reads the plan's agents
-// (Store.PlanAgents, through storedPlanSlots) and the claims that hold its pods' slots
-// (Store.IssuesClaims, slotHolders) from a database where key k first ran a step of the reviewer
-// and later a step of the checker, a role the deployment drops, and where the reviewer's claim
-// holds k's session at the checker's step. So k keeps the name reviewer, the name of the
-// reviewer's own claim (pods.ClaimNameReserved), which therefore gets no named slot, and a fresh
-// implementation key takes implementer-2.
 func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	t.Helper()
 	st := keptPodStore(t)
@@ -95,8 +78,6 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	return withOptions(func(o *Options) { source.Store, o.Store = o.Store, storedSlotHolders{source} })
 }
 
-// storedSlotHolders is storedPlanSlots that reads the stored claims holding an issue pod's slots
-// (Store.IssuesClaims, slotHolders) from the same database as the plan's agents.
 type storedSlotHolders struct{ *storedPlanSlots }
 
 func (s storedSlotHolders) IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error) {

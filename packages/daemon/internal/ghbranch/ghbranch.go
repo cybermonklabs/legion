@@ -80,7 +80,6 @@ func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Reposit
 	return createRef(ctx, github, repo, ref, commit)
 }
 
-// refOf is branch's ref, refs/heads/<branch>, once rules pass it (Create).
 func refOf(ctx context.Context, repo ghrepo.Repository, branch string, rules *leakguard.RuleSet) (string, error) {
 	ref := "refs/heads/" + branch
 	if rules != nil {
@@ -91,8 +90,6 @@ func refOf(ctx context.Context, repo ghrepo.Repository, branch string, rules *le
 	return ref, nil
 }
 
-// createRef creates ref on repo at commit, and reports success where GitHub has the ref already
-// (Create).
 func createRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, commit string) error {
 	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
 	if err == nil {
@@ -144,8 +141,6 @@ func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository)
 	return Repository{Name: name, DefaultBranch: info.DefaultBranch}, nil
 }
 
-// alreadyExists says whether a 422's body is GitHub's answer to a ref it already has. GitHub answers
-// other refusals of a create with 422 too, such as a malformed ref name or an unknown commit.
 func alreadyExists(body string) bool {
 	var refusal struct {
 		Message string `json:"message"`

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
-// no step.
 func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, ids ...string) {
 	t.Helper()
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner,
@@ -28,7 +26,6 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 	putPlan(t, tx, v, tasks, nil)
 }
 
-// assign is the branch AssignTaskBranch gives task.
 func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) string {
 	t.Helper()
 	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
@@ -38,14 +35,12 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return branch
 }
 
-// removeTask stops task and deletes it, as a later version that removes a running task does.
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
 	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
-// taskOf is task of the plan of issue at generation as Plan reads it.
 func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) PlanTask {
 	t.Helper()
 	stored, ok := readPlan(t, tx, issue, generation).TaskOf(task)
@@ -55,8 +50,6 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return stored
 }
 
-// releaseBefore applies every embedded migration below version, recording each version as the
-// store does and widening the version column at the first timestamped migration.
 func releaseBefore(t *testing.T, version int) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -87,14 +80,6 @@ func releaseBefore(t *testing.T, version int) *store.Store {
 	return st
 }
 
-// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
-// copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
-// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
-// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
-// version 1 of task a alone, running at its first step, which works on the issue's branch and its
-// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
 func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -194,9 +179,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 		starts []start
 	}
 	for _, tc := range []struct {
-		name string
-		// plan is a store whose plan of planIssue at generation 1 holds task a at version 1, which
-		// works on legion/LEGION-208.
+		name  string
 		plan  func(t *testing.T) *store.Store
 		after []later
 	}{
@@ -322,7 +305,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
-	defer func() { _ = first.Rollback(ctx) }() // a no-op once the transaction commits
+	defer func() { _ = first.Rollback(ctx) }()
 	if a := assign(t, first, planIssue, 1, "a"); a != "legion/LEGION-208" {
 		t.Fatalf("task a took %q, want the issue's branch", a)
 	}

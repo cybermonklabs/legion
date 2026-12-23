@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The agents of two steps in the identities a start names them by (plan.AgentID): the agent of
-// step 1 of task a, which has no key, and the agent of the key b.
 const (
 	stepAgentA plan.AgentID = "step:1:a"
 	keyAgentB  plan.AgentID = "key:b"
@@ -470,8 +468,6 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, s := refusingHarness(t, tc.claim())
 			resumes, spawns := h.startsSoFar()
-			// The admission lands through AdmitClaim; the launch's first write is refused, so the
-			// row the relaunch reads is the admission's own.
 			s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 
 			if err := h.handle(tc.request(h)); !errors.Is(err, s.err) {

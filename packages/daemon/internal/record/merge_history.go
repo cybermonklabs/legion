@@ -217,30 +217,6 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 	return rows, nil
 }
 
-// mergeHistory is the one evidence projection: each issue where selects, with args, in key order,
-// one row per issue. It reads the issue's snapshot, its own pull request, the production check
-// matching its snapshot (or the newest check), and the cleared pull requests that name the issue,
-// as the schema holds them (readMergeSchema). It also reads the record of the
-// release before this one too, whose issues hold no snapshot: a column the catalog shows absent
-// holds no fact. The clocks are aggregated by issue before the join, so an issue of many clocks is
-// still one row. It writes nothing.
-//
-// It judges whose merge the production check's pull request is (MergeEvidenceCheck.OtherMerge)
-// from the pull_requests rows of the check's repository, compared without case, and number, and,
-// where none stands, from the cleared_pull_requests rows of the same: the check is the issue's own
-// merge where every such row names the issue and, for a pull request row, records no merge into
-// another issue's branch. Each is a scalar subquery that aggregates, so the judgment adds no row,
-// and a table or column the catalog shows absent is read as holding no row.
-//
-// The issue's own pull request row is its own row on the issue's branch (legion/<KEY>) in its own
-// repository, joined laterally so an issue with several pull requests is always read once, and
-// chosen as the ownPullRequest rule ranks it: a row that merged as its task's own
-// (PullRequest.MergedAsOwn) first, onto any base (pickOwnRow), then not closed unmerged before
-// closed, then matching default_branch, then lowest number; among closed rows, highest number. A
-// schema with no pull_requests.merged_as_own, the release before this one's, ranks by the rest
-// alone. In a plan of several tasks it is the row of the task that holds that branch
-// (record.StoredPlan.TaskOfBranch), which is the issue's merge (the row MergePullRequestRow reads)
-// only where that task merges.
 func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]MergeHistoryRow, error) {
 	schema, err := readMergeSchema(ctx, tx)
 	if err != nil {
@@ -355,15 +331,6 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	return read, nil
 }
 
-// mergeEvidenceOf is the evidence of an issue's rows: its snapshot, its pull request row, its
-// production check row and its clocks, each nil or empty where it holds none. Positive evidence is
-// the snapshot, a merged row whose merge did not go into another issue's branch, or a check of a
-// nonzero pull request whose merge the record does not hold as no merge of the issue
-// (MergeEvidenceCheck.OtherMerge), and the known merge is the first of them that holds. Every other
-// row bears on the merge and proves none (OtherRows): a merge into another issue's branch is no
-// merge of the issue (PullRequest.MergedIntoIssueBase), and neither is another issue's merge, the
-// carrier's that a stacked issue's check opens on (workflow's carriedMerge) included, so such a row
-// or check is a candidate of a merge read, which judges its base again, and never the issue's merge.
 func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, check *MergeEvidenceCheck, clocks []MergeEvidenceClock) MergeEvidence {
 	e := MergeEvidence{PullRequest: pullRequest, Check: check, Clocks: clocks, OtherRows: len(clocks) > 0}
 	if snapshot != nil {
@@ -392,18 +359,10 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 	return e
 }
 
-// mergeSchema is what the catalog shows of the parts of the record the projection reads that a
-// release before this one can lack: the merge snapshot's columns of issues (snapshot), the columns
-// pull_requests.merged_into_issue_base (intoIssueBase) and pull_requests.merged_as_own
-// (mergedAsOwn), and the tables cleared_pull_requests (cleared) and production_checks (checks).
 type mergeSchema struct {
 	snapshot, intoIssueBase, mergedAsOwn, cleared, checks bool
 }
 
-// readMergeSchema reads the catalog before the projection reads the record, so a part the catalog
-// shows absent is read as holding no row. pg_attribute and to_regclass answer whatever the reader
-// may select. A failed read, and a catalog that shows no issues or pull_requests table, is an
-// error: the record is unread, never a record of no merge.
 func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	var (
 		schema               mergeSchema
@@ -423,7 +382,6 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	return schema, nil
 }
 
-// textOf is a nullable column's text, empty for null.
 func textOf(text *string) string {
 	if text == nil {
 		return ""

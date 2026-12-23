@@ -59,8 +59,6 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: r.role, Claim: r.token}))
 			seedEntry(t, tx, issue.Key, r.role, RunEntry{Entry: r.entry, Task: r.task}, raised)
 		}
-		// The tester's start is in the outbox before the delete below, so the read answers over
-		// an issue whose rows were there and are gone.
 		queued, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 			Generation: issue.Generation, Phase: phase.Testing, Entry: 2, Task: "Test it.", NeedsSlot: true}, time.Now().UTC())
 		must(t, err)

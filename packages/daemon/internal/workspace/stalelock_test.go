@@ -126,7 +126,6 @@ func TestRemoveStaleGitLocksSaysWhyNoEntryIsTheWorkspaces(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The workspace's own entry has no gitdir, so no entry's names the workspace.
 			write(filepath.Join(sibling, "gitdir"), filepath.Join(filepath.Dir(located.Dir), "infra-2", ".git")+"\n")
 			write(filepath.Join(located.Dir, ".git"), row.pointer(sibling))
 			stale := filepath.Join(gitDir, "index.lock")
@@ -278,7 +277,6 @@ func TestRemoveStaleCacheLocksRemovesALeftPackedRefsNew(t *testing.T) {
 		setup = fixturegit.Isolated(t, filepath.Join(root, "home"))
 		gitDir = filepath.Join(root, "widgets.git")
 		setup.Run(root, fixturegit.InitBare(gitDir, "main")...)
-		// The runner gives git no standard input, so mktree writes the empty tree.
 		tree := setup.Run(gitDir, "git", "mktree")
 		commit = setup.Run(gitDir, "git", "commit-tree", "-m", "base", tree)
 		for _, ref := range []string{"refs/heads/main", "refs/heads/packed-refs.new"} {
@@ -326,9 +324,6 @@ func TestRemoveStaleCacheLocksRemovesALeftPackedRefsNew(t *testing.T) {
 		}
 	})
 
-	// The walk descends into no link, and the read of packed-refs.new follows the walk's rule: a
-	// gitDir that is itself a symlink has nothing removed through it, neither a lock nor the
-	// packed-refs.new of the directory the link names, and that is no error.
 	t.Run("a gitDir that is a symlink has nothing removed through it", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
@@ -361,8 +356,6 @@ func TestRemoveStaleCacheLocksRemovesALeftPackedRefsNew(t *testing.T) {
 	})
 }
 
-// packLayout is a workspace and its clone where Location puts them, each a directory, with the
-// clone's .git one: the layout the guard holds the launcher's pack to.
 func packLayout(t *testing.T) Workspace {
 	t.Helper()
 	located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
@@ -377,8 +370,6 @@ func packLayout(t *testing.T) Workspace {
 	return located
 }
 
-// linkedAside moves path aside and leaves a symlink to it in its place, as a role that can write
-// the volume could, and answers the link.
 func linkedAside(t *testing.T, path string) string {
 	t.Helper()
 	moved := filepath.Join(t.TempDir(), "moved")
@@ -391,16 +382,8 @@ func linkedAside(t *testing.T, path string) string {
 	return path
 }
 
-// fifoBound is how long a call over a planted fifo may take to answer: one that opens nothing it
-// can wait on answers in well under a millisecond, so 5 s is far past what a loaded machine adds
-// and far short of the test binary's deadline.
 const fifoBound = 5 * time.Second
 
-// answersWithin runs call, what it is, and fails the test when it has not returned within
-// fifoBound: a call that opened the fifo at fifo plainly would wait there for its other end for
-// as long as none came, and that wait is the failure. Before the row fails, the fifo gets both
-// ends for a moment, which lets such an open return, and the call is joined, so it is not left
-// waiting past its test. A path that is no fifo gets nothing.
 func answersWithin(t *testing.T, fifo, what string, call func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -413,8 +396,6 @@ func answersWithin(t *testing.T, fifo, what string, call func()) {
 	case <-timer.C:
 	}
 	if info, err := os.Lstat(fifo); err == nil && info.Mode()&os.ModeNamedPipe != 0 {
-		// For reading and writing, which on Linux opens a fifo at once and lets an open of it
-		// for either return.
 		if ends, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
 			_ = ends.Close()
 		}
@@ -456,14 +437,12 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		if !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) || dir != ws.Clone {
 			t.Fatalf("PackRefsCommand = %q, %q, %q; want %q, %q, %q", args, env, dir, wantArgs, wantEnv, ws.Clone)
 		}
-		// The environment is the caller's to append to: a change to it reaches no later command.
 		env[0] = "GIT_CONFIG_GLOBAL=" + filepath.Join(t.TempDir(), "gitconfig")
 		if _, again, _, err := PackRefsCommand(ws); err != nil || !slices.Equal(again, wantEnv) {
 			t.Fatalf("PackRefsCommand after a caller changed its environment answered %q (%v), want %q", again, err, wantEnv)
 		}
 	})
 
-	// underGit makes the directory name under the clone's .git and moves it aside behind a link.
 	underGit := func(name string) func(*testing.T, Workspace) string {
 		return func(t *testing.T, ws Workspace) string {
 			path := filepath.Join(ws.Clone, ".git", filepath.FromSlash(name))
@@ -501,7 +480,6 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	gitPath := func(ws Workspace, name string) string {
 		return filepath.Join(ws.Clone, ".git", filepath.FromSlash(name))
 	}
-	// at makes the directory name is in under the clone's .git, and answers its path.
 	at := func(t *testing.T, ws Workspace, name string) string {
 		path := gitPath(ws, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -570,9 +548,7 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name string
-		// plant leaves what the guard refuses in a sound layout, and answers the path the call
-		// may wait on and what the refusal must say.
+		name  string
 		plant func(t *testing.T, ws Workspace) (path, want string)
 	}{
 		{"a packed-refs that is a symlink", symlinkAt("packed-refs")},
@@ -768,8 +744,6 @@ func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
 		}
 	})
 
-	// aside moves the directory at path, made where it is missing, aside behind a link, and
-	// answers the link and the directory it names.
 	aside := func(t *testing.T, path string) (string, string) {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
@@ -858,8 +832,6 @@ func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
 // follows a link a role put there to the locks of a directory outside the clone.
 func TestPackLeftoversOfRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
-	// plant writes an empty file at each of names under the clone's .git, with the directories
-	// above it, and answers their paths.
 	plant := func(t *testing.T, ws Workspace, names ...string) []string {
 		t.Helper()
 		paths := make([]string, len(names))
@@ -878,7 +850,6 @@ func TestPackLeftoversOfRefusesASymlinkedLayout(t *testing.T) {
 	t.Run("a sound layout answers the files a pack can leave", func(t *testing.T) {
 		t.Parallel()
 		ws := packLayout(t)
-		// In the order it answers them: the two top-level files, then refs/jj as WalkDir reads it.
 		want := plant(t, ws, "packed-refs.lock", "packed-refs.new", "refs/jj/b.lock", "refs/jj/keep/a.lock")
 		plant(t, ws, "index.lock", "refs/heads/main.lock", "refs/heads/packed-refs.new", "refs/jj/keep/c")
 		got, err := PackLeftoversOf(ws)
@@ -913,7 +884,6 @@ func TestPackLeftoversOfRefusesASymlinkedLayout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ws := packLayout(t)
-			// Files the link then names, each of which a walk through it would answer.
 			plant(t, ws, "packed-refs.lock", "refs/jj/keep/a.lock")
 			link := linkedAside(t, linked(ws))
 			got, err := PackLeftoversOf(ws)

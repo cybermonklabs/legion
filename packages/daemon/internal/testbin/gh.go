@@ -25,9 +25,6 @@ func GH(t *testing.T) string {
 	return path
 }
 
-// ghRelease is nil when the first line `<path> --version` prints is `gh version <GHRelease>`
-// followed by the release date, and an error naming what it printed otherwise. gh runs with HOME
-// set to home and nothing else of the process's environment.
 func ghRelease(path, home string) error {
 	version := exec.Command(path, "--version")
 	version.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GH_NO_UPDATE_NOTIFIER=1"}

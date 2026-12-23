@@ -20,18 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// secondBase is the base the second open pull request of legion/CAPTURE-1 is opened onto, as
-// INFRA-1276's branch in the deployment repository held #3654 onto main and then the draft #3955
-// onto legion/INFRA-1276-ci-base.
 const secondBase = "legion/CAPTURE-1-ci-base"
 
-// twoOnTheBranch is GitHub's REST API for acme/widgets holding two open pull requests of one
-// branch, legion/CAPTURE-1, both of acme/widgets itself: #86 onto main, CAPTURE-1's own, and #87,
-// opened after it, onto secondBase. GitHub shows both at head, the head of their one branch, last
-// updated at updated, mergeable and clean, with no reviews. Listed by the branch (GET
-// /pulls?head=acme:legion/CAPTURE-1&state=open), it answers both newest first, as GitHub orders
-// its list of pull requests (sort created, direction desc), so the first it lists is #87. It
-// answers the branch's activity, newest first, with activity. Every request is counted in reads.
 type twoOnTheBranch struct {
 	head     string
 	updated  time.Time
@@ -74,9 +64,6 @@ func (g *twoOnTheBranch) serve(t *testing.T) *httptest.Server {
 	}})
 }
 
-// twoOnTheBranchRecords is #86 and #87 as the record holds them open on legion/CAPTURE-1 at head
-// code, the head their one branch stood at when their records last moved, each onto its own base,
-// #86 first: the order GitHub opened them in.
 func twoOnTheBranchRecords() []record.PullRequest {
 	var prs []record.PullRequest
 	for _, pr := range []struct {
@@ -91,9 +78,6 @@ func twoOnTheBranchRecords() []record.PullRequest {
 	return prs
 }
 
-// seedTwoOnTheBranch records CAPTURE-1 in testing, with no plan rows, its implementer's and its
-// tester's claims, and #86 and then #87 open on its branch (twoOnTheBranchRecords), each written
-// as its open records it, the second after the first.
 func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -121,8 +105,6 @@ func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// assertOpenOnItsBase fails the test unless the record holds #number open onto base at head, read
-// by its repository and its number, after what.
 func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number int, base, head string) {
 	t.Helper()
 	pr := linkedRow(t, pool, "acme/widgets", number)

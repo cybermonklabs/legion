@@ -12,13 +12,8 @@ import (
 	"testing"
 )
 
-// copyWriterMethods are the methods of Store that write dispatch_issues: a reading's write, and
-// the refill's empty of a project's rows at its first boot on the release of
-// 20261120055717_dispatch_issue_value_sequences.
 var copyWriterMethods = []string{"PutDispatchIssue", "TakeDispatchRefill"}
 
-// copyWriter is one use of a method of copyWriterMethods in the daemon's source: the file it is
-// in, relative to the daemon's module, the function it is in, and the method it names.
 type copyWriter struct {
 	file, function, method string
 }
@@ -50,11 +45,6 @@ func TestEveryWriterOfTheCopyIsAReading(t *testing.T) {
 	}
 }
 
-// copyWriters is every use of a method of copyWriterMethods in the non-test Go source under each
-// of dirs of module: each selector that names one, called or taken as a method value, with the
-// function declaration it is in, or "a package-level declaration" outside every function. The
-// declarations of the methods themselves, on Postgres and on the Store interface, name them with
-// no selector and are not uses.
 func copyWriters(t *testing.T, module string, dirs ...string) []copyWriter {
 	t.Helper()
 	var writers []copyWriter
@@ -78,9 +68,6 @@ func copyWriters(t *testing.T, module string, dirs ...string) []copyWriter {
 	return writers
 }
 
-// eachDeclaration visits each top-level declaration of non-test Go files under dir; skipDir can
-// exclude fixture directories. It passes the module-relative file name, the declaring function
-// (or packageLevel), the parsed file with its imports, and the declaration.
 func eachDeclaration(t *testing.T, module, dir string, skipDir func(string) bool, visit func(file, function string, parsed *ast.File, decl ast.Decl)) int {
 	t.Helper()
 	files := 0
@@ -116,9 +103,6 @@ func eachDeclaration(t *testing.T, module, dir string, skipDir func(string) bool
 
 const packageLevel = "a package-level declaration"
 
-// functionName is fn as a reader names it: Name for a function, (*Recv).Name for a method on a
-// pointer receiver and Recv.Name for one on a value, with a generic receiver's type parameters
-// left out.
 func functionName(fn *ast.FuncDecl) string {
 	if fn.Recv == nil || len(fn.Recv.List) == 0 {
 		return fn.Name.Name

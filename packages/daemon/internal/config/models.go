@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// readModels reads the ordered, unique model names. No key and an empty list both list none.
-// Invalid input refuses the load instead of dropping a model a running plan may need.
-// A refusal quotes a value only when it contains no token-shaped run. Otherwise it names the
-// scalar's kind or the entry's index, including both indices of a duplicate.
 func readModels(value *yaml.Node, key string) ([]string, error) {
 	if value.Kind != yaml.SequenceNode {
 		got := "a mapping"
@@ -60,7 +56,6 @@ func readModels(value *yaml.Node, key string) ([]string, error) {
 	return models, nil
 }
 
-// modelEntryNamed names an invalid entry without printing a token-shaped run.
 func modelEntryNamed(key string, index int, model string) string {
 	if tokenShaped(model) {
 		return fmt.Sprintf("%s[%d] is a name that holds a token's run", key, index)

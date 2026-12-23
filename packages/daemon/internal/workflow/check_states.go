@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkState holds one of Dispatch's check.state_changed events of an issue the workflow records,
-// in the fact's own transaction, so the state and the head's set commit together with the event's
-// record as processed, and never apart from it: the head's set of checks every event carries
-// (record.Store.PutCheckSet), and the state of the check a check event names (PutCheckState), each
-// behind the store's guard that a lower Dispatch sequence changes nothing. It logs only an event
-// that changed a row. An event of an issue the workflow does not record is no state of its work
-// and is held nowhere. It moves nothing: no phase reads the states.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {

@@ -22,15 +22,12 @@ import (
 func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
-	// The test changes due and lease times in PostgreSQL without waking a lane. Use a
-	// short interval so the real sweep notices those changes without a 30-second wait.
 	rig.o.outboxSweep = time.Second
 	issue := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	applyReady := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	rig.o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		applyReady <- apply
 	}
-	// Do not let close settlement race the stop boundary being tested.
 	rig.o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindCloseRead }
 	committed, release := make(chan int64, 1), make(chan struct{})
 	var once sync.Once
@@ -51,8 +48,6 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	rig.github.pulls[issue.number].mergedAt = mergedAt
 	rig.github.mu.Unlock()
 	rig.github.answer(issue.number, dequeueMerged)
-	// A first conflict read owes the authoritative read under test. Advance only its row's
-	// due time; the read's metadata must remain newer than the boot's merge-state answer.
 	if _, err := apply(context.Background(), "github", "first-conflict-before-merge", intake.PullRequestMergeability{
 		Repo: startedAgainRepo, Number: issue.number, HeadSHA: issue.head, Base: "main",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
@@ -74,12 +69,9 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	if got := outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindConflictConfirm); got != 1 {
 		t.Fatalf("the committed read has %d unsettled rows, want one", got)
 	}
-	// Cancel the actual run before releasing finish, so no successful settlement is possible.
 	rig.d.cancel()
 	letGo()
 	rig.d.stop()
-	// A dead runner's lease eventually expires. Move only that lease into the past, retaining
-	// its token and payload, as the existing outbox crash fixtures do.
 	if _, err := rig.pool.Exec(context.Background(), "update outbox set lease_until = now() - interval '1 minute' where id = $1", rowID); err != nil {
 		t.Fatal(err)
 	}

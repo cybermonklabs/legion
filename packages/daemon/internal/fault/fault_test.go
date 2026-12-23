@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// checkFault checks the recorded fields and that callers can still read the
-// outside error, without testing the formatting of that outside system.
 func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op fault.Op, class fault.Class, code string, cause error) {
 	t.Helper()
 	if got == nil || got.Boundary != boundary || got.Op != op || got.Class != class || got.Code != code {

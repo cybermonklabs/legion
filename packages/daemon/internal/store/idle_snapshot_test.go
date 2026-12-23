@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// idleIssueToken is the one claim of the running root the idle-release tests below release.
 const idleIssueToken = claim.Token("legion-legion-legion-208-implementer")
 
-// idleReleaseStore is a store over a running root (openRunningTree) whose one claim is idle.
 func idleReleaseStore(t *testing.T) *Store {
 	t.Helper()
 	st := migratedStore(t)
@@ -37,7 +35,6 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 	}
 }
 
-// releaseRows is a release of the root's implementer, as the idle rule writes it.
 func releaseRows(view pods.IdleView) IdleReleaseMark {
 	return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
 		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
@@ -46,8 +43,6 @@ func releaseRows(view pods.IdleView) IdleReleaseMark {
 	}}
 }
 
-// holdTheFactLock takes the project barrier exclusive in a transaction of st's own and answers
-// the function that commits it.
 func holdTheFactLock(t *testing.T, st *Store) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -64,7 +59,6 @@ func holdTheFactLock(t *testing.T, st *Store) func() {
 	return release
 }
 
-// releaseWrites is the outbox rows and the release marks of the root.
 func releaseWrites(t *testing.T, st *Store) (rows, marks int) {
 	t.Helper()
 	if err := st.pool.QueryRow(context.Background(), `select (select count(*) from outbox where issue = $1),
@@ -105,7 +99,6 @@ func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	}
 }
 
-// begins records each transaction a pool's connections begin (pgx.QueryTracer).
 type begins struct {
 	mu   sync.Mutex
 	sent []string
@@ -243,17 +236,14 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
-		name   string
-		change func(t *testing.T, st *Store)
-		close  bool
-		// secondDropsBundle is whether the decision under the lock answers the release without
-		// its issue_bundle row, which the first decision's rows hold.
+		name              string
+		change            func(t *testing.T, st *Store)
+		close             bool
 		secondDropsBundle bool
 		wantRows          int
 		wantMarked        bool
 		wantMarks         int
 	}{
-		// A raw write: the store's own claim write takes the fact lock this test holds.
 		{name: "a new turn", change: func(t *testing.T, st *Store) {
 			if _, err := st.pool.Exec(ctx, "update claims set state = 'working' where token = $1", string(idleIssueToken)); err != nil {
 				t.Fatal(err)

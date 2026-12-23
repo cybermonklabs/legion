@@ -33,8 +33,7 @@ func TestTheReachOfAJoin(t *testing.T) {
 	const F, T = false, true
 	type reach struct{ at, want int }
 	for _, tc := range []struct {
-		name string
-		// together[p-1] says whether the step at place p runs together with the step before it.
+		name         string
 		together     []bool
 		ends, starts []reach
 	}{

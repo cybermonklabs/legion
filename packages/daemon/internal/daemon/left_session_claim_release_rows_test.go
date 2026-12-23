@@ -29,11 +29,10 @@ func TestALeftSessionsReleaseLeavesEveryClaimItsTableRowsLeave(t *testing.T) {
 		shown         dispatch.Issue
 		unrecorded    bool
 		operatorHolds bool
-		// earlier writes the entry an earlier release left, which the row clears.
-		earlier bool
-		left    record.ClaimLeftReason
-		holder  string
-		logged  string
+		earlier       bool
+		left          record.ClaimLeftReason
+		holder        string
+		logged        string
 	}{
 		{name: "its session is the current session of another tree's claim", session: "ses-elsewhere",
 			shown: dispatch.Issue{Claim: sessionClaim("ses-elsewhere")}, left: record.ClaimLeftOtherTree, holder: "session:ses-elsewhere"},

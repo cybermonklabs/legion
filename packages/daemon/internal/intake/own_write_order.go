@@ -83,8 +83,6 @@ func PendingOwnWriteThrough(ctx context.Context, tx pgx.Tx, writes *store.InFlig
 	return pending, err
 }
 
-// takingEvent is the event fact is, as ApplyFact takes rows by it (takeOwnWriteAsker): the event an
-// Observed fact was prepared in place of, or the fact itself, nil for a view or no sequence.
 func takingEvent(fact DispatchIssue) *DispatchIssue {
 	event := &fact
 	if fact.Observed {
@@ -96,11 +94,6 @@ func takingEvent(fact DispatchIssue) *DispatchIssue {
 	return event
 }
 
-// pendingOwnWrite is PendingOwnWrite's rule for a fact at seq of key: event, the fact's event, or
-// nil for a listing. It answers too the sequence of the newest issue fact of key the daemon
-// applied (record.Store.DispatchIssueApplied), which it reads only where a row names a caller who
-// asked, and -1 where none does: the daemon's own writes hold no caller's event, so a fact passes
-// over them with nothing read.
 func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key string, seq int64, event *DispatchIssue) (*OwnWritePending, int64, error) {
 	records := record.NewStore()
 	rows, err := records.OwnWriteAskersBelow(ctx, tx, key, seq)
@@ -141,9 +134,6 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key
 	return nil, issueFact, nil
 }
 
-// ownEventOf says whether event may be the event of row's write: the daemon's own write of the
-// row's status, written by no session, at or below the sequence the write landed at where it is
-// known. A route's own fact (OwnStatusWrite) is the daemon's own too.
 func ownEventOf(row record.OwnWriteAsker, event DispatchIssue) bool {
 	return event.DaemonActor && event.ActorSession == "" && event.Status == row.Status && (row.LandedSeq == 0 || row.LandedSeq >= event.Seq)
 }
@@ -191,7 +181,6 @@ func SettleOwnWrites(ctx context.Context, pool *store.Pool, key string, from int
 	})
 }
 
-// firstIssueFactAfter is the first fact of log past seq, nil for none.
 func firstIssueFactAfter(log []DispatchIssue, seq int64) *DispatchIssue {
 	for i := range log {
 		if log[i].Seq > seq {
@@ -201,8 +190,6 @@ func firstIssueFactAfter(log []DispatchIssue, seq int64) *DispatchIssue {
 	return nil
 }
 
-// ownStatusEvent says whether event, as the Dispatch consumer decodes it, is the daemon's own write
-// of status: no person, no session and no asker of its own.
 func ownStatusEvent(event DispatchIssue, status string) bool {
 	return event.DaemonActor && event.PersonActor == "" && event.ActorSession == "" && event.Requester == "" && event.Status == status
 }

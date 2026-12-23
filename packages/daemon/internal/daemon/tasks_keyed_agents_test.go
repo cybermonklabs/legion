@@ -23,12 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// keyedAgentsPlan is the check's plan (Verification version 65): c has the steps implementer with
-// the key cd and reviewer with the key r; d needs c and has the same two steps; a has the steps
-// implementer and reviewer with no key; x and y need nothing and each has one step, implementer
-// with the key k; and e needs a, d, x and y and has one step, reviewer with no key, so the plan has
-// one last task. A step of the key owner other than acceptance is another issue's work, which this
-// head does not carry, so the plan holds none (the check's words).
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
@@ -165,7 +159,6 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 	})
 }
 
-// took is how many steps of task at phase the walk took (walked).
 func (r *tasksRig) took(task string, at phase.Phase) int {
 	count := 0
 	for _, step := range r.walked {
@@ -176,7 +169,6 @@ func (r *tasksRig) took(task string, at phase.Phase) int {
 	return count
 }
 
-// stepOf is the nth step of task at phase the walk took, from 1; the test fails where it took fewer.
 func (r *tasksRig) stepOf(task string, at phase.Phase, nth int) walkedStep {
 	r.t.Helper()
 	seen := 0
@@ -191,14 +183,12 @@ func (r *tasksRig) stepOf(task string, at phase.Phase, nth int) walkedStep {
 	return walkedStep{}
 }
 
-// indexOf is the place of step among the steps the walk took, in the order taken.
 func (r *tasksRig) indexOf(step walkedStep) int {
 	return slices.IndexFunc(r.walked, func(taken walkedStep) bool {
 		return taken.task == step.task && taken.phase == step.phase && taken.place == step.place && taken.token == step.token
 	})
 }
 
-// walkedLines is each step the walk took, one line each, in the order taken.
 func (r *tasksRig) walkedLines() []string {
 	lines := make([]string, len(r.walked))
 	for i, step := range r.walked {
@@ -207,8 +197,6 @@ func (r *tasksRig) walkedLines() []string {
 	return lines
 }
 
-// branchesOfTasks is the branch each task of the issue's plan works on, as the store holds it now
-// (record.PlanTask.BranchOf: legion/<KEY> for a row that holds none).
 func (r *tasksRig) branchesOfTasks() map[string]string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, branch from plan_tasks where issue = $1
@@ -231,10 +219,6 @@ func (r *tasksRig) branchesOfTasks() map[string]string {
 	return branches
 }
 
-// loseSession is the loss of c's session where no store holds it any more: its file leaves the
-// pod's disk, so the pod refuses its Resume (tasksPod.Resume), and its pane ends, its process
-// gone at the next probe (fake.Runtime.ScriptProbeOf), so the daemon launches its claim again,
-// whose pane the walk meets as a new one (ended, attach).
 func (r *tasksRig) loseSession(c *stepClaimant) {
 	r.t.Helper()
 	if err := os.Remove(r.local(c.issue, sessionFile(c.session))); err != nil {
@@ -245,8 +229,6 @@ func (r *tasksRig) loseSession(c *stepClaimant) {
 	c.closeConn()
 }
 
-// lostSessionNotices is each notice of the kind session-lost the daemon published to the issue's
-// owner, its architect, that names session, once at least one has come within stepRecordsWait.
 func (r *tasksRig) lostSessionNotices(session string) []record.Notice {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))

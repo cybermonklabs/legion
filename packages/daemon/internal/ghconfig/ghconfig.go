@@ -63,10 +63,6 @@ const GitUser = "x-access-token"
 // alone, which is what stops gh from attempting that migration write of its own.
 const Config = "version: \"1\"\n"
 
-// host is the github.com entry of hosts.yml in gh's multi-account shape: the active user's token
-// and name at the top, the protocol git uses, and the same token again under `users`, where gh
-// keeps every account logged in to the host. Decoding a pre-2.40 hosts.yml, which has no `users`
-// block, fills the top-level fields alone, which is where TokenFromHosts reads.
 type host struct {
 	OAuthToken  string          `yaml:"oauth_token"`
 	User        string          `yaml:"user"`
@@ -74,12 +70,10 @@ type host struct {
 	Users       map[string]user `yaml:"users,omitempty"`
 }
 
-// user is one account under a host's `users` block.
 type user struct {
 	OAuthToken string `yaml:"oauth_token"`
 }
 
-// hostsFile is hosts.yml: one entry, github.com, since Legion's Apps live on github.com alone.
 type hostsFile struct {
 	GitHub host `yaml:"github.com"`
 }
@@ -107,8 +101,6 @@ func Hosts(token string) string {
 		GitProtocol: "https",
 		Users:       map[string]user{GitUser: {OAuthToken: token}},
 	}}); err != nil {
-		// Encoding a struct of strings cannot fail; a failure here is a bug, never a condition a
-		// caller handles.
 		panic(fmt.Sprintf("render %s: %v", HostsFile, err))
 	}
 	return buf.String()
@@ -256,17 +248,11 @@ var ErrTooLarge = fmt.Errorf("is larger than %d bytes, which no file the daemon 
 // hosts.yml and config.yml inside it are regular files, which this reads as they are.
 func ReadRegular(path string) ([]byte, error) { return readRegular(path, syscall.O_NOFOLLOW) }
 
-// readRegularFollowing is ReadRegular for a file that a Secret volume shows as a link: the bundle's
-// pairs file sits at the volume's top, so the kubelet makes it a link into `..data` (ReadPairs).
-// It follows that link, and reads what it reaches only as ReadRegular reads: without waiting on a
-// pipe, refusing anything the open file says is no regular file, and through the same limit.
 func readRegularFollowing(path string) ([]byte, error) { return readRegular(path, 0) }
 
 func readRegular(path string, follow int) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|follow, 0)
 	if err != nil {
-		// ELOOP is a symbolic link under O_NOFOLLOW; ENXIO and EOPNOTSUPP a socket; ENODEV a device
-		// with no driver.
 		var errno syscall.Errno
 		if errors.As(err, &errno) && (errno == syscall.ELOOP || errno == syscall.ENXIO || errno == syscall.EOPNOTSUPP || errno == syscall.ENODEV) {
 			return nil, fmt.Errorf("%s %w", path, ErrNotRegular)
@@ -294,25 +280,6 @@ func readRegular(path string, follow int) ([]byte, error) {
 	return data, nil
 }
 
-// replaceFile brings path to content and reports whether it changed: a temporary file beside it
-// (0600, as the write makes it) renamed over it, so a reader of the file — the gh of a pane
-// reading a hosts.yml or a config.yml, the `legion gh` or `legion git-credential` of one reading
-// the bundle's pairs file — never sees a half-written one, and a reader that opened the old file
-// keeps reading it whole. A file whose content already is content is left alone, which is what
-// keeps a bundle's writer from touching the files a lease's turn did not change (WriteBundle,
-// Write). What is at path is read only through ReadRegular: anything that is no regular file is
-// removed first, since a rename replaces a link or a pipe but not a directory, and one too large
-// to read is simply replaced. The pane's own user can write every path handed here, so what is
-// removed may be a directory it filled, and it is removed as every tree a pane writes is: without
-// following a link in it (rolefile.RemoveTree), under path's directory resolved once, since that
-// directory may be reached through a link and RemoveTree refuses a parent that is one.
-//
-// Under a pane user the temporary file takes that user's group and 0640 before the rename, and
-// through the open file rather than its path, since that user can put a file of its own where a
-// path leads; and the write itself opens path's directory with no symlink followed at any step
-// (paneuser.Modes.WriteFile), so a link that user put above the file is refused rather than
-// written through. A file whose content did not change keeps the mode and group its last write
-// gave it, which is this one.
 func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err error) {
 	current, err := ReadRegular(path)
 	switch {

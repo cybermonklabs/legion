@@ -29,7 +29,6 @@ func TestAnswersKeepsAnAbsolutePathAsWrittenThroughASymbolicLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(real, "sub"), filepath.Join(links, "link")); err != nil {
 		t.Fatal(err)
 	}
-	// The file the cleaned path names: a routes file with no gateway provider.
 	writeRoutesFile(t, filepath.Join(links, "models.yml"), "providers:\n  anthropic: {baseUrl: https://gateway.internal.example/anthropic}\n")
 	routes := links + "/link/../models.yml"
 	key := links + "/link/../gateway-key"

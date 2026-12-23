@@ -15,17 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stateRun is the run id the state rows of these tests carry.
 const stateRun = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
 
-// stateQuerier is what stateRowsOf reads through: the pool, which sees every committed row, or a
-// transaction, which sees its own rows before they commit as well.
 type stateQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// stateRowsOf is every state row of project that q sees, by sequence; a row that has not taken
-// its sequence yet comes last.
 func stateRowsOf(t *testing.T, q stateQuerier, project string) []OutboxRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), "select "+outboxColumns+` from outbox
@@ -48,8 +43,6 @@ func stateRowsOf(t *testing.T, q stateQuerier, project string) []OutboxRow {
 	return out
 }
 
-// stateLabels names each row by what it reports, read back through the outbox's own decoder: the
-// issue of a state change, and the kind of any other state row.
 func stateLabels(t *testing.T, rows []OutboxRow) []string {
 	t.Helper()
 	labels := make([]string, 0, len(rows))
@@ -67,7 +60,6 @@ func stateLabels(t *testing.T, rows []OutboxRow) []string {
 	return labels
 }
 
-// stateSeqs is the sequence of each row.
 func stateSeqs(rows []OutboxRow) []int64 {
 	seqs := make([]int64, 0, len(rows))
 	for _, row := range rows {
@@ -76,8 +68,6 @@ func stateSeqs(rows []OutboxRow) []int64 {
 	return seqs
 }
 
-// stateChangeRow is a state change of project that moves issue's phase, queued as the workflow
-// queues any payload (NewOutboxRow) with the bare project key as its issue, due at at.
 func stateChangeRow(t *testing.T, project, issue string, at time.Time) OutboxRow {
 	t.Helper()
 	payload := StateChange{Project: project, Run: stateRun, Issue: issue, Changes: []StateFieldChange{
@@ -88,9 +78,6 @@ func stateChangeRow(t *testing.T, project, issue string, at time.Time) OutboxRow
 	return row
 }
 
-// stateRowOf is one state row of project of kind, queued as the workflow queues any payload
-// (NewOutboxRow) with the bare project key as its issue, due at at: a state change moves the phase
-// of the project's issue 1, an admission names a cap of 4 and a boot a Dispatch URL.
 func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) OutboxRow {
 	t.Helper()
 	var payload OutboxPayload
@@ -109,8 +96,6 @@ func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) Out
 	return row
 }
 
-// stateKindSets is each list of kinds the state lane's list is compared under: the lane's own, each
-// state kind alone, and two of the three.
 var stateKindSets = [][]OutboxKind{
 	LaneKinds(LaneState),
 	{OutboxKindStateChange},
@@ -119,9 +104,6 @@ var stateKindSets = [][]OutboxKind{
 	{OutboxKindStateChange, OutboxKindStateAdmission},
 }
 
-// generalDueIDs is the ids of the rows the outbox's general list of one issue's due rows
-// (dueRowsOfIssueSQL, which holds every rule of outboxClaimable) offers of project's issue and
-// kinds at at, in id order: the oracle the state lane's list is held to.
 func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []OutboxKind, at time.Time) []int64 {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), string(dueRowsOfIssueSQL), outboxDueArgs(at, project, kindNames(kinds), issue)...)
@@ -139,9 +121,6 @@ func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []Outbo
 	return ids
 }
 
-// requireTheStateListAgrees holds DueRows of project's issue at at, under each of stateKindSets,
-// to at most one row and to the rows the general list offers (generalDueIDs), naming step on a
-// failure, and answers what DueRows listed under the lane's own kinds.
 func requireTheStateListAgrees(t *testing.T, st *store.Store, step, project, issue string, at time.Time) []OutboxRow {
 	t.Helper()
 	ctx := context.Background()
@@ -190,7 +169,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	now := time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC)
 	const project = "LEGION"
 
-	// begin opens a transaction on a connection of its own, which the test commits or rolls back.
 	begin := func() pgx.Tx {
 		t.Helper()
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -229,7 +207,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("StatePublication of a project with no state row = %+v, want sequence 0 and no store id", none)
 	}
 
-	// Two transactions that commit in the reverse of the order they queued their rows in.
 	first, second := begin(), begin()
 	enqueue(first, stateChangeRow(t, project, "LEGION-1", now))
 	enqueue(second, stateChangeRow(t, project, "LEGION-2", now))
@@ -250,7 +227,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("the rows queued first and second committed second and first, and took sequences 2 and 1")
 
-	// A rolled-back transaction, and a transaction that deleted the row it queued, take no step.
 	rolled := begin()
 	enqueue(rolled, stateChangeRow(t, project, "LEGION-3", now))
 	must(t, rolled.Rollback(ctx))
@@ -273,7 +249,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("a rollback and a row deleted before its commit left no row and no step")
 
-	// Every row of one transaction shares its time and its transaction, in the order queued.
 	together := begin()
 	enqueue(together, stateChangeRow(t, project, "LEGION-6", now))
 	enqueue(together, stateRowOf(t, project, OutboxKindStateAdmission, now))
@@ -294,9 +269,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("three rows of one transaction share %v and transaction %d", group[0].StateAt, group[0].StateTx)
 
-	// A transaction whose commit needs the counter row while another transaction holds it waits
-	// for that commit, and no longer. The holder takes the lock as its own commit would, by
-	// running the deferred trigger now, and stays open.
 	holder := begin()
 	enqueue(holder, stateChangeRow(t, project, "LEGION-7", now))
 	if _, err := holder.Exec(ctx, "set constraints outbox_state_sequence immediate"); err != nil {
@@ -342,9 +314,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("the second commit waited on the counter row until the holder committed, then took sequence 8")
 
-	// The clock went back an hour, which leaves the counter's time an hour ahead of it: a row's
-	// time is the previous one's plus a microsecond rather than the clock's, and every row of one
-	// transaction still shares it.
 	var ahead time.Time
 	if err := st.Pool().QueryRow(ctx, `update state_publication set last_at = clock_timestamp() + interval '1 hour'
 		where project = $1 returning last_at`, project).Scan(&ahead); err != nil {
@@ -381,7 +350,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("eleven rows took sequences 1 to 11 with no gap, and no transaction's time is before an earlier one's")
 
-	// The lane: only the lowest unfinished state row of the project is claimable.
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, stateChangeRow(t, "INFRA", "INFRA-1", now))
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
@@ -425,7 +393,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 			t.Fatalf("ClaimRow of the state row at 1 = %+v, %t, want it claimed", head, ok)
 		}
 	})
-	// The head fails and waits for its retry: every later row of the lane waits behind it.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, now.Add(time.Minute), "the listener refused the publish", nil))
 	})
@@ -468,15 +435,12 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	const project = "LEGION"
 
-	// agree holds the lists of issue's state rows under project to the general list at at, and the
-	// lane's own list to the rows at the sequences want.
 	agree := func(step, project, issue string, at time.Time, want ...int64) {
 		t.Helper()
 		if got := stateSeqs(requireTheStateListAgrees(t, st, step, project, issue, at)); !slices.Equal(got, want) {
 			t.Fatalf("%s: the state lane's list of %s = rows at %v, want %v", step, issue, got, want)
 		}
 	}
-	// commitState commits one transaction that queues a state row of project of each of kinds.
 	commitState := func(project string, kinds ...OutboxKind) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -485,7 +449,6 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 			}
 		})
 	}
-	// claim leases project's state row at seq for a minute from at.
 	claim := func(project string, seq int64, at time.Time) OutboxRow {
 		t.Helper()
 		var id int64
@@ -509,8 +472,6 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 		})
 		return claimed
 	}
-	// finish finishes head and the rows of its transaction through sequence through, in a
-	// transaction of its own that rolls back on an error, as the lane's runner does.
 	finish := func(head OutboxRow, through int64) error {
 		t.Helper()
 		return store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -561,7 +522,6 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 	agree("INFRA's key under LEGION", project, "INFRA", retried)
 	agree("INFRA's own lane", "INFRA", "INFRA", retried, 1)
 
-	// A runner whose lease lapsed before its finish, and another that took the head since.
 	first := claim(project, 2, retried)
 	var after []OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
@@ -615,7 +575,6 @@ func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	const project = "LEGION"
 
-	// begin opens a transaction on a connection of its own, which the test commits.
 	begin := func() pgx.Tx {
 		t.Helper()
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -629,7 +588,6 @@ func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// queue queues a row of each state kind in tx.
 	queue := func(tx pgx.Tx) {
 		t.Helper()
 		for _, kind := range LaneKinds(LaneState) {
@@ -640,8 +598,6 @@ func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
 		t.Helper()
 		must(t, tx.Commit(ctx))
 	}
-	// requireSequenced reads, through the pool, that the shape's commit added queued state rows and
-	// that no committed state row lacks its sequence, its time or its transaction.
 	committed := 0
 	requireSequenced := func(shape string, queued int) {
 		t.Helper()

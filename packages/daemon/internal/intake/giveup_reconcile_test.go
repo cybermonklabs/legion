@@ -92,14 +92,11 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// stored is the position the pool keeps for consumer before the open, none where consumer is
-		// empty, as an offset from now.
+		name     string
 		consumer string
 		stored   time.Duration
-		// exists opens the consumers once before the open the row counts.
-		exists bool
-		told   int64
+		exists   bool
+		told     int64
 	}{
 		{name: "created at the next message, with no stored position", told: 1},
 		{name: "created at a stored position older than the stream's first message", consumer: dispatchConsumerName("CAPTURE"), stored: -100 * time.Hour, told: 1},

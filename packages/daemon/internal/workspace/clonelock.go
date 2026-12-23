@@ -11,9 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// cloneLockPoll is how often LockContext tries the clone's lock while another holder has it. A
-// holder keeps it for a fetch and the registration of a workspace, or for a removal, so a try every
-// tenth of a second adds at most that to the wait, and costs one open and one flock.
 const cloneLockPoll = 100 * time.Millisecond
 
 // CloneLock is the lock of the shared clone at clone across processes: an exclusive flock of the
@@ -91,9 +88,6 @@ func (l *CloneLocker) TryLock() bool {
 	return true
 }
 
-// flock opens the git directory and flocks it with how, and returns the descriptor it holds the
-// flock through, or -1 when it holds none (CloneLock says when); busy says that how waits for
-// nothing and another holder has the flock.
 func (l *CloneLocker) flock(how int) (fd int, busy bool) {
 	fd, err := unix.Open(l.gitDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -106,7 +100,6 @@ func (l *CloneLocker) flock(how int) (fd int, busy bool) {
 	return -1, errors.Is(err, unix.EWOULDBLOCK)
 }
 
-// flockFD calls unix.Flock(fd, how), retrying on EINTR.
 func flockFD(fd, how int) error {
 	for {
 		err := unix.Flock(fd, how)

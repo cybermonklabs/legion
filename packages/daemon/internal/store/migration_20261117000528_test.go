@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// stepRecordKindVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const stepRecordKindVersion = 20261117000528
 
 // 20261117000528 writes the outbox's kind check again whole, with the step record's kind, the row

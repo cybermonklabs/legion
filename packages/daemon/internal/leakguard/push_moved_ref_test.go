@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// checkedPush is the pre-push hook's order: every check, then one source reread.
 func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 	t.Helper()
 	if err := guard.Push(bound(t), req); err != nil {
@@ -28,9 +27,8 @@ func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		ref  string
-		// made is the ref the check moves or makes, ref where it is empty.
+		name       string
+		ref        string
 		made       string
 		rules      bool
 		visibility Visibility
@@ -115,10 +113,8 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
 	for _, tc := range []struct {
 		name, ref, oid string
-		// cause is the start of the failure under the setup failure the reread refuses the source
-		// as, and "" for a source it clears.
-		cause  string
-		noRepo bool
+		cause          string
+		noRepo         bool
 	}{
 		{"unmoved ref", "refs/heads/main", sha, "", false},
 		{"deleted ref", "refs/heads/missing", noSHA, "", true},

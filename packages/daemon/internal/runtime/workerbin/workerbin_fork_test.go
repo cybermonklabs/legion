@@ -32,7 +32,6 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 	root := t.TempDir()
 	names := []string{"jj", "git", "gh", "legion"}
 	const installs = 150
-	// One bound for every run: each script execs true at once, so the 600 runs take seconds.
 	ctx := testwait.Context(t)
 	testexec.RunsBeside(t, len(names)*installs, func(i int) error {
 		if i%len(names) == 0 {

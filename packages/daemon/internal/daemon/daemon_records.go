@@ -13,83 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// projectRecords scopes the shared daemon database to the daemon's configured project without
-// widening record.Store's fixed transaction interface; the workflow, its admission and its
-// blockers mirror, the outbox, the API's routes, the project's pause and the state route read the
-// store through it.
-//
-// Its rule is that a record of another project is no record of this daemon's (owns). The issues
-// table holds the records of every project on the database, each under its project
-// (record.Issue.Project, the Dispatch key, which is project's spelling too), and a record is read
-// by key alone (record.Postgres.Issue), or by tree alone (TreeIssues), so a claim of another
-// project's issue, which the operator's spawn makes under this daemon's own token, would find the
-// record that project's daemon keeps of the issue. A row built from that record would be keyed by
-// an issue whose rows the other project's daemon runs, against its own claims, and this daemon's
-// outbox never does (record's DueRows reads the rows of its own project's keys); and a drop or a
-// write it led to would change that daemon's rows. So each read here that returns issue records
-// and names no project answers this project's alone: Issue answers no record, and no error, for
-// a record of another project, and TreeIssues, Issues and QueuedRootsUnder leave such records
-// out. Every read that starts from them is within this filtered set, and so is every path of a
-// claim through the workflow: a claim of another project's issue reads no record at all, as a
-// claim of an issue nobody records reads none. The reads that name a project (LiveIssues,
-// IssuesOf, AncestorsOf, SlottedIssues, UnfilledIssues, UnnamedIssues) are scoped by their own
-// SQL to the project their caller names, which every caller names as this one.
-//
-// Slots are not filtered here: a slot's index is unique across every project's slots, so
-// admission chooses the next one over all of them and counts only its own against its cap
-// (record.OwnSlots). The outbox's claim is scoped in its SQL instead, because the lease it takes
-// is itself the damage.
-//
-// Its writes take the same rule from the other side: no row is written into the outbox keyed by
-// another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
-// upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
-// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
-// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and
-// ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
-// publication of the gates they empty (workflow's Engine.ClearGeneration, through
-// EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
-// DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
-// rows that internal/record and internal/store queue inside their own writes (package
-// stateevent's comment names them) are not among those writes: each is keyed by the bare
-// Dispatch project key of what its write names. The boot row, with the design-gate changes of the
-// boot's reset, goes in through Enqueue (workflowRuntime.queueStateBoot), and their key is the
-// project's own. The rest act on a row by its
-// id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
-// FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
-//
-// It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
-// NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
-// (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
-// row the store queues itself — the write of an issue, a slot, a design gate or the admission
-// block that moved what the state lane carries (record.Postgres.PublishState lists them) — wakes
-// the project's state lane the same way, through the call the store
-// makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
-// to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
-// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
-// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
-// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
-// a row, so no other issue write wakes a lane.
-//
-// And it is where the refresher learns that the live records may have changed: each write that can
-// add a record to the live set or take one out of it — PutStanding, which writes an issue's status
-// and its phase copy; and ReleaseSlot, ReleaseSlotForWait and
-// ReleaseTreeSlots, which take slots away, the tree's close and its root's re-admission among
-// them — and each correction that moves a record onto another repository
-// (CorrectIssueRepository, where it wrote the row), which changes the
-// repository a live record names, asks for one read of the live records once its transaction
-// commits (live, the workflow's wakeLive, which holds one request at most), so the repository
-// caches and legion state follow the records without a timer. live is nil where no refresher
-// runs.
-//
-// With publishGates, PutStanding also queues the issue's design-gate publication with its tree's
-// evaluated gate (record.QueueGatePublication) when the record is new, moves to another tree or
-// comes back from done, and a new root's publication for each unfinished member already recorded
-// under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
-// it. gateSteps is the deployment's gated steps that verdict is evaluated over.
 type projectRecords struct {
 	record.Store
 	project      string
@@ -98,9 +21,7 @@ type projectRecords struct {
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
-	// log says when a row was written outside a commit scope, and when a write of a row keyed by
-	// another project's issue was refused; nil is the default logger.
-	log *slog.Logger
+	log          *slog.Logger
 }
 
 // ProjectRecords is the record read through project's scope (projectRecords), with no lane to wake
@@ -196,9 +117,6 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	return released, nil
 }
 
-// liveOnCommit asks for a read of the live records once the transaction that wrote one commits
-// (pg.OnCommit), and at once for a write outside a commit scope, whose read then finds the
-// write or a later one does.
 func (s projectRecords) liveOnCommit(ctx context.Context) {
 	if s.live == nil {
 		return
@@ -243,7 +161,6 @@ func (s projectRecords) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key str
 	return s.own(all), nil
 }
 
-// own is every issue of all that the daemon's project owns (owns), in all's order.
 func (s projectRecords) own(all []record.Issue) []record.Issue {
 	issues := make([]record.Issue, 0, len(all))
 	for _, issue := range all {
@@ -254,22 +171,10 @@ func (s projectRecords) own(all []record.Issue) []record.Issue {
 	return issues
 }
 
-// owns is whether issue is a record of the daemon's project, the rule every read of issue records
-// here applies (projectRecords).
 func (s projectRecords) owns(issue record.Issue) bool {
 	return issue.Project == s.project
 }
 
-// ownsKey is whether an outbox row of kind keyed key is the daemon's to write (claim.KeyOfProject),
-// the rule every write of a row by key here applies (projectRecords). A write it refuses writes
-// nothing and, but for EnqueueID, returns no error: the transaction the caller is in goes on, since
-// a row the daemon would never run must not fail the caller's own work. The reads answer no record
-// of another project's issue (Issue), so no row built from a record is keyed by one; and the rows
-// supervision builds from a claim's issue with no record read, for its update rounds and its stall
-// backstop, skip another project's issue before they reach here (workflowRuntime.enqueueOutbox),
-// since a claim of one is the operator's ordinary spawn. So a refusal here happens only by a
-// defect of the writer, and each is logged at Warn with the kind, the key and the project, so
-// nothing is dropped in silence.
 func (s projectRecords) ownsKey(kind record.OutboxKind, key string) bool {
 	if claim.KeyOfProject(s.project, key) {
 		return true
@@ -279,7 +184,6 @@ func (s projectRecords) ownsKey(kind record.OutboxKind, key string) bool {
 	return false
 }
 
-// logger is log, or the default logger where it is nil.
 func (s projectRecords) logger() *slog.Logger {
 	if s.log == nil {
 		return slog.Default()
@@ -498,18 +402,10 @@ func (s projectRecords) PutSlot(ctx context.Context, tx pgx.Tx, slot record.Slot
 	return nil
 }
 
-// stateLane names the project's state lane to wakeOnCommit: every state row of the project
-// carries the bare project key in its issue column, so that key and any state kind name the lane
-// (publishRecordStates).
 func (s projectRecords) stateLane() record.OutboxRow {
 	return record.OutboxRow{Issue: s.project, Kind: record.OutboxKindStateChange}
 }
 
-// wakeOnCommit wakes the row's lane once the transaction that wrote it commits. A write made
-// outside a commit scope (store.Transact) has no commit to wait for: its lane is woken at
-// once, and the write is logged with its caller, since a lane woken before the row is visible
-// finds nothing and the row then waits for the sweep — every transaction that writes a row is
-// meant to be scoped, and one that is not is a bug to fix where the log names.
 func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) {
 	if s.wake == nil {
 		return
@@ -518,9 +414,6 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 		pg.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
 		return
 	}
-	// Caller 2 is the caller of the method that wrote the row (Enqueue, ExpediteOutbox and the
-	// rest), past this helper and the method; for a state row the record store queued, it is the
-	// store's own line that called back once it had queued the row (publishRecordStates).
 	_, file, line, _ := goruntime.Caller(2)
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)

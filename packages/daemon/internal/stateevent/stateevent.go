@@ -130,12 +130,6 @@ var Null = json.RawMessage("null")
 // rather than in the domain's phases.
 const Unrecorded phase.Phase = "unrecorded"
 
-// A state row's message is what Dispatch writes its observations from, so each row is checked
-// before it is queued, by the checks below. They check the row's own fields, not the whole message
-// the contract takes (legionStateMessage), which holds more than they do: each changed field's old
-// and new value to that field's values, the run to a UUID, and the admission block and the
-// settings to their own schemas.
-
 // Validate refuses a change with no bare project key or no run (checkRow), of no issue key, that
 // names no field, or that names a field outside Fields, a claim change with no claim role, a role
 // on any other change, a designGate change with no step, a step on any other change, or an old or
@@ -200,8 +194,6 @@ func (b Boot) Validate() error {
 	return nil
 }
 
-// checkRow holds the two fields every state row carries: the bare project key its lane is keyed
-// by, in the one shape the contract takes for one (claim.IsProjectKey), and the run that wrote it.
 func checkRow(kind, project, run string) error {
 	if !claim.IsProjectKey(project) {
 		return fmt.Errorf("a %s row names the project %q, which is no bare Dispatch project key", kind, project)
@@ -212,7 +204,6 @@ func checkRow(kind, project, run string) error {
 	return nil
 }
 
-// jsonObject says whether raw is one JSON object.
 func jsonObject(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return json.Valid(trimmed) && len(trimmed) > 0 && trimmed[0] == '{'

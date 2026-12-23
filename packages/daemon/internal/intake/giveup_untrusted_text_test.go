@@ -26,21 +26,14 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
-	// The fake Dispatch the Dispatch rows' facts are read back from: the decoded row on a subject
-	// that is no UTF-8 stores its event there.
 	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name     string
 		consumer string
 		subject  string
-		// data is the message; a message that does not decode where it is nil.
-		data []byte
-		// eventID is the envelope's event id of a decoded message, whose handler always fails;
-		// empty for a message that does not decode.
-		eventID string
-		// dropped is a Dispatch envelope whose event id names no Dispatch event: it is
-		// acknowledged before any handler, with no record.
-		dropped bool
+		data     []byte
+		eventID  string
+		dropped  bool
 	}{
 		{name: "a message that does not decode, with a NUL in its subject", consumer: dispatch,
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated\x00"},

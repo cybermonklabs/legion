@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// chunkReader hands out exactly one recorded chunk per Read, the way a socket hands out exactly
-// what one kernel read returned: the split points a stream reader has to survive are the ones
-// the test chooses, not the ones a buffer happens to produce.
 type chunkReader struct{ chunks [][]byte }
 
 func (c *chunkReader) Read(p []byte) (int, error) {
@@ -86,7 +83,6 @@ func TestALineOverThePlainFrameLimitIsRefusedByName(t *testing.T) {
 	if !errors.Is(err, ErrLineTooLong) {
 		t.Fatalf("ReadLine = %v, want ErrLineTooLong", err)
 	}
-	// The stream is desynchronised mid-line; it never resumes into the middle of a frame.
 	if _, again := reader.ReadLine(); !errors.Is(again, ErrLineTooLong) {
 		t.Fatalf("second ReadLine = %v, want the same ErrLineTooLong", again)
 	}
@@ -104,7 +100,6 @@ func TestATrailingPartialLineIsNeverDeliveredAsAFrame(t *testing.T) {
 	}
 }
 
-// split cuts b into reads of at most size bytes.
 func split(b []byte, size int) [][]byte {
 	var chunks [][]byte
 	for len(b) > size {

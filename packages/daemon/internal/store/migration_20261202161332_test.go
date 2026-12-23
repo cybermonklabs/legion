@@ -7,16 +7,10 @@ import (
 	"testing"
 )
 
-// publishedControllerNoticesVersion is the version of the migration this file tests, so a test can
-// name the store of the release before it whatever lands beside it.
 const publishedControllerNoticesVersion = 20261202161332
 
-// publishedControllerNoticesRelease names the release whose way back the migration's header
-// carries, as a failure to read that block names it.
 const publishedControllerNoticesRelease = "the release that keeps each notice published to the controller"
 
-// runThePublishedControllerNoticesWayBack runs this migration's way back on conn. A rollback runs
-// it in the place the store's recorded application order determines.
 func runThePublishedControllerNoticesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, publishedControllerNoticesVersion, publishedControllerNoticesRelease), ""); err != nil {

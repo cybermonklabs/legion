@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// verdictTB is a testing.TB that records the verdict a helper reaches, a failure or a skip, and
-// ends the helper's goroutine there, as testing.T ends a test's. Any other method of testing.TB
-// panics on the nil TB it embeds, so a helper that goes on past a missing server fails the test.
 type verdictTB struct {
 	testing.TB
 	verdict string

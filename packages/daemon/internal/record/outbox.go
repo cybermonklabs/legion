@@ -254,10 +254,6 @@ const (
 	LaneGatewayClass OutboxLane = "gateway_class"
 )
 
-// laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
-// one lane (TestEveryOutboxKindIsInExactlyOneLane). The three seeds — the gate's, a pending
-// basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
-// run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
@@ -396,8 +392,6 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	return false
 }
 
-// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
-// topic (WaitsForRole).
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
@@ -437,45 +431,11 @@ type HeldRow struct {
 	WaitsOn int64
 }
 
-// pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
-// is set, the rows of kind whose supervise op is op.
 type pauseHold struct {
 	kind OutboxKind
 	op   SuperviseOp
 }
 
-// pauseHolds is the one list of the rows a project's pause holds: every row that launches a role,
-// hands it a task or a message, or starts or ends a production check's look.
-// Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the seven messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
-// agent_message), the merger's merge-queue message, the three rows of a production check
-// (check_wake, check_look, check_bound), and the time of a worker's declared wait (wait_due), whose
-// fact hands the worker
-// the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
-// waits for the resume, as each task and notice of such a role does, and the wait stands until
-// then. Every other row runs while the project is paused: the stops (a supervise row of
-// any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
-// which ends a retro nobody reported and starts no turn), a supervise row that takes back a
-// stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
-// writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
-// tree's news of its approved design (design_changes), which reads Dispatch and writes the news
-// record and tells a role only by a news-only start, which is a start this list holds, the
-// controller's notices (controller_notice), since the pause never holds the controller, and the
-// state events (LaneState), since a pause's own claim moves are changes
-// Dispatch observes. A state row carries the bare project key, which the pause's project scope
-// matches, so it runs through the pause only because its kind is none of these.
-// A forward_merge_read also runs through a pause: its fact records an answer and starts no turn.
-// So does a core_point: its run applies an obligation point's event in the core and starts no
-// turn; of what that event queues, the owner's notice is a notice, which this list holds, and the
-// alert point's message on its issue (a Dispatch write) and its alert (a controller_notice row of
-// the alert class), and the outage join, run through the pause as they do for every obligation.
-//
-// The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
-// so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
-// exactly these rows with the pause it ends (MarkPauseHeldRows).
-// TestEveryOutboxKindIsHeldOrNotHeldByAPause names every kind the lanes run as held or not held,
-// so a kind added to a lane fails it until somebody decides which it is.
 var pauseHolds = []pauseHold{
 	{kind: OutboxKindSupervise, op: "start"},
 	{kind: OutboxKindNotice},
@@ -516,38 +476,23 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue     string
-	CreatedAt time.Time
-	ID        int64
-	// WriteMark is the number outbox_write_mark_seq handed the write that last put this payload
-	// in the row: the insert that queued it, which takes one through the column's own default,
-	// whether that insert is an issue's first start or the one written in place of the start it
-	// already owed (Store.EnqueueStart). It is the row's side of the stop rule, which weighs it
-	// against the mark a claim's retirement took (store's putClaim) to tell a start written
-	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
-	// cannot do that work: a start written in place of an owed one carries that row's
-	// created_at, which is how the issue keeps its place in the line.
+	Issue      string
+	CreatedAt  time.Time
+	ID         int64
 	WriteMark  int64
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
 
-	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
-	// role's own token. Stands is the shared task/run fence read from that same payload and the
-	// stored open runs (queuedStartStandsSQL), not the issue's aggregate phase.
-	Claim  claim.Token
-	Stands bool
-	// OwedEffect is the workflow core's owed effect the row carries (SuperviseRequest.OwedEffect),
-	// 0 for none: a writer that finishes the row unrun tells the core (workflow's
-	// OwedStartFinished), which would otherwise owe the start for good.
+	Claim      claim.Token
+	Stands     bool
 	OwedEffect int64
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
 type OutboxPayload interface{ OutboxKind() OutboxKind }
 
-// artifactSlug is the grammar of a Dispatch slug, which every reader of a dispatch:// link spells.
 var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // CatchUpHeldAt is the moment a catch-up the wake pacing holds is written at, in its row's
@@ -560,17 +505,6 @@ var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // estimate for the row's place instead (the daemon's pacedCatchUps and deliverNotice).
 var CatchUpHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// mergeForwardRoles is Legion's roles each step of a merge forward may go to: the ask to the
-// implementer, or in merging to the merger, whose merge it is; the hold to a worker of the phase
-// the issue stays in that is neither the role asked, whom the ask tells, nor the architect, whom
-// the checks-red notice tells; the landed to the worker of that phase, the merger included, which
-// in merging made the merge and learns from it to merge the new head as MergedHeadApproval says;
-// the review, which nothing writes, to the reviewer; and the withdrawal to the implementer, whose
-// ask the merger's ends. The
-// hold and the landed go to each role that works the head in the
-// workspace every role of the issue shares: the planner, whose step may follow the implementer's,
-// the tester, the reviewer, and the merger, which is held in merging while another role's merge
-// forward of the head stands (MergeForwardHolds, which names the worker a hold told to wait).
 var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 	MergeForwardAsk:       {claim.RoleImplementer, claim.RoleMerger},
 	MergeForwardHold:      {claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
@@ -579,225 +513,8 @@ var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 	MergeForwardWithdrawn: {claim.RoleImplementer},
 }
 
-// mergeReadRequesters are who may ask for the request a merge read waits on.
 var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, claim.RoleArchitect}
 
-// validNoticeKinds is every notice kind the daemon publishes, which is also every kind a row may
-// decode as (DecodeOutboxPayload) and every kind the validation accepts: a kind reaches the
-// outbox only by being on this list, since validNoticeKind decides from it alone and NewOutboxRow
-// refuses a notice of any other kind. It is a list rather than a switch so a test can range over
-// it, and a kind added here turns up as a row that test is missing rather than as a kind nobody
-// checked. `ready-refused` is not one of them: READY went with the daemon's merge, so nothing
-// writes the kind, and migration 20261029120800 deletes every row an older daemon left carrying
-// it, in the same migration that drops the four merge kinds from this list.
-//
-// `worker-stalled` is what the daemon's stall backstop did to a worker whose agent stopped
-// stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns),
-// which is a fact of that worker's issue and so the issue's architect's to read, as
-// `worker-died` is. What it did is usually the turn ended and the session brought back; where
-// the wake pacing parked the relaunch, it is the task taken back with that launch queued and
-// the stalled process still running until the launch's turn, which the notice names. The notice
-// says what became of that stalled process as well, where the end let it go: that it was
-// stopped, or that the runtime did not confirm the stop and it may be running still
-// (internal/daemon's stallBackstopEnds, stallStopClause).
-//
-// `worker-silent` is the worker that stopped between turns rather than inside one: its process
-// is up, it holds no task, and its agent has not stepped for longer than the bound the
-// deployment sets (`worker_silence_minutes`), so nothing in the daemon and nothing in that
-// process will prompt it (workflow's SilentPhaseWorker, workerSilent). It is that worker's
-// issue's architect's to read, as `worker-stalled` is, and it says what the daemon wrote about
-// it, by the phase entry the role's phases row names: the start row that sends that entry's own
-// work to a claim behind it, or the phase's task again to a claim level with it (workflow's
-// repairSilence, workerSilentDid).
-//
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold:
-// workflow's workerBackgroundStalled writes it when a worker waits on its own background work.
-// The notice does not release the hold.
-//
-// `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
-// provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
-// controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
-// providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
-//
-// `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
-// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
-// held, so the daemon put the claim back to the row the store holds and asks the agent for its
-// state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
-// claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second
-// refusal of the same claim with the same key tells nobody, also after a restart. It reaches the
-// architects a provider-errors notice reaches, and the controller in a row of its own
-// (ClaimWriteRefusedNotice): a phase worker's claim tells the architect that owns the issue, the
-// tree root's architect's own claim tells no architect, and a child's own architect's claim tells
-// the architect above that child (NoticeStartsAtParent). Its reason names the claim, the store
-// call, the stored and the refused state, the SQLSTATE and the constraint, or the store's rule word
-// where the store refused the write itself — before it sent a statement, or as a retirement over
-// another delivery in the claim's row — and says what the architect and the controller do. No
-// earlier release decodes it, so a rollback deletes its unsent rows first.
-//
-// The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
-// approval: `basis-ended` tells a root's architect that its step's wait on
-// the ancestor's approval request has ended, and what ended it; `basis-changes-requested` tells a
-// root's architect, and the ancestor's, of a person's changes request on the ancestor's version
-// an open step rests on; and `resting-root` tells the ancestor's architect that a root's step
-// rests on it.
-//
-// `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
-// of a phase start, because a Dispatch child of it is open (workflow's awaitChildren):
-// the start it holds, each open child and what ends the wait. It replaces the phase-finished
-// notice that start would have sent, and carries that notice's summary
-// and verdict.
-//
-// `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
-// (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
-// reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
-//
-// `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
-// retro because it passed its last step, or moved back out of merging, while a hold on its
-// acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
-// rest on its approval still in the workflow, or its open Dispatch children (workflow's retroHeld,
-// retroHeldNotice; HoldForChildren). Its reason names the move that entered the hold, each issue
-// of the first of them that holds it and what starts the retro: none of them holding it any longer
-// (workflow's StartHeldRetro). It is told once for each of the three holds and each run of the
-// retro (workflow's tellRetroHeld).
-//
-// `plan-not-taken` tells the architect which plans the first step passed over and which plan it
-// chose (workflow's tellPassedOver and tellNotTaken). If passing over a plan would discard work,
-// the notice instead explains why Legion kept it (applyFirstPlan). For a default-step group,
-// the notice explains either why the default steps ran or why Legion kept the owner plan.
-//
-// `session-forgotten` tells the architect the daemon left the old session intact. It could not be
-// resumed by ID, could not be resumed in the required workspace, or does not match the launch's
-// backend or Claude Code role (workflow's sessionLost).
-//
-// `next-change-workspace` is a next change's branch or working copy the owning architect must look
-// at before the change's work can go on: a branch tip that is neither the merged head nor a commit
-// the merged head holds, and does not hold the base, which the daemon left where it stands
-// (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
-// of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead). No earlier release
-// decodes it, so block A of the done-by-checks migration deletes its unsent rows.
-//
-// `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
-// `close-wait-no-result`, `close-wait-standing` and `checks-unapproved` are the owning
-// architect's notices of an issue that waits for its checks after its merge, and of the next
-// changes that wait starts. No earlier release decodes any of them, so block A of the
-// done-by-checks migration deletes their unsent rows.
-//
-// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
-// into a base that holds no merge of the issue (workflow's Engine.OtherIssueBase): another Legion
-// issue's branch, a non-default branch recorded as the head of another issue's pull request in the
-// same project and repository, or one whose name is another issue's Legion branch, whether or not
-// that issue has a pull request yet, or any join branch, the issue's own among them. The merge of
-// the issue's own pull request closes no issue
-// and moves no phase; the merge of a pull request the issue links holds its close no longer, so
-// the close is judged again. The notice tells the architect
-// above a child, or a root's own architect, what the merge means for the issue and its production
-// check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
-// check waited for, where the change of the issue's merge went on into a join branch and stays
-// there, so no production check opens or waits for it; and workflow's tellUnshownCarry, at the
-// merge of another issue's task that merges into its default branch, where that merge is not shown
-// to hold the change a done issue's production check waits for on a branch of another task of that
-// issue (StackedCarryRead), so no check opens on it and the wait stands. Earlier releases decode outbox
-// payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
-// unsent rows before rollback.
-//
-// `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
-// disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
-// replacement that still took a disk that may hold work.
-//
-// `workspace-no-reader` (WorkspaceNoReaderNotice) reports a read of an issue pod that found no
-// reader, before an idle release, a left pod's close or a nonbreaking update round. Its Reason
-// names the issue, pod, act, each reader's quoted evidence and whether a role shim refused or
-// none was asked. It includes work an earlier read found and an update round's reason and waiting
-// launches, where present. Then it gives the steps of its reader for what the read shows, so the
-// architect's copy (Notice) and the controller's copy (ControllerNotice) end in different words
-// (internal/daemon's noReaderArchitectSteps and noReaderControllerSteps). No earlier release
-// decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
-//
-// `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
-// that role handed it: the role's claim failed or was retired, or no session of it held the role
-// within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
-// architect is told once for each message on the issue that names such prompts, when the first of
-// them opens that message (Store.NameUndeliveredHookPrompt), so a role that is not coming makes
-// one notice an hour, as it makes one message. The reason names the role, the hook, why the
-// prompt was not delivered, and when the message that names every prompt of that hour posts,
-// with the words, which the architect can give to the role another way. No earlier release
-// decodes it, so a rollback deletes its unsent rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md, "Rolling back the
-// release that names undelivered hook prompts on the issue").
-//
-// `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
-// private-name rules, refused in a way a retry meets again, so the row ended rather than retried
-// (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice): its Role is the
-// issue's architect, and its Reason names the branch, whether the row created or moved it, the
-// refusal's kind and the write's error, with GitHub's answer quoted as data. It is told once for
-// each generation of the issue, the generation the refused row served (Store.RefuseBranch): a
-// second refused row of the generation, and one run again after a restart, tell nobody. The
-// issue's roles start without the write (for a create, their first push must create the branch),
-// and a later create that ends with no error — the branch made or found standing — or a move
-// whose write GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside
-// the tree acts on it; the owning architect reads it and asks a person to fix the refusal, which
-// the notice names by its kind. No earlier release decodes it: block A of migration
-// 20261201223437's way back deletes its unsent rows in a rollback to a release that holds
-// 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
-// them in a rollback to a release before it.
-//
-// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
-// architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
-// stands in, and the step's task, the text the agent of the step would be given (workflow's
-// tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
-// does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
-// no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release
-// whose owner does a step").
-//
-// `base-merged` tells the architect of an issue whose open pull request is based on another
-// issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
-// as the daemon records that merge (workflow's merged), one on the issue of each open pull request
-// the record holds on the merged pull request's branch whose issue the daemon records on that
-// repository (workflow's ownPullRequest, which drops another project's issue too), naming both
-// pull requests and their issues, the merge commit and the branch. It is written once for each
-// merge, in whatever phase the merged issue stands, merging included, before that merge's close or
-// its pr-merged notice. The stacked issue's architect reads it, reached by the walk every notice of
-// that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
-// waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
-// stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
-// hold. No earlier release decodes it, so a rollback deletes its unsent rows first
-// (docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md, "Rolling back the release that tells an architect its base merged").
-//
-// `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
-// its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
-// a need's branch (the daemon's taskBranch, joinCannotEnd): the task's step waits for its join, the
-// row tries again on its backoff, and the reason names the task, the need and the branch GitHub
-// lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
-// deletes its unsent rows.
-//
-// Three kinds are of an issue with several pull requests, its tasks' and the ones it links in
-// Dispatch: `pr-closed-others-open`, `pr-holds-close` and `pr-link-refused`,
-// each told to the issue's architect, and each naming a pull request as
-// `owner/name#number`. No earlier release decodes any of the three, so the way back of migration
-// 20261204192929 deletes their unsent rows.
-//
-// `pr-closed-others-open` is a pull request of the issue closed without a merge while another of
-// its set that holds the close is still open (workflow's tellOthersOpen).
-//
-// `pr-holds-close` is a pull request of the issue's set that holds the issue's close: a linked one
-// still open, one whose read is still owed, or one whose repository the daemon does not serve or
-// cannot read (workflow's tellHolds, refuseLink).
-//
-// `pr-link-refused` is a link of the issue that the daemon took into no set (LinkRefusal): a pull
-// request whose head is in a fork, or that the record holds for another issue (workflow's
-// refuseLink).
-//
-// `worker-restarts-stopped` tells the architect that the workflow core owes no more the entry of a
-// step whose worker's sessions ended launch_failure_limit times at that run, whenever each fell
-// (the core's workerLostJudge): the reason names the claim, the run and the way on. No earlier
-// release decodes it, so the way back of the start_fresh migration deletes its unsent
-// rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -820,46 +537,8 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
-// basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
-// Dispatch reference of the document they are about and the person who acted on it (Notice.Ref,
-// Notice.Actor) as a spec decision's notice does, and which are no spec decision: SpecDecision
-// names none of them, so the backlog relay passes none of them on (a root back from the backlog
-// starts a new generation with no gate, and its architect reads the ancestor again when it
-// registers). basis-changes-requested carries the review's mark and document as well
-// (Notice.Review, Notice.Artifact), as the person's changes request the outbox asks again
-// (ChangesRequest).
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "resting-root"}
 
-// controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
-// kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
-// classes is refused when its row is built or decoded (validateOutboxPayload).
-//
-// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
-// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
-// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
-// whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
-// daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
-// controller lifts or names to the operator
-// (supervision.tellUpdateStalled), a question to a stopped agent that the answer loop passed on
-// for the controller to answer or route (AgentQuestionNotice, its AgentQuestion), a person's
-// decision on an ask a stopped agent opened, which the answer loop passes on to the controller
-// when no architect holds the agent's issue (AgentDecisionNotice, its AgentDecision), a program of
-// the controller's own that the memory guard ended
-// (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
-// controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
-// after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
-// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
-// hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
-// that the controller's job does not act on: a refused claim write, a session store that does not
-// answer, a tree root architect's stall whose stop the runtime did not confirm
-// (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice), and an obligation
-// still open at its alert point (CoreObligationAlertNotice, R7: "No agent carries it, and the
-// controller is not told"), whose message on its issue the same carrier queues beside it.
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
 	SlotFreeNotice:                 ClassWake,
@@ -897,39 +576,21 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty
 // lease token and its expiry; callers must present that exact token to finish or retry it.
 type OutboxRow struct {
-	ID   int64
-	Kind OutboxKind
-	// Issue is the issue the effect belongs to. A project-level row carries the bare project key
-	// instead — the deployment's gated-steps publish, which belongs to no issue, and a project
-	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
-	// generated project column that scopes an issue's row to its own daemon answers that key
-	// itself, since a project key holds no hyphen.
-	Issue      string
-	Payload    json.RawMessage
-	Attempts   int
-	NextAt     time.Time
-	LastError  string
-	CreatedAt  time.Time
-	LeaseToken string
-	LeaseUntil *time.Time
-	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
-	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
-	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
-	// a row that runs after the resume carries it, so the wake the row takes of a released role
-	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
-	HeldByPause int64
-	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
-	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
-	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	ID             int64
+	Kind           OutboxKind
+	Issue          string
+	Payload        json.RawMessage
+	Attempts       int
+	NextAt         time.Time
+	LastError      string
+	CreatedAt      time.Time
+	LeaseToken     string
+	LeaseUntil     *time.Time
+	HeldByPause    int64
 	AwaitsPodSince *time.Time
-	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
-	// which the row takes when the transaction that inserted it commits (the commit trigger of
-	// migration 20261126163320_state_events): the project's next sequence, the time every state
-	// row of that transaction shares, and that transaction's id. They are zero on a row of any
-	// other kind, and on a state row read inside the transaction that inserted it.
-	StateSeq int64
-	StateAt  time.Time
-	StateTx  int64
+	StateSeq       int64
+	StateAt        time.Time
+	StateTx        int64
 }
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
@@ -1065,8 +726,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		// A row the release before queued may name its `decisions` step, which the enqueue of this
-		// release refuses; the rest of the set is what Dispatch takes, so the row sends that.
 		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
 			return !gate.Step.Valid() // kept for one release: design-gate-rows
 		})

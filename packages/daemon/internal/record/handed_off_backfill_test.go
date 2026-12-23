@@ -14,25 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The start read lists a running task whose implementer handed off with no pull request
-// (HandedOffWithoutOpenOrMergedPullRequest, handedOffSQL), taking a completion at the zero time, or
-// at or after its run's start. The boot opens a run already working at the implementer row's
-// entry_raised_at, to the microsecond (upgradedStart, OpenUncountedRuns). These tests seed exactly
-// that: a task running at its implementer's step, its run started at the row's raise, and the
-// implementer's row holding a commit at the zero time, and ask whether the read still lists the task
-// after the backfill, as on the zero time.
-
-// handedOffTask is one task of the plan, its steps [implementer, reviewer].
 type handedOffTask struct {
 	id        string
-	running   bool      // running at its implementer's step, with a run started at raised
-	raised    time.Time // the run's start and the implementer row's entry_raised_at; zero for none
-	completed time.Time // the implementer row's completed_at; zero for a completion with no time
+	running   bool
+	raised    time.Time
+	completed time.Time
 }
 
-// handedOffAfter seeds tasks on one issue, runs the backfill's statements where backfill is true,
-// and answers the commits HandedOffWithoutOpenOrMergedPullRequest lists, with each implementer row's
-// completed_at by task.
 func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]string, map[string]time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -111,8 +99,6 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 	return listed, completed
 }
 
-// raisedWithMicroseconds is an entry raise as the daemon writes one (e.now(), a microsecond in the
-// store), the raise and run start the plan's acceptance names.
 var raisedWithMicroseconds = time.Date(2026, 12, 2, 6, 0, 0, 123456000, time.UTC)
 
 // A row raised within a millisecond, its run started at that raise, takes its raise rounded up,

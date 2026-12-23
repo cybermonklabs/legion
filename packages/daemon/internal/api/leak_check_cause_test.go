@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture builds (populatedState) carries one leak-check cause: LEGION-210's
-// failed implementer, whose launch tries the runtime refused because the shared public leak
-// check could not be installed in its pod.
-
-// leakCheckCausesServed is the `leakCheckCause` of every claim view of a state body that carries
-// one, and how many views the body holds: the two are read apart so a body that carries no claim
-// view at all cannot pass for one whose causes were stripped.
 func leakCheckCausesServed(t *testing.T, body []byte) (causes []string, views int) {
 	t.Helper()
 	for _, view := range claimViews(t, body) {
@@ -45,9 +38,6 @@ func TestTheStateRouteServesAPodItsPluginContractsLeakCheckCause(t *testing.T) {
 	if len(wantCauses) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a leak-check cause; this test proves nothing", full)
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the deployment
-	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds, and every pod a
-	// row places is below that contract.
 	_, olderViews := leakCheckCausesServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
@@ -55,9 +45,7 @@ func TestTheStateRouteServesAPodItsPluginContractsLeakCheckCause(t *testing.T) {
 		remote string
 		claims []supervise.Claim
 		cause  bool
-		// roles is whether the caller is served this daemon's own body, the workers of the roles
-		// of the deployment among it.
-		roles bool
+		roles  bool
 	}{
 		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract - 1)},
 		{name: "a pod below PodUpdateContract, below every one of them", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},

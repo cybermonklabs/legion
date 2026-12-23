@@ -8,20 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// projectBodyFile is minimalFile with body as DEMO's whole flow mapping and extra appended at the
-// top level, so a case that is about two of the project's keys together can write both.
 func projectBodyFile(body, extra string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {"+body+"}\n", 1) + extra
 }
 
-// experimentsFile is projectBodyFile with block as DEMO's `experiments` value, so a case names
-// only the experiments it is about.
 func experimentsFile(block, extra string) string {
 	return projectBodyFile("experiments: "+block, extra)
 }
 
-// kubernetesExperimentsFile is kubernetesFile with block as LEGSMOKE's `experiments` value and the
-// rolePod mounts, which every role's pod and the image probe carry, and extra at the top level.
 func kubernetesExperimentsFile(block, extra string) string {
 	return strings.Replace(kubernetesFile, "  LEGSMOKE: {}\n", "  LEGSMOKE: {experiments: "+block+"}\n", 1) + rolePod + extra
 }
@@ -182,14 +176,10 @@ func TestProjectExperimentsRefusals(t *testing.T) {
 	cases := []struct{ name, block, body, extra, want string }{
 		{name: "the key is not a mapping", block: "[alpha]",
 			want: "projects.DEMO.experiments must be a mapping of an experiment's name to its block"},
-		// A name of no key's shape (an upper-case letter, none, or a run of 16 letters and digits,
-		// which every name of 33 letters and digits is) is named by its line, as any unknown key of
-		// that shape is: it can be a credential pasted where a name goes.
 		{name: "an experiment name outside the pattern", block: "{Alpha: {variants: [{name: only}]}}",
 			want: "unknown key at line 7 under projects.DEMO.experiments, whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits): an experiment's name must match ^[a-z0-9-]{1,32}$, since it is recorded with every draw it makes"},
 		{name: "an experiment name of 33 characters", block: "{" + strings.Repeat("x", 33) + ": {variants: [{name: only}]}}",
 			want: "unknown key at line 7 under projects.DEMO.experiments, whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits): an experiment's name must match ^[a-z0-9-]{1,32}$, since it is recorded with every draw it makes"},
-		// A name of the key's shape outside the pattern is named as written.
 		{name: "an experiment name with an underscore", block: "{my_trial: {variants: [{name: only}]}}",
 			want: `projects.DEMO.experiments key "my_trial" must match ^[a-z0-9-]{1,32}$: an experiment's name is recorded with every draw it makes`},
 		{name: "an empty experiment name", block: `{"": {variants: [{name: only}]}}`,
@@ -279,8 +269,6 @@ func TestProjectExperimentsRefusals(t *testing.T) {
 			want: "projects.DEMO.experiments.memory names the variants memory, nothing: its variants must be exactly memory and none, since a draw of it is served to every pod as the issue state's memoryGroup, whose wire enum is those two words, and a third makes the whole body fail to parse"},
 		{name: "experiments.memory drawn for each issue", block: "{memory: {unit: issue, variants: [{name: memory}, {name: none}]}}",
 			want: "projects.DEMO.experiments.memory is unit issue: its unit must be tree, since a draw of it is served to every pod as the issue state's memoryGroup, memoryDrawMode and memoryDrawnAt, which are the draw of the issue's tree, one answer for every issue of it"},
-		// experiments.memory naming plan gets the one refusal of its own, whatever its unit, and
-		// never the plan rules' advice to write unit: issue, which the memory rule would refuse next.
 		{name: "experiments.memory naming plan, unit left out", block: "{memory: {mode: random, variants: [{name: memory, plan: owner}, {name: none, plan: default}]}}",
 			want: "projects.DEMO.experiments.memory names plan: the memory experiment never sets how an issue is done, since a draw of it is the tree's memory group, so take plan out of its variants and set it on an experiment of its own"},
 		{name: "experiments.memory naming plan, drawn for each issue", block: "{memory: {mode: random, unit: issue, variants: [{name: memory, plan: owner}, {name: none, plan: default}]}}",
@@ -308,8 +296,6 @@ func TestProjectExperimentsRefusals(t *testing.T) {
 	}
 }
 
-// planningBlock declares the experiment `planning`, drawn for each issue, whose arm `a` takes the
-// plan its issue's owner gives and whose arm `b` runs the project's default steps.
 const planningBlock = "planning: {mode: random, unit: issue, variants: [{name: a, plan: owner}, {name: b, plan: default}]}"
 
 // A variant names how the issues drawn into it are done (`plan`), and the declared list carries
@@ -392,14 +378,11 @@ func TestThePlanOfAVariantIsRefused(t *testing.T) {
 func TestProjectExperimentsHoldTheirArmsToTheTelemetryBound(t *testing.T) {
 	var block strings.Builder
 	block.WriteString("{")
-	// Three experiments of 32-character names, each with a 32-character arm beside a short one:
-	// 65 characters each and a comma before each, 198 after memory's 13.
 	for _, letter := range []string{"a", "b", "c"} {
 		name := strings.Repeat(letter, 32)
 		block.WriteString(name + ": {variants: [{name: x}, {name: " + name + "}]}, ")
 	}
 	file := func(arm int) string {
-		// A fourth of a 21-character name: a comma, the name, `:` and the arm, 23 + arm.
 		return experimentsFile(block.String()+strings.Repeat("d", 21)+": {variants: [{name: "+strings.Repeat("e", arm)+"}]}}", "")
 	}
 	if _, err := Load(writeConfigFile(t, file(21)), noEnv); err != nil {
@@ -460,8 +443,6 @@ func TestProjectExperimentsUnderKubernetesMustBeInTheOperatorsMounts(t *testing.
 // only theirs, are marked as the block's (Variant.MemoryBlock).
 func TestProjectExperimentsDeclaredMapsTheMemoryBlockInFirst(t *testing.T) {
 	memoryBlock := "{mode: on, config_files: [/etc/legion-operator/memory.yml], instructions: /etc/legion-operator/memory.md}"
-	// blockField is the key the `memory` block's arm carries, which is the block's own
-	// `config_files` and not the experiments key's; armField is an arm of the `experiments` key's.
 	blockField := "projects.DEMO.memory.config_files"
 	armField := func(experiment, variant string) string {
 		return "projects.DEMO.experiments." + experiment + ".variants." + variant + ".config_files"
@@ -483,8 +464,6 @@ func TestProjectExperimentsDeclaredMapsTheMemoryBlockInFirst(t *testing.T) {
 			{Name: "none", Weight: 1, MemoryBlock: true},
 		},
 	}
-	// What a project that writes no `memory` block declares: the same experiment at mode off,
-	// carrying no file, which draws every new tree at no arm and records it.
 	memoryOff := Experiment{
 		Name:      "memory",
 		Mode:      ExperimentOff,
@@ -492,9 +471,6 @@ func TestProjectExperimentsDeclaredMapsTheMemoryBlockInFirst(t *testing.T) {
 		OnVariant: "memory",
 		Variants:  []Variant{{Name: "memory", Weight: 1, ConfigFilesField: blockField, MemoryBlock: true}, {Name: "none", Weight: 1, MemoryBlock: true}},
 	}
-	// The key's own spelling of that experiment, which stands alone: the block's mapping is left
-	// out so the project declares one memory experiment and not two. Its arms are the key's, so
-	// they carry the key's own paths and not the block's.
 	keyed := Experiment{
 		Name: "memory",
 		Mode: ExperimentRandom,

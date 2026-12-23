@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// carriedTaskVersion is the version of the migration this file tests, so the test can migrate
-// through everything but it whatever lands beside it.
 const carriedTaskVersion = 20261214022900
 
-// carriedTaskRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const carriedTaskRelease = "the release that records the task whose return carries a reported defect"
 
 // 20261214022900 adds defects.carried_task at its default, the empty text (no task), on every
@@ -52,8 +48,6 @@ func TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain(t *testing.T) {
 	}
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'done', 'done', 2, 'done', 'A', 1)`)
-	// The release before's insert and carry name these columns and no other (record's PutDefect
-	// and CarryDefects).
 	insert := func(kind, text, role, head string) {
 		t.Helper()
 		exec(`insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by)
@@ -89,7 +83,6 @@ func TestTheCarriedTaskComesEmptyAndItsWayBackLetsItComeAgain(t *testing.T) {
 			t.Fatalf("a task was stored on %q, want the column's check to refuse it: only a reported defect a change carries names one", refused)
 		}
 	}
-	// This release's record store reads the task into its own field.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		open, err := record.NewStore().OpenDefects(ctx, tx, "LEGION-208")
 		if err != nil {

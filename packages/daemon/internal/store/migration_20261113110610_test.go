@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// dropUpdateAnswerMarksVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const dropUpdateAnswerMarksVersion = 20261113110610
 
 // 20261113110610 takes out the two marks of how a claim answered its update round: whether the

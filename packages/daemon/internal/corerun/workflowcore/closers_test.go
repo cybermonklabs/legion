@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
-// closer is the production event that ends an obligation kind the workflow core opens, the daemon
-// entry point that applies that event, and a drive of that entry point through the adapter over
-// Postgres that answers whether the kind's obligation is still live after it.
 type closer struct {
 	event, entry string
 	liveAfter    func(t *testing.T) int
 }
 
-// closers is each obligation kind the workflow core opens (workflow.OpenedKinds), with its closer.
 var closers = map[string]closer{
 	workflow.ObligationStep: {
 		event: "delivered (workflow.NewDelivered)",
@@ -54,7 +50,6 @@ var closers = map[string]closer{
 	},
 }
 
-// liveOf is the count of the issue's live workflow obligations of kind.
 func liveOf(r *rig, kind string) int {
 	return r.count(`select count(*) from core_live_obligations where core = $1 and issue = $2 and kind = $3`, workflowcore.Name, issueKey, kind)
 }

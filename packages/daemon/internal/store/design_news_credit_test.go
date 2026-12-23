@@ -27,9 +27,6 @@ func TestASecondConfirmationOverAConfirmationWhoseTakeBackWasLostCreditsOnlyItsO
 	}
 	r.wantTold("after the first confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 
-	// The take-back of that confirmation and its repair were never written. A person approved
-	// version 6 since, and the prompt whose turn confirms the task again carried version 6 of the
-	// spec and no opening.
 	var copied record.DeliveryNews
 	if err := json.Unmarshal(first.News, &copied); err != nil {
 		t.Fatal(err)

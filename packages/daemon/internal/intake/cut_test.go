@@ -62,16 +62,13 @@ func TestABootWaitsOutACutBeforeItReadsTheServersVersion(t *testing.T) {
 	r.restoreAndOpen(t)
 }
 
-// cutRig is a daemon's NATS connection through a proxy the row can cut (testnats.NewCutProxy), the
-// rig's Postgres, and a spec on the fixed names.
 type cutRig struct {
 	pool *pgxpool.Pool
 	conn *nats.Conn
 	js   jetstream.JetStream
 	p    *testnats.CutProxy
 	spec ConsumerSpec
-	// cut cuts the proxy and waits for the connection to see it.
-	cut func()
+	cut  func()
 }
 
 func newCutRig(t *testing.T) *cutRig {
@@ -97,8 +94,6 @@ func newCutRig(t *testing.T) *cutRig {
 	return r
 }
 
-// restoreAndOpen restores the proxy, waits for the reconnect, and opens the consumers on the same
-// connection, failing t when they do not open.
 func (r *cutRig) restoreAndOpen(t *testing.T) {
 	t.Helper()
 	r.p.Restore()
@@ -110,7 +105,6 @@ func (r *cutRig) restoreAndOpen(t *testing.T) {
 	consumers.Close()
 }
 
-// cutOnStream is js, which runs cut once, at the first stream lookup, before it asks the server.
 type cutOnStream struct {
 	jetstream.JetStream
 	cut  func()

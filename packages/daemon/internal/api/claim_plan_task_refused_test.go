@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readyPlanAgent is the claim of agent on the child implementersOfTwoTasks records, a worker of
-// the implementer's role in its tree, launched and ready.
 func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken(testProject, "LEGION-209", agent)

@@ -54,7 +54,6 @@ const PinnedBuild = `CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envo
 // PinnedListenerEnv names the binary that build wrote, which the script hands the driver.
 const PinnedListenerEnv = "LEGION_E2E_ENVOY_LISTENER"
 
-// listenerPackage is the main package a listener binary is built from.
 const listenerPackage = "github.com/sjawhar/envoy/cmd/listener"
 
 // CheckPinned refuses a binary that is not the listener built from PinnedRevision with an

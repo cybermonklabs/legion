@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// suspendTool is the stop a forget's refusal names for the controller (mayForget), beside the
-// operator's `legion claims suspend`: the controller holds no operator's token, and its `legion`
-// tool's suspend stops the holder's process through the daemon.
 const suspendTool = "the `suspend` of the controller's `legion` tool"
 
 // A session a claim records but does not hold is cleared only once the Envoy listener no longer
@@ -45,8 +42,6 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		holder, state string
 		err           error
 	}
-	// processless is a claim suspended over session, each of whose names in elsewhere holder
-	// recorded first, its role lookup answering with a.
 	processless := func(t *testing.T, elsewhere []Hold, a answer) (*harness, *int) {
 		h := newHarness(t)
 		h.reach(StateIdle)
@@ -73,10 +68,6 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 			fileNameOnly = append(fileNameOnly, name)
 		}
 	}
-	// The bound and the remedy are spelled here rather than read from the code, so a wrong bound
-	// or a remedy that sends the operator to suspend a claim that runs nothing fails the rows
-	// (review round 16 of #4220, #60 and #61). The remedy names the controller's suspend beside
-	// the operator's, since the controller holds no operator's token.
 	const suspendHolder, theBound, holderRunsNothing = "legion claims suspend --claim " + string(holder),
 		"max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL",
 		"if " + string(holder) + " is suspended, retired or failed, no process of it runs"
@@ -157,10 +148,6 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 			t.Fatalf("the claim still records %q", c.Session)
 		}
 	})
-	// The rows round 16 of #4220 found missing (#65): a name held for no claim is refused as a
-	// wait naming no claim to suspend; a daemon with no Envoy listener asks nothing and forgets;
-	// and a store that does not answer the hold refuses with its error, which is no wait and no
-	// refusal of the claim's state, and asks the listener nothing.
 	t.Run("a name held for no claim is refused naming no claim", func(t *testing.T) {
 		h, asked := processless(t, nil, answer{session, "live", nil})
 		for _, name := range every {
@@ -251,7 +238,6 @@ func TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testi
 		t.Fatalf("after the refused forget the claim records %q at %q, want %s kept", c.Session, c.SessionFile, session)
 	}
 
-	// Once no claim names the role, the controller's forget clears the session.
 	named, state = "", ""
 	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByController})
 	if c := h.claim(); c.Session != "" || c.Abandoned.Session != session || !strings.Contains(c.Abandoned.Why, "the project's controller asked") {

@@ -21,14 +21,11 @@ type FallbackChains struct {
 	roles   []modelRoleAssignment
 }
 
-// fallbackChainEntry is one configured chain, with its key and selectors kept verbatim.
 type fallbackChainEntry struct {
 	key       string
 	selectors []string
 }
 
-// modelRoleAssignment is one raw role entry, stored as an ordered YAML value without normalization,
-// each string in it a double-quoted scalar (quoted).
 type modelRoleAssignment struct {
 	role  string
 	value *yaml.Node
@@ -66,7 +63,7 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 		if err != nil {
 			return FallbackChains{}, fmt.Errorf("answer: read a fallback chain key: %w", err)
 		}
-		key := token.(string) // The decoder requires an object key to be a string.
+		key := token.(string)
 		if seen[key] {
 			return FallbackChains{}, fmt.Errorf("answer: duplicate fallback chain key %q", key)
 		}
@@ -90,12 +87,12 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 			}
 			entry.selectors = append(entry.selectors, selector)
 		}
-		if _, err := decoder.Token(); err != nil { // The array's closing bracket.
+		if _, err := decoder.Token(); err != nil {
 			return FallbackChains{}, fmt.Errorf("answer: finish fallback chain %q: %w", key, err)
 		}
 		parsed.entries = append(parsed.entries, entry)
 	}
-	if _, err := decoder.Token(); err != nil { // The object's closing brace.
+	if _, err := decoder.Token(); err != nil {
 		return FallbackChains{}, fmt.Errorf("answer: finish fallback chains: %w", err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -119,7 +116,7 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 		if err != nil {
 			return FallbackChains{}, fmt.Errorf("answer: read a model role key: %w", err)
 		}
-		role := token.(string) // The decoder requires an object key to be a string.
+		role := token.(string)
 		if seen[role] {
 			return FallbackChains{}, fmt.Errorf("answer: duplicate model role key %q", role)
 		}
@@ -130,7 +127,7 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 		}
 		parsed.roles = append(parsed.roles, modelRoleAssignment{role: role, value: value})
 	}
-	if _, err := decoder.Token(); err != nil { // The object's closing brace.
+	if _, err := decoder.Token(); err != nil {
 		return FallbackChains{}, fmt.Errorf("answer: finish model roles: %w", err)
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -142,10 +139,6 @@ func ParseFallbackChains(chains, modelRoles []byte) (FallbackChains, error) {
 	return parsed, nil
 }
 
-// readRoleValue translates one JSON value to YAML without resolving strings or reordering object
-// keys. Reading JSON as YAML instead would change literal Unicode line breaks inside JSON strings.
-// Each string, an object's keys among them, is a double-quoted scalar (quoted).
-// A key given twice inside an object value is refused, as at the top level.
 func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 	token, err := decoder.Token()
 	if err != nil {
@@ -173,7 +166,7 @@ func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 				if err != nil {
 					return nil, err
 				}
-				key := token.(string) // The decoder requires an object key to be a string.
+				key := token.(string)
 				if seen[key] {
 					return nil, fmt.Errorf("duplicate key %q", key)
 				}
@@ -186,18 +179,13 @@ func readRoleValue(decoder *json.Decoder) (*yaml.Node, error) {
 			}
 			node.Content = append(node.Content, child)
 		}
-		if _, err := decoder.Token(); err != nil { // The object's or array's closer.
+		if _, err := decoder.Token(); err != nil {
 			return nil, err
 		}
 	}
 	return node, nil
 }
 
-// quoted is a string the request supplies as a YAML double-quoted scalar, in which yaml.v3 escapes
-// every line break (\n, \r, U+0085, U+2028 and U+2029) and every tab. Oh My Pi's YAML reader
-// (Bun.YAML.parse, config/settings.ts at the pin) reads those escapes back exactly. yaml.v3 writes a
-// U+2028 or U+2029 of a plain or single-quoted scalar raw and indents the text after it, and that
-// reader keeps the indentation as part of the string.
 func quoted(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Tag: "!!str", Value: value}
 }

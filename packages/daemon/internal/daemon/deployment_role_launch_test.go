@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// checkerWords are the words of the checker's prompt file when its daemon boots.
 const checkerWords = "You are the checker. Run the checks and report pass or fail."
 
-// bootedChecker is the specs a daemon launches with (launchSpecs, as openSupervision builds them,
-// on a runtime that provisions each claim's workspace itself, with no experiment and no reader of
-// a plan's roles) once boot has read its configuration and written its copies (prepare), for a
-// deployment whose `roles` defines checker, of the type testing and the model checker-model, whose
-// prompt file holds checkerWords; and the path of that prompt file.
 func bootedChecker(t *testing.T) (specs, string) {
 	t.Helper()
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -40,7 +34,6 @@ func bootedChecker(t *testing.T) (specs, string) {
 	return s, promptFile
 }
 
-// launchOf is s's spawn spec of role on issue, a child of the tree S1-1.
 func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.SpawnSpec, error) {
 	t.Helper()
 	token, err := claim.NewToken(s.project, issue, role)

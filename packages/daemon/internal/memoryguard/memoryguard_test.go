@@ -26,19 +26,12 @@ import (
 )
 
 const (
-	kib = uint64(1) << 10
-	mib = uint64(1) << 20
-	gib = uint64(1) << 30
-	// podLimit is the fake container's limit. At newHarness's act share of 85% (harnessStart) its
-	// mark is 3481.6 MiB, and at its floor of 10% the floor is 409.6 MiB.
+	kib      = uint64(1) << 10
+	mib      = uint64(1) << 20
+	gib      = uint64(1) << 30
 	podLimit = 4 * gib
 )
 
-// fakePod is a /proc and a memory cgroup directory under t.TempDir(), written the way the kernel
-// writes them: meminfo, the limit and the counter in place, since the guard holds them open and
-// reads them from their start, and each process's files whole. Its files directory holds the files
-// its processes' descriptors lead to, a memfd among them named the way procfs names one, with the
-// directory standing for the root.
 type fakePod struct {
 	t                   *testing.T
 	proc, cgroup, files string
@@ -89,45 +82,26 @@ func (p *fakePod) writeInPlace(path, content string) {
 	}
 }
 
-// fakeProcess is one process of a fakePod. Its smaps holds its program's text, which adds
-// nothing to its size, a heap of anon, a shared mapping of a file on disk of file (an LMDB map),
-// a shared anonymous map of shared, a memfd of memfd, a shared mapping of the pod's memfd mapped
-// with mappedRss of it resident, and a private mapping of a file under /dev/shm whose pages read
-// no Anonymous, which adds nothing either.
 type fakeProcess struct {
-	pid, ppid int
-	start     uint64
-	name, exe string
-	args      []string
-	ns        string
-	anon      uint64
-	file      uint64
-	shared    uint64
-	memfd     uint64
-	// resident is its resident size, which its stat's rss field holds in pages: the size the guest
-	// watch reads of it, where the guard reads its smaps.
-	resident uint64
-	// unreadableExe makes exe a plain file, whose readlink fails as an unreadable link does.
-	unreadableExe bool
-	// noExe leaves exe out, whose readlink fails with ENOENT, as the exited leader of a process
-	// whose other threads run answers on Linux, its memory map cleared.
-	noExe bool
-	// unreadableSmaps makes smaps a directory, whose read fails as a smaps the guard may not
-	// read does.
+	pid, ppid       int
+	start           uint64
+	name, exe       string
+	args            []string
+	ns              string
+	anon            uint64
+	file            uint64
+	shared          uint64
+	memfd           uint64
+	resident        uint64
+	unreadableExe   bool
+	noExe           bool
 	unreadableSmaps bool
-	// zombie writes the process's stat in state Z: it has exited and its parent has not reaped it.
-	zombie bool
-	// fds are the files the process holds open by a descriptor, each a path under the pod's files
-	// (fakePod.memfd, fakePod.plainFile), written as fd/<n> links from descriptor 3 on.
-	fds []string
-	// unreadableFDs makes fd a plain file, whose listing fails as an fd directory's the guard
-	// may not read does.
-	unreadableFDs bool
-	mapped        *fakeMemfd
-	mappedRss     uint64
-	// threads, when above 0, writes a status whose Threads: line counts them, with the state its
-	// stat has; a process left at 0 writes no status.
-	threads int
+	zombie          bool
+	fds             []string
+	unreadableFDs   bool
+	mapped          *fakeMemfd
+	mappedRss       uint64
+	threads         int
 }
 
 func (p *fakePod) add(fps ...fakeProcess) {
@@ -140,7 +114,6 @@ func (p *fakePod) add(fps ...fakeProcess) {
 	}
 }
 
-// addSelf adds fp under the test process's own pid, the one the guard never ends.
 func (p *fakePod) addSelf(fp fakeProcess) {
 	fp.pid = os.Getpid()
 	p.write(fp)
@@ -180,7 +153,6 @@ func (p *fakePod) write(fp fakeProcess) {
 			p.t.Fatal(err)
 		}
 	} else {
-		// A smaps an earlier write made unreadable is a directory, which no file replaces.
 		if info, err := os.Lstat(smaps); err == nil && info.IsDir() {
 			_ = os.RemoveAll(smaps)
 		}
@@ -226,15 +198,11 @@ func (p *fakePod) write(fp fakeProcess) {
 	}
 }
 
-// fakeMemfd is a memfd of a fakePod: a file under the pod's files named the way procfs names a
-// memfd, so that the link of a descriptor that holds it reads as a memfd's (fakePod.memfdLink),
-// with the device and inode by which a smaps line of its mapping names it.
 type fakeMemfd struct {
 	name, path string
 	dev, ino   uint64
 }
 
-// memfd makes a memfd of size bytes named name, a sparse file so that a large one takes no room.
 func (p *fakePod) memfd(name string, size uint64) *fakeMemfd {
 	p.t.Helper()
 	path := p.memfdPath(name)
@@ -247,16 +215,10 @@ func (p *fakePod) memfd(name string, size uint64) *fakeMemfd {
 	return &fakeMemfd{name: name, path: path, dev: uint64(st.Dev), ino: uint64(st.Ino)}
 }
 
-// memfdPath is the path of the pod's memfd named name, whether or not it exists: procfs's
-// `/memfd:<name> (deleted)` under the pod's files.
 func (p *fakePod) memfdPath(name string) string { return p.memfdLink() + name + " (deleted)" }
 
-// memfdLink is how the link of a descriptor that holds one of the pod's memfds starts: the
-// guard's memfdPrefix under the pod's files, which stand for the root.
 func (p *fakePod) memfdLink() string { return p.files + memfdPrefix }
 
-// plainFile makes an ordinary file of size bytes named name under the pod's files, a sparse one,
-// and answers its path.
 func (p *fakePod) plainFile(name string, size uint64) string {
 	p.t.Helper()
 	path := filepath.Join(p.files, name)
@@ -276,8 +238,6 @@ func (p *fakePod) sparseFile(path string, size uint64) {
 	}
 }
 
-// restart rewrites pid's stat with another start time, as a process that took the pid would
-// read.
 func (p *fakePod) restart(pid int, start uint64) {
 	p.writeWhole(filepath.Join(p.proc, strconv.Itoa(pid), "stat"), statLine(pid, "reused", 1, start, 0))
 }
@@ -289,11 +249,6 @@ func (p *fakePod) remove(pid int) {
 	}
 }
 
-// exitAsItsCmdlineIsRead has pid exit while a scan reads it, after the scan's read of its stat and
-// before its read of its exe: pid's cmdline, which the scan reads between the two, becomes a named
-// pipe, and once a reader has opened the pipe, pid's stat is replaced by a zombie's before the
-// arguments are written and the pipe closed. The scan so reads a running process's stat first and
-// a zombie's at any later read.
 func (p *fakePod) exitAsItsCmdlineIsRead(pid int) {
 	p.t.Helper()
 	dir := filepath.Join(p.proc, strconv.Itoa(pid))
@@ -328,19 +283,11 @@ func (p *fakePod) exitAsItsCmdlineIsRead(pid int) {
 	}()
 }
 
-// openedPipe is the writer of a named pipe (namedPipe), opened once a reader has opened the pipe,
-// or the error of its open.
 type openedPipe struct {
 	writer *os.File
 	err    error
 }
 
-// namedPipe replaces the file at path with a named pipe and answers the channel that takes its
-// writer, opened on a goroutine of its own once a reader has opened the pipe; the caller writes and
-// closes it. The writer waits in its open until a reader opens the pipe, so the test's cleanup lets
-// go one that no reader met, with a reader that does not wait, which it holds open while await,
-// where not nil, waits for what the caller does with the writer: what the caller writes then still
-// has a reader.
 func (p *fakePod) namedPipe(path string, await func()) <-chan openedPipe {
 	p.t.Helper()
 	if err := os.Remove(path); err != nil {
@@ -366,8 +313,6 @@ func (p *fakePod) namedPipe(path string, await func()) <-chan openedPipe {
 	return opened
 }
 
-// writeWhole writes a process's file through a rename, so the guard's hourly scan, which reads
-// on a goroutine of its own, never reads half of one.
 func (p *fakePod) writeWhole(path, content string) {
 	p.t.Helper()
 	tmp := path + ".tmp"
@@ -379,8 +324,6 @@ func (p *fakePod) writeWhole(path, content string) {
 	}
 }
 
-// statLine is a stat line of the kernel's shape: the start time is field 22, and the resident
-// pages, rss, field 24.
 func statLine(pid int, name string, ppid int, start, rss uint64) string {
 	return fmt.Sprintf("%d (%s) S %d %d %d 0 -1 4194304 100 0 0 0 5 3 0 0 20 0 1 0 %d 123456789 %d "+
 		"18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n", pid, name, ppid, pid, pid, start, rss)
@@ -416,8 +359,6 @@ func smapsOf(fp fakeProcess) string {
 	return b.String()
 }
 
-// fakeClock hands each wait the guard asks for to the test, which fires it: a reading is then a
-// step of the test, and an hour passes in one.
 type fakeClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -454,27 +395,18 @@ func (c *fakeClock) advance(d time.Duration) time.Time {
 	return c.now
 }
 
-// fakeSignal is a kill that ends nothing: it records each process the guard opened, tried to kill
-// and killed, and onOpen and onKill change the pod as a reused pid or a kill would, and killErr
-// refuses a kill as the kernel would.
 type fakeSignal struct {
 	mu      sync.Mutex
 	openErr error
 	onOpen  func(pid int)
-	// onKill changes the pod after pid's kill and answers whether pid has exited.
-	onKill func(pid int) bool
-	// killErr answers the error pid's kill fails with, nil for a kill that succeeds.
+	onKill  func(pid int) bool
 	killErr func(pid int) error
 	tried   []int
 	killed  []int
 	open    int
 	handles []*fakeHandle
-	// exited holds each pid exit has marked: each handle of it reads exited, those Open builds
-	// later as well.
-	exited map[int]bool
-	// sent counts the kills sent, read without mu: a hook that onOpen waits on can read it while
-	// Open holds mu (recordReads).
-	sent atomic.Int32
+	exited  map[int]bool
+	sent    atomic.Int32
 }
 
 type fakeHandle struct {
@@ -482,8 +414,6 @@ type fakeHandle struct {
 	pid    int
 	exited bool
 	closed bool
-	// closes counts the guard's closes of the handle: a pidfd closed twice can close a descriptor
-	// opened since under the same number.
 	closes int
 }
 
@@ -520,8 +450,6 @@ func (s *fakeSignal) held() int {
 	return s.open
 }
 
-// notClosedOnce are the pids of the handles Open built that the guard has not closed exactly once,
-// in the order Open built them.
 func (s *fakeSignal) notClosedOnce() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -534,8 +462,6 @@ func (s *fakeSignal) notClosedOnce() []int {
 	return out
 }
 
-// exit marks pid as a process that has exited, as its pidfd would read: each handle that holds it,
-// and each that Open builds for it from then on.
 func (s *fakeSignal) exit(pid int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -584,7 +510,6 @@ func (h *fakeHandle) Close() error {
 	return nil
 }
 
-// lineLog keeps every line the guard logs.
 type lineLog struct {
 	mu    sync.Mutex
 	lines []string
@@ -602,7 +527,6 @@ func (l *lineLog) all() []string {
 	return slices.Clone(l.lines)
 }
 
-// with is each line of the guard's that starts with what, after the prefix every line carries.
 func (l *lineLog) with(what string) []string {
 	var out []string
 	for _, line := range l.all() {
@@ -613,40 +537,29 @@ func (l *lineLog) with(what string) []string {
 	return out
 }
 
-// harness runs one guard over a fakePod with a fake clock and a fake kill, one reading at a time.
 type harness struct {
-	t       *testing.T
-	pod     *fakePod
-	clock   *fakeClock
-	signal  *fakeSignal
-	log     *lineLog
-	g       *Guard
-	mu      sync.Mutex
-	kills   []Kill
-	pending fakeWait
-	cancel  context.CancelFunc
-	done    chan struct{}
-	stopped sync.Once
-	// scansHeld has nextWait not wait for the guard's scans after each reading: a test that holds a
-	// scan (scanHold) sets it while the scan is held, as the guard's loop never waits for one.
+	t         *testing.T
+	pod       *fakePod
+	clock     *fakeClock
+	signal    *fakeSignal
+	log       *lineLog
+	g         *Guard
+	mu        sync.Mutex
+	kills     []Kill
+	pending   fakeWait
+	cancel    context.CancelFunc
+	done      chan struct{}
+	stopped   sync.Once
 	scansHeld bool
 }
 
-// harnessStart is what newHarness's guard starts at: an act share of 85, a floor of 10, a wait of
-// 5 s and an interval of 100 ms, the settings the tests that call it were written for, where an
-// issue pod's default act share is 75 (Defaults). Their readings sit around 85% of podLimit, so
-// each keeps testing at these settings what it tested; the tests of the defaults themselves start
-// a guard at the zero Start (newHarnessWith).
 var harnessStart = Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}
 
-// newHarness is newHarnessWith at harnessStart, its guard no issue pod's.
 func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 	t.Helper()
 	return newHarnessWith(t, pod, classify, Config{Start: harnessStart, IssuePod: false})
 }
 
-// newHarnessWith is a harness whose guard runs over pod with classify, by cfg's Start and IssuePod;
-// the harness sets every other field of cfg.
 func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
 	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
@@ -658,12 +571,10 @@ func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config)
 		h.kills = append(h.kills, k)
 	}
 	h.g = New(cfg)
-	// The pod's descriptors lead to files under its files directory, which stands for the root.
 	h.g.memfdLink = pod.memfdLink()
 	return h
 }
 
-// run starts the guard and returns once its first reading, and all it led to, is done.
 func (h *harness) run() *harness {
 	h.start()
 	h.pending = h.nextWait()
@@ -680,8 +591,6 @@ func (h *harness) start() {
 	h.t.Cleanup(h.stop)
 }
 
-// nextWait is the guard's next wait: the reading before it, and any scan that reading started,
-// are done.
 func (h *harness) nextWait() fakeWait {
 	h.t.Helper()
 	select {
@@ -698,11 +607,8 @@ func (h *harness) nextWait() fakeWait {
 	return fakeWait{}
 }
 
-// tick lets the guard take its next reading, after the interval it waits for.
 func (h *harness) tick() { h.tickAfter(0) }
 
-// tickAfter lets the guard take its next reading extra after the interval it waits for, and
-// returns once that reading and all it led to are done.
 func (h *harness) tickAfter(extra time.Duration) {
 	h.t.Helper()
 	w := h.pending
@@ -710,7 +616,6 @@ func (h *harness) tickAfter(extra time.Duration) {
 	h.pending = h.nextWait()
 }
 
-// stop ends Run and waits for it.
 func (h *harness) stop() {
 	h.stopped.Do(func() {
 		if h.cancel == nil {
@@ -731,7 +636,6 @@ func (h *harness) killed() []Kill {
 	return slices.Clone(h.kills)
 }
 
-// requireKilled fails unless the guard has killed exactly pids, in order, and reported each.
 func (h *harness) requireKilled(pids ...int) {
 	h.t.Helper()
 	got := h.signal.kills()
@@ -749,8 +653,6 @@ func (h *harness) requireKilled(pids ...int) {
 	}
 }
 
-// protect is a classifier that protects the given pids, of role, and gives every other process
-// role too.
 func protect(role string, pids ...int) Classifier {
 	return func(t *Table) map[int]Class {
 		out := map[int]Class{}
@@ -761,7 +663,6 @@ func protect(role string, pids ...int) Classifier {
 	}
 }
 
-// exitFreeing is an onKill that frees freed of the reading and ends the process.
 func exitFreeing(pod *fakePod, freed uint64) func(int) bool {
 	return func(pid int) bool {
 		pod.setAnon(pod.anon - freed)
@@ -770,20 +671,16 @@ func exitFreeing(pod *fakePod, freed uint64) func(int) bool {
 	}
 }
 
-// agent is a protected process that holds most of a pod's memory, as an agent does.
 func agent(anon uint64) fakeProcess {
 	return fakeProcess{pid: 100, ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: anon}
 }
 
-// resize writes fp again with anon of anonymous memory, as a process that grew reads.
 func (p *fakePod) resize(fp *fakeProcess, anon uint64) {
 	p.t.Helper()
 	fp.anon = anon
 	p.add(*fp)
 }
 
-// padSmaps writes pid's smaps again with private mappings of a library after its own, which add
-// nothing to its size, until it holds size bytes or more: a process with many mappings.
 func (p *fakePod) padSmaps(pid, size int) {
 	p.t.Helper()
 	path := filepath.Join(p.proc, strconv.Itoa(pid), "smaps")
@@ -799,8 +696,6 @@ func (p *fakePod) padSmaps(pid, size int) {
 	p.writeWhole(path, b.String())
 }
 
-// countReads has h's guard count the smaps it reads of each process (size), and answers how many
-// it has read of a pid so far. It is set before the guard runs.
 func countReads(h *harness) func(pid int) int {
 	var mu sync.Mutex
 	reads := map[int]int{}
@@ -816,17 +711,11 @@ func countReads(h *harness) func(pid int) int {
 	}
 }
 
-// smapsReadAt is one smaps the guard read: its pid, how many kills the fake signal had sent when
-// the guard read it, and whether the scan for the largest process read it (scanLargest) rather
-// than the guard's loop (size).
 type smapsReadAt struct {
 	pid, killsBefore int
 	scan             bool
 }
 
-// recordReads has h's guard record each smaps it reads, its loop's and its scans' for the largest
-// process, in order, with the kills sent before it, and answers the records so far. It is set
-// before the guard runs.
 func recordReads(h *harness) func() []smapsReadAt {
 	var mu sync.Mutex
 	var reads []smapsReadAt
@@ -849,7 +738,6 @@ func recordReads(h *harness) func() []smapsReadAt {
 func TestMemoryGuardActsOnAnonPagesNotOnACounterAMappedFileRaises(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "load.py"}, anon: 600 * mib, file: 2560 * mib})
-	// A mapped database has the counter past the mark while AnonPages is far below it.
 	pod.setAnon(1700 * mib)
 	pod.setCounter(3900 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
@@ -888,7 +776,6 @@ func TestMemoryGuardRanksBySizeNotByRss(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
 		agent(gib),
-		// The larger Rss, by a mapped file, and the smaller size.
 		fakeProcess{pid: 300, ppid: 100, args: []string{"pivot", "track"}, anon: 600 * mib, file: 2 * gib},
 		fakeProcess{pid: 301, ppid: 100, args: []string{"python3", "grow.py"}, anon: 900 * mib},
 	)
@@ -914,7 +801,6 @@ func TestMemoryGuardSeesASharedAnonymousMapAndAMemfdAtTheirSize(t *testing.T) {
 	h.run()
 	h.requireKilled(400)
 
-	// The kill took the reading below the mark, so the next rise is acted on afresh.
 	h.tick()
 	h.signal.onKill = exitFreeing(pod, 800*mib)
 	pod.setAnon(3600 * mib)
@@ -942,7 +828,6 @@ func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 		fakeProcess{pid: 1100, ppid: 100, args: []string{"python3", "memfd.py"}, anon: 20 * mib, fds: []string{pool.path}},
 		fakeProcess{pid: 1101, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib},
 	)
-	// The memfd's written pages raise Shmem by its size.
 	pod.setShmem(gib)
 	pod.setAnon(3700 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
@@ -988,8 +873,6 @@ func TestMemoryGuardDoesNotPickTheHolderOfAnUnwrittenMemfdBeforeALargerProcess(t
 	pod.setShmem(32 * mib)
 	pod.setAnon(4050 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	// 550 MiB freed, and 3500 MiB is still above the mark: the guard decides again on what is
-	// left, the holder alone, which holds less than the floor.
 	h.signal.onKill = exitFreeing(pod, 550*mib)
 	h.run()
 	h.requireKilled(1151)
@@ -1033,11 +916,8 @@ func TestMemoryGuardCountsAMappedMemfdThroughItsMappingAlone(t *testing.T) {
 	theirs := pod.memfd("theirs", gib)
 	pod.add(
 		agent(2*gib),
-		// Its Anonymous and its own memfd once, through its mapping: 1074 MiB.
 		fakeProcess{pid: 1200, ppid: 100, args: []string{"python3", "shm.py"}, anon: 50 * mib, fds: []string{own.path}, mapped: own, mappedRss: gib},
-		// Its Anonymous alone, 100 MiB: 1203 maps the memfd it holds.
 		fakeProcess{pid: 1202, ppid: 100, args: []string{"python3", "reader.py"}, anon: 100 * mib, fds: []string{theirs.path}},
-		// Its Anonymous and what of the memfd it maps is resident: 522 MiB.
 		fakeProcess{pid: 1203, ppid: 100, args: []string{"python3", "writer.py"}, anon: 10 * mib, mapped: theirs, mappedRss: 512 * mib},
 	)
 	pod.setAnon(3800 * mib)
@@ -1046,7 +926,6 @@ func TestMemoryGuardCountsAMappedMemfdThroughItsMappingAlone(t *testing.T) {
 	if k := h.killed()[0]; k.SizeBytes != gib+50*mib {
 		t.Fatalf("the killed process's size is %d, want %d (its Anonymous and its memfd once)", k.SizeBytes, gib+50*mib)
 	}
-	// The kill lowers nothing, and the stop's line sums the sizes of the processes it may end.
 	h.tickAfter(5 * time.Second)
 	endable := gib + 50*mib + 100*mib + 522*mib
 	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=not fallen reading=%d endable=%d protected=%d unread=0 unheld=%d limit=%d left_out=0 unread_processes=none",
@@ -1069,7 +948,6 @@ func TestMemoryGuardCountsAMemfdTwoProcessesHoldOnceForTheLarger(t *testing.T) {
 		fakeProcess{pid: 1301, ppid: 1300, args: []string{"python3", "child.py"}, anon: 200 * mib, fds: []string{shared.path}},
 		fakeProcess{pid: 1302, ppid: 100, args: []string{"python3", "grow.py"}, anon: 1100 * mib},
 	)
-	// The memfd's written pages raise Shmem by its size.
 	pod.setShmem(gib)
 	pod.setAnon(3700 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
@@ -1126,7 +1004,6 @@ func TestMemoryGuardEndsTheNextLargestWhenAKillFallsAndTheReadingStaysAtTheMark(
 	)
 	pod.setAnon(4050 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	// 550 MiB freed, and 3500 MiB is still above the mark.
 	h.signal.onKill = exitFreeing(pod, 550*mib)
 	h.run()
 	h.requireKilled(600)
@@ -1176,19 +1053,14 @@ func TestMemoryGuardEndsAPoolsParentAndThenTheNextForkedWorkerWhenAKillFreesLitt
 		fakeProcess{pid: 702, ppid: 700, start: 5200, args: []string{"make", "-j4"}, anon: 262 * mib},
 		fakeProcess{pid: 703, ppid: 700, start: 5300, args: []string{"make", "-j4"}, anon: 262 * mib},
 	)
-	// The agent, the pool's 262 MiB once, and the 4 MiB each process wrote: 3488 MiB, above the
-	// mark of 3481.6 MiB.
 	pod.setAnon(3488 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
 	h.signal.onKill = exitFreeing(pod, 4*mib)
 	h.run()
 	h.requireKilled(700)
 	requireChosenBy(h, 700, "new", "reading")
-	// 3484 MiB: 4 MiB fallen and still at the mark, so the next: of the workers' equal sizes, the
-	// newest.
 	h.tick()
 	h.requireKilled(700, 703)
-	// 3480 MiB is below the mark: the rise is over.
 	for range 3 {
 		h.tick()
 	}
@@ -1247,7 +1119,6 @@ func TestMemoryGuardActsOnANewRiseOnlyAfterTheReadingFellBelowTheMark(t *testing
 	if len(h.log.with("stopped")) != 1 {
 		t.Fatalf("the guard did not give the rise up: %q", h.log.all())
 	}
-	// Something it may end grows while the reading stays above the mark: still this rise.
 	pod.add(fakeProcess{pid: 520, ppid: 100, args: []string{"python3", "grow.py"}, anon: 500 * mib})
 	pod.setAnon(4000 * mib)
 	h.tick()
@@ -1315,7 +1186,6 @@ func TestMemoryGuardReadsTheSizesAtEachReadingInTheBandAndAfterAKillAndNoneBelow
 		t.Fatalf("below the band the guard keeps the reads of %d processes, want none", len(h.g.sizes))
 	}
 
-	// pid 301, the largest, is killed and has not exited: the wait goes on.
 	pod.setAnon(3600 * mib)
 	h.tick()
 	h.requireKilled(301)
@@ -1451,9 +1321,7 @@ func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAn
 // the guard ends the larger pid 301.
 func TestMemoryGuardCountsNothingForAReadOlderThanTheWindow(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// band is the time between the band's two readings, and mark the time from the second to
-		// the reading at the mark.
+		name       string
 		band, mark time.Duration
 		want       int
 	}{
@@ -1491,11 +1359,10 @@ func TestMemoryGuardCountsNothingForAReadOlderThanTheWindow(t *testing.T) {
 // read, though it reads 596 MiB at the mark.
 func TestMemoryGuardCountsAStepOlderThanTheWindowAtTheReadingAtTheMarkAsNoGrowth(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		gap  time.Duration
-		want int
-		size uint64
-		// reread are the pids whose smaps the guard reads before the kill.
+		name   string
+		gap    time.Duration
+		want   int
+		size   uint64
 		reread []int
 	}{
 		{"300 ms", growthWindow, 300, 500 * mib, nil},
@@ -1521,7 +1388,6 @@ func TestMemoryGuardCountsAStepOlderThanTheWindowAtTheReadingAtTheMarkAsNoGrowth
 			inTheBand := len(reads())
 			pod.resize(&idle, 596*mib)
 			pod.setAnon(3500 * mib)
-			// The first read, at the guard's start, is gap before the reading at the mark.
 			h.tickAfter(tc.gap - 3*Defaults().Interval)
 			h.requireKilled(tc.want)
 			ended := fmt.Sprintf("ended pid=%d role=tester size=%d reading=%d ", tc.want, tc.size, 3500*mib)
@@ -1535,8 +1401,6 @@ func TestMemoryGuardCountsAStepOlderThanTheWindowAtTheReadingAtTheMarkAsNoGrowth
 	}
 }
 
-// readBeforeTheKill is the pids of reads, a guard's smaps reads at one reading (recordReads), that
-// came before its first kill, sorted, the hour's scan's among them.
 func readBeforeTheKill(reads []smapsReadAt) []int {
 	var pids []int
 	for _, r := range reads {
@@ -1571,8 +1435,6 @@ func TestMemoryGuardEndsAGrowerWhoseStepToTheMarkComesAfterTheBandsLastReading(t
 	)
 	grower := fakeProcess{pid: 710, ppid: 100, start: 5400, args: []string{"python3", "grow.py"}, anon: 736 * mib}
 	pod.add(grower)
-	// The agent, the block once and the grower: 3372 MiB in the band, 3436 MiB after its step at
-	// the first reading, and 3500 MiB at the mark after the crossing one.
 	reading := func() uint64 { return 1100*mib + block + grower.anon }
 	pod.setAnon(reading())
 	h := newHarness(t, pod, protect("tester", 100))
@@ -1716,8 +1578,7 @@ func TestMemoryGuardOrdersTheHeldReadsOverTheBandsLastWindowWhereTheWindowAtTheM
 // again, and ends pid 700, which grew the most.
 func TestMemoryGuardReadsAgainAtTheMarkOnlyTheHeldProcessesThatGrewInTheBandOrHaveOneBandRead(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// readings are the band's readings before the mark, in MiB, 100 ms apart.
+		name     string
 		readings []uint64
 		want     int
 		size     uint64
@@ -1777,9 +1638,7 @@ func TestMemoryGuardReadsAgainAtTheMarkOnlyTheHeldProcessesThatGrewInTheBandOrHa
 func TestMemoryGuardReadsAgainAtTheMarkForHalfTheIntervalAndDecidesOnWhatItRead(t *testing.T) {
 	growth := map[int]uint64{805: 10 * mib, 804: 20 * mib, 803: 30 * mib, 802: 40 * mib, 801: 50 * mib, 800: 200 * mib}
 	for _, tc := range []struct {
-		name string
-		// mark is how long the reading at the mark takes before the reads again, and perRead how
-		// long each smaps read at it takes, by the guard's clock.
+		name          string
 		mark, perRead time.Duration
 		reread        []int
 		want          int
@@ -1822,10 +1681,6 @@ func TestMemoryGuardReadsAgainAtTheMarkForHalfTheIntervalAndDecidesOnWhatItRead(
 	}
 }
 
-// slowMark has h's guard's clock move on, at each reading, by the first answer's duration, before
-// the guard decides on it (its observe), and at each smaps it reads, by the second's (its
-// smapsRead, after any set before it): a reading and reads that take that long, as on a pod whose
-// CPU the host throttles. Both start at none. It is set before the guard runs.
 func slowMark(h *harness) (atMark, perRead *atomic.Int64) {
 	atMark, perRead = &atomic.Int64{}, &atomic.Int64{}
 	record := h.g.smapsRead
@@ -1839,30 +1694,21 @@ func slowMark(h *harness) (atMark, perRead *atomic.Int64) {
 	return atMark, perRead
 }
 
-// requireChosenBy fails unless the guard's one ended line for pid says rule put it first, names
-// sizes as where the sizes it was chosen by came from and takes no parent's size off, just before
-// the executable (INFRA-3531 R3 of spec version 31, R1 of spec version 33).
 func requireChosenBy(h *harness, pid int, rule, sizes string) {
 	h.t.Helper()
 	requireRankedBy(h, pid, rule, sizes, 0)
 }
 
-// requireRankedBy is requireChosenBy with lessParent the bytes the line says the process's rank
-// did not count.
 func requireRankedBy(h *harness, pid int, rule, sizes string, lessParent uint64) {
 	h.t.Helper()
 	requireEndedWith(h, pid, fmt.Sprintf(" rule=%s sizes=%s less_parent=%d new_read=", rule, sizes, lessParent))
 }
 
-// requireNewRead fails unless the guard's one ended line for pid says newRead of what the reads at
-// the mark read of the processes new to the stay (lines.go).
 func requireNewRead(h *harness, pid int, newRead string) {
 	h.t.Helper()
 	requireEndedWith(h, pid, " new_read="+newRead+" ")
 }
 
-// requireEndedWith fails unless the guard has one ended line for pid, and its fields before the
-// executable, whose name may hold any text, hold fields, a space after the last of them.
 func requireEndedWith(h *harness, pid int, fields string) {
 	h.t.Helper()
 	lines := h.log.with(fmt.Sprintf("ended pid=%d ", pid))
@@ -1874,9 +1720,6 @@ func requireEndedWith(h *harness, pid int, fields string) {
 	h.t.Fatalf("the ended lines of pid %d are %q, want one with %q; the log:\n%s", pid, lines, fields, strings.Join(h.log.all(), "\n"))
 }
 
-// requireSizeAsOfKill fails t, and lets it go on, unless kept, the sizes as of a kill (atKill or
-// atFirstKill), holds want for the process key names: its size with its fork flag. why starts
-// with the kill the size is as of, and says why want is that size.
 func requireSizeAsOfKill(t *testing.T, kept map[procKey]forkRead, key procKey, want forkRead, why string) {
 	t.Helper()
 	if got, ok := kept[key]; !ok || got != want {
@@ -2005,8 +1848,6 @@ func TestMemoryGuardEndsAHeldProcessNewToTheStayBeforeAnOlderLargerOneWhereNoneS
 	}
 }
 
-// readOrderBeforeTheKill is the pids of reads whose smaps the guard's loop read before its first
-// kill, in the order it read them.
 func readOrderBeforeTheKill(reads []smapsReadAt) []int {
 	var order []int
 	for _, r := range reads {
@@ -2094,10 +1935,6 @@ func TestMemoryGuardLeavesAHeldProcessNewToTheStayThatNoReadReachedOutOfTheNewOn
 	}
 }
 
-// spentBudget is a pod at the band's third reading whose one band grower spends, at the mark, the
-// budget of the reads there: the agent holds 2 GiB, pid 700 sleeps at 900 MiB, and pid 705 grows
-// 50 MiB between the band's first two readings and sleeps from then on, so the reads again at the
-// mark take it first.
 type spentBudget struct {
 	pod        *fakePod
 	h          *harness
@@ -2125,10 +1962,6 @@ func newSpentBudget(t *testing.T, classify Classifier) *spentBudget {
 	return r
 }
 
-// atTheMark takes the band's last reading, and then the reading at the mark once started, the
-// processes that start between the two, are there, each smaps read at the mark taking 60 ms, more
-// than the budget. It answers the pids whose smaps the guard read at the mark before its kill, in
-// order.
 func (r *spentBudget) atTheMark(started ...fakeProcess) []int {
 	r.h.t.Helper()
 	r.pod.setAnon(3400 * mib)
@@ -2263,7 +2096,6 @@ func TestMemoryGuardCountsTheReadingsOfAStayAllocatingNothingForAProcessReadBefo
 	if len(h.g.sizes) != len(cs) {
 		t.Fatalf("the guard keeps the reads of %d processes, want %d", len(h.g.sizes), len(cs))
 	}
-	// AllocsPerRun runs the function once more before it counts.
 	want := int(growthWindow/Defaults().Interval) + 1 + runs + 1
 	for key, r := range h.g.sizes {
 		if r.readings != want || cs[key.start].newToStay {
@@ -2272,9 +2104,6 @@ func TestMemoryGuardCountsTheReadingsOfAStayAllocatingNothingForAProcessReadBefo
 	}
 }
 
-// requireMarkKill fails unless the guard's one kill, at the reading at the mark of 3500 MiB, ended
-// pid at size, and it went on with the rise: it wrote no stopped line and holds the killed process
-// alone.
 func requireMarkKill(h *harness, pid int, size uint64) {
 	h.t.Helper()
 	h.requireKilled(pid)
@@ -2308,8 +2137,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereItCannotEndTheHeldFirst(t *t
 		return nil
 	}
 	for _, tc := range []struct {
-		name string
-		// atTheMark changes pid 301 as the reading reaches the mark.
+		name      string
 		atTheMark func(h *harness)
 		want      int
 		size      uint64
@@ -2363,9 +2191,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereItCannotEndTheHeldFirst(t *t
 // the larger at the reading at the mark, at the size that reading read.
 func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// before is the reading before the one at the mark, and off whether the guard was off at
-		// it; held is how many processes it holds after it.
+		name   string
 		before uint64
 		off    bool
 		held   int
@@ -2413,9 +2239,7 @@ func TestMemoryGuardAssessesTheReadingAtTheMarkWhereNothingIsHeld(t *testing.T) 
 // no stopped line.
 func TestMemoryGuardAssessesTheReadingAtTheMarkWhereTheHeldSizesAreUnderTheFloorOrNameNoProcess(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// first are the processes at the band's first reading, by pid, at their sizes there, and
-		// next is pid 301's size at its second, which it keeps at the mark.
+		name  string
 		first map[int]uint64
 		next  uint64
 		want  int
@@ -2465,7 +2289,6 @@ func TestMemoryGuardEndsTheMostGrownFirstAndTheLargestWhereNoneGrew(t *testing.T
 	pod.add(agent(2*gib), slow, fast, fakeProcess{pid: 302, ppid: 100, args: []string{"python3", "idle.py"}, anon: 900 * mib})
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	// Each kill takes the reading below the band, which ends the rise.
 	h.signal.onKill = exitFreeing(pod, 700*mib)
 	h.run()
 	for i, reading := range []uint64{3300, 3500} {
@@ -2536,11 +2359,6 @@ func TestMemoryGuardCountsGrowthUnderOneMebibyteAsNone(t *testing.T) {
 	}
 }
 
-// urgentBand is a pod whose agent holds 2 GiB beside pids 300, 301 and 302, which grow 20, 40 and
-// 60 MiB at each reading (grow), and pid 303, the largest, which sleeps at 700 MiB; the guard has
-// read the band's three readings, 3200 to 3400 MiB, and ended nothing. The fake pod's urgent share
-// is 3788.8 MiB, 92.5% of its 4 GiB. grow leaves out each process the guard has killed: a killed
-// process grows no more, whether or not it has exited.
 func urgentBand(t *testing.T, onKill func(pod *fakePod) func(int) bool) (*fakePod, *harness, func(), *fakeProcess) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -2684,8 +2502,7 @@ func TestMemoryGuardWaitsAfterTheKillsOfAnUrgentReadingUntilEveryKilledProcessHa
 	for _, tc := range []struct {
 		name   string
 		onKill func(*fakePod) func(int) bool
-		// then runs the readings after the mark's, given its idle pid 303 to grow.
-		then func(t *testing.T, pod *fakePod, h *harness, idle *fakeProcess)
+		then   func(t *testing.T, pod *fakePod, h *harness, idle *fakeProcess)
 	}{
 		{"pid 300 exits after two readings", lingers, func(t *testing.T, pod *fakePod, h *harness, idle *fakeProcess) {
 			for _, reading := range []uint64{3850, 3900} {
@@ -2832,14 +2649,6 @@ func TestMemoryGuardSendsEveryKillOfAnUrgentReadingBeforeItReadsTheCounter(t *te
 	}
 }
 
-// newTierAtTheMark runs to the reading at the mark, of reading MiB, a pod whose agent holds 2 GiB
-// beside pid 700, python3 pool.py of 1 GiB, and pid 303, python3 idle.py of 300 MiB, each read at
-// the band's three readings, 3200 to 3400 MiB, so neither is new to the stay; and, where grower is
-// set, pid 300, python3 grow.py, which grows 40 MiB at each reading. After the band's last reading
-// three processes start: pid 701, a fork of pid 700 that runs its program and reports its 1 GiB as
-// its own, so it ranks at nothing; pid 710, python3 worker.py of 300 MiB; and pid 711, the newest,
-// of 200 MiB. Each smaps read at the mark takes perRead by the guard's clock. It answers the time of
-// the reading at the mark by the guard's clock too.
 func newTierAtTheMark(t *testing.T, grower bool, perRead time.Duration, reading uint64) (*harness, time.Time) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -2924,11 +2733,10 @@ func TestMemoryGuardEndsOneProcessNewToTheStayBelowTheUrgentShare(t *testing.T) 
 // 120 ms after the reading at the mark.
 func TestMemoryGuardSearchesAtAnUrgentReadingAtTheMarkThoughAHeldProcessGrew(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		perRead time.Duration
-		want    []endedChoice
-		newRead string
-		// firstKill is the time from the reading at the mark to the first kill.
+		name      string
+		perRead   time.Duration
+		want      []endedChoice
+		newRead   string
 		firstKill time.Duration
 	}{
 		{"reads that take no time", 0, []endedChoice{{300, "grew", "search", 0}, {710, "urgent", "search", 0}, {711, "urgent", "search", 0}}, "3:2", 0},
@@ -3140,7 +2948,6 @@ func TestMemoryGuardEndsAGrowerBeforeForksThatReportTheirParentsSharedBlock(t *t
 	)
 	grower := fakeProcess{pid: 710, ppid: 100, start: 5400, args: []string{"python3", "grow.py"}, anon: 300 * mib}
 	pod.add(grower)
-	// The agent, the block once and the grower.
 	reading := func() uint64 { return 2*gib + block + grower.anon }
 	pod.setAnon(reading())
 	h := newHarness(t, pod, protect("tester", 100))
@@ -3168,7 +2975,6 @@ func TestMemoryGuardEndsTheNextInTheOrderAfterAFall(t *testing.T) {
 	pod.add(agent(2*gib), first, next, fakeProcess{pid: 302, ppid: 100, args: []string{"python3", "idle.py"}, anon: 700 * mib})
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	// 10 MiB freed: 3490 MiB has fallen and is still at the mark.
 	h.signal.onKill = exitFreeing(pod, 10*mib)
 	h.run()
 	for _, reading := range []uint64{3300, 3500} {
@@ -3189,9 +2995,7 @@ func TestMemoryGuardEndsTheNextInTheOrderAfterAFall(t *testing.T) {
 // kill, at the first reading, is of the largest, pid 302, a fork whose end frees nothing.
 func TestMemoryGuardAfterAWaitWithNoFallEndsTheNextOnlyWhileOneGrowsAndTheFloorHolds(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// grows is whether pid 301 grows over the readings before the wait passes, and idle
-		// whether pid 303 is there, which with pid 301 holds the floor.
+		name        string
 		grows, idle bool
 		want        []int
 		endable     uint64
@@ -3212,7 +3016,6 @@ func TestMemoryGuardAfterAWaitWithNoFallEndsTheNextOnlyWhileOneGrowsAndTheFloorH
 			h.signal.onKill = exitFreeing(pod, 0)
 			h.run()
 			h.requireKilled(302)
-			// The reading 100 ms before the wait passes, and the one at which it has passed.
 			h.tickAfter(Defaults().Wait - 2*Defaults().Interval)
 			if tc.grows {
 				pod.resize(&grower, grower.anon+20*mib)
@@ -3277,8 +3080,6 @@ func TestMemoryGuardEndsOneKernelForARiseThatIsAProtectedProcesssOwn(t *testing.
 	}
 }
 
-// protpoolReading is one reading of the tester's protpool probe at 4 GiB, in hundredths of a
-// percent of the limit, and how long after the reading before it the guard took it.
 type protpoolReading struct {
 	hundredths uint64
 	after      time.Duration
@@ -3321,7 +3122,6 @@ func TestMemoryGuardEndsAGrowerAtEachReadingAfterAnExitWhileTheReadingStillRises
 				pid := 800 + i
 				growers[pid] = &fakeProcess{pid: pid, ppid: 100, start: uint64(6000 + i), args: []string{"python3", "-c", "grow"}}
 			}
-			// The pod at a reading: the agent, and the growers left sharing the rest, each one MiB apart.
 			at := func(r protpoolReading) {
 				t.Helper()
 				reading := podLimit / 10000 * r.hundredths
@@ -3392,8 +3192,6 @@ func TestMemoryGuardCountsAGrowerWhoseStepsAreWiderThanTheWindowAsGrownSinceTheK
 		return true
 	}
 	h.run()
-	// Readings 1 to 8: pid 301 steps at readings 1 and 5; at reading 8 the agent takes the pod
-	// past the mark, 300 ms after pid 301's last step.
 	for i := 1; i <= 8; i++ {
 		if i == 1 || i == 5 {
 			pod.resize(&grower, grower.anon+64*mib)
@@ -3405,14 +3203,12 @@ func TestMemoryGuardCountsAGrowerWhoseStepsAreWiderThanTheWindowAsGrownSinceTheK
 		h.tick()
 	}
 	h.requireKilled(302)
-	// Pid 302's end frees nothing: the reading stays where pid 301's next step leaves it.
 	pod.resize(&grower, grower.anon+64*mib)
 	pod.setAnon(reading())
 	h.tick()
 	if stopped := h.log.with("stopped"); len(stopped) != 0 {
 		t.Fatalf("the guard gave the rise up while pid 301 ran: %q", stopped)
 	}
-	// The reading at which the wait has passed, pid 301's step now older than the window.
 	h.tickAfter(Defaults().Wait)
 	h.requireKilled(302, 301)
 }
@@ -3447,14 +3243,11 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 		implementerAgent = 100
 		architectAgent   = 200
 		grower           = 58895
-		// The guard's readings at its first and its 24th kill, by its ended lines.
-		firstReading = 13001326592
-		lastReading  = 14989762560
-		// The grower's size at its end, by its ended line, and its step between two readings.
-		growerEnd  = 10651459584
-		growerStep = 84427 * kib
+		firstReading     = 13001326592
+		lastReading      = 14989762560
+		growerEnd        = 10651459584
+		growerStep       = 84427 * kib
 	)
-	// The commands, in the order the implementer starts them, and their sizes in KiB.
 	commands := []struct {
 		name string
 		kib  uint64
@@ -3503,8 +3296,6 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 		}
 		h.tickAfter(900*time.Millisecond - Defaults().Interval)
 	}
-	// The first kill, at the mark, is the command the search finds; the second is the grower, by its
-	// growth since that kill, and by no other rule.
 	want := []endedChoice{{59001, ruleNew, sizesSearch, 0}, {grower, ruleGrewSinceKill, sizesReading, 0}}
 	ended := endedChoices(h)
 	if len(ended) >= 2 && slices.Equal(ended[:2], want) {
@@ -3555,8 +3346,6 @@ func TestMemoryGuardEndsAFreshGrowerAtTheMarkBeforeASleepingForkOfASharedBlock(t
 	if kills := h.signal.kills(); len(kills) != 0 {
 		t.Fatalf("in the band the guard killed %v, want nothing; the log:\n%s", kills, strings.Join(h.log.all(), "\n"))
 	}
-	// Six growers start, each a python3 child of the parent holding its first allocation, and the
-	// reading is at the mark: 172 MiB of rise among them.
 	for i, size := range []uint64{20, 24, 28, 30, 34, 36} {
 		pod.add(fakeProcess{pid: 800 + i, ppid: 700, start: uint64(6000 + i), args: []string{"python3", "-c", "grow"}, anon: size * mib})
 	}
@@ -3587,11 +3376,8 @@ func TestMemoryGuardEndsAFreshGrowerAtTheMarkBeforeASleepingForkOfASharedBlock(t
 // grew in the band, spends the budget, and the guard still reads the newest grower and ends it.
 func TestMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeASleepingForkOfASharedBlock(t *testing.T) {
 	const agentBytes = podLimit / 4
-	// A reading, and a size, in whole kB, as meminfo and smaps write them.
 	kb := func(bytes uint64) uint64 { return bytes >> 10 << 10 }
 	at := func(hundredths uint64) uint64 { return kb(podLimit / 10000 * hundredths) }
-	// The band's readings after the first, at 76.64%, up to the flat run's last, in hundredths of a
-	// percent of the limit, each with how long after the reading before it the guard took it.
 	band := []struct {
 		hundredths uint64
 		after      time.Duration
@@ -3633,8 +3419,6 @@ func TestMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeASleepingForkO
 				pod.setAnon(at(r.hundredths))
 				h.tickAfter(r.after - Defaults().Interval)
 			}
-			// Six growers start, each a python3 child of the parent, and the band's last reading
-			// reads each once.
 			share := kb((at(8491) - at(8375)) / 6)
 			for i := range 6 {
 				pod.add(fakeProcess{pid: 800 + i, ppid: 700, start: uint64(6000 + i), args: []string{"python3", "-c", "grow"}, anon: share + uint64(i)*mib})
@@ -3662,30 +3446,22 @@ func TestMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeASleepingForkO
 	}
 }
 
-// replayReading is one reading of a recorded run, in hundredths of a percent of the limit, and how
-// long after the reading before it the guard took it, by the run's own trace.
 type replayReading struct {
 	hundredths uint64
 	after      time.Duration
 }
 
-// The probe's command lines in the tester's latepool runs: the parent's, which its forks keep, and
-// each grower's, which runs a program of its own under the same executable.
 var (
 	latepoolArgs = []string{"/usr/bin/python3", "-c", "import os, signal, subprocess, sys, time; latepool", "pids", "held", "go", "2405181686", "0", "0", "0"}
 	growArgs     = []string{"/usr/bin/python3", "-c", "import time; b=[]; [(b.append(bytearray(64<<20)), time.sleep(0.25)) for _ in iter(int, 1)]"}
 )
 
-// endedChoice is one of the guard's ended lines: the process it ended, the rule that put it first,
-// where the sizes it was chosen by came from, and how much of its size its rank did not count.
 type endedChoice struct {
 	pid         int
 	rule, sizes string
 	lessParent  uint64
 }
 
-// endedChoices are the guard's ended lines in h's log, read as endedChoices, in order, from the
-// fields before the executable, whose name may hold any text.
 func endedChoices(h *harness) []endedChoice {
 	h.t.Helper()
 	var out []endedChoice
@@ -3802,10 +3578,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// v5s8l's next reading comes 315 ms after the mark, so its window holds no read
-			// before: the growers, read once, are new; and the one after 317 ms later, by when the
-			// growers have two reads and their window none, goes by growth since the rise's first
-			// kill.
 			name: "v5s8l, the forks started between the band's last two readings",
 			band: []replayReading{{7601, 0}, {7727, 105 * time.Millisecond}, {7855, 105 * time.Millisecond},
 				{7979, 104 * time.Millisecond}, {8114, 103 * time.Millisecond}, {8260, 104 * time.Millisecond},
@@ -3827,10 +3599,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// 54nzl's reading rose 94 MiB from +2174 to +2280 ms, so the growers are partway
-			// through their second step at +2174 ms and finish it by +2280 ms. Its forks ranked at
-			// nothing at their band read, so the search reads a grower before them, and the mark
-			// reads no fork (INFRA-3531 R1 of spec version 38): new_read=1:1.
 			name: "54nzl, the forks ranking at nothing and the reading at the mark stalled 58.9 ms",
 			band: []replayReading{{7590, 0}, {7751, 103 * time.Millisecond}, {7929, 104 * time.Millisecond},
 				{8100, 106 * time.Millisecond}, {8260, 104 * time.Millisecond}, {8366, 104 * time.Millisecond},
@@ -3851,9 +3619,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// At +1501 and +1605 ms, each 105 ms after a kill and with the reading fallen, no
-			// grower shows a step inside the window; at +1923 ms, 214 ms after the reading before,
-			// neither.
 			name: "kxv5k, the forks read twice by the band and the growers stepping in step after a fall",
 			band: []replayReading{{7693, 0}, {7932, 102 * time.Millisecond}, {8138, 104 * time.Millisecond},
 				{8364, 103 * time.Millisecond}, {8371, 103 * time.Millisecond}, {8371, 101 * time.Millisecond},
@@ -3873,8 +3638,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// zxhnw stalled 84.8 ms at the mark, like 54nzl, and after the kills at +2018 and
-			// +2124 ms, which fell, no grower shows a step inside the window, like kxv5k.
 			name: "zxhnw, the reading at the mark stalled 84.8 ms and the growers stepping in step after a fall",
 			band: []replayReading{{7606, 0}, {7799, 102 * time.Millisecond}, {7990, 102 * time.Millisecond},
 				{8185, 103 * time.Millisecond}, {8342, 102 * time.Millisecond}, {8371, 106 * time.Millisecond},
@@ -3896,8 +3659,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// The reading at the mark reads the newest grower again, which has grown 33 MiB since
-			// the band's read of it before its exec.
 			name: "djcvt, the growers read by the band's last reading before their exec at a few MiB",
 			band: []replayReading{{7531, 0}, {7695, 102 * time.Millisecond}, {7891, 105 * time.Millisecond},
 				{8080, 102 * time.Millisecond}, {8271, 104 * time.Millisecond}, {8371, 101 * time.Millisecond},
@@ -3918,9 +3679,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// rjm8m's next reading comes 306 ms after the mark, so the window holds no read before
-			// it and the growers, read twice, are not new: the guard goes on by their growth since
-			// the first kill, and ends one by it again at +2139 ms, after a fall.
 			name: "rjm8m, the growers read by the band's last reading before their exec at the parent's size and the reading at the mark stalled 115.1 ms",
 			band: []replayReading{{7565, 0}, {7736, 105 * time.Millisecond}, {7893, 103 * time.Millisecond},
 				{8053, 104 * time.Millisecond}, {8232, 103 * time.Millisecond}, {8371, 102 * time.Millisecond},
@@ -3942,14 +3700,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// rnr56's three forks start between the band's last two readings, which read each
-			// once at its parent's size, so each ranked at nothing at that read; the growers start
-			// after the band's last reading. Each smaps read at the mark takes 30 ms, as a 2.4 GB
-			// read did under the pod's CPU throttle: at 43213c99 the reads again took the parent
-			// and then the forks, the newest first, read on to one interval with no process with
-			// memory of its own read, the search read nothing, and the parent ended 120.1 ms
-			// after the reading at the mark (new_read=3:0). The search now reads a grower right
-			// after the parent, and it ends within one interval; the forks are not read.
 			name: "rnr56, the forks ranking at nothing at their band read and each read at the mark 30 ms",
 			band: []replayReading{{7754, 0}, {8129, 102 * time.Millisecond}, {8368, 103 * time.Millisecond},
 				{8368, 101 * time.Millisecond}, {8368, 102 * time.Millisecond}, {8368, 104 * time.Millisecond},
@@ -3970,9 +3720,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// t4latepool-r2's band reads the growers once, at its last reading, 142 ms after the
-			// one before; the reading at the mark comes 148 ms after it, past the growers' first
-			// step.
 			name: "4g-t4latepool-r2, six growers' first steps in one late gap and the first reading at the mark at 93.88%",
 			band: []replayReading{{7887, 0}, {8174, 102 * time.Millisecond}, {8368, 111 * time.Millisecond},
 				{8368, 103 * time.Millisecond}, {8368, 103 * time.Millisecond}, {8368, 101 * time.Millisecond},
@@ -3996,13 +3743,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// 4tpqx's three sleeping forks start before the band's last reading, which reads each
-			// once at its parent's size; the six growers start after it, and the first reading at
-			// the mark, 101 ms later, is at or above the urgent share. The search finds the six,
-			// each with one read and so no growth over the window, and the reads at the mark take
-			// the forks too (new_read=9:6, as the run's line read). At a82a9f2c the guard ended
-			// one of the six there, `rule=new sizes=search`, and the pod came 26.5 MiB from the
-			// kill point; each is new to a stay whose parent and forks are not, and all six end.
 			name: "4g-latepool-4tpqx, six growers started between the band's last reading and a first reading at the mark at 93.95%",
 			band: []replayReading{{7937, 0}, {8364, 102 * time.Millisecond}, {8373, 100 * time.Millisecond},
 				{8373, 101 * time.Millisecond}, {8373, 101 * time.Millisecond}, {8415, 111 * time.Millisecond}},
@@ -4018,15 +3758,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// r3's forks start before the band's seventh reading, so the band reads them often
-			// and they are not new to the stay; the six growers start after the band's last
-			// reading. The reading at the mark, 101 ms after it, at 92.52%, is at or above the
-			// urgent share, and it spends 50 ms before the search, each smaps read then taking
-			// 22 ms: the search reads one grower past half an interval and the first kill goes
-			// 72 ms after the reading, as the run's did. The guard then reads on through the
-			// other five, which hold memory of their own, and ends them by the urgent rule at
-			// that reading, before the next one; the line of each says what the decision's reads
-			// reached of the processes new to the stay (new_read=6:6).
 			name: "4g-t4latepool-r3, six growers started after the band's last reading and a slow search at a first reading at the mark at 92.52%",
 			band: []replayReading{{7574, 0}, {7974, 102 * time.Millisecond}, {8379, 101 * time.Millisecond},
 				{8390, 100 * time.Millisecond}, {8390, 101 * time.Millisecond}, {8390, 101 * time.Millisecond},
@@ -4046,17 +3777,6 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 			},
 		},
 		{
-			// The r3 case as the tester's replay of round 13 ran it (replay/ in
-			// dispatch://INFRA-3531/artifact/tester-evidence-41d4f45b-2026-11-19-tar-gz): each
-			// smaps read takes 22 ms after the first kill too, as before it, to the end of the
-			// reading at the mark. The read-on then reaches one grower within one interval of
-			// the reading at the mark and ends it there, each kill sent as it reads the process
-			// (new_read=2:2). The run's next reading, 180 ms later, read 92.55%, at or above the
-			// urgent share, with no grower grown since the kill: the guard ends each of the four
-			// it did not reach at that reading, the largest by its tier and the others by the
-			// urgent rule, since in a stay with history R1's urgent rule ends every process new
-			// to the stay with memory of its own (run 4g-t4latepool-r3 at 4d6665d5, INFRA-3531 R1
-			// of spec version 43, verification version 36).
 			name: "4g-t4latepool-r3 with each read after the first kill 22 ms too and a next reading at 92.55%",
 			band: []replayReading{{7574, 0}, {7974, 102 * time.Millisecond}, {8379, 101 * time.Millisecond},
 				{8390, 100 * time.Millisecond}, {8390, 101 * time.Millisecond}, {8390, 101 * time.Millisecond},
@@ -4083,60 +3803,26 @@ func TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(
 	}
 }
 
-// latepoolBlock is the size each sleeping fork of the latepool probe reported at 4 GiB, its
-// parent's block.
 const latepoolBlock = 2412785664
 
-// latepoolRun is one of the tester's latepool runs as replayLatepool replays it.
 type latepoolRun struct {
-	name string
-	// band is the run's readings from the first in the band, the first's after unused, and forksAt
-	// the index of the band reading before which the forks start, len(band) where they start after
-	// the band's last reading.
-	band    []replayReading
-	forksAt int
-	mark    replayReading
-	after   []replayReading
-	// limit is the pod's limit, podLimit where it is 0, and block the size each sleeping fork
-	// reports, latepoolBlock where it is 0; own is what each fork holds that its parent does not:
-	// the parent holds block less own once full.
-	limit, block, own uint64
-	// stall is how long the reading at the mark takes before the guard reads anything, and
-	// perRead how long each smaps read at the mark takes until the kill; withinInterval asserts
-	// that the first kill comes within one interval of the reading at the mark.
-	stall, perRead time.Duration
-	withinInterval bool
-	// slowAfterKill keeps perRead on the smaps reads after the first kill too, to the end of the
-	// reading at the mark, as the tester's replay of round 13 did; without it those reads cost
-	// nothing.
-	slowAfterKill bool
-	// preExec, where set, has the growers start before the band's last reading, which reads each
-	// before its exec, with its parent's executable and arguments, at preExec bytes; they run the
-	// grow program from the reading at the mark on.
-	preExec uint64
-	// forkGrowers has the growers be forks that run their parent's program and grow, each holding
-	// the block besides what it grows (latefork2); lateForks has three more sleeping forks start
-	// with the growers, after the band's last reading.
+	name                   string
+	band                   []replayReading
+	forksAt                int
+	mark                   replayReading
+	after                  []replayReading
+	limit, block, own      uint64
+	stall, perRead         time.Duration
+	withinInterval         bool
+	slowAfterKill          bool
+	preExec                uint64
 	forkGrowers, lateForks bool
-	// grown is each grower's size, less its 1 MiB offset and any block, in MiB, at the reading at
-	// the mark and at each reading after it.
-	grown []uint64
-	// newRead is the first kill's new_read, and lastNewRead, where set, the last kill's; atMark is
-	// how many kills the reading at the mark sends, one where it is 0: at or above the urgent share,
-	// every process that grew over the window and, where the decision holds a process that is not
-	// new to the stay, every one new to it with memory of its own (INFRA-3531 R1 of spec versions
-	// 39, 41 and 42).
-	newRead, lastNewRead string
-	atMark               int
-	want                 []endedChoice
+	grown                  []uint64
+	newRead, lastNewRead   string
+	atMark                 int
+	want                   []endedChoice
 }
 
-// replayLatepool replays run: the agent holds a quarter of the limit, the probe's parent, pid 700,
-// fills its block over the band's readings, three sleeping forks, pids 701 to 703, start as forksAt
-// says, and six growers, pids 800 to 805, start after the band's last reading (or before it, read
-// before their exec, where preExec is set), each 1 MiB apart. It asserts the first kill, at the
-// reading at the mark, and every kill to the run's last reading, and that the guard gave no rise
-// up.
 func replayLatepool(t *testing.T, run latepoolRun) {
 	t.Helper()
 	limit, block := run.limit, run.block
@@ -4152,7 +3838,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	if run.forksAt < len(run.band) {
 		plateau = run.band[run.forksAt-1].hundredths
 	}
-	// The parent fills its block as the band's readings rise, and holds it from the plateau on.
 	parentAt := func(hundredths uint64) uint64 {
 		return block - run.own - (at(plateau) - min(at(hundredths), at(plateau)))
 	}
@@ -4165,8 +3850,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	stall, perRead := slowMark(h)
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// The reads after a kill cost nothing: the read costs model the reads before it, unless
-		// slowAfterKill keeps them.
 		if !run.slowAfterKill {
 			perRead.Store(0)
 		}
@@ -4190,7 +3873,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 			fork(701)
 		}
 		if run.preExec > 0 && i+2 == len(run.band) {
-			// The growers start, and the band's last reading reads each before its exec.
 			for _, g := range growers {
 				pod.add(fakeProcess{pid: g.pid, ppid: g.ppid, start: g.start, exe: g.exe, args: latepoolArgs, anon: run.preExec})
 			}
@@ -4205,7 +3887,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	if run.lateForks {
 		fork(704)
 	}
-	// grow sets each grower that lives to its size at the reading of index i, 0 the mark's.
 	grow := func(i int) {
 		killed := h.signal.kills()
 		for j, g := range growers {
@@ -4227,7 +3908,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	h.tickAfter(run.mark.after - Defaults().Interval)
 	stall.Store(0)
 	perRead.Store(0)
-	// spent is how long the reading at the mark took by the guard's clock.
 	spent := h.clock.Now().Sub(markAt)
 	if run.withinInterval {
 		if kills := h.killed(); len(kills) == 0 || kills[0].At.Sub(markAt) > Defaults().Interval {
@@ -4237,15 +3917,12 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	if got, want := endedChoices(h), run.want[:max(run.atMark, 1)]; !slices.Equal(got, want) {
 		t.Fatalf("at the first reading at the mark the guard ended %+v, want %+v; the log:\n%s", got, want, strings.Join(h.log.all(), "\n"))
 	}
-	// The kills of the reading at the mark are one decision's, and each line carries its new_read.
 	for _, c := range run.want[:max(run.atMark, 1)] {
 		requireNewRead(h, c.pid, run.newRead)
 	}
 	for i, r := range run.after {
 		grow(i + 1)
 		pod.setAnon(at(r.hundredths))
-		// The guard waits its interval from the end of its tick, so the stall at the mark comes
-		// off the time to the reading after it.
 		extra := r.after - Defaults().Interval
 		if i == 0 {
 			extra -= spent
@@ -4263,8 +3940,6 @@ func replayLatepool(t *testing.T, run latepoolRun) {
 	}
 }
 
-// guardRead is one read of the guard's loop: the pid it read, the guard's clock as the read began,
-// how many kills the guard had sent before it, and whether it had written an ended line before it.
 type guardRead struct {
 	pid      int
 	at       time.Time
@@ -4272,18 +3947,6 @@ type guardRead struct {
 	reported bool
 }
 
-// lateGrowersAtTheMark runs to its first reading at the mark, of hundredths of a percent of the
-// limit, a pod of the shape of `4g-t4latepool-r3` (the replay in
-// TestMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram): the agent holds a
-// quarter of the limit; the probe's parent, pid 700, fills its 2.4 GB block between the band's
-// first two readings and holds it; its three sleeping forks, pids 701 to 703, which report the
-// block as their own, start before the band's second reading, so neither they nor the parent are
-// new to the stay; and six growers, pids 800 to 805, children of the parent that run a program of
-// their own, start after the band's last reading, at 64 to 69 MiB. The reading at the mark spends
-// stall before the guard reads anything, and each smaps read at it takes 22 ms, those after its
-// first kill too; a killed process exits and frees nothing. It answers the time of the reading at
-// the mark and of the reading after it, by the guard's clock, and the smaps and identity reads of
-// the guard's loop, in order, from the band's first reading on.
 func lateGrowersAtTheMark(t *testing.T, hundredths uint64, stall time.Duration) (h *harness, markAt, nextAt time.Time, smaps, identities []guardRead) {
 	t.Helper()
 	at := func(hundredths uint64) uint64 { return podLimit / 10000 * hundredths >> 10 << 10 }
@@ -4370,7 +4033,6 @@ func TestMemoryGuardReadsOnForOneIntervalAfterTheFirstKillOfAnUrgentReadingAndEn
 				requireNewRead(h, c.pid, tc.newRead)
 			}
 			kills := h.killed()
-			// The reads of the reading at the mark are those at or after it and before its lines.
 			var grown []int
 			readOn := 0
 			for i, r := range smaps {
@@ -4476,8 +4138,6 @@ func TestMemoryGuardSearchesAtAnUrgentReadingAtTheMarkWhereTheHeldGrowthIsGoneOn
 	h := newHarness(t, pod, protect("tester", 100))
 	h.signal.onKill = exitFreeing(pod, 0)
 	h.run()
-	// A python3 child of the parent, started before the band's seventh reading, grows by 5 MiB
-	// between the band's last two readings and is gone by the reading at the mark.
 	brief := fakeProcess{pid: 750, ppid: 700, start: 5500, exe: "/usr/bin/python3.13", args: []string{"/usr/bin/python3", "-c", "brief"}, anon: mib}
 	for i, r := range band[1:] {
 		reading := i + 1
@@ -4535,8 +4195,6 @@ func TestMemoryGuardSearchesAtAnUrgentReadingAtTheMarkWhereTheHeldGrowthIsGoneOn
 // into its first step.
 func TestMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill(t *testing.T) {
 	const limit = 8 * gib
-	// latepool is the sequence of r2 and r3: the largest grower by the search at the mark, four
-	// by their growth over the window, and the one left by its growth since the stay's first kill.
 	latepool := []endedChoice{
 		{805, "new", "search", 0}, {804, "grew", "reading", 0}, {803, "grew", "reading", 0},
 		{802, "grew", "reading", 0}, {801, "grew", "reading", 0}, {800, "grew-since-kill", "reread", 0},
@@ -4577,8 +4235,6 @@ func TestMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheSta
 			lastNewRead: "0:0",
 		},
 		{
-			// The growers run the parent's program, so each ranks by what it holds over the
-			// parent's block (less_parent), and three more sleeping forks start with them.
 			name: "8g-latefork2-r1, the growers forks of the parent, one reading 52 MB below the mark",
 			band: []replayReading{{7568, 0}, {7842, 101 * time.Millisecond}, {8109, 102 * time.Millisecond},
 				{8237, 101 * time.Millisecond}, {8237, 101 * time.Millisecond}, {8256, 101 * time.Millisecond},
@@ -4611,12 +4267,6 @@ func TestMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheSta
 	}
 }
 
-// markReads runs a guard on a pod whose agent holds 2 GiB and whose pid 700, python3 pool.py of 1
-// GiB, and pid 720, python3 idle.py of 300 MiB, sleep through the band's readings: the processes
-// held start before the band's last reading, which reads each once, and the processes started
-// start after it. At the reading at the mark, where nothing has grown, the guard's clock moves on
-// by stall before it reads anything and by perRead at each smaps it reads. It answers the guard
-// and the pids whose smaps the guard's loop read at the mark before the kill, in order.
 func markReads(t *testing.T, held, started []fakeProcess, stall, perRead time.Duration) (*harness, []int) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -4725,16 +4375,11 @@ func TestMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenTheStartedSinceT
 	}
 }
 
-// heldBeside is a pod whose agent holds 2 GiB and whose pid 700, the parent of what is added, a
-// python3 program of 1 GiB, python3 pool.py, sleeps through the band's readings, the guard h on it
-// with classify; started start before the band's third and last reading, which reads each of them
-// once, and the reading after is at the mark, where nothing has grown.
 func heldBeside(t *testing.T, classify Classifier, started ...fakeProcess) *harness {
 	t.Helper()
 	return heldBesideRunning(t, classify, []string{"python3", "pool.py"}, started...)
 }
 
-// heldBesideRunning is heldBeside whose pid 700 runs python3 with args.
 func heldBesideRunning(t *testing.T, classify Classifier, args []string, started ...fakeProcess) *harness {
 	t.Helper()
 	pod := newFakePod(t)
@@ -4765,8 +4410,6 @@ func heldBesideRunning(t *testing.T, classify Classifier, args []string, started
 // of its parent's longer list is not.
 func TestMemoryGuardComparesArgumentListsLongerThanTheScanReadsWhole(t *testing.T) {
 	program := strings.Repeat("x", 5000)
-	// exact is a program whose list, python3 -c and it, each argument ended by its NUL, is 4,096
-	// bytes.
 	exact := strings.Repeat("x", 4096-len("python3\x00-c\x00\x00"))
 	for _, tc := range []struct {
 		name         string
@@ -5024,9 +4667,6 @@ func TestMemoryGuardEndsAProcessNewToTheStayAfterAKillBeforeOneThatOnlyGrewSince
 	}
 }
 
-// protectHelpers is a classifier that protects the agent, pid 100, and each child of it whose
-// second argument is an Oh My Pi helper's selector, as the launcher's protects Oh My Pi's helpers
-// by their place in the tree, and gives every process role tester.
 func protectHelpers(t *Table) map[int]Class {
 	out := map[int]Class{}
 	for _, p := range t.Processes() {
@@ -5114,9 +4754,6 @@ func TestMemoryGuardReadsTheProcessesStartedSinceTheBandsLastReadingWithinTheBud
 	}
 }
 
-// slowIdentities has h's guard's clock move on by per at each identity it reads of a process
-// started since the band's last reading (identityRead), as on a pod whose CPU the host throttles,
-// and answers the pids it read, in order. It is set before the guard runs.
 func slowIdentities(h *harness, per time.Duration) func() []int {
 	var mu sync.Mutex
 	var read []int
@@ -5133,9 +4770,6 @@ func slowIdentities(h *harness, per time.Duration) func() []int {
 	}
 }
 
-// heldSleeper is a pod whose agent holds 2 GiB and whose pid 700 sleeps at 900 MiB through the
-// band's two readings, 3200 and 3300 MiB, the guard h on it run to the second: at the mark nothing
-// held grows and pid 700 is not read again. before has the harness set up before the guard runs.
 func heldSleeper(t *testing.T, classify Classifier, before func(h *harness)) (*fakePod, *harness) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -5230,7 +4864,6 @@ func TestMemoryGuardLeavesOutAtTheMarkAProcessWhoseNewParentItDidNotRead(t *test
 func TestMemoryGuardTakesTheBandsProcessesAsTheBandReadThemAtTheMark(t *testing.T) {
 	var identities func() []int
 	pod, h := heldSleeper(t, protect("tester", 100), func(h *harness) { identities = slowIdentities(h, 0) })
-	// Pid 710 is held too: it starts before the band's last two readings.
 	pod.add(fakeProcess{pid: 710, ppid: 100, args: []string{"python3", "idle.py"}, anon: 100 * mib})
 	for range 2 {
 		pod.setAnon(3300 * mib)
@@ -5297,8 +4930,6 @@ func TestMemoryGuardEndsTheMostGrownSinceTheKillNextWhereReadingsComeWiderApartT
 	)
 	grower := fakeProcess{pid: 710, ppid: 100, start: 5400, args: []string{"python3", "grow.py"}, anon: 1000 * mib}
 	pod.add(grower)
-	// The agent, the block once and the grower: 3560 MiB, at the mark, after two readings in the
-	// band.
 	reading := func() uint64 { return gib + block + grower.anon }
 	pod.setAnon(3300 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
@@ -5426,8 +5057,6 @@ func TestMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRe
 	h := newHarness(t, pod, protect("tester", 100))
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// The growers left step between the reading at the mark and the guard's read after the
-		// kill.
 		for _, g := range growers {
 			if g.pid != pid {
 				pod.resize(g, g.anon+64*mib)
@@ -5646,7 +5275,6 @@ func TestMemoryGuardEndsAProcessGrownSinceTheKillOrStopsAtAWaitThatPassesBeforeT
 			pod.add(agent(2*gib), fast, grower)
 			pod.setAnon(3300 * mib)
 			h := newHarness(t, pod, protect("tester", 100))
-			// Pid 302's exit never comes.
 			h.signal.onKill = func(int) bool { return false }
 			h.run()
 			pod.resize(&fast, fast.anon+40*mib)
@@ -5691,14 +5319,10 @@ func TestMemoryGuardEndsAProcessGrownSinceTheKillOrStopsAtAWaitThatPassesBeforeT
 // what it protects.
 func TestMemoryGuardNeverEndsAKilledProcessAgainWhileItHasNotExited(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// grower is the pid that grows 20 MiB at the first reading after the kill, and idle
-		// whether pid 303 is there.
-		grower int
-		idle   bool
-		want   []int
-		// endable is what the stopped line counts in endable, pid 302 among them, 0 where the
-		// guard does not stop.
+		name    string
+		grower  int
+		idle    bool
+		want    []int
 		endable uint64
 	}{
 		{"another grown since the kill", 301, true, []int{302, 301}, 0},
@@ -5720,7 +5344,6 @@ func TestMemoryGuardNeverEndsAKilledProcessAgainWhileItHasNotExited(t *testing.T
 			}
 			pod.setAnon(3600 * mib)
 			h := newHarness(t, pod, protect("tester", 100))
-			// Pid 302's exit never comes.
 			h.signal.onKill = func(int) bool { return false }
 			h.run()
 			h.requireKilled(302)
@@ -5903,9 +5526,6 @@ func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) 
 	h.requireKilled(301)
 }
 
-// underTheFloor is a pod at 3500 MiB, above the mark, whose processes the guard may end hold 400
-// MiB between them, under the floor: each crossing of the mark is a stop with nothing to end. Its
-// agent, pid 100, is the one protected process.
 func underTheFloor(t *testing.T) *fakePod {
 	t.Helper()
 	pod := newFakePod(t)
@@ -5997,7 +5617,6 @@ func TestMemoryGuardEndsAtOnceOnACrossingWithinTheMinuteOfAStoppedLine(t *testin
 		t.Fatalf("the stopped lines are %q, want the first alone", got)
 	}
 
-	// Something the guard may end grows below the mark, and the next crossing ends it.
 	pod.setAnon(3400 * mib)
 	pod.add(fakeProcess{pid: 520, ppid: 100, args: []string{"python3", "grow.py"}, anon: 500 * mib})
 	h.tick()
@@ -6044,8 +5663,6 @@ func TestMemoryGuardDoesNotKillOrReportAProcessThatExitedBeforeTheKill(t *testin
 	pod.add(agent(2600*mib), grow, load)
 	pod.setAnon(3700 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	// Pid 810 exits once the scan has read it: at its Open its stat reads a zombie's, with the
-	// same start time, and its handle reads exited.
 	h.signal.exit(810)
 	h.signal.onOpen = func(pid int) {
 		if pid == 810 {
@@ -6066,7 +5683,6 @@ func TestMemoryGuardDoesNotKillOrReportAProcessThatExitedBeforeTheKill(t *testin
 		t.Fatalf("the guard still holds %d processes after giving the kill up", held)
 	}
 
-	// Pid 810's memory went with its exit, and pid 811 grows the pod back to the mark.
 	load.anon = 1100 * mib
 	pod.add(load)
 	pod.setAnon(3700 * mib)
@@ -6087,7 +5703,6 @@ func TestMemoryGuardParsesAStatWhoseNameHoldsSpacesAndAParenthesis(t *testing.T)
 			t.Fatalf("parseStat of the name %q = %+v, want the name whole, parent 7 and start 4242", tc.name, *p)
 		}
 	}
-	// And through the scan, where the classifier reads it.
 	pod := newFakePod(t)
 	pod.add(fakeProcess{pid: 900, ppid: 7, start: 4242, name: "x) S 1 2 3 4 (y", exe: "/usr/bin/x", args: []string{"x"}})
 	table, err := Scan(pod.proc)
@@ -6199,7 +5814,6 @@ func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 			panic("a test's scan panics")
 		}
 	}
-	// The loop alone reads and writes counterReads.
 	counterReads := 0
 	h.g.counterRead = func() {
 		if counterReads++; counterReads == 2 {
@@ -6208,7 +5822,6 @@ func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 		}
 	}
 	h.start()
-	// A test that fails before the second reading still lets the held scan end, so Run returns.
 	t.Cleanup(releaseScan)
 	next := func() fakeWait {
 		t.Helper()
@@ -6274,17 +5887,12 @@ func TestMemoryGuardPanicReasonNamesTheLineThatPanickedTwoCallsDeep(t *testing.T
 	}
 }
 
-// panicTwoCallsDeep panics one call below itself (panicHere), with the line of that panic in line.
 func panicTwoCallsDeep(line *int) { panicHere(line) }
 
-// panicHere panics, with the line of its panic in line: callerLine runs inside the panic's own
-// argument, so the line it gives is the panic's, wherever that line moves (thread
-// PRRT_kwDORFy7ds66UWB8 of review round 5 of cybermonklabs/legion#4273).
 func panicHere(line *int) {
 	panic(callerLine(line, "a test's panic two calls deep"))
 }
 
-// callerLine sets line to the line of the call of it, its caller's, and is msg.
 func callerLine(line *int, msg string) string {
 	_, _, *line, _ = runtime.Caller(1)
 	return msg
@@ -6298,8 +5906,7 @@ func callerLine(line *int, msg string) string {
 // The loop reads them at a first reading in the band, and the scan at a first reading below it.
 func TestMemoryGuardLetsGoOfALargeSmapsBufferOnAPanic(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// anon is the first reading.
+		name   string
 		anon   uint64
 		hook   func(g *Guard, read func(pid int))
 		buffer func(g *Guard) []byte
@@ -6323,7 +5930,6 @@ func TestMemoryGuardLetsGoOfALargeSmapsBufferOnAPanic(t *testing.T) {
 			})
 			h.start()
 			testwait.Eventually(t, "the panic at the read of pid 201's smaps", panicked.Load)
-			// Run returns once the loop and the scan are done, so the buffers are read after both.
 			h.stop()
 			if c := cap(tc.buffer(h.g)); c > maxHeldFile {
 				t.Fatalf("after the panic the guard holds a smaps buffer of %d bytes, want none past %d", c, maxHeldFile)
@@ -6344,10 +5950,8 @@ func TestMemoryGuardLetsGoOfALargeSmapsBufferOnAPanic(t *testing.T) {
 // closed every handle it opened once.
 func TestMemoryGuardClosesTheHandlesOfTheWaitBeforeAnEarlyKillOnceOnAPanic(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// arm has the guard panic once panicking holds.
-		arm func(h *harness, panicking *atomic.Bool)
-		// killed are the kills the guard sent.
+		name   string
+		arm    func(h *harness, panicking *atomic.Bool)
 		killed []int
 	}{
 		{"in the full read", func(h *harness, panicking *atomic.Bool) {
@@ -6430,7 +6034,6 @@ func TestMemoryGuardClosesTheHandlesOfTheWaitBeforeAnEarlyKillOnceOnAPanicInALat
 	h.requireKilled(302)
 	grow()
 	h.g.smapsRead = func(int) {
-		// The reads again's first read after their early kill, pid 301's.
 		if h.signal.sent.Load() == 2 {
 			panic("a test's smaps read panics")
 		}
@@ -6471,7 +6074,6 @@ func TestMemoryGuardTurnsOffWhenPidfdOpenIsUnsupported(t *testing.T) {
 func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "grow.py"}, anon: 1500 * mib})
-	// 63% of the limit: under the mark it starts at, over a mark of 60%.
 	pod.setAnon(2600 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
 	h.tick()
@@ -6529,7 +6131,6 @@ func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive
 			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)
 		}
 	}
-	// At a limit of 4000 MiB, of which each whole percent is a whole number of bytes.
 	const limit = 4000 * mib
 	act := Defaults().ActPercent
 	if got, want := bandStart(limit, act), 2600*mib; got != want {
@@ -6650,7 +6251,6 @@ func TestMemoryGuardHourlyLine(t *testing.T) {
 	pod.setCounter(1536 * mib)
 	h.tickAfter(10 * time.Minute)
 
-	// The next hour: python has shrunk, and the agent is the largest.
 	python.anon = 200 * mib
 	pod.add(python)
 	pod.setAnon(2200 * mib)
@@ -6730,13 +6330,6 @@ func TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument(t *testi
 	}
 }
 
-// requireKillNamesAlone has the guard end fp as pid 900, a child of a protected agent that holds
-// most of pod's memory, at a reading of 3600 MiB and a counter of 3900 MiB, and fails, naming
-// label, unless the kill's line and its report name the process by want alone. The line is matched
-// whole, so it holds none of fp's arguments, and read back as a reader of the line reads it: its
-// fields before the first `executable="`, and its name from there to the line's last quote,
-// whatever the name holds. hidden are texts of those arguments that no other line of the guard's
-// may hold either.
 func requireKillNamesAlone(t *testing.T, label string, pod *fakePod, fp fakeProcess, want string, hidden ...string) {
 	t.Helper()
 	fp.pid, fp.ppid, fp.anon = 900, 100, 1500*mib
@@ -6783,8 +6376,6 @@ func TestMemoryGuardKillShowsNoArgumentWithATokenThatIsAURLWithNoAtSignAfterALab
 // a secret within the classifierArgsBytes the scan reads of it, and not one past them.
 func TestMemoryGuardKillShowsNoArgumentWithASecretInsideOrPastClassifierArgsBytes(t *testing.T) {
 	args := slices.Concat([]string{"curl", "--password=INSIDEPASS"}, slices.Repeat([]string{"w"}, 3000), []string{"--password=PASTPASS"})
-	// The second secret must start past the bound, or the list proves nothing of what the scan
-	// leaves unread.
 	if at := strings.Index(strings.Join(args, "\x00"), "PASTPASS"); at < classifierArgsBytes {
 		t.Fatalf("the last secret starts at byte %d of the arguments, within classifierArgsBytes (%d)", at, classifierArgsBytes)
 	}
@@ -6818,8 +6409,6 @@ func TestMemoryGuardNamesAProcessByItsExecutablesBaseNameOrItsStatName(t *testin
 		}
 	}
 
-	// The scan gives each its source: the link it read, and the stat of a process whose link it
-	// could not read.
 	pod := newFakePod(t)
 	pod.add(
 		fakeProcess{pid: 900, ppid: 1, exe: "/opt/tool/bin/gr\now", args: []string{"grow", "SECRETPASS"}},
@@ -6865,7 +6454,6 @@ func TestMemoryGuardScanReadsAtMostClassifierArgsBytesOfAMebibyteOfArguments(t *
 	if !ok {
 		t.Fatal("the scan did not read pid 900")
 	}
-	// Joined by NUL, the arguments are the bytes of cmdline the scan read, less a NUL that ends them.
 	read := strings.Join(p.Args, "\x00")
 	if len(read) > classifierArgsBytes {
 		t.Fatalf("the scan read %d bytes of the arguments, want at most classifierArgsBytes, %d", len(read), classifierArgsBytes)
@@ -6884,16 +6472,12 @@ func TestMemoryGuardHonoursTheClassifier(t *testing.T) {
 	pod.add(
 		fakeProcess{pid: roleInit, ppid: 1, exe: "/usr/local/bin/legion", args: []string{"legion", "role-init"}, ns: "pid:[4026532001]"},
 		fakeProcess{pid: shim, ppid: roleInit, exe: "/usr/local/bin/legion", args: []string{"legion", "worker-shim"}, ns: "pid:[4026532001]"},
-		// The agent holds the most memory of all, and is spared.
 		fakeProcess{pid: omp, ppid: shim, exe: "/opt/omp/bin/omp", args: []string{"omp"}, ns: "pid:[4026532001]", anon: 2 * gib},
 		fakeProcess{pid: kernel, ppid: omp, exe: "/usr/bin/python3", args: []string{"python3", "-m", "kernel"}, ns: "pid:[4026532001]", anon: 700 * mib},
 		fakeProcess{pid: eval, ppid: omp, exe: "/usr/bin/bun", args: []string{"bun", "eval.js"}, ns: "pid:[4026532001]", anon: 450 * mib},
 	)
-	// The guard's own process, which no classifier names, is never ended.
 	pod.addSelf(fakeProcess{ppid: 1, name: "legion", args: []string{"legion", "launcher"}, anon: 3 * gib})
 	pod.setAnon(3800 * mib)
-	// A classifier of the launcher's kind: the role by the role-init ancestor, the agent and
-	// Legion's own processes protected by their place in the tree and their executable.
 	classify := func(t *Table) map[int]Class {
 		out := map[int]Class{}
 		ri, ok := t.Get(roleInit)
@@ -6930,7 +6514,6 @@ func TestMemoryGuardHonoursTheClassifier(t *testing.T) {
 	if k := h.killed()[0]; k.Role != "tester" {
 		t.Fatalf("the report's role is %q, want the role-init ancestor's", k.Role)
 	}
-	// The kill took the reading below the mark; the next rise is acted on afresh.
 	h.tick()
 	pod.setAnon(3800 * mib)
 	h.tick()
@@ -7160,10 +6743,8 @@ func TestMemoryGuardLeavesOutAProcessThatExitsWhileItIsRead(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		unreadableExe bool
-		// listed is whether the scan lists pid 980: it does when the read that fails is assess's
-		// of the smaps, after the scan.
-		listed bool
-		exits  func(pod *fakePod, h *harness)
+		listed        bool
+		exits         func(pod *fakePod, h *harness)
 	}{
 		{"its exe", true, false, func(pod *fakePod, _ *harness) { pod.exitAsItsCmdlineIsRead(980) }},
 		{"its smaps", false, true, func(pod *fakePod, h *harness) {
@@ -7250,8 +6831,6 @@ func TestMemoryGuardMovesToTheNextLargestWhenAKillFails(t *testing.T) {
 
 	h.tick()
 	h.requireKilled(1001)
-	// The kill took the reading below the mark; the next rise finds nothing it may end but the
-	// refused process, which counts under unread.
 	h.tick()
 	pod.setAnon(3800 * mib)
 	h.tick()
@@ -7375,7 +6954,6 @@ func TestMemoryGuardReadsOnThroughTheHeldNewProcessesNoReadAtTheMarkReached(t *t
 	stall, perRead := slowMark(h)
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// The reads after a kill cost nothing, as replayLatepool's do.
 		perRead.Store(0)
 		return exit(pid)
 	}
@@ -7546,8 +7124,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingAfterAKillEachGrowerItKnowsAsItReadsItB
 	pod.setAnon(at(7600))
 	var h *harness
 	var mu sync.Mutex
-	// smaps are the smaps reads of the guard's loop, and listings its calls of the classifier, one
-	// for each listing of the processes, each with the kills sent before it.
 	var smaps, listings []guardRead
 	record := func(to *[]guardRead, pid int) {
 		r := guardRead{pid: pid, at: h.clock.Now(), kills: int(h.signal.sent.Load())}
@@ -7580,7 +7156,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingAfterAKillEachGrowerItKnowsAsItReadsItB
 		growers[i] = &fakeProcess{pid: 800 + i, ppid: 700, start: uint64(6000 + i), exe: "/usr/bin/python3.13", args: growArgs, anon: uint64(64+i) * mib}
 		pod.add(*growers[i])
 	}
-	// step has each grower that lives take its next 64 MiB step.
 	step := func() {
 		killed := h.signal.kills()
 		for _, g := range growers {
@@ -7610,7 +7185,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingAfterAKillEachGrowerItKnowsAsItReadsItB
 	slow.Store(0)
 	log := strings.Join(h.log.all(), "\n")
 	mu.Lock()
-	// The reads and the listings of the urgent reading.
 	beforeIt := func(r guardRead) bool { return r.at.Before(urgentAt) }
 	reads, listed := slices.DeleteFunc(slices.Clone(smaps), beforeIt), slices.DeleteFunc(slices.Clone(listings), beforeIt)
 	mu.Unlock()
@@ -7634,7 +7208,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingAfterAKillEachGrowerItKnowsAsItReadsItB
 	if want := []int{800, 801, 802}; !slices.Equal(ended, want) {
 		t.Fatalf("at the urgent reading the guard ended %v, want %v, every grower alive at it; the log:\n%s", ended, want, log)
 	}
-	// done is how many kills the guard has sent once every grower's kill at the urgent reading is.
 	done := len(kills)
 	for i, r := range reads {
 		if r.pid < 800 {
@@ -7693,8 +7266,6 @@ func TestMemoryGuardReadsTheCounterOfAnUrgentReadingOnlyAfterItsLastKillAtTheMar
 	pod.add(agent(podLimit/4), parent)
 	pod.setAnon(at(7600))
 	var mu sync.Mutex
-	// readings are the events of each reading in order: its listings of the processes (the
-	// classifier's calls), its smaps reads, its kills (the signal's) and its counter reads.
 	var readings [][]string
 	note := func(event string) {
 		mu.Lock()
@@ -7763,7 +7334,6 @@ func TestMemoryGuardReadsTheCounterOfAnUrgentReadingOnlyAfterItsLastKillAtTheMar
 			}
 		}
 	}
-	// inOrder is whether want are events of got in that order, other events between them.
 	inOrder := func(got, want []string) bool {
 		for _, e := range got {
 			if len(want) > 0 && e == want[0] {
@@ -8122,27 +7692,6 @@ func TestMemoryGuardReadsFirstAtAnUrgentReadingWhatTheWaitsLastReadingRead(t *te
 	}
 }
 
-// A process's size as of a kill, as INFRA-3531 R1 of spec version 43 asks for it by INFRA-3368's
-// architect's decision of 2026-11-20
-// (dispatch://INFRA-3531/comment/b3d48079-f88b-4b86-838b-dd06ccb53837), which follows the ruling on
-// run r40 at 7512cc38 (dispatch://INFRA-3531/comment/0aa53120-89cf-498a-aac5-75d0727c9991), is the
-// lowest of its reads of the program it runs now, from its last read that finished before the
-// kill's reading up to the decision's read; where every read of it before the kill is of another
-// program, it is 0; and only a process the guard never read before the kill takes its first read
-// after it. It holds for the sizes as of the stay's first kill, which the order's third tier
-// measures from, and as of the previous kill, which the go-on after a kill measures from. The two
-// tests on heldGrowerUnreadAtTheMark and the replays of r40 and r31 below each fail where the guard
-// keeps a read made after the step instead.
-
-// heldGrowerUnreadAtTheMark runs the ruled case up to the first reading at the mark, and answers
-// the harness. The probe's parent, pid 700, and its three sleeping forks hold the latepool block
-// through the band. Three growers start before the band's last reading, which reads each once:
-// pid 800 at 5 MiB, pid 801 at 25 MiB and pid 802 at 9 MiB. By the reading at the mark, 3600 MiB
-// and below the urgent share, pid 801 has stepped to 89 MiB and pid 802 to 59 MiB. The guard reads
-// the growers again, the newest first: its read of pid 802 fails, so pid 802 is out of the
-// decision, and it ends pid 801, which grew the most. Pid 802 steps to 69 MiB between that kill and
-// the guard's next read of it, the read of the assessment after the kill. So pid 802's latest read
-// before the kill is the band's, 9 MiB, and the read after the kill is 69 MiB.
 func heldGrowerUnreadAtTheMark(t *testing.T) *harness {
 	t.Helper()
 	pod := newFakePod(t)
@@ -8161,11 +7710,9 @@ func heldGrowerUnreadAtTheMark(t *testing.T) *harness {
 			return
 		}
 		if h.signal.sent.Load() == 0 {
-			// The read at the mark, before the kill, fails.
 			late.unreadableSmaps = true
 			pod.add(late)
 		} else if late.unreadableSmaps {
-			// The guard's next read of it, after the kill: its step lands first.
 			late.unreadableSmaps = false
 			pod.resize(&late, 69*mib)
 		}
@@ -8255,7 +7802,6 @@ func TestMemoryGuardEndsAGrowerTheBandReadBeforeItsExecBeforeTheParentAfterAFall
 	exit := exitFreeing(pod, 0)
 	fresh := fakeProcess{pid: 801, ppid: 700, start: 6001, exe: "/usr/bin/python3.13", args: growArgs, anon: 25649152}
 	other := fakeProcess{pid: 800, ppid: 700, start: 6000, exe: "/usr/bin/python3.13", args: growArgs, anon: 4853760}
-	// Pid 802 between its fork and its exec: its parent's program, and its parent's block as its own.
 	late := fakeProcess{pid: 802, ppid: 700, start: 6002, exe: "/usr/bin/python3.13", args: latepoolArgs, anon: 2413174784}
 	started := []fakeProcess{
 		{pid: 803, ppid: 700, start: 6003, exe: "/usr/bin/python3.13", args: growArgs, anon: 53489664},
@@ -8265,7 +7811,6 @@ func TestMemoryGuardEndsAGrowerTheBandReadBeforeItsExecBeforeTheParentAfterAFall
 	stepAfterTheKill := false
 	h.signal.onKill = func(pid int) bool {
 		if pid == 801 {
-			// After the first kill: pid 802 runs the grow program, and three growers start.
 			late.args, late.anon = growArgs, 62021632
 			pod.add(late)
 			pod.add(started...)
@@ -8275,7 +7820,6 @@ func TestMemoryGuardEndsAGrowerTheBandReadBeforeItsExecBeforeTheParentAfterAFall
 	}
 	h.g.smapsRead = func(pid int) {
 		if pid == late.pid && stepAfterTheKill {
-			// Pid 802's step from 59.15 to 69.15 MiB lands before the guard's read of it after the kill.
 			stepAfterTheKill = false
 			pod.resize(&late, 72507392)
 		}
@@ -8297,9 +7841,6 @@ func TestMemoryGuardEndsAGrowerTheBandReadBeforeItsExecBeforeTheParentAfterAFall
 	h.requireKilled(801)
 	requireChosenBy(h, 801, "grew", "reread")
 	requireNewRead(h, 801, "2:2")
-	// Pid 802's one read before the kill, the band's, is a fork's read of its parent's program, and
-	// it runs the grow program now: its sizes as of the kill, the stay's first, are 0, no fork's
-	// (row (3) of asOfKill's table).
 	late802 := procKey{pid: late.pid, start: late.start}
 	requireSizeAsOfKill(t, h.g.atKill, late802, forkRead{},
 		"as of the kill of pid 801: its one read before that kill, the band's, is a fork's read of another program than the grow program it runs now")
@@ -8367,7 +7908,6 @@ func TestMemoryGuardMeasuresFromNothingAForkThatRunsAnotherProgramAfterTheKillsR
 			h := newHarness(t, pod, protect("tester", 100))
 			h.signal.onKill = exitFreeing(pod, 0)
 			fresh := fakeProcess{pid: 801, ppid: 700, start: 6001, exe: "/usr/bin/python3.13", args: growArgs, anon: 25649152}
-			// Pid 802 between its fork and its exec: its parent's program, and its parent's block as its own.
 			late := fakeProcess{pid: 802, ppid: 700, start: 6002, exe: "/usr/bin/python3.13", args: latepoolArgs, anon: 2413174784}
 			h.run()
 			pod.setAnon(3639947264)
@@ -8385,7 +7925,6 @@ func TestMemoryGuardMeasuresFromNothingAForkThatRunsAnotherProgramAfterTheKillsR
 			h.requireKilled(801)
 			requireChosenBy(h, 801, "grew", "reread")
 
-			// After the kill's reading: pid 802 runs another program.
 			late.exe, late.args, late.anon = tc.exe, tc.args, tc.anon
 			pod.add(late)
 			pod.setAnon(tc.reading)
@@ -8425,7 +7964,6 @@ func TestMemoryGuardGoesOnForAProcessThatSteppedBetweenTwoReadsBeforeTheKill(t *
 	h.signal.onKill = exitFreeing(pod, 0)
 	other := fakeProcess{pid: 800, ppid: 700, start: 6000, exe: "/usr/bin/python3.13", args: growArgs, anon: 90 * mib}
 	ended := fakeProcess{pid: 801, ppid: 700, start: 6001, exe: "/usr/bin/python3.13", args: growArgs, anon: 100 * mib}
-	// Pid 802 between its fork and its exec: its parent's program, and its parent's block as its own.
 	late := fakeProcess{pid: 802, ppid: 700, start: 6002, exe: "/usr/bin/python3.13", args: latepoolArgs, anon: 2413174784}
 	atMark, lateReads := false, 0
 	h.g.smapsRead = func(pid int) {
@@ -8433,13 +7971,11 @@ func TestMemoryGuardGoesOnForAProcessThatSteppedBetweenTwoReadsBeforeTheKill(t *
 			return
 		}
 		if lateReads++; lateReads == 2 {
-			// Pid 802's step lands between its read at the mark and the guard's next read of it.
 			pod.resize(&late, 73*mib)
 		}
 	}
 	h.signal.onOpen = func(pid int) {
 		if pid == ended.pid {
-			// Pid 801 ends between the reads at the mark and its kill.
 			pod.remove(pid)
 		}
 	}
@@ -8512,7 +8048,6 @@ func TestMemoryGuardGoesOnAfterAKillWhoseReadsCameAfterTheGrowersStepped(t *test
 	requireChosenBy(h, 800, "new", "search")
 	requireNewRead(h, 800, "6:6")
 
-	// The four step inside the reading's reads: after the reading, before the guard reads them.
 	stepped := map[int]bool{804: true}
 	inside := true
 	h.g.smapsRead = func(pid int) {
@@ -8634,7 +8169,6 @@ func TestMemoryGuardRanksAGrowerFirstReadAfterTheStaysFirstKillBeforeALargeProce
 	shim := fakeProcess{pid: 99, ppid: 1, exe: "/scratch/bin/launcher.test", args: []string{"/scratch/bin/launcher.test", "worker-shim"}, anon: 28446720}
 	omp := agent(2174492672)
 	omp.ppid = shim.pid
-	// The parent's command line is the 8 GiB run's, whose sixth argument is its block's size.
 	args := slices.Clone(latepoolArgs)
 	args[6] = "4810363372"
 	parent := fakeProcess{pid: 700, ppid: 100, start: 5000, exe: "/usr/bin/python3.13", args: args, anon: 4268990464}
@@ -8649,17 +8183,14 @@ func TestMemoryGuardRanksAGrowerFirstReadAfterTheStaysFirstKillBeforeALargeProce
 	}
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// The reads after a kill cost nothing.
 		perRead.Store(0)
 		if pid == 805 {
-			// Pids 800 and 802 step after the first kill, before the guard's first reads of them.
 			pod.resize(growers[0], 73019392)
 			pod.resize(growers[2], 71901184)
 		}
 		return exit(pid)
 	}
 	h.run()
-	// band takes a reading of the band gap after the one before, the parent at anon.
 	band := func(reading, anon uint64, gap time.Duration) {
 		pod.resize(&parent, anon)
 		pod.setAnon(reading)
@@ -8685,7 +8216,6 @@ func TestMemoryGuardRanksAGrowerFirstReadAfterTheStaysFirstKillBeforeALargeProce
 	markAt := h.clock.Now().Add(102 * time.Millisecond)
 	h.tickAfter(2 * time.Millisecond)
 	perRead.Store(0)
-	// spent is how long the reading at the mark took by the guard's clock.
 	spent := h.clock.Now().Sub(markAt)
 	h.requireKilled(805)
 	requireChosenBy(h, 805, "new", "search")
@@ -8710,9 +8240,7 @@ func TestMemoryGuardRanksAGrowerFirstReadAfterTheStaysFirstKillBeforeALargeProce
 	for i, r := range []struct {
 		reading uint64
 		gap     time.Duration
-		// sizes are pids 800 to 804's at the reading, by the run's sizes log; one the log no longer
-		// lists, ended there, keeps its last size.
-		sizes [5]uint64
+		sizes   [5]uint64
 	}{
 		{7454584832, 190 * time.Millisecond, [5]uint64{73019392, 73392128, 71901184, 71929856, 73719808}},
 		{7384449024, 104 * time.Millisecond, [5]uint64{73019392, 73392128, 71901184, 71929856, 73719808}},
@@ -8728,8 +8256,6 @@ func TestMemoryGuardRanksAGrowerFirstReadAfterTheStaysFirstKillBeforeALargeProce
 			}
 		}
 		pod.setAnon(r.reading)
-		// The guard waits its interval from the end of its tick, so the time the reading at the
-		// mark took comes off the gap to the reading after it.
 		extra := r.gap - Defaults().Interval
 		if i == 0 {
 			extra -= spent
@@ -8788,7 +8314,6 @@ func TestMemoryGuardTakesNoGrowthSinceAKillFromAReadAfterItBelowTheDecisionsRead
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
 		if pid == grower.pid {
-			// After the kill, before the guard's read of pid 301 after it.
 			pod.resize(&worker, 580*mib)
 		}
 		return exit(pid)
@@ -8827,9 +8352,6 @@ func TestMemoryGuardTakesNoGrowthSinceAKillFromAReadAfterItBelowTheDecisionsRead
 	h.requireKilled(300)
 }
 
-// endedAtReading are the guard's ended lines, read as endedChoices, of the kills whose reports
-// carry reading bytes: the kills it sent at that reading, in order. It fails unless the ended lines
-// and the reports name the same processes in the same order.
 func endedAtReading(h *harness, reading uint64) []endedChoice {
 	h.t.Helper()
 	choices, reports := endedChoices(h), h.killed()
@@ -8848,7 +8370,6 @@ func endedAtReading(h *harness, reading uint64) []endedChoice {
 	return out
 }
 
-// endedPIDs are the pids of cs, in order of pid.
 func endedPIDs(cs []endedChoice) []int {
 	pids := make([]int, 0, len(cs))
 	for _, c := range cs {
@@ -8885,19 +8406,15 @@ func TestMemoryGuardEndsAtAnUrgentReadingEveryGrowerThatStartedDuringTheStayInTh
 	omp.ppid = shim.pid
 	parent := fakeProcess{pid: 700, ppid: 100, start: 5000, exe: "/usr/bin/python3.13", args: latepoolArgs, anon: 2080919552}
 	pod.add(shim, omp, parent)
-	// The guard's first reading is r206's, below the band.
 	pod.setAnon(74711040)
 	h := newHarness(t, pod, protect("controller", 99, 100))
 	_, perRead := slowMark(h)
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// The reads after a kill cost nothing.
 		perRead.Store(0)
 		return exit(pid)
 	}
 	h.run()
-	// The band by r206's trace: each reading's time in ms after the guard's start and the reading,
-	// with the parent's size where its sizes log read it change.
 	parentAt := map[int]uint64{1033: 2080919552, 1135: 2171097088, 1250: 2315800576, 1351: 2412269568}
 	before := 0
 	for _, r := range []struct {
@@ -8931,13 +8448,10 @@ func TestMemoryGuardEndsAtAnUrgentReadingEveryGrowerThatStartedDuringTheStayInTh
 		pod.add(*growers[i])
 	}
 	pod.setAnon(3959226368)
-	// Each smaps read at the reading at the mark takes 35 ms, so the search reads one grower there.
 	perRead.Store(int64(35 * time.Millisecond))
 	markAt := h.clock.Now().Add(102 * time.Millisecond)
 	h.tickAfter(2 * time.Millisecond)
 	perRead.Store(0)
-	// spent is how long the reading at the mark took by the guard's clock, which comes off the gap
-	// to the reading after it, since the guard waits its interval from the end of its tick.
 	spent := h.clock.Now().Sub(markAt)
 	h.requireKilled(805)
 	requireChosenBy(h, 805, "new", "search")
@@ -8985,7 +8499,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingEveryGrowerThatStartedDuringTheStayInTh
 func TestMemoryGuardEndsAtAnUrgentReadingAProcessThatGrewSinceTheStaysFirstKill(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// step is whether pid 302 steps before the urgent reading.
 		step bool
 		want []int
 	}{
@@ -9004,7 +8517,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingAProcessThatGrewSinceTheStaysFirstKill(
 			h := newHarness(t, pod, protect("tester", 100))
 			exit := exitFreeing(pod, 0)
 			h.signal.onKill = func(pid int) bool {
-				// Pid 303 lingers after its kill until the test has it exit.
 				if pid == big.pid {
 					return false
 				}
@@ -9059,9 +8571,7 @@ func TestMemoryGuardEndsAtAnUrgentReadingAProcessThatGrewSinceTheStaysFirstKill(
 // reading in the second.
 func TestMemoryGuardEndsAtAnUrgentReadingAProcessThatStartedDuringTheStayWithMemoryOfItsOwn(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// mark is the first reading at the mark, in MiB; worker and idle are the sizes of pids 310
-		// and 301, in MiB.
+		name               string
 		mark, worker, idle uint64
 		want               []int
 	}{
@@ -9295,9 +8805,7 @@ func TestMemoryGuardCountsNoGrowthSinceTheStaysFirstKillForAForkTheSearchReadBef
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// run runs the case with each smaps read at the mark taking perRead, and answers the
-		// harness and the case's last reading, in MiB.
+		name    string
 		run     func(t *testing.T, perRead time.Duration) (*harness, uint64)
 		perRead time.Duration
 	}{
@@ -9324,19 +8832,6 @@ func TestMemoryGuardCountsNoGrowthSinceTheStaysFirstKillForAForkTheSearchReadBef
 	}
 }
 
-// forkReadBeforeItsParentAtALaterMark runs the deep review's probe of
-// TestMemoryGuardCountsNoGrowthSinceTheStaysFirstKillForAForkTheSearchReadBeforeItsParent at a
-// later mark of the stay, at the urgent share where urgent is set and below it otherwise, each
-// smaps read at that mark taking perRead. It answers the harness and the last reading, in MiB.
-// The stay to that mark's kill is forkAtALaterMark's, pid 401 running its parent's program: pid
-// 300, python3 grow.py, grows in the band, and the reading at the mark, 3500 MiB, ends it: the
-// stay's first kill. The reading dips below the mark in the band, which ends the rise and not the
-// stay, and pids 400 to 402 start after the dip's last reading. The next reading at the mark,
-// 3500 MiB, ends pid 402 by the new tier. Pid 402 lingers through the next reading and then exits.
-//   - Below the urgent share: pid 301, python3 grow2.py, grows 100 MiB since the stay's first kill
-//     in the dip, and the mark reads it again first, since it grew in the band. Pid 401 holds 5
-//     MiB over its parent. The last reading, 3490 MiB, has fallen, and the next in the order ends.
-//   - At the urgent share: pid 401 holds what its parent holds, and the last reading is 3800 MiB.
 func forkReadBeforeItsParentAtALaterMark(t *testing.T, urgent bool, perRead time.Duration) (*harness, uint64) {
 	t.Helper()
 	last := uint64(3490)
@@ -9354,16 +8849,8 @@ func forkReadBeforeItsParentAtALaterMark(t *testing.T, urgent bool, perRead time
 	return h, last
 }
 
-// forkAtALaterMark runs the stay of forkReadBeforeItsParentAtALaterMark to its later mark, and
-// answers the pod and the harness once that mark, 3500 MiB, has ended pid 402: at the urgent share
-// where urgent is set and below it otherwise, with pid 401, the child of pid 400, running python3
-// with args where that mark lists it, at 305 MiB below the urgent share and 300 at it, and each
-// smaps read at that mark taking perRead up to the mark's first kill. Pid 402 lingers after its
-// kill. before has the harness set up before the guard runs: after the kills' onKill is set, so it
-// can wrap or replace it, and before slowMark, which calls any smapsRead it sets.
 func forkAtALaterMark(t *testing.T, urgent bool, args []string, perRead time.Duration, before func(h *harness)) (*fakePod, *harness) {
 	t.Helper()
-	// fork is pid 401's size, and dip the readings of the dip, in MiB.
 	fork, dip := uint64(305), []uint64{3400, 3420, 3430, 3450}
 	if urgent {
 		fork, dip = 300, []uint64{3400, 3450}
@@ -9380,7 +8867,6 @@ func forkAtALaterMark(t *testing.T, urgent bool, args []string, perRead time.Dur
 	exit := exitFreeing(pod, 0)
 	var each *atomic.Int64
 	h.signal.onKill = func(pid int) bool {
-		// The reads after a kill cost nothing.
 		each.Store(0)
 		if pid == 402 {
 			return false
@@ -9417,17 +8903,6 @@ func forkAtALaterMark(t *testing.T, urgent bool, args []string, perRead time.Dur
 	return pod, h
 }
 
-// forkReadBeforeItsParentAtTheFirstKill runs the case of
-// TestMemoryGuardCountsNoGrowthSinceTheStaysFirstKillForAForkTheSearchReadBeforeItsParent at the
-// stay's first kill, each smaps read at the mark taking perRead, after the kill too. It answers
-// the harness and the last reading, in MiB. The stay to that kill is forkAtTheFirstKill's, pid
-// 401 running its parent's program: the band holds one reading, 3400 MiB, which reads pid 300,
-// python3 grow.py of 420 MiB, alone, so at the mark every process is new to the stay and the
-// urgent rule adds no process for the stay. Pid 300 steps 64 MiB and pids 400 to 402 start, pid
-// 401 at 5 MiB over its parent. The first reading at the mark, 3800 MiB, at or above the urgent
-// share, reads pid 300 again, ends it before the search, and then searches. The reading falls to
-// 3700 MiB, below the urgent share, which ends pid 402, the largest new to the stay, and then to
-// 3650 MiB, where the next in the order ends.
 func forkReadBeforeItsParentAtTheFirstKill(t *testing.T, perRead time.Duration) (*harness, uint64) {
 	t.Helper()
 	pod, h := forkAtTheFirstKill(t, []string{"python3", "pool.py"}, perRead, nil)
@@ -9439,13 +8914,6 @@ func forkReadBeforeItsParentAtTheFirstKill(t *testing.T, perRead time.Duration) 
 	return h, 3650
 }
 
-// forkAtTheFirstKill runs the stay of forkReadBeforeItsParentAtTheFirstKill to its first reading
-// at the mark, and answers the pod and the harness once that reading, 3800 MiB, has ended pid 300,
-// the stay's first kill: with pid 401, the child of pid 400, running python3 with args where that
-// reading lists it, at 305 MiB, and each smaps read at that reading taking perRead, before and
-// after the kill. Every killed process exits at its kill. before has the harness set up before
-// the guard runs: after the kills' onKill is set, and before slowMark, which calls any smapsRead
-// it sets.
 func forkAtTheFirstKill(t *testing.T, args []string, perRead time.Duration, before func(h *harness)) (*fakePod, *harness) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -9493,8 +8961,7 @@ func forkAtTheFirstKill(t *testing.T, args []string, perRead time.Duration, befo
 // of that reading's set (endKnown), and spared it at 350 MiB, where it ranked before pid 400.
 func TestMemoryGuardEndsNoProcessForTheStayAtAnUrgentReadingOfTheWaitWhereTheOneNotNewToItHasEnded(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// worker is pid 401's size, in MiB.
+		name   string
 		worker uint64
 	}{
 		{"401 ranks after 400", 150},
@@ -9635,7 +9102,6 @@ func TestMemoryGuardKeepsTheFirstReadingsSizeOfAForkFirstReadAfterTheStaysFirstK
 	h := newHarness(t, pod, protect("tester", 100))
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// Pid 303 lingers after its kill until the test has it exit.
 		if pid == big.pid {
 			return false
 		}
@@ -9763,17 +9229,12 @@ func TestMemoryGuardEndsTheStaysSetsAtAnUrgentReadingOfTheWaitWhereItsReadsAgain
 //     kill, the full read's endUrgent ended pid 401 200 ms after pid 400, with 2 kills sent before
 //     it read pid 302.
 func TestMemoryGuardEndsAtAnUrgentReadingOfTheWaitTheSetsItReadAgainBeforeItReadsOneNotNewToTheStayBeforeTheFullRead(t *testing.T) {
-	// fullRead is what the full read's smaps read of pid 302 takes of the guard's clock.
 	const fullRead = 200 * time.Millisecond
 	for _, tc := range []struct {
-		name string
-		// worker is pid 401's size, in MiB.
-		worker uint64
-		// first and then are pids 400 and 401 in the order the reads again read them, that of the
-		// reading at 3600 MiB, which ranks the larger of the two first.
+		name        string
+		worker      uint64
 		first, then int
-		// why is what the reads again read before the full read that ends pid 401 there.
-		why string
+		why         string
 	}{
 		{"401 ranks after 400", 150, 400, 401, "the reads again read pid 401, of the stay's sets, and pid 300, not new to the stay, before the full read"},
 		{"401 ranks before 400", 350, 401, 400, "the reads again read pid 401, of the stay's sets, before pid 400, the first they ended"},
@@ -9810,8 +9271,6 @@ func TestMemoryGuardEndsAtAnUrgentReadingOfTheWaitTheSetsItReadAgainBeforeItRead
 			pod.setAnon(3600 * mib)
 			h.tick()
 			h.requireKilled(301)
-			// Pid 400 steps after the reading at 3600 MiB, and pid 302, which the full read alone
-			// reads, starts.
 			pod.resize(&grower, grower.anon+50*mib)
 			pod.add(fakeProcess{pid: 302, ppid: 300, start: 7200, args: []string{"python3", "parent.py"}, anon: 600 * mib})
 			before := len(reads())
@@ -9879,11 +9338,8 @@ func TestMemoryGuardEndsAtAnUrgentReadingOfTheWaitTheSetsItReadAgainBeforeItRead
 // were no growth since the kill, and the kills were [300 402]: no go-on.
 func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBeforeItsParentBeforeTheKill(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// perRead is what each smaps read at the later mark takes of the guard's clock.
-		perRead time.Duration
-		// search are pids 400 and 401 as the later mark read their smaps before its kill, in that
-		// order, and atReading pid 401's reads at that mark with the flags discountFork set on them.
+		name      string
+		perRead   time.Duration
 		search    []int
 		atReading []forkRead
 	}{
@@ -9896,7 +9352,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 			var reads func() []smapsReadAt
 			pod, h := forkAtALaterMark(t, false, []string{"python3", "pool.py"}, tc.perRead, func(h *harness) { reads = recordReads(h) })
 			requireChosenBy(h, 402, "new", "search")
-			// The reads of pids 400 and 401 before the kill of pid 402, the stay's second kill.
 			var search []int
 			for _, r := range reads() {
 				if !r.scan && r.killsBefore == 1 && (r.pid == 400 || r.pid == 401) {
@@ -9910,7 +9365,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 			}
 			requireSizeAsOfKill(t, h.g.atKill, key, forkRead{size: 305 * mib, fork: true},
 				"as of the kill of pid 402: the search's read of it found its parent's program, which that reading read, so it is a fork's read")
-			// Pid 401 runs a program of its own after the kill's reading; pid 402 lingers.
 			pod.add(fakeProcess{pid: 401, ppid: 400, start: 4010, args: []string{"python3", "build.py"}, anon: 40 * mib})
 			pod.setAnon(3500 * mib)
 			h.tick()
@@ -9921,7 +9375,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 			}
 			h.signal.exit(402)
 			pod.remove(402)
-			// Pid 401's program grows 100 MiB; the reading has not fallen.
 			pod.add(fakeProcess{pid: 401, ppid: 400, start: 4010, args: []string{"python3", "build.py"}, anon: 140 * mib})
 			pod.setAnon(3505 * mib)
 			h.tick()
@@ -9967,11 +9420,9 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 // kills were [300 402]: no go-on.
 func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkThatRunsItsOwnProgramBeforeTheFullRead(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// atKill is pid 401's size from the kill of pid 402 on, at which it runs python3 build.py.
+		name   string
 		atKill uint64
-		// ended is the third kill, by rule.
-		ended endedChoice
+		ended  endedChoice
 	}{
 		{"its program grows over the window after the kill", 40, endedChoice{401, "grew", "reading", 0}},
 		{"its program is flat after the kill", 140, endedChoice{400, "grew-since-kill", "reading", 0}},
@@ -9988,7 +9439,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkThatRunsItsOwnPro
 					return kill(pid)
 				}
 			})
-			// The reads of pids 400 and 401 after the kill of pid 300, at the later mark.
 			var atMark []smapsReadAt
 			for _, r := range reads() {
 				if !r.scan && r.killsBefore > 0 && (r.pid == 400 || r.pid == 401) {
@@ -10042,7 +9492,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkThatRunsItsOwnPro
 // kill and ended it; at 6a1d8e2f the search's read was no fork's read, so pid 401's size as of the
 // kill was 305 MiB, no fork's.
 func TestMemoryGuardTakesTheSearchsReadOfAForkAsAForksReadWhereTheFullReadReadsItsParentAndNotTheFork(t *testing.T) {
-	// hide has the full read after the kill of pid 402 find no smaps of pid 401.
 	hide := true
 	pod, h := forkAtALaterMark(t, false, []string{"python3", "pool.py"}, 20*time.Millisecond, func(h *harness) {
 		h.g.smapsRead = func(pid int) {
@@ -10053,7 +9502,6 @@ func TestMemoryGuardTakesTheSearchsReadOfAForkAsAForksReadWhereTheFullReadReadsI
 				}
 			}
 		}
-		// Pid 402 exits at its kill.
 		kill, exit := h.signal.onKill, exitFreeing(h.pod, 0)
 		h.signal.onKill = func(pid int) bool { return kill(pid) || exit(pid) }
 	})
@@ -10065,7 +9513,6 @@ func TestMemoryGuardTakesTheSearchsReadOfAForkAsAForksReadWhereTheFullReadReadsI
 	}
 	requireSizeAsOfKill(t, h.g.atKill, key, forkRead{size: 305 * mib, fork: true},
 		"as of the kill of pid 402: the search's read of it found its parent's program, which the full read read")
-	// Pid 400 ends; pid 401, an orphan now, still runs its program, and its smaps reads again.
 	pod.remove(400)
 	pod.add(fakeProcess{pid: 401, ppid: 1, start: 4010, args: []string{"python3", "pool.py"}, anon: 305 * mib})
 	pod.setAnon(3500 * mib)
@@ -10090,7 +9537,6 @@ func TestMemoryGuardTakesTheSearchsReadOfAForkAsAForksReadWhereTheFullReadReadsI
 // read of its parent came at that reading or before it. A guard that settled pid 401's reads of
 // the later mark at the next reading, against pid 400's read there, took them for a fork's reads.
 func TestMemoryGuardTakesNoForksReadFromAParentFirstReadAtALaterReading(t *testing.T) {
-	// hidden is the pid whose smaps the guard's reads find missing, 0 for none.
 	var hidden atomic.Int64
 	hidden.Store(400)
 	pod, h := forkAtALaterMark(t, false, []string{"python3", "pool.py"}, 0, func(h *harness) {
@@ -10101,7 +9547,6 @@ func TestMemoryGuardTakesNoForksReadFromAParentFirstReadAtALaterReading(t *testi
 				}
 			}
 		}
-		// Pid 402 exits at its kill.
 		kill, exit := h.signal.onKill, exitFreeing(h.pod, 0)
 		h.signal.onKill = func(pid int) bool { return kill(pid) || exit(pid) }
 	})
@@ -10150,7 +9595,6 @@ func TestMemoryGuardTakesNoGrowthSinceAKillFromAForkThatRunsItsOwnProgramBetween
 	for _, tc := range []struct {
 		name string
 		exec forkExec
-		// want is pid 301's size as of the kill of pid 300.
 		want forkRead
 	}{
 		{"control: pid 301 stays a fork", noExec, forkRead{size: 260 * mib, fork: true}},
@@ -10227,36 +9671,14 @@ func TestMemoryGuardTakesTheNewProgramsReadAsTheSizeAsOfAKillWhereTheReadingBefo
 	h.requireKilled(300)
 }
 
-// forkExec is where pid 301 of forkExecsAtTheMark runs a program of its own.
 type forkExec int
 
 const (
-	// noExec: it runs its parent's program throughout.
 	noExec forkExec = iota
-	// execBetweenTheReads: between the reads again at the mark (endHeld) and the assessment's read
-	// of that reading, both before the kill.
 	execBetweenTheReads
-	// execBeforeTheMark: between the band's last reading and the reading at the mark.
 	execBeforeTheMark
 )
 
-// forkExecsAtTheMark runs the deep review's probe of thread PRRT_kwDORFy7ds66ZPu6 of review round 6
-// of cybermonklabs/legion#4273 (6b8c4d9b), and answers the harness after the reading after the
-// kill, with pid 301's size as of the kill as the reading at the mark kept it (atKill). The agent,
-// pid 100, is protected at 2 GiB; pid 300, python3 pool.py, holds 600 MiB; pid 301, its fork, runs
-// its program at 200 MiB at the band's first reading, at 260 MiB from the next, and at last MiB at
-// the band's last reading; pid 303, python3 big.py, holds 500 MiB; and pid 302, python3 new.py of
-// 450 MiB, starts before the band's last reading, so it is new to the stay at the mark. Pid 301
-// holds atMark MiB at the reading at the mark, 3500 MiB, below the urgent share, where exec is not
-// execBeforeTheMark. Nothing has grown by the held reads there, so the reads again read pid 301,
-// which grew in the band, and pid 302, and choose pid 302 by the new tier; pid 302 has ended when
-// its kill is to go (onOpen), so endHeld sends nothing and the assessment of the same reading reads
-// pid 301 again. Where exec says, pid 301 runs python3 build.py of 150 MiB, a program of its own.
-// Its band reads of 260 MiB are in the window at the mark, so no read of it there grew over the
-// window, and act ends pid 300, the largest. The next reading, 3500 MiB, has not fallen, and pid
-// 301 is flat. It fails unless pid 301's reads are those of the case: a fork's read of last MiB at
-// the band's last reading, and two reads at the mark, both before the kill, each a fork's read of
-// atMark MiB before the exec and a read of 150 MiB that is no fork's after it.
 func forkExecsAtTheMark(t *testing.T, last, atMark uint64, exec forkExec) (*harness, forkRead) {
 	t.Helper()
 	pod := newFakePod(t)
@@ -10273,7 +9695,6 @@ func forkExecsAtTheMark(t *testing.T, last, atMark uint64, exec forkExec) (*harn
 			return
 		}
 		armed = false
-		// Pid 302 has ended since its read: its kill is not sent.
 		pod.remove(302)
 		if exec == execBetweenTheReads {
 			pod.add(own)
@@ -10282,7 +9703,6 @@ func forkExecsAtTheMark(t *testing.T, last, atMark uint64, exec forkExec) (*harn
 	h.run()
 	pod.setAnon(3100 * mib)
 	h.tick()
-	// Pid 301 grows in the band, then is flat for the window before the band's last reading.
 	pod.resize(&fork, 260*mib)
 	pod.setAnon(3150 * mib)
 	h.tick()
@@ -10295,8 +9715,6 @@ func forkExecsAtTheMark(t *testing.T, last, atMark uint64, exec forkExec) (*harn
 	pod.setAnon(3350 * mib)
 	h.tick()
 	h.requireKilled()
-	// Pid 301's reads at the mark: a fork's read of atMark MiB while it runs its parent's program,
-	// and a read that is no fork's once it runs its own.
 	want := []forkRead{{size: atMark * mib, fork: true}, {size: atMark * mib, fork: true}}
 	switch exec {
 	case execBeforeTheMark:
@@ -10320,7 +9738,6 @@ func forkExecsAtTheMark(t *testing.T, last, atMark uint64, exec forkExec) (*harn
 			r.before, r.readBefore, r.atReading, r.beforeKill, before, want, strings.Join(h.log.all(), "\n"))
 	}
 	asOf := h.g.atKill[key]
-	// Not fallen, below the urgent share; pid 301 is flat.
 	pod.setAnon(3500 * mib)
 	h.tick()
 	return h, asOf
@@ -10390,7 +9807,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 		t.Errorf("pid 401's size as of the kill of pid 300 is %d MiB from a read with fork=%t (kept %t), want 305 MiB from a fork's read, which counts from 0 once pid 401 runs a program of its own (keepGrowth): its last read at the kill's reading is a fork's read",
 			asOf.size/mib, asOf.fork, kept)
 	}
-	// Pid 401 runs a program of its own; the reading has not fallen.
 	pod.add(fakeProcess{pid: 401, ppid: 400, start: 4010, args: []string{"python3", "build.py"}, anon: 140 * mib})
 	pod.setAnon(3800 * mib)
 	h.tick()
@@ -10431,7 +9847,6 @@ func TestMemoryGuardCountsItsProgramsGrowthSinceTheKillForAForkTheSearchReadBefo
 func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAProcessFirstReadAfterTheStaysFirstKill(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// args is what pid 401 runs at the reading after the kill.
 		args []string
 	}{
 		{"it runs its parent's program", []string{"python3", "pool.py"}},
@@ -10439,8 +9854,6 @@ func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAProcess
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads func() []smapsReadAt
-			// execs has pid 401 run its parent's program from its first smaps read on, the
-			// search's after the kill of pid 300.
 			execs := true
 			pod, h := forkAtTheFirstKill(t, []string{"python3", "build.py"}, 20*time.Millisecond, func(h *harness) {
 				reads = recordReads(h)
@@ -10519,8 +9932,6 @@ func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAProcess
 // mark.
 func TestMemoryGuardTakesTheSearchsForkReadAsTheSizeAsOfTheStaysFirstKillForAForkThatRunsItsOwnProgramBeforeTheFullRead(t *testing.T) {
 	var reads func() []smapsReadAt
-	// execs has pid 401 run python3 build.py at the first read of the counter after the kill of
-	// pid 300, once the search's reads are done.
 	execs := true
 	pod, h := forkAtTheFirstKill(t, []string{"python3", "pool.py"}, 20*time.Millisecond, func(h *harness) {
 		reads = recordReads(h)
@@ -10581,8 +9992,6 @@ func TestMemoryGuardTakesTheSearchsForkReadAsTheSizeAsOfTheStaysFirstKillForAFor
 // on.
 func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAReadBeforeAKillAtALaterMark(t *testing.T) {
 	var reads func() []smapsReadAt
-	// execs has pid 401 run its parent's program from its first smaps read on, the search's at the
-	// later mark.
 	execs := true
 	pod, h := forkAtALaterMark(t, false, []string{"python3", "build.py"}, 0, func(h *harness) {
 		reads = recordReads(h)
@@ -10594,11 +10003,9 @@ func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAReadBef
 				h.pod.add(fakeProcess{pid: 401, ppid: 400, start: 4010, args: []string{"python3", "pool.py"}, anon: 305 * mib})
 			}
 		}
-		// Pid 402 exits at its kill.
 		h.signal.onKill = exitFreeing(h.pod, 0)
 	})
 	requireChosenBy(h, 402, "new", "search")
-	// The reads of pids 400 and 401 before the kill of pid 402, the stay's second kill.
 	var search []int
 	for _, r := range reads() {
 		if !r.scan && r.killsBefore == 1 && (r.pid == 400 || r.pid == 401) {
@@ -10613,7 +10020,6 @@ func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAReadBef
 	}
 	requireSizeAsOfKill(t, h.g.atKill, key, forkRead{size: 305 * mib},
 		"as of the kill of pid 402: its read before the kill found python3 build.py, and takes no flag from its read after the kill of its parent's program")
-	// Pid 401 runs python3 build.py again, flat; the reading has not fallen.
 	pod.add(fakeProcess{pid: 401, ppid: 400, start: 4010, args: []string{"python3", "build.py"}, anon: 305 * mib})
 	pod.setAnon(3500 * mib)
 	h.tick()
@@ -10624,16 +10030,6 @@ func TestMemoryGuardTakesNoForksFlagFromALaterReadOfItsParentsProgramForAReadBef
 	h.requireKilled(300, 402)
 }
 
-// poolChildAtTheMark runs the stay of rows (5) to (8) of asOfKill's table, that of
-// TestMemoryGuardTakesNoGrowthSinceAKillFromAProcessThatRewritesItsArguments with a pool beside
-// the grower, and answers the harness once the reading at the mark has ended the grower. The
-// agent, pid 100, is protected at 2 GiB; pid 300, python3 grow.py, grows 20 MiB at each band
-// reading after the first, from 300 MiB; pid 310, python3 pool.py, holds 600 MiB; and child, pid
-// 311, its child, holds 600 MiB at each band reading: a fork's read where it runs pid 310's
-// program. change, where set, changes the pod after the band's last reading, 3400 MiB, and before
-// the reading at the mark, 3500 MiB, which ends pid 300 on the band's reads, grown over the window,
-// before it reads any process (rule=grew sizes=band): pid 311 has no read at that reading before
-// the kill.
 func poolChildAtTheMark(t *testing.T, child fakeProcess, change func(pod *fakePod)) *harness {
 	t.Helper()
 	pod := newFakePod(t)
@@ -10664,8 +10060,6 @@ func poolChildAtTheMark(t *testing.T, child fakeProcess, change func(pod *fakePo
 	return h
 }
 
-// poolFork is pid 311 of poolChildAtTheMark as a fork of pid 310: it runs pid 310's program and
-// reports pid 310's pages as its own.
 var poolFork = fakeProcess{pid: 311, ppid: 310, start: 5110, args: []string{"python3", "pool.py"}, anon: 600 * mib}
 
 // An orphan, a fork whose parent has ended, stays a fork while it runs its parent's program: each
@@ -10688,7 +10082,6 @@ var poolFork = fakeProcess{pid: 311, ppid: 310, start: 5110, args: []string{"pyt
 func TestMemoryGuardKeepsAnOrphansForkReadAsItsSizeAsOfAKillUntilItsArgumentsChange(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// args is what pid 311 runs after the kill.
 		args []string
 		want []int
 	}{
@@ -10753,7 +10146,6 @@ func TestMemoryGuardCountsFromNothingAForkThatRewritesItsArgumentsAfterAKillAndN
 	for _, tc := range []struct {
 		name  string
 		child fakeProcess
-		// want is pid 311's size as of the kill of pid 300.
 		want  forkRead
 		kills []int
 	}{
@@ -10800,9 +10192,7 @@ func TestMemoryGuardTakesNoSizeOrFlagAsOfAKillFromAZombieOrFromAPidsEarlierProce
 	started := fakeProcess{pid: 311, ppid: 310, start: 9999, args: []string{"python3", "build.py"}, anon: 150 * mib}
 	for _, tc := range []struct {
 		name string
-		// gone makes pid 311 no longer the process the band read.
 		gone func(pod *fakePod)
-		// want is the size as of the kill of pid 300 of the process that holds pid 311, if any.
 		want map[procKey]forkRead
 	}{
 		{"its stat reads a zombie", func(pod *fakePod) {
@@ -10865,7 +10255,6 @@ func TestMemoryGuardTakesNoSizeOrFlagAsOfAKillFromAZombieOrFromAPidsEarlierProce
 // 400's goes with it, at its time. Where endKnown ended with its first kill only the processes
 // read before it that the urgent rule ends, pid 400 lived through the reading.
 func TestMemoryGuardEndsWithTheFirstKillOfAnUrgentReadingOfTheWaitAGrowerItReadAgainUnderTheFloor(t *testing.T) {
-	// fullRead is what the full read's smaps read of pid 402 takes of the guard's clock.
 	const fullRead = 200 * time.Millisecond
 	pod := newFakePod(t)
 	first := fakeProcess{pid: 301, ppid: 100, start: 5100, args: []string{"python3", "grow.py"}, anon: 300 * mib}
@@ -10904,7 +10293,6 @@ func TestMemoryGuardEndsWithTheFirstKillOfAnUrgentReadingOfTheWaitAGrowerItReadA
 	pod.add(fakeProcess{pid: 402, ppid: 100, start: 7200, args: []string{"python3", "idle.py"}, anon: 10 * mib})
 	before := len(reads())
 	pod.setAnon(3800 * mib)
-	// 400 ms after the reading before: no read of either grower is left in the window.
 	h.tickAfter(growthWindow)
 	log := strings.Join(h.log.all(), "\n")
 	if got := h.signal.kills(); !slices.Equal(got, []int{301, 401, 400}) {
@@ -11083,7 +10471,6 @@ func TestMemoryGuardGoesOnWithTheThirdTierCountedFromNothingWhereAProcessReadAtA
 func TestMemoryGuardTakesNoHistoryAtAnUrgentReadingOfTheWaitFromAZombieOrAPidAnotherProcessNowHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// gone makes pid 300 no longer the process the stay read.
 		gone func(pod *fakePod, old fakeProcess)
 	}{
 		{"its stat reads a zombie", func(pod *fakePod, old fakeProcess) {
@@ -11144,7 +10531,6 @@ func TestMemoryGuardSendsTheFirstKillOfAnUrgentReadingOfTheWaitOnceThoughItsProc
 	h := newHarness(t, pod, protect("tester", 100))
 	exit := exitFreeing(pod, 0)
 	h.signal.onKill = func(pid int) bool {
-		// Pid 400 lingers after its kill.
 		if pid == 400 {
 			return false
 		}
@@ -11190,7 +10576,6 @@ func TestMemoryGuardSendsTheFirstKillOfAnUrgentReadingOfTheWaitOnceThoughItsProc
 // took that earlier read with discountFork's own flag, no fork's, kept 305 MiB as of the kill, saw
 // 95 MiB of growth since it and ended pid 401.
 func TestMemoryGuardTakesTheReadingBeforesReadWithItsSettledForkFlagAsOfAKill(t *testing.T) {
-	// hide has the full read after the kill of pid 402 find no smaps of pid 401.
 	hide := true
 	pod, h := forkAtALaterMark(t, false, []string{"python3", "pool.py"}, 20*time.Millisecond, func(h *harness) {
 		h.g.smapsRead = func(pid int) {
@@ -11201,7 +10586,6 @@ func TestMemoryGuardTakesTheReadingBeforesReadWithItsSettledForkFlagAsOfAKill(t 
 				}
 			}
 		}
-		// Pid 402 exits at its kill.
 		kill, exit := h.signal.onKill, exitFreeing(h.pod, 0)
 		h.signal.onKill = func(pid int) bool { return kill(pid) || exit(pid) }
 	})
@@ -11210,7 +10594,6 @@ func TestMemoryGuardTakesTheReadingBeforesReadWithItsSettledForkFlagAsOfAKill(t 
 		t.Fatalf("pid 401's reads at the later mark are %+v, %d of them before the kill; want the search's alone, before the kill: the case this test is about did not occur; the log:\n%s",
 			r.atReading, r.beforeKill, strings.Join(h.log.all(), "\n"))
 	}
-	// Pid 400 ends; pid 401, an orphan now, runs a program of its own; pid 301 grows.
 	pod.remove(400)
 	pod.add(fakeProcess{pid: 401, ppid: 1, start: 4010, args: []string{"python3", "build.py"}, anon: 400 * mib})
 	pod.resize(&fakeProcess{pid: 301, ppid: 100, start: 3010, args: []string{"python3", "grow2.py"}}, 750*mib)

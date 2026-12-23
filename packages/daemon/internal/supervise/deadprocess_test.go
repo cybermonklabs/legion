@@ -28,11 +28,9 @@ import (
 func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		probe fake.ProbeResult
-		want  ProcessRead
-		// gone is what the claim reports of its process after the read, and charged what it
-		// reports in memory of the death already charged for it.
+		name    string
+		probe   fake.ProbeResult
+		want    ProcessRead
 		gone    bool
 		charged bool
 	}{
@@ -43,8 +41,6 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 		{"the runtime cannot say what became of it", fake.ProbeResult{Kind: runtime.Uncertain}, ProcessUnanswered, true, true},
 		{"the runtime itself could not be asked", fake.ProbeResult{Err: errBoom}, ProcessUnanswered, true, true},
 	} {
-		// A row whose read clears the charge writes that clear once, and the stored claim is the
-		// one before the read with the charge cleared; every other row writes nothing.
 		wantWrites := 0
 		if !row.charged {
 			wantWrites = 1
@@ -74,14 +70,8 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			if got := len(h.store.history()) - writes; got != wantWrites {
 				t.Errorf("the read wrote the claim %d times, want %d", got, wantWrites)
 			}
-			// A clearing row's write carries the claim as the machine holds it, as judge's write of
-			// the same clear does — here the launch failure and pending cause the refused relaunch
-			// set in memory as well as the clear — so its stored claim is the machine's; every
-			// other row leaves the stored claim exactly as it was.
 			want := before
 			if wantWrites == 1 {
-				// The step record is the store's own row, written by the step it records and not
-				// by a claim write (putStep), so it is the one the read leaves as it was.
 				want = StoredClaim(h.claim())
 				want.Step = before.Step
 			}
@@ -92,7 +82,6 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(want)) {
 				t.Errorf("the stored claim is %+v after the read, want %+v", stored, want)
 			}
-			// The read reports and judges nothing else: no death, no relaunch, no stop.
 			h.wantState(StateWorking)
 			if c := h.claim(); c.Locator == nil || *c.Locator != dead {
 				t.Errorf("the claim records %+v after the read, want the process it recorded, %+v", c.Locator, dead)
@@ -173,8 +162,6 @@ func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchR
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateWorking)
 		dead := h.locator()
-		// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-		// raises waits for the next one rather than running where it is raised.
 		queueAhead(h, 1)
 		h.observe(runtime.Gone)
 		waiting := h.wantWaitingWake(WakeLaunch)
@@ -195,12 +182,6 @@ func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchR
 	})
 }
 
-// workingOverADeadProcessTheTakeBackMissed is the claim a take-back the store would not write
-// leaves: the sweep found the process gone and the task of the turn it was running could not be
-// handed back, so the death's own decision never ran and nothing of the claim was written but the
-// gone verdict (died, interrupted, Claim.ProcessGone's first window). The claim stands stored
-// working over a dead process, holding the task its dead turn held, confirmed, with nothing
-// charged and no launch coming for it.
 func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := newHarness(t)
@@ -493,10 +474,6 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 
 			h.store.fail("PutDelivery", nil)
 			if !tc.owed {
-				// The refusal built the machine again over its row, as a daemon start builds it, so
-				// what the read found of the process is gone with the rest of memory: the process
-				// is read again, as after a restart, a probe interval on, past the window in which
-				// no claim write of the refused claim reaches the store.
 				h.advance(testProbe)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				if got := h.m.ReadProcess(h.ctx); got != ProcessGone {

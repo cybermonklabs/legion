@@ -32,12 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// missedEndTaskText is in the text of every phase task of testing ("… Phase: testing."), and of no
-// first message, so it tells the turn testing's task opens.
 const missedEndTaskText = "Phase: testing"
 
-// missedEndOverLine is the daemon's line for a turn it ends because the agent said it is in no
-// prompt while an unread phase task waited behind that turn.
 const missedEndOverLine = "a turn that held an unread phase task is over"
 
 // TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive queues testing's task on a tester that is
@@ -55,9 +51,6 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	probe := r.cfg.ProbeInterval
-	// sweep is one sweep of the rig's runtime (localRuntime.Observe reports every process each
-	// localObserveInterval; ProbeInterval drives no sweep here) and the agent's answer to the ask
-	// that sweep makes (WorkerRPCTimeout): the bound of the turn's end the daemon never read.
 	sweep := localObserveInterval + r.cfg.WorkerRPCTimeout
 
 	r.step("the-implementers-completion-reaches-the-daemon-and-waits", func() {
@@ -133,8 +126,6 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("task-held-behind-the-turn", "the tester is %s, want it working in the turn that began at %s with the task neither delivered nor confirmed",
 				missedEndClaimText(held), clockAt(turnStart))
 		}
-		// One snapshot of the transcript: it holds the tester's own message, so it is the tester's
-		// session read after that turn began, and the task's text is not in it yet.
 		var transcript []byte
 		var readErr error
 		if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
@@ -146,8 +137,6 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		if strings.Contains(string(transcript), missedEndTaskText) {
 			r.fails("transcript-before", "the tester's transcript %s holds %q before its own turn ends", held.SessionFile, missedEndTaskText)
 		}
-		// The implementer's turn ends before the tester's does, so no hold of the working copy the
-		// two share decides when the task goes.
 		var implementerHeld api.OperatorClaim
 		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
 			var found bool
@@ -242,21 +231,12 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	})
 }
 
-// missedEndModel is the model the proof's panes reach: it holds the answer to two turns until the
-// proof lets each go, and hands every other request to the completion stand-in, which answers the
-// implementer's turn with its armed handoff_complete. The two are the tester's own turn, which its
-// first message opens (own), and the turn testing's task opens (task). A request is a turn's when
-// it is no plugin side question and the messages after its last assistant message carry the
-// turn's text (turnOf).
 type missedEndModel struct {
 	url       string
 	standin   *completionStandin
 	own, task *missedEndTurn
 }
 
-// missedEndTurn is one turn the model holds: the text that tells it, when its first request
-// arrived (reached is closed then), and the release that lets every answer to it go with text
-// alone, which ends the turn.
 type missedEndTurn struct {
 	marker  string
 	reached chan struct{}
@@ -271,8 +251,6 @@ func newMissedEndTurn(marker string) *missedEndTurn {
 	return &missedEndTurn{marker: marker, reached: make(chan struct{}), let: let, release: sync.OnceFunc(func() { close(let) })}
 }
 
-// serveMissedEndModel serves that model in front of standin, its own turn told by message, at a
-// loopback address of its own (testport.ListenLoopback) until the panes are stopped.
 func serveMissedEndModel(t *testing.T, r *rig, standin *completionStandin, message string) *missedEndModel {
 	t.Helper()
 	m := &missedEndModel{standin: standin, own: newMissedEndTurn(message), task: newMissedEndTurn(missedEndTaskText)}
@@ -286,8 +264,6 @@ func serveMissedEndModel(t *testing.T, r *rig, standin *completionStandin, messa
 	server.Start()
 	m.url = server.URL
 	r.cleanupAfterPanes(server.Close)
-	// These run before the runtime's cleanup stops the panes, so no pane is stopped while an
-	// answer is held.
 	t.Cleanup(m.own.release)
 	t.Cleanup(m.task.release)
 	return m
@@ -309,8 +285,6 @@ func (m *missedEndModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	m.standin.ServeHTTP(w, req)
 }
 
-// heldTurnOf is the held turn a Messages request asks the answer of, and nil for every other
-// request.
 func (m *missedEndModel) heldTurnOf(body []byte) *missedEndTurn {
 	if isSideQuestion(string(body)) {
 		return nil
@@ -328,8 +302,6 @@ func (m *missedEndModel) heldTurnOf(body []byte) *missedEndTurn {
 	return nil
 }
 
-// answer holds the answer open, with a ping every fifteen seconds so the pane keeps waiting, until
-// the proof lets the turn go or pingUntil's bound passes, and then ends the turn with text alone.
 func (h *missedEndTurn) answer(w http.ResponseWriter) {
 	h.arrive.Do(func() {
 		h.at = time.Now()
@@ -340,16 +312,12 @@ func (h *missedEndTurn) answer(w http.ResponseWriter) {
 	anthropicTail(stream, "end_turn", anthropicText("Missed turn end proof: the turn ends here."))
 }
 
-// missedEndOver is every line the daemon logged that ends a turn of token's holding an unread
-// phase task (missedEndOverLine).
 func missedEndOver(r *rig, token claim.Token) []loggedRecord {
 	return r.logs(func(rec loggedRecord) bool {
 		return strings.Contains(rec.Message, missedEndOverLine) && rec.Attrs["claim"] == string(token)
 	})
 }
 
-// missedEndListed is what `legion claims list --json`, the operator's command against the daemon,
-// says of token (missedEndClaimText).
 func missedEndListed(r *rig, token claim.Token) string {
 	out, err := r.legionClaimsTry("list", "--json")
 	if err != nil {
@@ -367,8 +335,6 @@ func missedEndListed(r *rig, token claim.Token) string {
 	return fmt.Sprintf("unread: the command lists %d claims and none is %s", len(list.Claims), token)
 }
 
-// missedEndClaimText is a claim as a note prints it: its state, its last turn's start and end, and
-// its pending task's id, phase, delivery and confirmation.
 func missedEndClaimText(c api.OperatorClaim) string {
 	text := fmt.Sprintf("%s (last turn start %s, last turn end %s", c.State, missedEndClock(c.LastTurnStart), missedEndClock(c.LastTurnEnd))
 	if c.Pending == nil {
@@ -378,7 +344,6 @@ func missedEndClaimText(c api.OperatorClaim) string {
 		c.Pending.ID, c.Pending.Phase, missedEndClock(c.Pending.DeliveredAt), missedEndClock(c.Pending.ConfirmedAt))
 }
 
-// missedEndClock is a moment a claim may not record, as a note prints it.
 func missedEndClock(at *time.Time) string {
 	if at == nil {
 		return clockAt(time.Time{})
@@ -386,13 +351,10 @@ func missedEndClock(at *time.Time) string {
 	return clockAt(*at)
 }
 
-// missedEndFrom is a moment as a note prints it, with how long after the dropped end it came.
 func missedEndFrom(at, drop time.Time) string {
 	return fmt.Sprintf("%s (%+.3fs from the dropped end)", clockAt(at), at.Sub(drop).Seconds())
 }
 
-// missedEndFromRecorded is missedEndFrom of a moment a claim may not record, which prints with no
-// offset where the claim records none.
 func missedEndFromRecorded(at *time.Time, drop time.Time) string {
 	if at == nil {
 		return clockAt(time.Time{})

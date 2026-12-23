@@ -21,25 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// peerVariable makes the test binary a stand-in for an answer's Oh My Pi (TestMain) whose
-// behaviour the variable's value names (peer); peerReportVariable names the file it reports in.
 const (
 	peerVariable       = "LEGION_ANSWER_TEST_PEER"
 	peerReportVariable = "LEGION_ANSWER_TEST_PEER_REPORT"
 )
 
-// peerSession is the session every peer test's question names.
 const peerSession = "01a22637-d184-752b-8683-7fca0ee608ad"
 
-// peer is a stand-in for Oh My Pi's RPC mode, which the engine starts in place of the pin
-// (peerEngine). Every mode writes the ready frame.
-//   - hangs: closes its stdout, reports "closed", and reads nothing until a signal ends it, a
-//     minute at most.
-//   - held: closes its stdin before the ready frame, so no command can be written to it; two
-//     seconds later it writes on stderr the line the pin writes as it stops a session another
-//     process writes, under OMP_SESSION_EXCLUSIVE=1, and exits 1.
-//   - answers: answers every command as a success with no data; at its stdin's end it reports
-//     whether its working directory is still there ("present" or "gone"), and exits.
 func peer(mode string) {
 	report := func(text string) { _ = os.WriteFile(os.Getenv(peerReportVariable), []byte(text), 0o600) }
 	write := func(line string) { _, _ = os.Stdout.WriteString(line + "\n") }
@@ -82,8 +70,6 @@ func peer(mode string) {
 	}
 }
 
-// peerEngine is an engine whose answers run the stand-in peer in mode (TestMain) in place of Oh My
-// Pi, each answer bounded at bound, the peer reporting in the file report.
 func peerEngine(t *testing.T, mode string, bound time.Duration, report string) *Engine {
 	t.Helper()
 	self, err := os.Executable()
@@ -111,7 +97,6 @@ func peerEngine(t *testing.T, mode string, bound time.Duration, report string) *
 	return e
 }
 
-// startPeerAnswer starts an answer of e's on peerSession, and answers the channel its reply comes on.
 func startPeerAnswer(t *testing.T, e *Engine) <-chan Reply {
 	t.Helper()
 	req := Request{
@@ -138,7 +123,6 @@ func startPeerAnswer(t *testing.T, e *Engine) <-chan Reply {
 // ends the process, so neither the answer nor End waits on it any longer.
 func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 	t.Parallel()
-	// Each end is its wait, then stop's: the abort, the grace Close gives the process, its signal.
 	const within = exitWait + omprpc.DefaultGrace + 20*time.Second
 	t.Run("the time bound", func(t *testing.T) {
 		t.Parallel()
@@ -158,7 +142,6 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 			raw, err := os.ReadFile(report)
 			return err == nil && string(raw) == "closed"
 		})
-		// The engine reads the end of the output, and waits for the exit, as soon as it comes.
 		time.Sleep(500 * time.Millisecond)
 		found := make(chan bool, 1)
 		go func() { found <- e.End(peerSession) }()

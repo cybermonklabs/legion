@@ -13,23 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestMemoryGuardLiveSandbox's built-in scenarios: its verdicts of
-// v2 and v7, which run in a builds Job and not in CI. Each line here is written by the guard's own
-// format (lines.go). This file names what main's package lacks, and so stays out of the negative
-// controls, which copy live_test.go alone into main's package.
-
-// liveFixtureLimit is the limit of the verdicts' fixtures: an 8 GiB pod's, as v2's and v7's Jobs.
 const liveFixtureLimit = 8 << 30
 
-// liveV2Fixture is v2 as the head's guard runs it at an 8 GiB limit, every line by the guard's own
-// format: its started line at 75; a reading below the band, then the stay from the band's start up
-// to the mark, at whose first reading the guard ends the grower; the band line of the stay's first
-// reading, and, where secondBand is not 0, a second band line that far after it; and the kill's
-// ended line and the kill's processes line, which the grower has left. Each line names the spared
-// process, the three holders, the go command and, in the band lines, the grower, each of its size
-// within 5% of what it said it holds, the holders and the small ones python3s about 5 MiB over their
-// bytes (liveHolderScript), and sums the role over every process of the run, the hundred small ones
-// in the rest.
 func liveV2Fixture(secondBand time.Duration) liveV2Run {
 	const limit = liveFixtureLimit
 	start := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
@@ -98,7 +83,6 @@ func liveV2Fixture(secondBand time.Duration) liveV2Run {
 	return v
 }
 
-// liveFailed is the names of the checks that did not hold.
 func liveFailed(checks []liveCheck) []string {
 	var failed []string
 	for _, c := range checks {
@@ -158,10 +142,6 @@ func TestLiveV2VerdictHoldsTheBandScansToTheStaysFirstReadingAndTenSecondsApart(
 	}
 }
 
-// liveV7Fixture is v7 as the head's guard runs it at an 8 GiB limit, in MiB above base: the give-up
-// with nothing to end at base, a dip of 10 MiB, which is the lowest since, and the grower's rises of
-// 64 MiB a step; the guard ends the grower at the reading at index kill, by rule. Where again is
-// set, the guard gives the rise up once more at the reading after the dip.
 func liveV7Fixture(kill int, rule string, again bool) liveV7Run {
 	const limit, base = liveFixtureLimit, 6400 << 20
 	start := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)

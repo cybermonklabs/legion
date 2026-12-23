@@ -154,7 +154,6 @@ func RetroTaskOf(ctx context.Context, tx pgx.Tx, issue string, run uint64) (stri
 	return task, nil
 }
 
-// runRetroColumns is every column of run_retros in the order scanRunRetro reads them.
 const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry,
 	ended_at, outcome, ended_by, retro_beside_merge, task_attestations`
 
@@ -393,7 +392,6 @@ func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, f
 	return nil
 }
 
-// queryRunRetros is every row query answers, in its order; describe names the read in an error.
 func queryRunRetros(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]RunRetro, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -406,8 +404,6 @@ func queryRunRetros(ctx context.Context, tx pgx.Tx, describe, query string, args
 	return out, nil
 }
 
-// scanRunRetro reads one row of runRetroColumns, each moment in UTC as the rest of the record
-// reads its moments.
 func scanRunRetro(row scanner) (RunRetro, error) {
 	var r RunRetro
 	var generation int64
@@ -425,7 +421,6 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	return r, nil
 }
 
-// inUTC sets the moment at points to, where it points to one, in UTC.
 func inUTC(at *time.Time) {
 	if at != nil {
 		*at = at.UTC()

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Unlike rankProxy's response hold, this gate stops the request before Dispatch computes it.
-// Fixture reads use scratchDispatch.base directly and never pass through this gate.
 type reasonExchange struct {
 	Ordinal   int
 	Query     string
@@ -61,8 +59,6 @@ func newReasonGate(t *testing.T, base, issue string) *reasonGate {
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(upstream)
 		if r.In.Method == http.MethodGet && r.In.URL.Path == route {
-			// Ask Dispatch for plain JSON, as plansKept does. Forwarding the daemon's gzip
-			// header would leave the capture compressed: Go decodes only gzip it asked for.
 			r.Out.Header.Set("Accept-Encoding", "identity")
 		}
 	}}
@@ -106,7 +102,6 @@ func newReasonGate(t *testing.T, base, issue string) *reasonGate {
 			defer func() { g.mu.Lock(); g.active--; g.mu.Unlock() }()
 		}
 		x.Forwarded = time.Now().UTC()
-		// Record the real upstream response without changing its bytes, headers or status.
 		capture := httptest.NewRecorder()
 		proxy.ServeHTTP(capture, r)
 		x.Status, x.Body = capture.Code, bytes.Clone(capture.Body.Bytes())
@@ -200,7 +195,6 @@ func (g *reasonGate) release(t *testing.T, x *reasonExchange) {
 	}
 }
 
-// A canceled blocked handler is a failed read, never a behavioral miss. Cancel only at teardown.
 func reasonRead(t *testing.T, client *http.Client, method, address, header, value string, body io.Reader) (int, []byte) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, address, body)

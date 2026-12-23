@@ -12,25 +12,15 @@ import (
 )
 
 const (
-	// planKeyNamesVersion is the version of the migration this file tests, so the test can migrate
-	// through everything before it whatever lands beside it.
 	planKeyNamesVersion = 20261201072042
-	// planKeyNamesRelease names the release whose way back that migration's header carries, as a
-	// failure to read the block names it.
 	planKeyNamesRelease = "the release that takes keys in plans"
 )
 
-// keyNamesOf is each plan_key_names row of the store, as `<issue> <name> <key> <generation>`,
-// ordered by issue and name: the lasting record of the names keys held, which the migration fills
-// from the named steps and the way back drops.
 func keyNamesOf(t *testing.T, store *Store) []string {
 	t.Helper()
 	return rowsAsText(t, store, `select issue || ' ' || name || ' ' || agent_key || ' ' || generation from plan_key_names order by issue, name`)
 }
 
-// nameKeyedSteps names every plan_steps row of a key as the plan write of this release names it,
-// each key of an issue for the role of its first row, and each other step for its role, the owner's
-// with none: the names 20261128145833 gives the rows it finds, given here to rows seeded after it.
 func nameKeyedSteps(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool().Exec(context.Background(), `update plan_steps s set agent = case when s.agent_key = '' then s.role else

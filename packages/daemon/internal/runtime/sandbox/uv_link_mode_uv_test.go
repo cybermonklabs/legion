@@ -40,7 +40,6 @@ func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
 	}
 }
 
-// writeWheel writes demo 1.0, a one-module wheel uv installs from its path with no index.
 func writeWheel(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "demo-1.0-py3-none-any.whl")
@@ -69,9 +68,6 @@ func writeWheel(t *testing.T) string {
 	return path
 }
 
-// uvSharedInodes makes a .venv and a uv cache beside it on one filesystem, as a workspace and the
-// tree's cache are on the tree volume, installs wheel into the .venv under linkMode (uv's default
-// when empty), and returns the installed package's files that are inodes the cache also holds.
 func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 	t.Helper()
 	dir := t.TempDir()

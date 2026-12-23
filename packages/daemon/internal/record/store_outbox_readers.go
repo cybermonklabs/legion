@@ -126,15 +126,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 	return queued, nil
 }
 
-// outboxDueArgs is the parameters of a statement that embeds the predicates: now, the ordering
-// rules' kinds and the lifecycle lane's kinds first, then the teardown rule's kind, then the
-// state lane's kinds, then the statement's own.
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
 		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
 }
 
-// kindNames is kinds as the text the outbox stores them in, an empty list for none.
 func kindNames(kinds []OutboxKind) []string {
 	names := make([]string, len(kinds))
 	for i, kind := range kinds {
@@ -485,10 +481,6 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if start.Token, start.Slot, err = claim.ResolveSlot(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		// The rows come ordered by id; the starts that resolve to one (role, claim) — an unnamed
-		// start and one naming the role's own token among them — are merged here, at the oldest
-		// row's place and the earliest wait, so this loop is the one statement of the grouping,
-		// order and earliest Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool {
 			return w.Role == start.Role && w.Token == start.Token
 		}); at >= 0 {
@@ -534,9 +526,6 @@ func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project str
 	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
 }
 
-// pauseHeldRows runs statement, PauseHeldRows' or MarkPauseHeldRows', with now as $1, project as
-// $2 and more after them, and reads the rows it answers, each with the claim it is for and how
-// long it has waited at now.
 func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, now time.Time, more ...any) ([]PauseHeldRow, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
@@ -564,18 +553,6 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 	return held, nil
 }
 
-// pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
-// none (PauseHeldRow). project is the project token, role the payload's `role` and named its
-// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's
-// own token, and otherwise for the role's own claim on the row's own issue, as the executors
-// read it (claim.ResolveSlot, which SuperviseRequest.ClaimOf reads and UpdateAsk.ClaimOf reads
-// through rowClaimOf), and "" for a named claim of another project, which the outbox refuses; a
-// message for a released agent names that role too. The merge-queue message goes to the issue's
-// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
-// the claim's token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task
-// names the claim it carries, the worker on that agent's step, which can be another role's claim
-// (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
@@ -731,9 +708,6 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	return pending, nil
 }
 
-// scanOutbox reads one row of outboxColumns, then extra: the destinations of any columns the
-// statement selects after them. The three state columns are null on every row but a committed
-// state row's, and read as zero there (OutboxRow.StateSeq).
 func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var out OutboxRow
 	var kind string

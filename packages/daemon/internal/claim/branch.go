@@ -7,7 +7,6 @@ import (
 	"strings"
 )
 
-// issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
 // JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
@@ -55,32 +54,14 @@ func JoinedBranch(branch string) string {
 	return branch
 }
 
-// taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or
-// digit, then at most 39 lower-case letters, digits and hyphens. It holds no dot, so the first dot
-// of a task's branch ends the issue key, and a slug is a component of a git ref and of a path. A
-// word of that shape can still be no slug (notSlugs).
 var taskSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
-// notSlugs are the words of a slug's shape (taskSlug) that no slug may be, each for its reason.
 var notSlugs = []string{
-	// git refuses a ref whose name ends in `.lock` (git check-ref-format), so legion/<KEY>.lock
-	// is no branch GitHub or jj can hold.
 	"lock",
-	// internal/workspace renames a working copy it removes to its directory and `.removing`
-	// (removingSuffix), beside the working copies of the other tasks of its issue, so the working
-	// copy of a task of this slug, `<key>.removing`, is the path the issue's own working copy is
-	// renamed to and deleted from.
 	"removing",
-	// The join branch of the task that holds the issue's own branch is legion/<KEY>.join
-	// (JoinBranchSuffix), which the task_branch row makes for that task where it needs several
-	// tasks, so no task of this slug may hold it.
 	strings.TrimPrefix(JoinBranchSuffix, "."),
 }
 
-// laterGive is the part of a task's branch after the issue key for a later give of a slug in one
-// generation (TaskBranchOfGive): the slug, a dot and the give's number, 2 or more, written with no
-// leading zero. A slug holds no dot, so this part holds exactly one and a first give's part none:
-// no first give of any slug is a later give of another.
 var laterGive = regexp.MustCompile(`^([^.]+)\.([2-9]|[1-9][0-9]+)$`)
 
 // IsTaskSlug reports whether slug is a task's slug: of a slug's shape (taskSlug) and none of the
@@ -137,8 +118,6 @@ func BranchName(branch string) (issue, name string, ok bool) {
 	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
-// isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or
-// a later give of one (laterGive).
 func isTaskPart(part string) bool {
 	if IsTaskSlug(part) {
 		return true

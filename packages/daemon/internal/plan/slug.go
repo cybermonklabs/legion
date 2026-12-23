@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// hashedPrefix and hashedBytes make a slug of a hash (TaskSlug): `t-`, then the first hashedBytes
-// bytes of the SHA-256 of the id, written as 2 × hashedBytes lower-case hexadecimal characters.
 const (
 	hashedPrefix = "t-"
 	hashedBytes  = 6
@@ -32,8 +30,6 @@ func TaskSlug(id string) string {
 	return hashedPrefix + hex.EncodeToString(sum[:hashedBytes])
 }
 
-// hashShaped reports whether slug has the shape of a slug TaskSlug makes from a hash: `t-` and
-// 12 lower-case hexadecimal characters.
 func hashShaped(slug string) bool {
 	digits, ok := strings.CutPrefix(slug, hashedPrefix)
 	return ok && len(digits) == 2*hashedBytes && strings.Trim(digits, "0123456789abcdef") == ""

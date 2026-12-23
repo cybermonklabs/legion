@@ -49,7 +49,6 @@ func TestAHubThatStopsAnsweringIsNoticedWithinSeconds(t *testing.T) {
 			}
 			t.Cleanup(conn.Close)
 
-			// The server answered the handshake and nothing after it, so it is quiet from here.
 			quiet := time.Now()
 			const within = 5 * time.Second
 			for {

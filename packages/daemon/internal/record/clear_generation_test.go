@@ -111,8 +111,6 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		{Issue: child, Ref: "dispatch://LEGION-301/spec", Decision: DecisionDesignChangesRequested, Actor: "user:bob", At: at.Add(time.Minute), Seq: 9},
 		{Issue: other, Ref: "dispatch://LEGION-302/spec", Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: at.Add(2 * time.Minute), Seq: 10},
 	}
-	// changes is the changes request each issue's notice carries, and relay the parked-decision
-	// controller notice that relays it, read as the Notice it is.
 	changes := func(issue Issue) Notice {
 		return Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path",
 			Actor: "user:alice", Ref: "dispatch://" + issue.Key + "/spec",

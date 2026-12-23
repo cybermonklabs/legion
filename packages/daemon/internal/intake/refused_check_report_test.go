@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// decidingHandler answers every fact with refusal, nil for none, and counts the facts it was
-// given: the workflow as intake sees it.
 type decidingHandler struct {
 	refusal *Refusal
 	applied int

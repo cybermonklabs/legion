@@ -27,14 +27,10 @@ import (
 const Margin = 30 * time.Second
 
 var (
-	mu sync.RWMutex
-	// registered is each registered bound and the value it held when it was registered.
+	mu         sync.RWMutex
 	registered = map[*time.Duration]time.Duration{}
-	// deadline is the test binary's deadline, zero in a legion binary.
-	deadline time.Time
-	// span is how long each wait that starts under deadline takes at most, positive wherever
-	// deadline is set.
-	span time.Duration
+	deadline   time.Time
+	span       time.Duration
 )
 
 // Register records each of bounds, with the value it holds now as the product's own. A package
@@ -72,8 +68,6 @@ func SetDeadline(end time.Time, within time.Duration) {
 	setDeadline(end, within)
 }
 
-// setDeadline is SetDeadline's work, which the pre-push fixture build reaches too
-// (SetPrepushFixtureDeadline). A non-zero end with a span of zero or less panics.
 func setDeadline(end time.Time, within time.Duration) {
 	if !end.IsZero() && within <= 0 {
 		panic(fmt.Sprintf("programbound: a deadline of %s is given no positive span (%s)", end.Format(time.RFC3339Nano), within))

@@ -44,22 +44,16 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	cleared := classify.ApplyDesignGateEvent(closed, classify.DesignGateChangesRequested, 3, record.EventMark{Seq: 11})
 	moved := closed
 	moved.ArtifactID = "artifact-209"
-	// In hash mode the gate holds the approval of 2 at version 3 with Dispatch's verdict on it. No
-	// digest is owed, so the write rule tells each step what its gate reads (record.ToldOpenAfter).
 	notCurrent, current := closed, closed
 	notCurrent.Verdict = &record.GateVerdict{Version: 3, Current: false}
 	current.Verdict = &record.GateVerdict{Version: 3, Current: true}
 	notCurrent.ToldOpen, current.ToldOpen = record.ToldOpenAfter(false, notCurrent), record.ToldOpenAfter(false, current)
 	for _, tc := range []struct {
-		name string
-		gate *record.DesignGate
-		// word is the predicate's answer for both: the approval of version 2 of document stands.
-		word bool
-		// named is the expected answer: whether the kept approval's task names it. On these rows
-		// that is where the word stands and the step's gate reads closed.
+		name  string
+		gate  *record.DesignGate
+		word  bool
 		named bool
-		// told is whether the news tells the item: the word stands and the tree holds a gate row.
-		told bool
+		told  bool
 	}{
 		{name: "the gate still holds the approval, which Dispatch reports not current for version 3", gate: &notCurrent,
 			word: true, named: true, told: true},

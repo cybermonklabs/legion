@@ -66,7 +66,6 @@ func EffectiveP0Bound(configured *int, newest P0BoundChange, found bool) *int {
 	return new(newest.Bound)
 }
 
-// p0BoundColumns is a change row as scanP0BoundChange reads it.
 const p0BoundColumns = `id, project, mode, coalesce(bound, 0), by_kind, by_session, reason, changed_at`
 
 func scanP0BoundChange(row pgx.Row) (P0BoundChange, error) {

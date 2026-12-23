@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedRoles is what a state body serves of the roles a deployment defines: the issues by key, the
-// admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
-// issue.
 type servedRoles struct {
 	Issues    map[string]map[string]any `json:"issues"`
 	Admission struct {
@@ -43,18 +40,12 @@ type servedRoles struct {
 	} `json:"paused"`
 }
 
-// leftOutLine is one line the daemon writes for a claim a narrowing leaves out (leftAClaimOut).
 type leftOutLine struct {
 	Message        string `json:"msg"`
 	PluginContract int    `json:"pluginContract"`
 	Claim          string `json:"claim"`
 }
 
-// stateServedWithLog is GET /legion/v1/state asked by a caller that states contract in
-// pluginContractHeader, the body decoded, the narrowing lines that call wrote and the lines of
-// each claim left out. A pod's claims could not place a caller just below deploymentRolesContract:
-// a pod's reckoning counts no claim at shapedAnswersContract or above (podContracts), since a
-// build of that contract or later states its own.
 func stateServedWithLog(t *testing.T, state State, contract int) (servedRoles, []narrowingLine, []leftOutLine) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -89,7 +80,6 @@ func stateServedWithLog(t *testing.T, state State, contract int) (servedRoles, [
 	return served, narrowings, left
 }
 
-// deploymentRolesDropped is the `dropped` of the band of deploymentRolesContract's entry.
 func deploymentRolesDropped() string {
 	for _, row := range stateNarrowings() {
 		if row.contract == entryNumber(deploymentRolesContract) {
@@ -246,11 +236,6 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// withCheckerClaims is state with LEGION-241's checker, whose stranded claim and worker the
-// populated and paused states hold, waiting on a wake too, added after the wakes state holds, and,
-// where state carries an open pause, the pause waiting on its stop, added after the stops it waits
-// on. No golden holds either. The lists and the pause are copied, so the state handed in is left as
-// it was.
 func withCheckerClaims(state State) State {
 	const checker = "legion-legion-legion-241-checker"
 	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: checker, Issue: "LEGION-241",
@@ -303,12 +288,6 @@ func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	}
 }
 
-// servedWithoutDeploymentRoles changes want, a state body as decoded JSON, to what the band of
-// deploymentRolesContract serves a caller below it (withoutDeploymentRoles and
-// withoutDeploymentRoleClaims): each phase, heldFrom and pending task's phase of step served as
-// implementing, no stepRole, and no stranded claim, waiting wake, pause stop or worker of a role
-// outside Legion's six. The tests that build a narrowed body from the full one apply it as they
-// take out the keys of every other row.
 func servedWithoutDeploymentRoles(want map[string]any) {
 	issues, _ := want["issues"].(map[string]any)
 	for _, issue := range issues {
@@ -361,8 +340,6 @@ func servedWithoutDeploymentRoles(want map[string]any) {
 	}
 }
 
-// withoutDeploymentRoleKeys is body, a state body, as the band of deploymentRolesContract serves
-// it (servedWithoutDeploymentRoles), written back as JSON.
 func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var state map[string]any
@@ -389,15 +366,11 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
 	records := recordsByKey(shapeRecordsOfBuild(t))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
-	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
-	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
-	// and the pause's wait on its stop are added here (withCheckerClaims).
 	state := withCheckerClaims(pausedState(t))
 	for _, tc := range []struct {
 		answer  AnswerID
 		keyPath string
-		// served is each role a caller at contract is served at the field.
-		served func(t *testing.T, contract int) []string
+		served  func(t *testing.T, contract int) []string
 	}{
 		{AnswerState, "strandedClaims.*.role", func(t *testing.T, contract int) []string {
 			served, _, _ := stateServedWithLog(t, state, contract)
@@ -469,14 +442,6 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	}
 }
 
-// registeredRoles is the role each registration answers a plugin of contract that registers a
-// claim of the implementer and a claim of the checker, each on an issue of its own, under a
-// deployment that defines the checker and a daemon that can relaunch no process onto another
-// plugin: there a stale registration stands (supervise's staleRegistration), which is the one way
-// a plugin below this daemon's contract is answered a registration at all. A registration refused
-// is no role served: the checker's below deploymentRolesContract's entry is refused with the
-// sentence that names both numbers and the remedy, before its machine records it, so the stored
-// claim holds no session and no capability; any other refusal fails the test.
 func registeredRoles(t *testing.T, contract int) []string {
 	t.Helper()
 	h := newHarnessIn(t, false, checkerDeployment())
@@ -510,8 +475,6 @@ func registeredRoles(t *testing.T, contract int) []string {
 	return roles
 }
 
-// checkerRegistered is the answer to a registration of a claim of the checker on LEGION-209,
-// launched on h, from a plugin of contract, and the claim's token.
 func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *httptest.ResponseRecorder) {
 	t.Helper()
 	token, boot := h.launch("LEGION-209", "checker")
@@ -562,8 +525,6 @@ func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T)
 	}
 }
 
-// The compatibility refusal must preserve the response shape and identify the role, both
-// contract numbers and the applicable remedy, without pinning its explanatory prose.
 func wantRoleContractRefusal(t *testing.T, answer *httptest.ResponseRecorder, role string, got, required int, remedy string) {
 	t.Helper()
 	if answer.Code != http.StatusConflict {

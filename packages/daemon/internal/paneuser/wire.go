@@ -10,31 +10,14 @@ import (
 	"time"
 )
 
-// The protocol between the daemon and `legion worker-shim host`: the request the daemon writes on
-// a helper's standard input, each op's own request and answer, the lines an act writes and the
-// daemon's replies to its questions. The switch (switch.go) runs a helper and frames its lines;
-// what those lines hold is written here.
-
 // Request is the one JSON object the daemon writes on a helper's standard input, as one line,
 // before it reads anything: the op, the PATH a pane gets, when the helper must be done, and the
 // op's own request as that op's type (Body). The helper reads it whole before it acts.
 type Request struct {
-	// Op is which act this is, one of the Op constants. It is the word in the helper's argv too,
-	// which the operator's sudo rule may name, and the helper refuses a request whose op is not
-	// the one it was started for.
-	Op string `json:"op"`
-	// Path is the PATH a pane of this deployment gets, which the helper sets before it does
-	// anything else: sudo replaces the PATH it is given with its own secure_path, so the omp,
-	// mise and codegraph a pane finds are not the ones the helper would find without this.
-	Path string `json:"path"`
-	// Deadline is when the helper ends itself and the process group of every child it started,
-	// zero for none. It is the op's bound or the deadline of the context the daemon called Host
-	// with, whichever comes first (WithBound), so a helper outlives neither its op nor the daemon
-	// that asked for it.
-	Deadline time.Time `json:"deadline"`
-	// Body is the op's own request, as that op's own type: a CanReadRequest, a RunRequest, or
-	// nothing at all for an op that asks for one thing (self-test).
-	Body json.RawMessage `json:"body,omitempty"`
+	Op       string          `json:"op"`
+	Path     string          `json:"path"`
+	Deadline time.Time       `json:"deadline"`
+	Body     json.RawMessage `json:"body,omitempty"`
 }
 
 // EndRequest is the end op (OpEnd): the session of the helper to end, which is the pid of the
@@ -310,20 +293,12 @@ const (
 // writes: a question for the daemon, something it logged, or its own answer (the Line
 // constants).
 type ActLine struct {
-	Kind string `json:"kind"`
-	// Text is what a log, step, clone or passed line carries: the line the act logged, the name
-	// of the step it began, the clone it rewrote, or the entry it passed over.
-	Text string `json:"text,omitempty"`
-	// Workspace is the workspace a finished provision made, Reason why a workspace needs
-	// provisioning ("" where it needs none), and Path the file a carry-session act wrote: the
-	// answer of the act the request named, on its done line.
+	Kind      string      `json:"kind"`
+	Text      string      `json:"text,omitempty"`
 	Workspace WorkspaceAt `json:"workspace,omitempty"`
 	Reason    string      `json:"reason,omitempty"`
 	Path      string      `json:"path,omitempty"`
-	// Error is why the act failed, on its done line, and "" where it did not, and why the entry
-	// of a passed line was passed over. It is the act's own words, which the daemon gives back to
-	// its caller or logs.
-	Error string `json:"error,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 // ActReply is the daemon's answer to one question of an act's, written on the helper's own
@@ -333,9 +308,6 @@ type ActLine struct {
 type ActReply struct {
 	Kind  string `json:"kind"`
 	Token string `json:"token,omitempty"`
-	// Bytes is the part of the file the daemon read for a bytes question, and Last whether it
-	// is the last part: the stream ends with the first part marked last, which is the empty
-	// part where the file's length is a whole number of parts.
 	Bytes []byte `json:"bytes,omitempty"`
 	Last  bool   `json:"last,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -373,8 +345,6 @@ func (r *Replies) Send(v any) error {
 	return nil
 }
 
-// bind makes to the helper's input Send writes to, and unbind takes it away again once the op is
-// over.
 func (r *Replies) bind(to io.Writer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -387,7 +357,6 @@ func (r *Replies) unbind() {
 	r.to = nil
 }
 
-// repliesContextKey is the context key Replies travels under.
 type repliesContextKey struct{}
 
 // WithReplies is ctx carrying replies, so that the Host call made with it writes every Send of
@@ -396,8 +365,6 @@ func WithReplies(ctx context.Context, replies *Replies) context.Context {
 	return context.WithValue(ctx, repliesContextKey{}, replies)
 }
 
-// repliesFrom is the Replies ctx carries, nil for a context that carries none, which is every op
-// that asks the daemon nothing.
 func repliesFrom(ctx context.Context) *Replies {
 	replies, _ := ctx.Value(repliesContextKey{}).(*Replies)
 	return replies

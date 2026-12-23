@@ -106,9 +106,7 @@ func StepWords() string {
 // (GateOpen, DigestOwed). ToldOpen keeps, in hash mode, the standing the daemon last told, which
 // such a version leaves as it was (ToldStanding).
 type DesignGate struct {
-	Issue string
-	// Step is the document of Issue this gate holds, and the second half of the record's key: one
-	// issue holds one gate for each step its deployment gates.
+	Issue              string
 	Step               DesignStep
 	ArtifactID         string
 	LatestVersion      int
@@ -117,67 +115,15 @@ type DesignGate struct {
 	ToldChangesVersion *int
 	ToldChangesReason  string
 	ToldChangesMark    EventMark
-	// EverOpened records that the step has not held the tree's first release in this generation
-	// of the issue: the gate's document version was approved at some point, by a human or by the
-	// ancestor's approval a basis opened it on, whether or not the gate stands open now, or the
-	// step joined the tree after that release — a Verification document its architect registered
-	// as criteria once the spec had opened the tree (workflow's gateRegistered), which that
-	// release never waited on. Nothing else remembers it: classify.DesignGateOpen is
-	// point-in-time, reading the approval against LatestVersion as both stand, and a changes
-	// request clears ApprovedVersion, so a gate that opened and was sent back reads exactly like
-	// one that never opened. Under the children-first rule a root stays at admitted while its
-	// children run, which is the state the later rule must tell from a root still waiting for its
-	// first approval. It lives on the gate row rather than on the issue because a re-admission's
-	// clear deletes the gate (Store.ClearTreeGeneration), and a re-admitted root's architect
-	// writes its spec again: the mark belongs to the generation whose release it records.
-	EverOpened bool
-	// Basis is the ancestor's approval the step stands open on (OnBasis), or, while its Pending is
-	// set, the ancestor's approval request the step waits on with the step closed
-	// (PendingOnBasis). It is nil for a step no basis opened or waits on, which is every step
-	// registered without one, and for a step whose basis has ended.
-	Basis *GateBasis
-	// KeptPerson is a person's approval of an earlier version of the issue's own document, held
-	// apart while a basis stands, so no reader shows that person's review beside a version they
-	// did not approve. It is what the step falls back to when the basis ends (CloseBasis), and nil
-	// whenever no basis stands.
-	KeptPerson *PersonApproval
-	// RestsOn is every ancestor a basis has opened this step on in this generation, in the order
-	// the bases first opened it, nil for a step no basis has opened: each ancestor's sign-off waits
-	// on the issue from then until the generation ends, whether the step is open or closed later
-	// (R8), so a root that rests on a far ancestor and then registers on a nearer one rests on
-	// both. Only a re-admission takes them away, by clearing the generation's rows, and
-	// Store.PutGate keeps each one written. A step pending on an ancestor rests on that ancestor
-	// through its basis instead, and stops resting on it when the wait ends without opening
-	// (RestsOnIssue).
-	RestsOn []string
-	// BasisMoves is how many times the step's basis has moved in this generation: a basis set on a
-	// step that had none, a change of the ancestor, its document, the version or the request a
-	// pending basis waits on (an opening on the person's answer included), and the end of a basis.
-	// Store.PutGate counts each write that makes such a move and no other, and a write never sets
-	// it; a re-admission clears it with the generation's rows. It is the row's own reading of
-	// whether its basis has moved, which a register_gate fact's id names (api's gateRegister), so a
-	// call made again over a step whose basis a registration moved since is a fact of its own, and
-	// one made again over a step whose basis its first attempt left as it was is not. It is no count
-	// of changes requests: a person's changes request on the basis document moves no basis (R3).
-	BasisMoves int
-	// Verdict is Dispatch's verdict on the approval of the document (GateVerdict): nil while the
-	// row is in version mode, set while it is in hash mode. The transition function moves a row
-	// between the two modes on what each fact carries.
-	Verdict *GateVerdict
-	// ApprovedDigest is the approved_sha256 an artifact.digest named for the approval the row
-	// holds, "" where none did. It is for a reader only: the daemon decides nothing from it, and
-	// Store.PutGate writes it only with an approval.
-	ApprovedDigest string
-	// ToldOpen is, in hash mode, whether the step read open when the daemon last told the tree's
-	// standing (Departure D1 of dispatch://INFRA-6065): a version that owes its digest leaves it
-	// as it was, so a fill window tells nothing. It is nil in version mode, where the told
-	// standing is GateOpen, and Store.PutGate writes it only with a verdict (ToldStanding).
-	ToldOpen *bool
-	// Carried says the row is a copy the re-admission's carry brought from an old root's gate
-	// (admit's carriedGate, Departure D3), on the old root's document, whose events arrive keyed
-	// by that root; false on every step registered on the issue's own document. The migration
-	// that added it marked each copy it found by the hand-over that carried it.
-	Carried bool
+	EverOpened         bool
+	Basis              *GateBasis
+	KeptPerson         *PersonApproval
+	RestsOn            []string
+	BasisMoves         int
+	Verdict            *GateVerdict
+	ApprovedDigest     string
+	ToldOpen           *bool
+	Carried            bool
 }
 
 // GateVerdict is Dispatch's verdict on whether the approval of a gate's document stands for one
@@ -185,66 +131,27 @@ type DesignGate struct {
 // artifact.digest, a review at or above the gate's latest version in hash mode, or a read of
 // Dispatch whose approval carried digest_owed false.
 type GateVerdict struct {
-	// Version is the newest version of the document Dispatch gave a verdict for
-	// (design_gates.latest_digest_version). Below the gate's LatestVersion, the newer version
-	// owes its digest (DigestOwed).
 	Version int
-	// Current is that verdict: whether the approval stands for Version
-	// (design_gates.approval_current).
 	Current bool
-	// Digest is Version's content_sha256 where the fact named it, "" otherwise
-	// (design_gates.latest_digest). It is for a reader only: the daemon decides nothing from it.
-	Digest string
-	// Mark is where the fact that gave the verdict stands in Dispatch's order
-	// (design_gates.latest_digest_seq and latest_digest_at): the digest event's own mark, the
-	// review's, or a read's verdict mark.
-	Mark EventMark
+	Digest  string
+	Mark    EventMark
 }
 
 // GateBasis is an ancestor's approval that a step of a root stands open on, or the ancestor's
 // approval request the step waits on while Pending is set: what the root's architect registered
 // (register_gate's basis) and the daemon's own time of that registration.
 type GateBasis struct {
-	// Issue is the ancestor, and ArtifactID its primary document.
-	Issue      string
-	ArtifactID string
-	// Version is the ancestor's latest version when the root registered, whose approval by a
-	// person Dispatch reported standing for it (dispatch.Approval.Stands): the version that person
-	// approved, or, with a Dispatch that sends a digest verdict, a later version Dispatch reported
-	// that approval current for (dispatch://INFRA-6065, R5), so it names no version a person
-	// approved. While pending, it is the version the open request asks a person to approve.
-	Version int
-	// Approval is where Dispatch recorded the person's approval that stands for Version in the
-	// ancestor's own event log, and Approver who gave it as Dispatch names an actor
-	// (`user:<login>`). Both are zero while the basis is pending. The mark is a place in another
-	// issue's log than the root's own reviews, so no rule compares the two (classify.LatestReview
-	// reads KeptPerson instead).
-	Approval EventMark
-	Approver string
-	// Serves is the ancestor's requirement references the root's checks serve, as the
-	// registration named them (`dispatch://<KEY>/spec#b-<id>@v<N>`); nil for none.
-	Serves []string
-	// Reason is the architect's reason for the registration, and Session the architect session
-	// that made it.
-	Reason  string
-	Session string
-	// RegisteredAt is the daemon's own time of the registration: the moment the waiting line
-	// takes for a step a basis opened (TreeGate.OpenedAt). A registration of the same step again on
-	// the same basis, standing open or pending on the same request at the same version, keeps the
-	// first one's time, so that moment does not move (workflow's registeredBasis). It is never zero
-	// (Store.PutGate refuses a basis without it).
+	Issue        string
+	ArtifactID   string
+	Version      int
+	Approval     EventMark
+	Approver     string
+	Serves       []string
+	Reason       string
+	Session      string
 	RegisteredAt time.Time
-	// RootVersion is the version of the issue's own document the registration stood at
-	// (Departure D2 of dispatch://INFRA-6065): the latest version the gate held when the basis
-	// was set (OpenOnBasis, PendOnBasis), or, for a pending basis a person's approval of the
-	// request opened (OpenPendingBasis), the version that pending registration stood at. A
-	// version of that document that owes its digest raises the gate's LatestVersion and leaves
-	// the basis, so nothing else on a pending row keeps it; a step open on the basis keeps it as
-	// its ApprovedVersion too, which is where RegisteredRootVersion reads it for such a
-	// step. It is 0 on a basis written before the migration that added it.
-	RootVersion int
-	// Pending is the open approval request the step waits on, nil for a basis that stands.
-	Pending *PendingBasis
+	RootVersion  int
+	Pending      *PendingBasis
 }
 
 // PendingBasis is the ancestor's open approval request a step waits on: Ask is its id, which the

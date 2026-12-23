@@ -35,15 +35,11 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 // tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
-// dispatchCommand is the Dispatch server's command.
 const (
 	dispatchCommand = "./cmd/dispatch"
 	dispatchTestTag = "testhooks"
 )
 
-// shared is this test process's build directory and the build of each command. Main sets main
-// before the package's tests run; EnvoyBinary and Dir refuse to run without it, since only Main
-// removes the directory.
 var shared struct {
 	main bool
 
@@ -52,7 +48,6 @@ var shared struct {
 	builds map[string]*build
 }
 
-// build is one command's binary, resolved on first use.
 type build struct {
 	once sync.Once
 	path string
@@ -109,7 +104,6 @@ func Main(run func() int) int {
 	return code
 }
 
-// memo is command's build, the same one for every caller of this process.
 func memo(command string) *build {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -122,7 +116,6 @@ func memo(command string) *build {
 	return shared.builds[command]
 }
 
-// buildEnvoy resolves a declared or prebuilt command, or builds it for a local run.
 func buildEnvoy(command string) (string, error) {
 	if binary, configured, err := bazelBinary(command, os.Getenv); configured {
 		if err != nil {
@@ -131,9 +124,6 @@ func buildEnvoy(command string) (string, error) {
 		fmt.Fprintf(os.Stderr, "testbuild: took %s from Bazel runfiles\n", command)
 		return binary, nil
 	}
-	// A run that may not compile in its own box (an issue pod's memory rules) builds each command in
-	// a build Job and names the directory it fetched them into (PrebuiltEnv); a command found there
-	// is taken as built, but for a Dispatch built without testhooks (prebuiltBinary).
 	if prebuilt := os.Getenv(PrebuiltEnv); prebuilt != "" {
 		return prebuiltBinary(prebuilt, command)
 	}
@@ -149,7 +139,6 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// The Dispatch this builds is the testhooks build.
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)
@@ -160,11 +149,6 @@ func buildEnvoy(command string) (string, error) {
 	return binary, nil
 }
 
-// prebuiltBinary is command's executable in prebuilt, PrebuiltEnv's directory. It refuses a
-// Dispatch whose build settings, as `go version -m` prints them, do not hold the testhooks tag:
-// such a server is the production build, which compiles out every test hook that builds only under
-// the tag, so a test that starts it with the DISPATCH_TEST_* setting of such a hook would run
-// against a binary without that hook.
 func prebuiltBinary(prebuilt, command string) (string, error) {
 	binary := filepath.Join(prebuilt, path.Base(command))
 	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
@@ -185,7 +169,6 @@ func prebuiltBinary(prebuilt, command string) (string, error) {
 	return binary, nil
 }
 
-// builtWithTesthooks reports whether info's -tags build setting names dispatchTestTag.
 func builtWithTesthooks(info *debug.BuildInfo) bool {
 	for _, setting := range info.Settings {
 		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), dispatchTestTag) {
@@ -195,8 +178,6 @@ func builtWithTesthooks(info *debug.BuildInfo) bool {
 	return false
 }
 
-// bazelBinary resolves commands declared by a Bazel test. Once enabled, a missing
-// declaration is an error rather than a host build of undeclared source.
 func bazelBinary(command string, getenv func(string) string) (string, bool, error) {
 	if getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		return "", false, nil
@@ -247,7 +228,6 @@ func Runfile(root, relative string) (string, error) {
 	return binary, nil
 }
 
-// buildDir is the one directory this process builds into, made on first use.
 func buildDir() (string, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -262,8 +242,6 @@ func buildDir() (string, error) {
 	return dir, nil
 }
 
-// envoyModule is the packages/envoy of RootEnv's checkout, or of the one holding the test's
-// working directory.
 func envoyModule() (string, error) {
 	root := os.Getenv(RootEnv)
 	if root == "" {

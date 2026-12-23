@@ -16,16 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// proberOptions are testOptions without anything only supervision reads: no provisioning token
-// source, no gh-files function for the roles, no store, no connection directory and no worker
-// stream.
 func proberOptions() Options {
 	opts := testOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
 	return opts
 }
 
-// asProber builds the rig's runtime with newProber, from options holding none of supervision's.
 func asProber() rigOption {
 	return func(g *rig, o *Options) {
 		g.prober = true
@@ -33,7 +29,6 @@ func asProber() rigOption {
 	}
 }
 
-// probeRunPattern is a Prober's probe run: eight hex characters drawn for each Prober.
 var probeRunPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
 // The prober takes Options that hold nothing only supervision reads, which the full runtime refuses.
@@ -210,13 +205,10 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 // reads them within the same wait.
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
-	// counts are the Prober's or the control's alone.
 	g := newProbeRig(t, nil).succeeds(okLine(3))
 	g.autoStart.Store(true)
 	g.spawn(rootSpec(t))
 	g.autoStart.Store(false)
-	// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
 	tick := 5 * time.Millisecond
 	opts := g.opts
 	opts.GitHubRefreshInterval = tick
@@ -244,9 +236,6 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since that wait gives up only after testwait.DefaultSpan, longer than that
-	// tick, or near the binary's deadline.
 	if control.gitHubRefresh != tick {
 		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
 	}
@@ -254,7 +243,6 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
 }
 
-// sandboxWrites are the verbs of every write to the Sandbox named name, in order.
 func sandboxWrites(g *rig, name string) []string {
 	var verbs []string
 	for _, w := range g.writes() {
@@ -265,7 +253,6 @@ func sandboxWrites(g *rig, name string) []string {
 	return verbs
 }
 
-// secretReads counts the Secret gets the rig has recorded.
 func secretReads(g *rig) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()

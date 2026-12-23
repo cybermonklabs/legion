@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// deliveryBranchVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const deliveryBranchVersion = 20261204000300
 
-// deliveryBranchRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const deliveryBranchRelease = "the delivery's branch"
 
 // The branch of the task a delivery's step is of (supervise.Delivery.Branch) reaches the store
@@ -65,11 +61,6 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set branch = 'legion/LEGION-214.b'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update pending_task_deliveries set branch before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
-	// The claim is written as the release before writes it, in the columns claims has at that
-	// version: today's claim writer (PutClaim) names columns later migrations add, such as
-	// start_plan_task (20261204140411_claim_start_plan_task), starting_since
-	// (20261205154717_claim_starting_since) and launch_failure_times
-	// (20261205212853_claim_launch_failure_times).
 	const token = "legion-LEGION-214-implementer"
 	if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)

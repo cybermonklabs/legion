@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// gateChangesOf is the designGate changes of key that the state rows of project that q sees name,
-// one entry for each row that names any, in sequence order, each read back through the outbox's own
-// decoder (DecodeOutboxPayload) and written as `step old→new`. A row that names a designGate change
-// beside a change of another field is an error: a gate write moves no other field.
 func gateChangesOf(t *testing.T, q stateQuerier, project, key string) []string {
 	t.Helper()
 	var rows []string
@@ -140,8 +136,6 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	}
 	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
-	// A failure below ends the test with the transaction open, and the store's pool waits for its
-	// connection when the test's cleanup closes it: the rollback is the cleanup's, before that close.
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "artifact-302", LatestVersion: 1,
 		ApprovedVersion: new(1), ApprovedMark: EventMark{Seq: 8, At: at}}))

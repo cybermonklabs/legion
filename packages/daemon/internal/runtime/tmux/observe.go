@@ -29,8 +29,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
 	go func() {
 		defer close(out)
-		// The period's timer is armed again as it fires, before the sweep it starts, so a sweep
-		// that outlasts the period is followed by the next at once, as a ticker's would be.
 		period := r.clock.NewTimer(r.probeInterval)
 		defer period.Stop()
 		for r.sweep(ctx, out) {
@@ -45,9 +43,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	return out, nil
 }
 
-// sweep reports every displaced locator (displacedObservation) and every pane replaced for the
-// pane user whose process has ended (endedReplacements), and lets each go, then probes every
-// watched process once, reporting false once ctx has ended.
 func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) bool {
 	for _, loc := range r.displacedLocators() {
 		select {
@@ -203,7 +198,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	return errors.Join(failures...)
 }
 
-// kill runs a kill-window or kill-pane, treating a target already gone as killed.
 func (r *Runtime) kill(ctx context.Context, argv []string, target string) error {
 	res, err := r.run(ctx, argv)
 	if err != nil {
@@ -215,14 +209,11 @@ func (r *Runtime) kill(ctx context.Context, argv []string, target string) error 
 	return nil
 }
 
-// ownedWindow is a window marked as this daemon's, with its last activity.
 type ownedWindow struct {
 	id       string
 	activity time.Time
 }
 
-// readUnknownWindows is every window in a list-windows listing marked with owner and not known
-// (tmux.ts:455-489). A row that cannot be timed is never a candidate.
 func readUnknownWindows(stdout, owner string, known map[string]bool) []ownedWindow {
 	var out []ownedWindow
 	for _, line := range strings.Split(stdout, "\n") {
@@ -239,16 +230,11 @@ func readUnknownWindows(stdout, owner string, known map[string]bool) []ownedWind
 	return out
 }
 
-// ownedPane is an unknown worker-shim pane in a window marked as this daemon's.
 type ownedPane struct {
 	id, window string
 	activity   time.Time
 }
 
-// readUnknownPanes is every pane in a list-panes -a listing whose window is marked with owner,
-// whose id is not known, and whose start command names `worker-shim` — every Legion process runs
-// inside one (tmux.ts:491-545). The start command is the one free-text column, so it is whatever
-// lies between the owner and the last column. A row that cannot be timed is never a candidate.
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
 	for _, line := range strings.Split(stdout, "\n") {

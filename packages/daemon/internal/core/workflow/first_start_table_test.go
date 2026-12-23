@@ -2,10 +2,6 @@ package workflow
 
 import "testing"
 
-// firstStartState is the copy's Faults/FirstStartRejoin.lean firstStartCase "ha": on a plan that attests, a
-// implements and passed at ha; d needs a, attests it (its one step tests), and stands running before its first
-// step (At 0, no wait). With started, d has entered that step (At 1), so its join of a is stale and it reads a
-// again.
 func firstStartState(started bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}

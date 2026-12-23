@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testPreloadModule stands for pi-legion's preload module, which a microVM pod's launcher names.
 const testPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 
 // Where its launcher names the agent's preload, as a microVM pod's does, the shim starts the agent
@@ -26,10 +25,8 @@ const testPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.T) {
 	shimPID := strconv.Itoa(os.Getpid())
 	for _, tc := range []struct {
-		name          string
-		env, provider []string
-		// agent is what the agent was started with, `<BUN_OPTIONS>|<parent>|<module>`, and renewer
-		// what the renewer was, `<BUN_OPTIONS>|<parent>`.
+		name           string
+		env, provider  []string
 		agent, renewer string
 	}{
 		{"a microVM pod's role whose pod sets options of its own",

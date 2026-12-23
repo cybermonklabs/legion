@@ -30,16 +30,12 @@ func TestRunPullRequestOfUsesTheSavedSelectionWithoutAnOwnPullRequest(t *testing
 	}
 }
 
-// runStart is the start of a run of place by agent at at, raising no entry, whose record names
-// the run's count of starts as its id.
 func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
 	return RunStart{Claim: agent, StartedAt: at, Record: func(ref StepRef) StepRecord {
 		return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: ref.Generation(), StartedAt: &at}
 	}}
 }
 
-// start begins one run of place on issue, run by agent at at, through StartRun, and answers the
-// run.
 func start(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent claim.Token, at time.Time) Run {
 	t.Helper()
 	run, err := NewStore().StartRun(t.Context(), tx, runTask(t, tx, issue, 1, place.Task), TaskPlace{Kind: place.Kind, Position: place.Place}, runStart(place, agent, at))
@@ -49,7 +45,6 @@ func start(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent claim.T
 	return run
 }
 
-// runTask supplies a stored identity for run fixtures that need no steps in their plan.
 func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
 	t.Helper()
 	if row, ok := readPlan(t, tx, issue, generation).TaskOf(task); ok {
@@ -65,8 +60,6 @@ func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 	return taskOf(t, tx, issue, generation, task).ID
 }
 
-// end ends the open run ref names through EndRun, naming no end commit, and fails unless it was
-// open.
 func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
 	t.Helper()
 	run, ended, err := NewStore().EndRun(t.Context(), tx, ref, "")
@@ -76,8 +69,6 @@ func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
 	return run
 }
 
-// runsOf is each row of step_starts of issue, `<kind> <place> <starts> <run>`, in the order of
-// task, kind, place and count.
 func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select kind || ' ' || place || ' ' || starts || ' ' || run from step_starts where issue = $1
@@ -223,7 +214,6 @@ func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		first := start(t, tx, "LEGION-1", testing3, tester, at)
-		// The refused insert aborts what it runs in, so it runs in a savepoint of its own.
 		nested, err := tx.Begin(t.Context())
 		if err != nil {
 			t.Fatalf("open a savepoint: %v", err)
@@ -577,7 +567,6 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 		}
 		return run, ran
 	}
-	// begin starts the run of step 1 of task at generation under keyed at at, through StartRun.
 	begin := func(tx pgx.Tx, generation uint64, task string, at time.Time) Run {
 		t.Helper()
 		place := StepPlace{Task: task, Kind: PlaceStep, Place: 1}
@@ -717,8 +706,6 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			worker := claim.Token("legion-legion-legion-1-" + string(tc.role))
 			place2 := StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
 			at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
-			// give writes version of the issue's plan at generation 1: its one task a, running at
-			// step 2, with a step of each of roles in order.
 			give := func(tx pgx.Tx, version int, roles ...string) {
 				t.Helper()
 				v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: version, ArtifactID: "doc", Source: PlanSourceOwner,
@@ -882,14 +869,11 @@ func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 						values ($1, $2, 'LEGION', $1, 'testing', 1, 'testing', 'A', 1)`, issue.key, issue.tree); err != nil {
 						t.Fatalf("record %s: %v", issue.key, err)
 					}
-					// A handoff commit each clear empties, which shows the clear reached the issue.
 					if _, err := tx.Exec(t.Context(), `insert into phases (issue, role, claim, handoff_commit, verdict)
 						values ($1, 'tester', '', 'head', '')`, issue.key); err != nil {
 						t.Fatalf("record the tester's row of %s: %v", issue.key, err)
 					}
 				}
-				// Runs that differ in every field: the root's third open, the child's fifth ended,
-				// and the other tree's issue's second uncounted.
 				for _, seed := range []struct {
 					key   string
 					count int
@@ -1072,8 +1056,6 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 	})
 }
 
-// everyRun is each row of step_starts with every column a write of a run can change, in the key's
-// order.
 func everyRun(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select to_jsonb(step_starts)::text
@@ -1088,14 +1070,10 @@ func everyRun(t *testing.T, tx pgx.Tx) []string {
 	return runs
 }
 
-// zeroControlPlace and zeroControlClaim are the place and the claim of the control run the
-// zero-identity tests start: an open run and its stored task, which every refusal leaves unchanged.
 var zeroControlPlace = StepPlace{Task: "default", Kind: "step", Place: 3}
 
 const zeroControlClaim claim.Token = "legion-legion-legion-1-tester"
 
-// zeroIdentityControl starts the control run of the zero-identity tests at at and answers it, with
-// a check that fails t, naming the call, where any run or the plan changed since.
 func zeroIdentityControl(t *testing.T, tx pgx.Tx, at time.Time) (Run, func(name string)) {
 	t.Helper()
 	open := start(t, tx, "LEGION-1", zeroControlPlace, zeroControlClaim, at)
@@ -1182,8 +1160,6 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				t.Fatalf("%s of the zero TaskID = %v, want it refused", op.name, err)
 			}
 			unchanged(op.name)
-			// Attempted SQL on a nil transaction panics. Probe it after the diagnostic refusal
-			// and unchanged-row checks, so a regressed guard fails by operation first.
 			if err := op.call(nil); !errors.Is(err, errNoTask) {
 				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
 			}
@@ -1247,7 +1223,6 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 					t.Fatalf("%s of %+v = %v, want it refused", op.name, ref, err)
 				}
 				unchanged(op.name)
-				// SQL on nil panics; the real-transaction probe above gives a diagnostic first.
 				if err := op.call(nil); !errors.Is(err, errNoRun) {
 					t.Fatalf("%s of %+v = %v, want the reference refused before SQL", op.name, ref, err)
 				}
@@ -1272,8 +1247,6 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 	implementing1 := StepPlace{Task: "a", Kind: "step", Place: 1}
 	const implementer claim.Token = "legion-legion-legion-1-implementer"
 	at := time.Date(2026, 11, 23, 15, 0, 0, 0, time.UTC)
-	// kept is what a run keeps of its start and its end: its count, its claim, its moment, where it
-	// stands and its two commits.
 	type kept struct {
 		starts     int64
 		claim      claim.Token
@@ -1390,7 +1363,6 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 		check("another generation has no run", tx, earlier, place, false, 0)
 		_, err = tx.Exec(ctx, `delete from pull_requests where issue = $1 and number = 41`, issue.Key)
 		must(t, err)
-		// The identity is still stored on the run; only the row reads answer none.
 		for _, read := range []func(context.Context, pgx.Tx, TaskID, TaskPlace) (*PullRequest, bool, error){
 			records.PullRequestOfLatestRun, records.PullRequestRowOfLatestRun,
 		} {

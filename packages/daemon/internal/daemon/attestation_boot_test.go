@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// queuedOpenAttestationsLine is the boot's line for the attestations of open runs it queued onto
-// Dispatch (workflowRuntime.openUncountedRuns).
 const queuedOpenAttestationsLine = "queued the attestations of open runs onto Dispatch"
 
 // The boot sends Dispatch an attestation an earlier release wrote: that release wrote
@@ -29,8 +27,6 @@ func TestTheBootQueuesTheAttestationAnEarlierReleaseWrote(t *testing.T) {
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, attestationIssue)
 	key, generation := attestationIssue.Key, attestationIssue.Generation
-	// What an earlier release wrote: an attestation on the issue's default plan, which
-	// putOutboxIssue stored, its task's step 3 attesting the task, and no outbox row of it.
 	if _, err := pool.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 		values ($1, $2, 'default', 'default', 3, 2, 1, 'implementation-a', 'joined-a', 'pass', '')`, key, int64(generation)); err != nil {
 		t.Fatalf("seed the attestation an earlier release wrote: %v", err)

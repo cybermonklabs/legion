@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// claimsToRefreshState is a state of a wave in flight: the lane has claims left to relaunch and
-// a wake of its own already waiting for one of them. The count and the wakes are the pair a
-// reader of a running wave needs, so the fixture of this band carries both.
 func claimsToRefreshState() State {
 	state := State{ClaimsToRefresh: 7, WakesWaiting: []WakeWaiting{}}
 	return state
@@ -29,8 +26,6 @@ func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
 	if !carried || count != 0 {
 		t.Fatalf("the drained state %s is served %s = %d (carried %v), want the key naming 0", drained, ClaimsToRefreshField, count, carried)
 	}
-	// Read on the wire rather than through the helper: 0 is the value, and `null` or an absent
-	// key is what a strict reader of this contract refuses.
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(drained, &wire); err != nil {
 		t.Fatalf("decode the state %s: %v", drained, err)
@@ -87,7 +82,6 @@ func TestABodyWithBothStripsCarriesNeitherKey(t *testing.T) {
 			wakesWaitingContract, ClaimsToRefreshField, claimsToRefreshContract, both)
 	}
 
-	// Between the two contracts: the wakes are served and the count is not.
 	between := stateFrom(t, state, statePodAddr+":4100", podClaims(claimsToRefreshContract-1))
 	wakes, carried := wakesServed(t, between)
 	if !carried || len(wakes) != 1 {
@@ -99,8 +93,6 @@ func TestABodyWithBothStripsCarriesNeitherKey(t *testing.T) {
 			claimsToRefreshContract-1, ClaimsToRefreshField, claimsToRefreshContract, between)
 	}
 
-	// And a caller at this contract is served both, which is what makes the two refusals above
-	// the strips' doing rather than a body that never carried either key.
 	at := stateFrom(t, state, statePodAddr+":4100", podClaims(DaemonAPIVersion()))
 	wakes, carried = wakesServed(t, at)
 	count, counted := claimsToRefreshServed(t, at)

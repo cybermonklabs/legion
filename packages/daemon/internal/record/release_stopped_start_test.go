@@ -30,18 +30,14 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// role, stands and generation are the role, phase and generation of the start the issue
-		// owes before the call, a start the release held, and by is who suspended that role's
-		// claim.
+		name       string
+		key        string
 		role       claim.Role
 		stands     phase.Phase
 		generation uint64
 		by         supervise.SuspendSource
-		// started is whether the call leaves that role a start of its own.
-		started bool
-		why     string
+		started    bool
+		why        string
 	}{
 		{name: "a tester's start an implementer's takes out", key: "LEGION-301", role: claim.RoleTester, stands: phase.Testing,
 			generation: 3, by: supervise.SuspendedByProjectRelease, started: true,
@@ -57,8 +53,6 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 			why: "a next change left the tester's start of generation 2 its claim's one start, which the outbox's generation fence would have run as a start with no task at generation 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The issue stands in implementing at generation 3 (issueFixture), where a head that
-			// started conflicting moved it, and this is the implementer's start of that move.
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing,
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
@@ -105,8 +99,6 @@ type startRow struct {
 	request SuperviseRequest
 }
 
-// startRows is every supervise row of issue, oldest first by id, each payload decoded as the
-// outbox decodes it (DecodeOutboxPayload), so a row this reads is one a lane can run.
 func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), "select "+outboxColumns+" from outbox where issue = $1 and kind = $2 order by id",
@@ -306,18 +298,14 @@ func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRo
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// owed, stands and generation are the role, phase and generation of the start the root
-		// owes before the call, whose role's claim the project release stopped; later and laterAt
-		// are the role and generation of the caller's start.
+		name       string
+		key        string
 		owed       claim.Role
 		stands     phase.Phase
 		generation uint64
 		later      claim.Role
 		laterAt    uint64
-		// want is the generation of the start the call leaves the owed role.
-		want uint64
+		want       uint64
 	}{
 		{name: "the architect's start at the tree's run that an implementer's takes out", key: "LEGION-341",
 			owed: claim.RoleArchitect, stands: phase.Accepting, generation: 2, later: claim.RoleImplementer, laterAt: 3, want: 2},

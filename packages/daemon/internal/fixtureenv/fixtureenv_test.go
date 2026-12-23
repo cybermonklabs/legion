@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// guardFailureChildEnv makes this package's test binary the child of
-// TestMustGuardEndsATestProcessWhoseGuardFails: with it set, TestMain runs the half of MustGuard
-// that a failed Guard reaches instead of the tests, so the parent can read what that child prints
-// and the status it ends on.
 const guardFailureChildEnv = "LEGION_FIXTUREENV_GUARD_FAILURE"
 
 // TestMain guards the test process, as the TestMain of every package whose tests run git or jj
@@ -62,10 +58,6 @@ func TestMustGuardEndsATestProcessWhoseGuardFails(t *testing.T) {
 	}
 }
 
-// guardChildCopyRefusal is why this process may start no copy of this test binary, nil when it
-// may. A process that has guardFailureChildEnv=1 was started as the guard's failing child, and
-// TestMain runs such a process as that child, so one that runs the tests runs in a build without
-// TestMain, and a copy started there would run the tests again.
 func guardChildCopyRefusal() error {
 	if os.Getenv(guardFailureChildEnv) == "1" {
 		return fmt.Errorf("this process has %s=1, so a test started it as the guard's failing child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", guardFailureChildEnv)
@@ -165,7 +157,6 @@ func TestTheSessionNamesArePinnedToTheirConstants(t *testing.T) {
 	}
 }
 
-// run runs argv in dir under env and returns its trimmed output and error.
 func run(dir string, env []string, argv ...string) (string, error) {
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = dir

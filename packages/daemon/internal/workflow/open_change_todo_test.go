@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// runningChange is a rig whose child closed with its merge known (closedChild), and whose next
-// change the controller's todo opened at changeGeneration with the controller's one request. The
-// child then stands at at with status, in the record and in Dispatch, as a run with no plan rows
-// stands once the status of its phase has reached Dispatch, held with hold where hold is not nil.
-// It answers the rig, that request, and the child's gates as they stand.
 func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hold) (*waitRig, requestSeen, map[record.DesignStep]record.DesignGate) {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -33,7 +28,6 @@ func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hol
 	return rig, requests[0], gatesOf(t, rig.pool, waitChild)
 }
 
-// reassertions is how many of issue's status rows set status back (record.ReassertStatusRow).
 func (r *waitRig) reassertions(issue, status string) int {
 	r.t.Helper()
 	var count int

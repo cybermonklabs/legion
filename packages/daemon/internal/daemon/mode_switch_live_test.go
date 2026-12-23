@@ -44,7 +44,6 @@ import (
 
 const msArmEnv = "LEGION_E2E_MODE_SWITCH_ARM"
 
-// msSpec is a root's spec as the person writes it, in the outline a spec request reads.
 const msSpec = `## Summary
 
 The notes service keeps a person's notes; this change lets a person tag a note.
@@ -172,8 +171,6 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 	w.keepJSON("report.json", report)
 }
 
-// msAwaitCall waits up to within for pane's architect to have made a legion call of op and been
-// answered, and notes the answer; it fails the step at register where none came.
 func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 	var answer string
 	if !testwait.Holds(within, time.Second, func() bool {
@@ -192,11 +189,6 @@ func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 	w.note("the %s root's architect called legion %s and was answered %q", pane, op, archHead(answer, 400))
 }
 
-// msScript is the architects' script: the approved root's registers its gate at version 1 and,
-// once told design-approved, releases its child; the waiting root's requests approval of version
-// 1, registers the gate there and waits; the child's architect and every worker wait. The
-// design-approved notice can come with other Envoy messages in one turn (a catch-up before it, a
-// children-first after it), so the approved root reads it among the turn's recent messages.
 func (w *archWorld) msScript(approved, waiting, child archIssue) {
 	w.stand.set("approved", func(req *archRequest) archAnswer {
 		switch {

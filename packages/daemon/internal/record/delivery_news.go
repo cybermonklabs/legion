@@ -26,18 +26,9 @@ import (
 // row and writes nothing else. So the prompt that carried an item is the one thing that says the
 // audience took it, and a delivery retired unconfirmed tells nothing.
 type DeliveryNews struct {
-	// Task is the start's own text, before any news: the task the start would carry had nothing
-	// been owed. The send renders the news after it, so a phase start whose every item stopped
-	// standing is sent as this text alone. A news-only start may carry none, and is then its news
-	// alone. Whether the start was queued for the news alone is the delivery's own mark
-	// (supervise.Delivery.NewsOnly, pending_task_deliveries.news_only), never this news's.
-	Task string `json:"task"`
-	// Items is each step's approved version the delivery tells, each to one audience of one issue.
-	Items []DeliveryNewsItem `json:"items,omitempty"`
-	// Openings is each audience the delivery says the gate's state to in place of the opening's
-	// role message: one whose told row owed the opening when the delivery took it on
-	// (DesignTold.OpeningOwed), so its news leads with the gate sentence.
-	Openings []DeliveryOpening `json:"openings,omitempty"`
+	Task     string             `json:"task"`
+	Items    []DeliveryNewsItem `json:"items,omitempty"`
+	Openings []DeliveryOpening  `json:"openings,omitempty"`
 }
 
 // Empty says whether the news tells nothing: no item and no opening. A delivery carries no such news.
@@ -55,41 +46,16 @@ func (n DeliveryNews) Empty() bool {
 // function design_news_known), so a credit counted from a version another credit gave reaches
 // nothing once that credit is given back.
 type DeliveryNewsItem struct {
-	Issue    string         `json:"issue"`
-	Audience DesignAudience `json:"audience"`
-	// Agent is the agent whose holder record the item raises (DesignTold.Agent, the record ToldRow
-	// answers for the agent of a step of Issue): the agent the delivery's claim runs, or the agent of
-	// the accepting step of an issue its architect holds in accepting, and "" for the issue's own
-	// record, which an agent with no record of its own reads and raises. A confirmed credit raises
-	// that record and no other (the SQL function design_news_told_in). It is "" for the architect's
-	// item. On an item written before store migration 20261201070351_design_news_agents, that
-	// migration names the agent of its delivery's claim, or "" where that claim is an architect's.
-	Agent    claim.Agent `json:"agent,omitempty"`
-	Step     DesignStep  `json:"step"`
-	Artifact string      `json:"artifact"`
-	From     *int        `json:"from"`
-	To       int         `json:"to"`
-	// Generation is the generation of Issue, and TreeGeneration the generation of the root of the
-	// tree Issue stood in, when the item was rendered (Issue.Generation of each): the run the news
-	// was told to. A clear of a generation (Postgres.ClearGeneration, ClearTreeGeneration) deletes
-	// what the holders of each issue it covers took, and the write beside it raises one of the two:
-	// a child set back to todo (workflow's ReenterChild) and an issue moved into another tree
-	// (workflow's moveIntoTree) raise the issue's own, and a root set back to todo (admit's
-	// readmit) raises the root's, which every member of its tree reads as its tree's. So an item
-	// counts as a credit, and folds into a told row, only while both still equal the record's (the
-	// SQL function design_news_current): news told to a run that is over tells the next run
-	// nothing, and stays owed to it.
-	Generation     uint64 `json:"generation"`
-	TreeGeneration uint64 `json:"tree_generation"`
-	// HistoryUnread is the unread review history the item was attached with (DesignHistoryUnread):
-	// a start attaches an item whose told row knows no version only while the record holds that
-	// history unread and no reconcile of its tree is pending, and attaches it with this. Every later
-	// send of the delivery tells the item by it, whatever the record has done since, until the told
-	// row knows a version whose change set is recorded, which the send tells instead; so a re-send
-	// never loses what the start attached. Nil for an item that names its pair, and for an item of a
-	// delivery written before the field was, which the send reads as a start reads the record (the
-	// daemon's readNewsAtSend).
-	HistoryUnread *DeliveryHistoryUnread `json:"history_unread,omitempty"`
+	Issue          string                 `json:"issue"`
+	Audience       DesignAudience         `json:"audience"`
+	Agent          claim.Agent            `json:"agent,omitempty"`
+	Step           DesignStep             `json:"step"`
+	Artifact       string                 `json:"artifact"`
+	From           *int                   `json:"from"`
+	To             int                    `json:"to"`
+	Generation     uint64                 `json:"generation"`
+	TreeGeneration uint64                 `json:"tree_generation"`
+	HistoryUnread  *DeliveryHistoryUnread `json:"history_unread,omitempty"`
 }
 
 // DeliveryHistoryUnread is what a delivery carries of an unread review history

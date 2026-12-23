@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapHelperPlan is the helper's shim: the stub daemon's socket, the fake Oh My Pi's environment,
-// and whether the shim reaps orphans.
 type reapHelperPlan struct {
 	Address string
 	Env     []string
@@ -94,8 +92,6 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	}
 }
 
-// reapHelper is one running TestReapingShimHelper: its process, its output, and its wait, which a
-// goroutine of its own makes from the start, so the test and its cleanup only ever read its end.
 type reapHelper struct {
 	cmd    *exec.Cmd
 	out    *syncBuffer
@@ -103,10 +99,6 @@ type reapHelper struct {
 	waited error
 }
 
-// startReapHelper starts TestReapingShimHelper with plan. It takes the binary from fakeOMPCopy, so
-// a process started as the fake OMP that runs the tests (a build without TestMain) fails here
-// before it starts a helper, which would start a fake OMP of its own (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md, "A Go test
-// that starts a copy of its own test binary").
 func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	t.Helper()
 	self := fakeOMPCopy(t)
@@ -135,7 +127,6 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	return h
 }
 
-// wait waits for the helper with testwait.Receive and answers the status its shim.Run returned.
 func (h *reapHelper) wait(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, "the helper's shim to end", h.done)
@@ -157,7 +148,6 @@ func (h *reapHelper) wait(t *testing.T) int {
 	return code
 }
 
-// parentOf reads pid's parent from /proc.
 func parentOf(pid int) (int, error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -170,9 +160,6 @@ func parentOf(pid int) (int, error) {
 	return strconv.Atoi(fields[1])
 }
 
-// awaitOrphanReaped waits for pid to leave /proc, which it does once the shim, its parent, has
-// reaped it while the agent still runs. A wait that gives up names what /proc read of it last: a
-// zombie is an orphan that exited and that no one reaped.
 func awaitOrphanReaped(t *testing.T, pid int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the orphan %d to be reaped by the shim", pid), func() (string, bool) {

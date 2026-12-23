@@ -13,20 +13,8 @@ import (
 // pane's `legion worker-shim` runs after `--`, and how a live pane running it is told from any other
 // process.
 type Launcher interface {
-	// Launch is spec's inner command and the -e pairs its pane carries beside every pane's, with
-	// whatever the harness keeps under the state directory for the claim made. promptFile is the
-	// file launch wrote the claim's composed prompt to (runtime.WriteSystemPrompt), which the
-	// command names as the agent's system prompt.
 	Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error)
-	// Marker is what the command line of a pane's process holds while the pane runs this harness:
-	// the last tier of verifyPane (runsAgent).
 	Marker() string
-	// SessionsDir is the directory under which the harness, started for spec's claim in a pane
-	// whose environment is env (the pane's: the daemon's own environment less the names Legion
-	// owns, what the runtime sets, and the operator's pane variables) in workDir, keeps
-	// its sessions, one folder per working directory: where a resume looks for a recorded session
-	// that was carried onto this host from elsewhere (sessionFileOf), and for the file of a
-	// session the claim recorded by its id alone (sessionFileByID).
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
@@ -75,8 +63,6 @@ func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]strin
 	return ompdirs.SessionsDir(env, workDir)
 }
 
-// agentMarkers are the markers of launchers, sorted, and the harnesses they run as one phrase, in
-// the order their names sort: what verifyPane accepts and what it says a pane is not running.
 func agentMarkers(launchers map[runtime.Backend]Launcher) (markers []string, agents string) {
 	var names []string
 	for backend, launcher := range launchers {

@@ -48,13 +48,10 @@ func Above(issue Issue, members []Issue) []Issue {
 	return Ancestors(issue, byKey(members))
 }
 
-// descends says whether member hangs under key, through the one parent-chain walk (Ancestors)
-// over byKey.
 func descends(member Issue, key string, byKey map[string]Issue) bool {
 	return slices.ContainsFunc(Ancestors(member, byKey), func(above Issue) bool { return above.Key == key })
 }
 
-// byKey indexes members by their key, which every rule here reads the parent chain over.
 func byKey(members []Issue) map[string]Issue {
 	indexed := make(map[string]Issue, len(members))
 	for _, member := range members {

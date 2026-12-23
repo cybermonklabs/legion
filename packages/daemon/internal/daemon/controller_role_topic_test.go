@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// legionController is project legion's controller role (claim.ControllerToken), and
-// controllerRoleTopic its role topic, notifications.role.legion-<project>-controller
-// (notify.RoleTopicPrefix and claim.ControllerToken), written out so that a change of either is a
-// change these tests read.
 const (
 	legionController    = "legion-legion-controller"
 	controllerRoleTopic = "notifications.role." + legionController
@@ -53,10 +49,8 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	clock := time.Now().UTC()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
 	enqueueOutbox(t, pool, records, row)
-	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
 	key := rowKey(t, pool, row.ID)
-	// At debug, since settle logs a row's second wait there (the wait's first attempt is at INFO).
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -303,16 +297,6 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	}
 }
 
-// controllerRoleListener is the Envoy listener's two routes as a controller notice meets them:
-// the role lookup (GET /v1/roles/<role>, as roleGetHandler and writeRoleHolderError answer it)
-// and the publish (POST /v1/messages/publish). It names one holder of every role, in one state:
-// none at first, which is the 404 of a role no claim names; `live`, which is the 200; or any
-// other state, which is the 404 of a lapsed holder in that state. A publish to a role topic is
-// answered as the listener answers keep: false, by that same holder: a live one takes it with
-// 200, and every other answer is the lookup's 404, which stores nothing. A publish to any other
-// topic is taken. Once a test calls lapseAtPublish, every publish, to any topic, is answered as
-// the 404 of a lapsed holder in that state, whatever the lookup says. Every publish asked for is
-// recorded (attemptedTopics), and every publish taken (publishes).
 type controllerRoleListener struct {
 	mu        sync.Mutex
 	holder    string
@@ -332,23 +316,18 @@ type controllerRolePublish struct {
 
 func newControllerRoleListener() *controllerRoleListener { return &controllerRoleListener{} }
 
-// answer is the holder every role lookup and role publish names from now on.
 func (l *controllerRoleListener) answer(holder, state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holder, l.state = holder, state
 }
 
-// lapseAtPublish makes every publish from now on be answered as a lapsed holder in state: the
-// answer of a holder whose live window ended between the outbox's read of the role and its
-// publish.
 func (l *controllerRoleListener) lapseAtPublish(state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.lapse = state
 }
 
-// attemptedTopics is the topic of every publish asked for, taken or not.
 func (l *controllerRoleListener) attemptedTopics() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -403,7 +382,6 @@ func (l *controllerRoleListener) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// writeHolder is the role lookup's answer for role, by the holder the listener names.
 func (l *controllerRoleListener) writeHolder(w http.ResponseWriter, role string) {
 	switch {
 	case l.holder == "":

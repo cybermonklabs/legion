@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// pausedPipeRead lets the first empty-pipe read park normally, then holds the next read before
-// its callback starts. A write is now in the kernel pipe but the reader has not been scheduled
-// to consume it: the exact gap that a channel receive or the parked flag alone cannot observe.
 type pausedPipeRead struct {
 	syscall.RawConn
 	entered, release chan struct{}
@@ -91,7 +88,6 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 }
 
 func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
-	// Each case starts from an empty pipe, which a probe that worked would report as empty.
 	for _, tc := range []struct {
 		name   string
 		closed bool

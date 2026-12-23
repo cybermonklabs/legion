@@ -46,10 +46,9 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 		}
 	}
 	for _, row := range []struct {
-		name string
-		dir  func(stateDir string) string
-		make func(t *testing.T, stateDir string) error
-		// standing is the mode the writer leaves a directory at that stood at 0755 before it ran.
+		name     string
+		dir      func(stateDir string) string
+		make     func(t *testing.T, stateDir string) error
 		standing uint32
 	}{
 		{

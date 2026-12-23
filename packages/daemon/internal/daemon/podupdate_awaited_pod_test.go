@@ -1,20 +1,5 @@
 package daemon
 
-// The update round over a pod a claim's launch waits on (dispatch://INFRA-4425 R4). Under
-// dispatch_token_broker with no dispatch_token_transition_file, a launch that would keep a live
-// pod built before the exchange identity is refused (runtime.AwaitingPodRound), and the claim
-// records no process while it waits: its machine keeps the pod the refusal named instead
-// (supervise.Claim.AwaitsPod). For each claim it groups that records no process, the sweep reads
-// that pod off the claim's machine (reconcilePodUpdates), so the round opens over it, waits on no
-// answer of the claim, and replaces the pod through it where no claim records a process there;
-// the claim's next try, within a minute, comes up in the pod that replaced it. The end-to-end
-// cases drive the pod-update rig of podupdate_test.go; the rows hold each reader alone.
-//
-// That the launch after the round carries no Dispatch token is the Sandbox runtime's to show,
-// since no runtime fake builds a pod: internal/runtime/sandbox's
-// TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity replaces the pod
-// through the refusal's own locator and reads the start of the launch after it.
-
 import (
 	"context"
 	"errors"
@@ -35,22 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// podUpdateExchangeDrift is what the Sandbox runtime's PodDrift reports of a pod built before the
-// exchange identity, under dispatch_token_broker with no dispatch_token_transition_file named
-// (movedExchangeIdentity): the drift a round over such a pod is opened for, spelled as drift.go
-// builds it. It opens on runtime.BreakingDrift: there a launch into the pod is refused until its
-// round replaces it, and that is the one case in which a drift of the exchange identity breaks the
-// pod (R7 of #5285, spec v26), so a round over it replaces the pod after the read of its workspace
-// whatever the read finds. TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused
-// reads that reason off the real PodDrift, and each drift of the identity that does not break.
 const podUpdateExchangeDrift = runtime.BreakingDrift + "agent-secrets-exchange (unset), now audience=legion-broker-exchange expiry=3600s path=token"
 
-// podRoundRetry is how long a start refused for want of its pod's round waits before it is tried
-// again (supervise's podRoundRetry): the wait a test fires to run that retry.
 const podRoundRetry = time.Minute
 
-// awaitedLocator is the pod the Sandbox runtime's refusal of token's launch names: the locator a
-// process of token's claim in pod would have had, at the refused launch's generation.
 func awaitedLocator(token claim.Token, pod string, generation uint64) runtime.Locator {
 	loc := *podUpdateLocator(token, podUpdateIssue, pod)
 	sandbox := *loc.Sandbox
@@ -59,9 +32,6 @@ func awaitedLocator(token claim.Token, pod string, generation uint64) runtime.Lo
 	return loc
 }
 
-// awaitingRound is the Sandbox runtime's refusal of token's launch into pod for want of its update
-// round (runtime.AwaitingPodRound), at the launch's own generation: the one refusal every helper of
-// these tests makes a launch answer (refuseUntilReplaced, refuseLaunches).
 func awaitingRound(token claim.Token, pod string, generation uint64) error {
 	return fmt.Errorf("launch %s: %w", token, &runtime.AwaitingPodRound{
 		Pod:    awaitedLocator(token, pod, generation),
@@ -69,11 +39,6 @@ func awaitingRound(token claim.Token, pod string, generation uint64) error {
 	})
 }
 
-// refuseUntilReplaced makes every launch of role's claim, a Resume or a Spawn, the Sandbox
-// runtime's refusal of a launch into podUpdatePod (awaitingRound), at that launch's own
-// generation, until a pod has been replaced: a runtime refuses such a launch at every try while
-// the kept pod stands. Once a ReplacePod has run, a launch goes through, and a Resume answers what
-// ScriptResume queued.
 func (r *podUpdateRig) refuseUntilReplaced(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -93,12 +58,6 @@ func (r *podUpdateRig) refuseUntilReplaced(role claim.Role) {
 	r.rt.OnResume, r.rt.OnSpawn = refuse("Resume"), refuse("Spawn")
 }
 
-// refusedFirstLaunch is role's first launch, as a claim the boot restored queued with no process
-// makes it, answered with the runtime's wait for its pod's round: the release of the boot's
-// launch_uncertain settles the claim before its start, as the daemon's unfinished-launch path
-// does (launchUnfinishedClaim), and the spawn that follows is refused. A test makes the runtime
-// refuse it first (refuseUntilReplaced, refuseLaunches). It holds the claim to no session and no
-// process after it, waiting on the pod the refusal named.
 func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -118,9 +77,6 @@ func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	}
 }
 
-// diesRefused is role's process dying, and the relaunch that death raises refused by the runtime
-// for want of the pod's round: the claim is left launching with no process, its machine keeping
-// the pod the refusal named.
 func (r *podUpdateRig) diesRefused(role claim.Role) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -142,8 +98,6 @@ func (r *podUpdateRig) diesRefused(role claim.Role) {
 	}
 }
 
-// retryLaunch runs the minute's retry of every start the runtime refused for want of its pod's
-// round, as the machines' timers do, and waits for each decision it starts.
 func (r *podUpdateRig) retryLaunch() {
 	r.t.Helper()
 	if fired := r.clock.fire(podRoundRetry); fired == 0 {
@@ -174,8 +128,6 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	if c := rig.claimOf(claim.RoleImplementer); c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
 		t.Fatalf("after a refused retry the claim is at %+v waiting on %+v, want no process and the same pod", c.Locator, c.AwaitsPod)
 	}
-	// The pod the round replaces is the one the last refusal named, at that refused try's own
-	// generation (refuseUntilReplaced).
 	resumes := rig.rt.CallsOf("Resume")
 	refused := resumes[len(resumes)-1].Spec.Generation
 
@@ -286,7 +238,6 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 		Role: string(role), Claim: string(rig.tokens[role]), Kind: pods.WakePause, At: at, Pause: pause})
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
 
-	// A claim still trying to start in the old pod prevents a round from opening.
 	rig.tick()
 	if c := rig.claimOf(role); c.UpdateRound != "" {
 		t.Fatalf("round = %q while the old pod's role has not yielded, want no round", c.UpdateRound)
@@ -342,14 +293,11 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 	fails := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }
 	nowFindsWork := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, nil); findsWork(rig) }
 	for _, tc := range []struct {
-		name string
-		// before records a decline of the pod before the launch waits; read scripts the first
-		// round's read, and retry, where it is set, the read of the round an hour later.
+		name        string
 		before      func(rig *podUpdateRig)
 		read, retry func(rig *podUpdateRig)
-		// found is what the first notice says the read found; retried is each notice after the retry.
-		found   string
-		retried []string
+		found       string
+		retried     []string
 	}{
 		{name: "the_read_finds_work", read: findsWork, found: work},
 		{name: "the_read_fails_and_fails_again", read: fails, found: unread, retry: fails, retried: []string{unread}},
@@ -440,8 +388,6 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 	}
 }
 
-// declines records decline of the rig's issue as the update round's keep records it
-// (store.Store.DeclinePodReplacement).
 func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {
 	r.t.Helper()
 	if _, err := r.st.DeclinePodReplacement(r.ctx, r.s.plan.project, podUpdateIssue, decline); err != nil {
@@ -490,23 +436,6 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 	}
 }
 
-// replacedThroughAProcessBesideAWaitingClaim carries a round to its replacement through the
-// tester's process, beside waiting, whose process died in the pod and whose relaunch the runtime
-// refused for want of the pod's round (diesRefused): a member of the round with a session whose
-// launch waits on the pod (awaitsRoundPod), which has not answered and has no process to answer
-// with. The round waits on no answer of it (waitingClaims) and passes over no claim, so it ends on
-// the tester's answer. work is what a read of the issue's workspace finds, and drift is the drift
-// the round is opened for. A read that finds work keeps the pod only over a drift its roles can
-// keep working under (roundKeeps, R7 of #5285). The drift the waiting claim's refusal stands for,
-// the exchange identity's under dispatch_token_broker with no transition file
-// (podUpdateExchangeDrift), is not one: every launch into the pod is refused until its round
-// replaces it (spec v26). A caller whose read finds work opens the round over a drift that breaks
-// the pod (roundBreakingDrift) all the same, which is replaced whatever the read found.
-// notWaited is each other claim of the issue, a claim with a session that the round neither asks
-// nor waits for and that does not answer it: a failed claim. It holds that the pod is replaced
-// once, through the tester's process, and that the replacement's one line names the roles of
-// notWaited under notWaitedFor and waiting under waitingOnThePodNotWaitedFor, and it returns the
-// rig and that line.
 func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, work runtime.WorkspaceWork, drift string, waiting claim.Role, notWaited ...podUpdateRole) (*podUpdateRig, map[string]any) {
 	t.Helper()
 	rig := newPodUpdateRig(t, append([]podUpdateRole{readyWorker(waiting), readyWorker(claim.RoleTester)}, notWaited...)...)
@@ -539,9 +468,6 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, work runtime.Works
 	return rig, line
 }
 
-// wantReadThroughTheTester holds the replacement beside a waiting claim to one read of the
-// workspace, made through the tester, whose process the pod is replaced through, and named on the
-// line as found, which is "found work" or "found no work".
 func wantReadThroughTheTester(t *testing.T, rig *podUpdateRig, line map[string]any, found string) {
 	t.Helper()
 	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Issue != podUpdateIssue || reads[0].Token != mustClaimToken(t, podUpdateIssue, claim.RoleTester) {
@@ -780,17 +706,8 @@ func TestPodUpdateReadsThroughTheLauncherForAClaimWhoseLaunchWaitsOnThePod(t *te
 	wantToldTaken(t, rig, holdName(t, claim.RoleImplementer)+" (launching)", holdName(t, claim.RolePlanner)+" (suspended)")
 }
 
-// toldTakenRoles is the sentence of the issue's architect's workspace-taken notice that names the
-// roles whose work a replacement may have taken (workspaceTakenMessage, R7 of #5285): the claims
-// no role was asked to push for (notAskedToPush), of a replacement through a process, or the
-// members that had not answered (lostClaims), of any other replacement.
 const toldTakenRoles = "These roles had not answered the round, and no process of these roles ran in the pod: "
 
-// wantToldTaken holds the rig to the one workspace-taken notice that a replacement over a read
-// that found work or failed queues for the issue's architect (roundReplaced, finishReplacement),
-// with named in that order under toldTakenRoles. Each entry is a claim label with its state.
-// The issue itself gets no message; the architect is told what the replacement took.
-// It answers the notice.
 func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	t.Helper()
 	if messages := rig.messages(); len(messages) != 0 {
@@ -838,13 +755,8 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	}
 }
 
-// waitingGeneration is the generation of the refused launch each claim waitingOn builds waits at:
-// the generation of its awaited pod's locator (awaitedLocator).
 const waitingGeneration = 2
 
-// waitingOn is role's claim of the rig's issue with no process, its launch waiting on pod
-// (supervise.Claim.AwaitsPod) at waitingGeneration, in round where round is not "", and with a
-// session where session says so.
 func waitingOn(t *testing.T, role claim.Role, pod, round string, session bool) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
@@ -856,8 +768,6 @@ func waitingOn(t *testing.T, role claim.Role, pod, round string, session bool) s
 	return c
 }
 
-// runningIn is role's claim of the rig's issue, ready with a session and a process in pod, in
-// round where round is not "".
 func runningIn(t *testing.T, role claim.Role, pod, round string) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
@@ -865,9 +775,6 @@ func runningIn(t *testing.T, role claim.Role, pod, round string) supervise.Claim
 		Session: "ses_" + string(role), Locator: podUpdateLocator(token, podUpdateIssue, pod), UpdateRound: round}
 }
 
-// registeredIn is c with set as the pods an agent of it registered a session in, as its machine
-// knows them (supervise.Claim.RegisteredPods), which the sweep reads off the machine
-// (reconcilePodUpdates). A claim waitingOn and runningIn build carries an empty, known set.
 func registeredIn(c supervise.Claim, set supervise.RegisteredPods) supervise.Claim {
 	c.RegisteredPods = set
 	return c
@@ -955,7 +862,6 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	answeredIt := registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod)
 	signalled := podUpdateStart
 	answeredIt.UpdateSignalledAt = &signalled
-	// released is a claim an idle release suspended, with its session, as the release leaves it.
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
 			Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
@@ -966,9 +872,7 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 			Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: round}, set)
 	}
 	for name, tc := range map[string]struct {
-		claim supervise.Claim
-		// earlierWork is whether the disk of the round's pod holds work from before the pod, here
-		// an idle release's (roundPodHoldsEarlierWork).
+		claim                                                  supervise.Claim
 		earlierWork                                            bool
 		posted, waiting, lost, unwaited, waitingLost, notAsked bool
 	}{
@@ -1062,8 +966,7 @@ func TestTheRoundReplacesThePodThroughAClaimWhoseLaunchWaitsOnIt(t *testing.T) {
 	for name, tc := range map[string]struct {
 		group []supervise.Claim
 		want  *supervise.Claim
-		// at is the locator the runtime is asked through for want.
-		at runtime.Locator
+		at    runtime.Locator
 	}{
 		"only a claim that waits on the pod": {group: []supervise.Claim{waiting}, want: &waiting,
 			at: awaitedLocator(waiting.Token, podUpdatePod, waitingGeneration)},
@@ -1117,9 +1020,6 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued})
 	token := rig.tokens[claim.RoleImplementer]
 	rig.drifts(podUpdateExchangeDrift)
-	// The runtime refuses each start of the implementer for the identity until the retry is let
-	// through to the fake's own launch, which asks RoundPodEnds of the live pod first, as the
-	// Sandbox runtime does.
 	var letThrough atomic.Bool
 	rig.rt.OnSpawn = func(context.Context) error {
 		if letThrough.Load() || len(rig.rt.CallsOf("ReplacePod")) > 0 {
@@ -1156,8 +1056,6 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 		t.Fatalf("the sweep that opened the round replaced the pod through the implementer %+v, want no replacement before the next sweep: the retry is to come first", calls)
 	}
 
-	// The retry reaches the fake's own launch into the round's pod, which asks the daemon's hook
-	// (roundPodEndsAtLaunch) before it keeps the pod.
 	conn := fake.NewConn()
 	rig.conns.Register(token, conn)
 	rig.workers[claim.RoleImplementer] = conn
@@ -1207,9 +1105,6 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 	)
 	implementer, tester := rig.tokens[claim.RoleImplementer], rig.tokens[claim.RoleTester]
 	rig.drifts(podUpdateExchangeDrift)
-	// The runtime refuses each start of either claim for the identity until the test lets that
-	// claim's retry through to the fake's own launch, which asks RoundPodEnds of a live pod first
-	// and builds a new pod for a launch into one that was replaced, as the Sandbox runtime does.
 	var letImplementer, letTester atomic.Bool
 	rig.rt.OnSpawn = func(context.Context) error {
 		spawns := rig.rt.CallsOf("Spawn")
@@ -1255,7 +1150,6 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 		rig.workers[role] = conn
 	}
 
-	// The implementer's retry replaces the round's pod; the tester's, refused again, waits.
 	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(implementer, podUpdateIssue, podUpdatePod)})
 	letImplementer.Store(true)
 	rig.retryLaunch()
@@ -1264,7 +1158,6 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 	}
 	rig.awaitClaim(claim.RoleImplementer, "its retry to record a process", func(c supervise.Claim) bool { return c.Locator != nil })
 
-	// The tester's next retry, before any sweep, comes up in the pod that replaced the round's.
 	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)})
 	letTester.Store(true)
 	rig.retryLaunch()
@@ -1313,8 +1206,6 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	)
 	implementer, tester := rig.tokens[claim.RoleImplementer], rig.tokens[claim.RoleTester]
 	rig.drifts(podUpdateExchangeDrift)
-	// The runtime refuses each start of the implementer for the identity until the test lets its
-	// retry through, once the round's pod has gone.
 	var letImplementer atomic.Bool
 	rig.rt.OnSpawn = func(context.Context) error {
 		spawns := rig.rt.CallsOf("Spawn")
@@ -1345,7 +1236,6 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	rig.awaitAsked(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-	// The pod dies: the tester is relaunched by its session into the pod in its place.
 	ended := rig.claimOf(claim.RoleTester).Locator
 	if ended == nil {
 		t.Fatal("the tester records no process to end with its pod")
@@ -1359,7 +1249,6 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	}})
 	rig.awaitClaim(claim.RoleTester, "its relaunch into the new pod", func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
 
-	// The implementer's next retry comes up in the new pod too.
 	implementerConn := fake.NewConn()
 	rig.conns.Register(implementer, implementerConn)
 	rig.workers[claim.RoleImplementer] = implementerConn
@@ -1369,7 +1258,6 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	if c := rig.awaitClaim(claim.RoleImplementer, "its retry to record a process", func(c supervise.Claim) bool { return c.Locator != nil }); podOf(c.Locator) != podUpdateReplacementPod {
 		t.Fatalf("the implementer came up in pod %q, want the pod that replaced the round's, %s", podOf(c.Locator), podUpdateReplacementPod)
 	}
-	// The pod both relaunches came up in was built from the configuration the runtime has now.
 	rig.rt.ScriptPodDrift(implementer)
 	rig.rt.ScriptPodDrift(tester)
 

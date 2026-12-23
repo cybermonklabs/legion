@@ -118,10 +118,9 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		operation string
-		yield     bool
-		// took is every record the finish takes, oldest first, and standing every record left.
+		name           string
+		operation      string
+		yield          bool
 		took, standing []string
 	}{
 		{name: "a_round's_act_on_the_pod", operation: "round-a",
@@ -149,8 +148,6 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 				}
 			}
 			var handed []PodReplacement
-			// moved is the record the yield answers for the record it yields to, and onto that record
-			// and the two records, oldest first, the yield was handed.
 			moved := []byte(`{"moved": "round-a"}`)
 			var onto []string
 			var yield func(onto PodReplacement, both []PodReplacement) ([]byte, error)
@@ -256,15 +253,11 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	}
 }
 
-// awaitLockWait waits until a session of st's database waits on a lock.
 func awaitLockWait(t *testing.T, st *Store) {
 	t.Helper()
 	awaitLockWaitUnless(t, st, nil, "")
 }
 
-// awaitLockWaitUnless is awaitLockWait for a call that should wait on that lock: where ended
-// answers first, the call ended without waiting, and the test fails at once with failed and the
-// call's error rather than at the wait's 10 s bound. A nil ended is awaitLockWait.
 func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed string) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -282,8 +275,6 @@ func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed str
 	}
 }
 
-// workspaceTaken is the notice a finish asks for: a workspace-taken notice to rootIssue's
-// architect. It keeps in handed, where it is not nil, the records the finish took.
 func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacement) (*IdleReleaseRow, error) {
 	t.Helper()
 	row, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceTakenNotice, Role: claim.RoleArchitect,
@@ -299,7 +290,6 @@ func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacemen
 	}
 }
 
-// workspaceTakenQueued is how many workspace-taken notices to rootIssue the outbox holds.
 func workspaceTakenQueued(t *testing.T, st *Store) int {
 	t.Helper()
 	var queued int
@@ -310,8 +300,6 @@ func workspaceTakenQueued(t *testing.T, st *Store) int {
 	return queued
 }
 
-// operationsStanding is the operation of every record of a pod replacement that stands, oldest
-// first.
 func operationsStanding(t *testing.T, st *Store) []string {
 	t.Helper()
 	standing, err := st.PodReplacements(context.Background(), "legion")

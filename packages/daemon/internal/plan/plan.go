@@ -52,12 +52,7 @@ func BuiltinTypes() []Type {
 // empty for a fresh agent, and whether it runs together with the step before it.
 type Step struct {
 	Role, Key string
-	// Together says that the step runs together with the step at the place before it, which a
-	// plan writes as JoinMark between the two steps' words (`tester+reviewer`): true for each step
-	// of a join but its first, false for every other step, the first step of a task among them.
-	// Each step of a join keeps its own place, its own role and its own phase (Line), and the join
-	// stands at the phase of its first step.
-	Together bool
+	Together  bool
 }
 
 // String is the step's own word as a plan writes it: `role`, or `role:key`, never the JoinMark
@@ -131,52 +126,18 @@ const DefaultTask = "default"
 // Task is one `plan_task` block of a plan that Legion carries out, a task at the top or a part of a
 // task (Places), as FromBlocks reads it.
 type Task struct {
-	// ID is the block's id, which every record of the task's steps names.
-	ID string
-	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
-	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
-	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
-	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
-	Needs []string
-	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
-	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
-	// waits for one, and Validate refuses each one.
-	ElementNeeds []string
-	// Unresolved are the `needs` words that name no task of the plan and no element of it, and are
-	// no reference into another issue, in the block's order, as FromBlocks leaves them; Validate
-	// refuses each one.
-	Unresolved []string
-	// OutsideIssue are the `needs` words that are `dispatch://` references into an issue other
-	// than the plan's, in the block's order, as FromBlocks leaves them: a task needs only tasks of
-	// its own plan, and an issue waits for another issue by a link between the two issues.
-	// Validate refuses each one.
-	OutsideIssue []string
-	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
-	// carries out. Owner is `owner` as the block writes it, "" when unset.
+	ID            string
+	Needs         []string
+	ElementNeeds  []string
+	Unresolved    []string
+	OutsideIssue  []string
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: the reference its
-	// `parent` attribute writes, whole, "" for none. It names a parent of any document, so it tells
-	// two parents apart where PartOf is "" for both, such as two requirements. No row stores it:
-	// the plan document is its one source, read again at the version in force before a later
-	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
-	// (sameParent), so a running task's parent does not change.
-	ParentRef string
-	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
-	// information, not a stored execution handle. Supported refuses it until selection is built.
-	IssueRef string
-	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
-	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
-	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
-	// the top, and Validate refuses it.
+	ParentRef     string
+	IssueRef      string
 	MissingParent string
-	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
-	Merges bool
-	// Steps are the steps the block names, in order; none where its `steps` has no word or it has
-	// no `steps`, and then the task runs the project's default steps (StepsOf).
-	Steps []Step
-	// Text is the block's text, which says what each step must do and which a later version
-	// changes a task by (ChangedTasks).
-	Text string
+	Merges        bool
+	Steps         []Step
+	Text          string
 }
 
 // NamesSteps says whether t's block names a step at all.
@@ -197,7 +158,6 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
-// neededIDs returns the set of task IDs that any task needs.
 func neededIDs(tasks []Task) map[string]bool {
 	needed := map[string]bool{}
 	for _, task := range tasks {
@@ -213,13 +173,10 @@ func neededIDs(tasks []Task) map[string]bool {
 // decided by its role's name alone, so a role of the deployment leaves Phase empty and runs as
 // phase.Step.
 type RoleDef struct {
-	Name  string
-	Type  Type
-	Phase phase.Phase
-	// Model is the model its agent starts with: "" for the deployment's default model.
-	Model string
-	// Backend is the harness its agent runs on, in the words of runtime.Backend: "omp" or
-	// "claude".
+	Name    string
+	Type    Type
+	Phase   phase.Phase
+	Model   string
 	Backend string
 }
 
@@ -233,25 +190,15 @@ type PlanRole struct {
 	Prompt string
 }
 
-// planRoleBackend is the harness of every role a plan defines: a role of a plan runs on Oh My Pi
-// (runtime.BackendOmp's word), and no setting changes it. It is also the harness BuiltinRoles
-// gives Legion's own roles, which the settings can change (config.Config.Deployment).
 const planRoleBackend = "omp"
 
 // Plan is one version of an owner's plan document as Legion reads it.
 type Plan struct {
 	ArtifactID string
 	Version    int
-	// Tasks are the document's `plan_task` blocks that Legion carries out, the tasks at the top
-	// and the parts, in its order.
-	Tasks []Task
-	// Elements are the document's `plan_task` blocks that are elements of a task, in its order.
-	// They are no tasks: FromBlocks reads them to move a task's `needs` word that names one
-	// (elementNeeds), and Validate refuses what one names; nothing else reads them.
-	Elements []Element
-	// Roles are the roles the plan defines, one for each `plan_role` block, in the document's
-	// order.
-	Roles []PlanRole
+	Tasks      []Task
+	Elements   []Element
+	Roles      []PlanRole
 }
 
 // Deployment is what the deployment gives a plan: the roles a step can name, by name, which are
@@ -261,22 +208,11 @@ type Plan struct {
 // model, as every role of Legion's does, so a step of the key owner is held to that model
 // (agentReasons).
 type Deployment struct {
-	Roles map[string]RoleDef
-	// Models are the raw model names the deployment accepts (Lists), never printed by Listed.
-	Models []string
-	// ModelsShown is the safe display list from config.Config.ModelsShown, in Models order.
-	// Listed prints only this list, never falling back to raw Models when it is omitted.
-	ModelsShown []string
-	// PodVolumes are the names of the operator's volumes every issue pod carries
-	// (runtime.kubernetes.pod.volumes), none under a runtime that builds no pods: a slot of an
-	// agent of a plan whose volume takes one of them is refused (slotReasons).
-	PodVolumes []string
-	// PodSlots says whether agents need Kubernetes-compatible physical slot names, even when
-	// the operator supplies no pod volumes. Other runtimes keep the shared role-name grammar.
-	PodSlots bool
-	// GHDirBesideFiles says whether the runtime keeps a claim's GitHub directory beside the claim's
-	// files, named `<claim>-gh` (the tmux runtime's runtime.GHConfigDir), where the claim of a role
-	// `<n>-gh` writes its own file at the path of agent `<n>`'s directory (ghReasons).
+	Roles            map[string]RoleDef
+	Models           []string
+	ModelsShown      []string
+	PodVolumes       []string
+	PodSlots         bool
 	GHDirBesideFiles bool
 }
 
@@ -466,14 +402,9 @@ type Giver string
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
 // out, so it names no `steps`, `owner`, `merges` or `issue` (Validate).
 type Element struct {
-	// ID is the block's id, Of the task it is an element of, and Under the block it stands
-	// directly under: Of, or an element of Of.
 	ID, Of, Under string
-	// IssueRef keeps the source even when a non-executable element names it; Validate refuses it.
-	IssueRef string
-	// Names are the attributes the block names that only a task carries out, in the order
-	// steps, owner, merges, issue.
-	Names []string
+	IssueRef      string
+	Names         []string
 }
 
 // BuiltinRoles is Legion's own roles of a step, each with its type: the planner, the implementer,
@@ -508,8 +439,6 @@ func BuiltinRolesInOrder() []RoleDef {
 	return append(make([]RoleDef, 0, len(builtinRoles)), builtinRoles...)
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
-// check reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
 	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
 	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
@@ -527,7 +456,6 @@ func IsLegionName(name string) bool {
 	return slices.Contains(legionNames, name)
 }
 
-// legionNames is LegionNames' answer, built once, which IsLegionName reads.
 var legionNames = LegionNames()
 
 // LegionNames is every name Legion holds already (IsLegionName), in this order: a role of a claim
@@ -567,7 +495,6 @@ func RunsAs(role string) phase.Phase {
 	return phase.Step
 }
 
-// nameWord is the grammar of a role and of a key.
 var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // JoinMark is what a plan writes between the words of two steps that run together
@@ -617,7 +544,6 @@ func ParseSteps(text string) ([]Step, error) {
 // record for the task default of a run with no plan rows (record.TodaysSteps).
 var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
-// defaultSteps is DefaultStepWords read as steps, once.
 var defaultSteps = func() []Step {
 	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
 	if err != nil {
@@ -701,8 +627,6 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	roles := slices.Clone(builtinRoles)
 	for _, name := range []string{"deployment-a", "deployment-b"} {
@@ -717,8 +641,6 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
 			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
@@ -732,7 +654,7 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 			}
 			step := Step{Role: role.Name}
 			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
+				step.Key = "owner"
 			}
 			choose(append(slices.Clone(steps), step))
 		}

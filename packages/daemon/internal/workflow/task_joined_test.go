@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinWaits writes that the step of task of the plan of key at generation, running at its place,
-// waits for the end of its join since the engine's clock, as the start of a task writes it
-// (record.Store.WaitForJoin), and answers the attempt of that join.
 func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) int {
 	t.Helper()
 	var attempt int
@@ -29,16 +26,11 @@ func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	return attempt
 }
 
-// joinedFact is the end of the join of task d of key at generation onto d's branch from its need
-// c, in which GitHub refused c as a conflict and refused the merge of d's join branch into d's
-// branch.
 func joinedFact(key string, generation uint64) intake.TaskJoined {
 	return intake.TaskJoined{Issue: key, Generation: generation, Task: "d", Branch: "legion/" + key + ".d", Needs: []string{"c"},
 		Conflicts: []string{"c"}, Unmerged: true, Attempt: 1}
 }
 
-// countedStarts is the count of starts of the step of task of key at place, and its run, as the
-// store holds them, which fails the test where the step counts none.
 func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place record.TaskPlace) string {
 	t.Helper()
 	starts, err := startRows(t.Context(), pool)
@@ -52,7 +44,6 @@ func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place rec
 	return count
 }
 
-// joinFactSpent fails the test unless result is a fact the engine spent with no refusal.
 func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
@@ -164,11 +155,6 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
-// ownerAndAddedTask seeds the root whose task a, `implementer:a reviewer`, the owner of its wait
-// on its open child, holds its start of reviewing at its step 2, the wait a released parent of one
-// task held (cwOwnedWait), with z, which needs a, waiting; and gives version 2 of its plan, which
-// adds f, `implementer:f`, needing nothing, z needing a and f, through apply, which ends no join by
-// itself. f's first step comes due at once.
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)

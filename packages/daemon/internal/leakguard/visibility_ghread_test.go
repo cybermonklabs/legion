@@ -14,15 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// readsAndEnvironment is the sh with which a stand-in real gh writes, to the file at path, its
-// arguments on the first line and then its whole environment, one entry a line, which
-// readArgvAndEnvironment reads back.
 func readsAndEnvironment(path string) string {
 	return "printf 'argv=%s\\n' \"$*\" > " + shQuote(path) + "\nenv >> " + shQuote(path) + "\n"
 }
 
-// readArgvAndEnvironment is the arguments and the environment a stand-in wrote with
-// readsAndEnvironment, and fails the test where it wrote nothing.
 func readArgvAndEnvironment(t *testing.T, path string) (string, []string) {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -124,16 +119,11 @@ func TestAVisibilityReadTheCallerRefusesForAnUnservedOwnerIsReadWithNoCredential
 	rename := fmt.Errorf("the configured rename invented-org/invented-repo -> moved-org/invented-repo serves invented-org/invented-repo from moved-org's gh directory, and %w; GitHub holds the repository under the name it moved to, so no other token of this bundle reaches it",
 		&OwnerNotServedError{Owner: "moved-org", OwnersDir: owners})
 	for _, tc := range []struct {
-		name string
-		// slug is the repository read, theRepo where it is empty; refused is what the caller
-		// answers; env is what the guard's environment holds beyond the test's own,
-		// LEGION_GH_OWNERS_DIR=owners where it is nil.
+		name    string
 		slug    string
 		refused error
 		env     []string
-		// public is whether the read answers public through ls-remote; a read that does not
-		// fails naming the read and the refusal.
-		public bool
+		public  bool
 	}{
 		{name: "the refusal of the owner", refused: notServed, public: true},
 		{name: "the refusal of an owner spelled in capitals", slug: "Invented-Org/invented-repo", refused: notServed, public: true},

@@ -11,19 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// leakCheckSentence is a cause the sandbox runtime refuses a start with when the shared public
-// leak check could not be put in place in the role's pod (leakguard.Cause).
 const leakCheckSentence = "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"
 
-// leakCheckRefused is a start the runtime refused on the leak check, wrapped as the sandbox
-// runtime's relaunch wraps every start error.
 func leakCheckRefused(h *harness) error {
 	return fmt.Errorf("launch %s: start through its authenticated launcher: %w",
 		h.token, runtime.LeakCheckRefusal{Cause: leakCheckSentence})
 }
 
-// launchingWrites is every write of the claim that recorded a launch try: the write launchTries
-// makes before it asks the runtime for the process, in order.
 func launchingWrites(h *harness) []Claim {
 	var tries []Claim
 	for _, c := range h.store.history() {
@@ -57,8 +51,6 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		}
 
 		h.wantCalls("Spawn", limit)
-		// Each refused try is charged one launch failure, and every try after the first is
-		// written carrying the cause of the one before it.
 		tries := launchingWrites(h)
 		if len(tries) != limit {
 			t.Fatalf("the claim was written launching %d times, want once per try (%d)", len(tries), limit)
@@ -84,7 +76,6 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 			t.Errorf("the claim carries cause %q and leak-check cause %q, want %q and %q",
 				got.FailureCause, got.LeakCheckCause, CauseLaunchRefused, leakCheckSentence)
 		}
-		// A refusal started no agent: no process is recorded, and nothing was ever ready.
 		if got.Locator != nil {
 			t.Errorf("the claim records the process %+v, want none: the runtime started nothing", *got.Locator)
 		}
@@ -127,8 +118,6 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		h.wantState(StateFailed)
 		before := len(launchingWrites(h))
 
-		// The workflow's retry (RequestRetry) leaves the hour of the claim's failed launches
-		// (Claim.LaunchFailureTimes), which the refused tries filled, so it comes after that hour.
 		h.advance(time.Hour)
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 		h.must(RequestRetry{Claim: h.token})
@@ -149,9 +138,6 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		}
 	})
 
-	// A death relaunches the same session through relaunchAfterFailure, which records the death
-	// as the cause the claim fails under. A relaunch whose every try the leak check refuses runs
-	// out in launchTries, under that cause, with the sentence beside it.
 	t.Run("a relaunch after a death whose refused tries run out", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -182,9 +168,6 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		}
 	})
 
-	// A relaunch that runs out in relaunchAfterFailure itself fails with the bare sentence, and a
-	// process had to start for there to be anything to die: that start is the latest try, so the
-	// cause of the refused try before it is gone.
 	t.Run("a relaunch after a death that runs out through relaunchAfterFailure", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -226,7 +209,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	started, cut := make(chan struct{}), make(chan error, 1)
 	h.rt.OnResume = func(ctx context.Context) error {
 		close(started)
-		<-ctx.Done() // the push of the check waits in the runtime until something ends its context
+		<-ctx.Done()
 		cut <- ctx.Err()
 		return fmt.Errorf("launch %s: start through its authenticated launcher: %w", h.token, runtime.LeakCheckRefusal{
 			Cause: "the shared public leak check could not be installed: the start stopped waiting for the daemon's read of example-org/deployment at leak-check-v3: " + ctx.Err().Error(),

@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// projectScope is a store that reads the records of one project alone, as the daemon's store
-// reads them (internal/daemon's projectRecords): a record of another project is none, by key
-// (Issue), in the list of every record (Issues), in a tree (TreeIssues) and under a key
-// (QueuedRootsUnder).
 type projectScope struct {
 	record.Store
 	project string

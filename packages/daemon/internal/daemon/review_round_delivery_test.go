@@ -45,10 +45,8 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 		before     = "Continue Workflow. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#118."
 	)
 	for _, tc := range []struct {
-		name string
-		// payload is the outbox row's JSON, as the release that queued it wrote it.
-		payload string
-		// task is the task the row carries; want is the prompt the reviewer's agent is sent.
+		name       string
+		payload    string
 		task, want string
 	}{
 		{
@@ -80,7 +78,6 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	}
 }
 
-// jsonString is s as a JSON string literal.
 func jsonString(t *testing.T, s string) string {
 	t.Helper()
 	encoded, err := json.Marshal(s)
@@ -90,10 +87,6 @@ func jsonString(t *testing.T, s string) string {
 	return string(encoded)
 }
 
-// sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing, as
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the one
-// prompt the agent is sent and the delivery the reviewer's claim holds. The claim store's own
-// round trip of the delivery is the store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

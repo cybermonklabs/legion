@@ -1,10 +1,5 @@
 package sandbox
 
-// The drift read gives each reason with the kind of the facet it read (runtime.DriftKind), so the
-// daemon's round decision reads kinds and never phrases: a pod whose drift only drains keeps
-// working however long, and its next pod after a release takes the configured shape
-// (dispatch://INFRA-4754 R1, R3, R4, R5).
-
 import (
 	"errors"
 	"slices"
@@ -37,26 +32,11 @@ func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
 	}
 }
 
-// shippedContracts are the contracts this change ships, which a test of the shipped floor runs
-// under.
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
-// testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
-// the shipped floor and narrowed-github-credentials window, under a daemon contract of the tests'
-// own, so a pod a rig makes records a number no bump of DaemonAPIVersion moves, and the manifest
-// goldens stay what they pin. That number stands far above every floor a build computes: a test
-// build numbers its entries by id (internal/api's contractOrder), so an entry made before the
-// floor's own entry and merged after it raises the floor of a test build by one, and a number near
-// the floor falls below it.
 var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 
-// facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
-// the floor, moved alone: the configuration the pod is built under (before), the one the restarted
-// daemon runs (now, or before where now is nil), an edit of the stored objects after the restart,
-// and the roles the pod's drift is read for: the tester's claim alone (PodDrift) where roles is
-// nil, and otherwise the issue's pod read for roles (IssuePodDrift), as the daemon reads it for
-// the roles of every claim of the issue.
 type facetCase struct {
 	before, now func(*Options)
 	edit        func(*testing.T, *rig, *Runtime, runtime.Locator)
@@ -64,7 +44,6 @@ type facetCase struct {
 	kind        runtime.DriftKind
 }
 
-// facetCases is every facet a pod's drift can name, each by the one kind it gives.
 func facetCases() map[string]facetCase {
 	const overlay = "/etc/legion-operator-extra/fallback.yml"
 	enrolled := func(o *Options) {
@@ -88,8 +67,6 @@ func facetCases() map[string]facetCase {
 			withOperatorMount(o)
 			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {overlay}}
 		}, edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
-			// The pod's container lacks the mount that holds the overlay, while its recorded shape
-			// still says it was built with it: the overlay facet alone moves.
 			name := loc.Sandbox.Name
 			g.update(g.pod(name), func(pod *corev1.Pod) {
 				for i := range pod.Spec.Containers {
@@ -105,24 +82,15 @@ func facetCases() map[string]facetCase {
 			})
 		}, kind: runtime.DriftRoleOverlays},
 		"the broker's enrollment": {now: enrolled, kind: runtime.DriftEnrollment},
-		// A pod built before the exchange identity, under a deployment that names its audience
-		// but no Dispatch token broker: its roles keep the credential they have, so the drift
-		// drains (R7 of #5285, spec v26).
 		"the exchange identity": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
 		}, kind: runtime.DriftExchangeIdentityServed},
-		// The same pod under a deployment that trades every role's Dispatch credential through the
-		// broker and names no transition token: a launch into it is refused until a round replaces
-		// it, so the drift breaks.
 		"the exchange identity a launch is refused for": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
 			o.DispatchURL, o.Dispatch.Broker = "https://dispatch.internal", true
 		}, kind: runtime.DriftExchangeIdentity},
-		// The same pod under a daemon that holds no Envoy bearer (Options.ListenerBroker): its
-		// roles would hold no credential for the listener, so a launch into it is refused until a
-		// round replaces it, and the drift breaks.
 		"the exchange identity a launch is refused for with no Envoy bearer": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
@@ -139,17 +107,10 @@ func facetCases() map[string]facetCase {
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
-		// A pod built before a role the deployment defines since, read for a claim of that role
-		// beside the tester's: that role cannot start in it, so the drift is of the kind a start
-		// waits on (rolesDrift). Read for the tester's claim alone, the same pod drifts on no kind
-		// (TestAPodBuiltBeforeARoleReadForLegionsRolesDriftsOnNoKind).
 		"a role the deployment defined since": {now: withChecker, roles: []claim.Role{claim.RoleTester, "checker"}, kind: runtime.DriftRoles},
 	}
 }
 
-// staged is the rig over a tester's pod built under tc.before, the daemon restarted under tc.now
-// (which carries whatever of tc.before it keeps), or under tc.before where tc.now is nil, with
-// that tester's launcher reporting its child to it, and tc.edit made.
 func (tc facetCase) staged(t *testing.T, options ...rigOption) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
 	before, now := tc.before, tc.now
@@ -168,9 +129,6 @@ func (tc facetCase) staged(t *testing.T, options ...rigOption) (*rig, *Runtime, 
 	return g, r2, loc
 }
 
-// drift is the pod's drift as tc reads it: for the tester's claim (driftReasonsOf), or for
-// tc.roles by the issue (IssuePodDrift) once that read has waited for r2's stores to hold the
-// trackers' objects.
 func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator) runtime.DriftReasons {
 	t.Helper()
 	drifted := driftReasonsOf(t, g, r2, loc)
@@ -267,8 +225,6 @@ func TestAPodReadForARoleItLacksAloneDriftsOnThePodsOwnFacets(t *testing.T) {
 	}
 }
 
-// ageBy rewrites the stored pod of name as created age before the rig's clock, and waits for r's
-// store to hold it.
 func ageBy(t *testing.T, g *rig, r *Runtime, name string, age time.Duration) {
 	t.Helper()
 	created := g.now.Load().Add(-age)
@@ -436,8 +392,6 @@ func TestPodDriftOfAnOldPodWithNoOtherDriftIsEmpty(t *testing.T) {
 	}
 }
 
-// holdContract sets the contract the stored Sandbox's pod template records its maker at, or drops
-// the record where contract is empty, and waits for the store r reads to hold it.
 func holdContract(t *testing.T, g *rig, r *Runtime, name, contract string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -471,13 +425,10 @@ func holdContract(t *testing.T, g *rig, r *Runtime, name, contract string) {
 	})
 }
 
-// floorReasons is every reason of the floor's kind in drifted.
 func floorReasons(drifted runtime.DriftReasons) runtime.DriftReasons {
 	return slices.DeleteFunc(slices.Clone(drifted), func(r runtime.DriftReason) bool { return r.Kind != runtime.DriftFloor })
 }
 
-// recordedAt is a rig over a tester's pod whose Sandbox records its maker at contract ("" for no
-// record), read by a daemon restarted under contracts.
 func recordedAt(t *testing.T, contract string, contracts Contracts) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil)
@@ -550,7 +501,6 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// numberOfEntry is the number this build gives the contract entry named slug.
 func numberOfEntry(t *testing.T, slug string) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {

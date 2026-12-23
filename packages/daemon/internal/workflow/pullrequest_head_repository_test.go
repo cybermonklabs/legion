@@ -86,10 +86,6 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 	}
 }
 
-// headRepositoryPublisher runs the CAPTURE daemon's intake consumers over pool for sjawhar/legion
-// and, under a configured rename, the name it moved to, as the daemon's heard set carries both,
-// with the workflow engine under renames as their handler. It answers a publish that sends one
-// GitHub event of repo's pull request #43 and waits until the consumer acknowledged it.
 func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, renames ghrepo.Renames) func(action string, fields map[string]any) {
 	t.Helper()
 	js := testJetStream(t)
@@ -97,7 +93,6 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	if partner, paired := renames.Partner("sjawhar/legion"); paired {
 		heard = append(heard, partner)
 	}
-	// It publishes no Dispatch event, so a read-back fails t (dispatchtest.NoStoredEventsReader).
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
@@ -143,8 +138,6 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	}
 }
 
-// pullRequestText is a snapshot's pull request as a failure prints it: the snapshot holds a
-// pointer, which %+v prints as an address.
 func pullRequestText(s recordSnapshot) string {
 	if s.PR == nil {
 		return "none"

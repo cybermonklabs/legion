@@ -1,11 +1,5 @@
 package daemon
 
-// R1's hold read over claims built here (dispatch://INFRA-4203 R1): the round's end
-// (readRoundEnd) and the walk's reading (readReplacement) over one group, with no store, no
-// machine and no runtime, so each row reads the rule and nothing else. The rig tests of
-// podupdate_background_test.go drive the same rule through the sweep, the store and the claims'
-// machines.
-
 import (
 	"fmt"
 	"maps"
@@ -18,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roundMember is one role of podUpdateIssue as the reading takes it: a claim with a session that
-// the round asked and that answered it, idle, with a process in pod ("" for none), whose last
-// turn started at podUpdateStart and whose report, read a second later, says that nothing of its
-// own runs.
 func roundMember(t *testing.T, role claim.Role, pod string) supervise.Claim {
 	t.Helper()
 	token := mustClaimToken(t, podUpdateIssue, role)
@@ -39,15 +29,11 @@ func roundMember(t *testing.T, role claim.Role, pod string) supervise.Claim {
 	return c
 }
 
-// runningReport is c whose report, read at the same moment, names background work of the kinds
-// that runs.
 func runningReport(c supervise.Claim, kinds ...string) supervise.Claim {
 	c.ActivityBackground, c.ActivityKinds = true, kinds
 	return c
 }
 
-// inState is c in state; a suspended claim is the daemon's suspension, which is no hold
-// (supervise.SuspendSource.Holds).
 func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	c.State = state
 	if state == supervise.StateSuspended {
@@ -56,7 +42,6 @@ func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	return c
 }
 
-// reportedAt is c whose report was read at at.
 func reportedAt(c supervise.Claim, at time.Time) supervise.Claim {
 	c.ActivityAt = at
 	return c

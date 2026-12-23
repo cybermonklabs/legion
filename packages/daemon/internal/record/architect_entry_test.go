@@ -40,8 +40,6 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken}))
 		seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
 	})
-	// The architect was queued the work of entry 2 and its turn took it; the tester holds the
-	// work of the entry its own run names. Both claims are read the same way.
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateReady,
 		GivenEntry: 2, ServedEntry: 2}))
@@ -76,11 +74,8 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		t.Fatalf("the tester's run = entry %d, task %q, started at %s; want entry 2 carrying %q, started at %s",
 			tester.Entry.Entry, tester.Entry.Task, tester.StartedAt, testerTask, raised)
 	}
-	// standsOn is the entry each role stands on: the architect's row's, the tester's run's.
 	standsOn := map[claim.Role]int64{claim.RoleArchitect: architect.Entry, claim.RoleTester: tester.Entry.Entry}
 
-	// The two roles are read through one statement, and the architect's run answers as the
-	// tester's does: its claim, and the entry that claim was queued a task of.
 	assertOwed := func(what string, wantArchitect, wantTester bool) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -109,15 +104,11 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 	}
 	assertOwed("as the fixture wrote them", true, false)
 
-	// The entry the architect's claim is queued is what closes that difference, as it is for a
-	// phase worker: queue it the work of the entry its row names and it holds its work.
 	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateWorking,
 		GivenEntry: 3, ServedEntry: 2}))
 	assertOwed("once the architect's claim was queued entry 3's task", false, false)
 
-	// The entry its worker took is the claim's own record of the turn that confirmed that task,
-	// and it is read back for the architect as for the tester.
 	claims, err := testpg.ClaimSnapshot(ctx, st, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}

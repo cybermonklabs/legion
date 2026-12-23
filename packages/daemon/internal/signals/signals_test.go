@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// clock is the moment hour:minute of 2001-03-05 UTC, the day of the tests below.
 func clock(hour, minute int) time.Time {
 	return time.Date(2001, time.March, 5, hour, minute, 0, 0, time.UTC)
 }

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// failUnshallow is a runner whose every `git fetch --unshallow` fails as a GitHub 502 does: the
-// commit-history step of a virtual provision stopped after jj-init put its clone in place.
 type failUnshallow struct{ Runner }
 
 func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error) {

@@ -164,8 +164,6 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Person: person}})
 		})
 		task := r.load(workflow.Event{}).Tasks[0]
-		// The step after the owner's acceptance, which follows the review on the default line: a
-		// worker's step, whose start raises an entry, as the step after an attesting walk's review is.
 		at := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 2)
 		next := task.Line[at-1]
 		owe := workflow.Owe{Claim: next.Claim, Role: next.Role, Task: "default", Place: at, Phase: next.Phase, Entry: 1,
@@ -282,8 +280,6 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 	}
 }
 
-// movesIntoAccepting carries r's task from its review into accepting by a move no carrier enters (writeMove), and
-// answers each line logged for a move into accepting.
 func movesIntoAccepting(t *testing.T, r *rig, logged *bytes.Buffer) []string {
 	t.Helper()
 	task := r.load(workflow.Event{}).Tasks[0]

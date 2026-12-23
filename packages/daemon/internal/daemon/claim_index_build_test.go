@@ -28,17 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
 var claimBuildMeasured sync.Mutex
 
-// Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
 	union
 	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'

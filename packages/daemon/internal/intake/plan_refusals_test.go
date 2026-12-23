@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// inPlanningB is an issue's row of the experiment planning, drawn into its arm b, whose issues run
-// the project's default steps: the group the refusals below name.
 var inPlanningB = record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
 
 // The refusals of register_plan and stop_task that the workflow answers, each with its exact
@@ -109,8 +107,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			}
 		})
 	}
-	// A task that is neither done nor left has its work still before it, so no act on it is
-	// refused TASK_DONE.
 	for _, state := range []record.TaskState{record.TaskWaiting, record.TaskRunning, record.TaskStopped} {
 		for _, act := range []TaskAct{ChangeOfTask, StopOfTask} {
 			if got := FinishedTask("LEGION-208", "a", state, act); got != nil {
@@ -118,8 +114,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			}
 		}
 	}
-	// Only a refused plan carries reasons: every other refusal is a code and a sentence, which is
-	// what tells the route to write the plain failure for it.
 	if got := PlanVersionOld("LEGION-208", 3, 2).Reasons; got != nil {
 		t.Fatalf("PLAN_VERSION_OLD carries reasons %+v, want none", got)
 	}

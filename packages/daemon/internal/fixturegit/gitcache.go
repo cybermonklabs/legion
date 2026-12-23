@@ -17,10 +17,6 @@ import (
 	"testing"
 )
 
-// gitCacheConfig is the git cache's settings that decide what its upload-pack serves a reader,
-// which GitCache's http-backend reads as its system configuration: a copy of lattice's, pinned and
-// held to its source by TestTheGitCacheFixtureServesTheCachesUploadPackSettings.
-//
 //go:embed gitcache.gitconfig
 var gitCacheConfig string
 
@@ -33,13 +29,9 @@ var gitCacheConfig string
 // cache answers one it passes through from GitHub for a token GitHub does not know. It records
 // each request's path and Authorization.
 type GitCache struct {
-	// URL is the cache's base, https://127.0.0.1:<port>, under which <owner>/<name> is a
-	// repository.
-	URL    string
-	CAFile string
-	Token  string
-	// Unauthorized answers every request with 401 and WWW-Authenticate: Basic, whatever it
-	// carries.
+	URL          string
+	CAFile       string
+	Token        string
 	Unauthorized atomic.Bool
 
 	server   *httptest.Server
@@ -61,7 +53,6 @@ func ServeGitCache(tb testing.TB, token string, repositories map[string]string) 
 	return serveGitCache(tb, token, repositories, gitCacheConfig)
 }
 
-// serveGitCache is ServeGitCache with system as the http-backend's system configuration.
 func serveGitCache(tb testing.TB, token string, repositories map[string]string, system string) *GitCache {
 	tb.Helper()
 	git, err := exec.LookPath("git")

@@ -94,8 +94,6 @@ func TestADefectRoundTrips(t *testing.T) {
 		t.Fatalf("the withdrawn defect holds %v and %q, want the withdrawal's time and reason", row.at, row.reason)
 	}
 
-	// The change of generation 4 carries the check's reason: it stays open until that change
-	// merges, and an end of another generation's change ends nothing of it.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{failedID}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 5, at.Add(2*time.Hour)))

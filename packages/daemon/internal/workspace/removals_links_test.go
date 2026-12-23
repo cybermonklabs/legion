@@ -109,11 +109,6 @@ func TestEachRemovalFollowsNoLink(t *testing.T) {
 	}
 }
 
-// removalRepository is a real git repository with one commit and three loose refs under
-// refs/jj/keep at it, k0 to k2, as jj writes them, its objects then split (fixturegit.SplitObjects)
-// into one pack holding that commit, with a multi-pack-index, and one loose commit on top of it,
-// which a fourth loose keep ref, l0, names: its git directory, which each row copies, and the
-// split objects. The split leaves an objects/pack, where a partial pack is left.
 func removalRepository(t *testing.T) (string, fixturegit.Objects) {
 	t.Helper()
 	repository := filepath.Join(t.TempDir(), "repository")
@@ -130,9 +125,6 @@ func removalRepository(t *testing.T) (string, fixturegit.Objects) {
 	return gitDir, objects
 }
 
-// removeAnswered removes each of paths, as the launcher's decide removes what its read answered,
-// and first fails the row for any of them whose directory is not inside gitDir once each link is
-// resolved: an answer through a link is a removal outside the repository.
 func removeAnswered(t *testing.T, gitDir string, paths []string) {
 	t.Helper()
 	real, err := filepath.EvalSymlinks(gitDir)
@@ -147,7 +139,6 @@ func removeAnswered(t *testing.T, gitDir string, paths []string) {
 	}
 }
 
-// setOf is paths as a set.
 func setOf(paths []string) map[string]bool {
 	set := make(map[string]bool, len(paths))
 	for _, path := range paths {

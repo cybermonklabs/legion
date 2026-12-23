@@ -10,16 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stackedMergeSnapshotsVersion is the migration that clears each merge snapshot a release before
-// this one wrote from a merge into another issue's branch.
 const stackedMergeSnapshotsVersion = 20261204000500
 
-// stackedMergeSnapshotsRelease names the release whose way back the migration's header carries, as
-// a failure to read that block names it.
 const stackedMergeSnapshotsRelease = "the release that clears stacked merge snapshots"
 
-// runTheStackedMergeSnapshotsWayBack runs this migration's way back on conn. A rollback runs it
-// in the place the store's recorded application order determines, before the tree run's way back.
 func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease), ""); err != nil {
@@ -191,8 +185,6 @@ func TestStackedMergeSnapshotsMigrationAndWayBack(t *testing.T) {
 		}
 	}
 
-	// Re-seed a stacked snapshot before rolling forward to verify the roll forward runs the
-	// migration again and clears it with the same result.
 	exec(`update issues set merge_number = 11, merge_head = 'head-11', merge_sha = 'sha-11',
 		merge_base = 'legion/ACME-0', merge_repo = 'acme/widgets', merged_at = '2026-12-01T00:00:00Z'
 		where key = 'ACME-1'`)

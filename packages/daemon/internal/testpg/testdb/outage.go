@@ -69,7 +69,6 @@ func (o *OutageProxy) Silence() {
 	o.silent.Store(true)
 }
 
-// answer copies the server's bytes to the client, and drops them once the proxy is silenced.
 func (o *OutageProxy) answer(client, server net.Conn) {
 	buffer := make([]byte, 32<<10)
 	for {

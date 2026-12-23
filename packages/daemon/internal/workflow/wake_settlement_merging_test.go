@@ -46,8 +46,6 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 			rig.apply("before-window-change", settled(1, tc.wasFailing))
 			seedReleasedClaim(t, rig.pool, claim.RoleMerger, "session-merger")
 
-			// Read the role wakeOnSettlement returns without committing its wake.
-			// The real intake application below must owe the same start exactly once.
 			fact := settled(2, tc.failing)
 			var woken []claim.Token
 			rollback := errors.New("read wake without committing")

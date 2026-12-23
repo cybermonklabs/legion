@@ -2,8 +2,6 @@ package config
 
 import "testing"
 
-// claimFirstTurnBound is the fixture's shape: milliseconds, the unit of the plugin's own number
-// and of LEGION_CLAIM_FIRST_TURN_BOUND_MS, in a field named as the plugin's own source names it.
 type claimFirstTurnBound struct {
 	ClaimFirstTurnBoundMs int64 `json:"claimFirstTurnBoundMs"`
 }

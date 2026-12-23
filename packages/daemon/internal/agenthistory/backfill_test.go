@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// legionProject is the Legion project token of a `legion.yaml` whose project is sjawhar/legion,
-// whose issues are the Dispatch project LEGION's: a token built from the Dispatch project would
-// read legion-legion-..., and fail every assertion below.
 const legionProject = "sjawharlegion"
 
 var (
@@ -44,10 +41,8 @@ func token(t *testing.T, issue string, role claim.Role) claim.Token {
 	return tok
 }
 
-// logs is a logger's output, safe to read while the logger writes.
 type logs struct{ testlog.Buffer }
 
-// lines is every line holding each of fragments.
 func (l *logs) lines(fragments ...string) []string {
 	var found []string
 	for _, line := range strings.Split(l.String(), "\n") {
@@ -68,12 +63,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testpg.Main("legion_agenthistory_test", func() int { return testwait.Run(m) }))
 }
 
-// migratedStore is a migrated clone opened as the daemon's store, and the clone's URL for Oh My
-// Pi's session table, which the tests read and write through ompsessions.ConnectURL, and through a
-// pgx.Connect of their own for a statement of their own. ConnectURL is a pgx.Connect too. Each
-// sends a pgxpool key such as the pool_max_conns testpg.Clone's URL carries (testdb.PoolBounded)
-// to the server as a setting it refuses, so the URL it answers is the clone's with pgxpool's keys
-// taken out (testdb.DatabaseURL).
 func migratedStore(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	pooled := testpg.Clone(t, "legion_agenthistory_test")
@@ -93,9 +82,6 @@ func migratedStore(t *testing.T) (*store.Store, string) {
 	return st, plain
 }
 
-// ompSession is an Oh My Pi session's content: a header titled title (none for ""), whose
-// parentSession is parent (none for ""), as Oh My Pi gives a subagent's session and a fork or a move
-// of an agent's own, and an envoy-role-claim of claimed (none for "").
 func ompSession(id, title, parent, claimed string) string {
 	header := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":%q,"cwd":"/work"`, id, headerTime.Format("2006-01-02T15:04:05.000Z"))
 	if title != "" {
@@ -111,8 +97,6 @@ func ompSession(id, title, parent, claimed string) string {
 	return content
 }
 
-// ompCase is one session of the backfill's fixture, with what the backfill must do with it: record
-// it (skip "") or skip it with a line holding skip.
 type ompCase struct {
 	name, id, title, parent, claimed string
 	role                             claim.Role
@@ -120,11 +104,6 @@ type ompCase struct {
 	skip                             string
 }
 
-// ompCases holds a tester's session forked and one moved to a sibling file, each with a
-// parentSession and the tester's title and role claim, and a subagent's session
-// that carries the same title, role claim and a parentSession, as a seance consult of the tester's
-// session does (backfill_seance_test.go): each test's pathOf lays it inside the tester's session
-// directory, as Oh My Pi lays out a subagent's session, and only that tells it from the tester's own.
 func ompCases(t *testing.T) []ompCase {
 	tester := string(token(t, "LEGION-7", claim.RoleTester))
 	return []ompCase{
@@ -148,8 +127,6 @@ func ompCases(t *testing.T) []ompCase {
 	}
 }
 
-// registerFirst records ses-registered as a registration, as a claim's registration before the
-// backfill would: the backfill must leave it as the registration wrote it.
 func registerFirst(t *testing.T, st *store.Store) store.AgentConversation {
 	t.Helper()
 	registeredAt := backfillNow.Add(-time.Hour)
@@ -163,9 +140,6 @@ func registerFirst(t *testing.T, st *store.Store) store.AgentConversation {
 	return row
 }
 
-// checkOMPBackfill holds the backfill's outcome to the cases: each recorded case read back as a
-// scanned conversation at its path, started at its header's time; each skipped case absent with
-// one log line naming its path and why; the registered one as its registration wrote it.
 func checkOMPBackfill(t *testing.T, st *store.Store, log *logs, cases []ompCase, pathOf func(ompCase) string, registered store.AgentConversation) {
 	t.Helper()
 	ctx := context.Background()
@@ -322,7 +296,6 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 	for _, c := range cases {
 		title := c.title
 		if c.name == "tester" {
-			// Oh My Pi under SQL storage keeps its title in the column.
 			title = ""
 		}
 		if _, err := ompsessions.Import(ctx, conn, pathOf(c), []byte(ompSession(c.id, title, c.parent, c.claimed)), time.Now()); err != nil {

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ompBusySentence is how Oh My Pi words its refusal of a prompt that reaches it in a turn already
-// running. The stream never reads it: a release that gives the refusal no code sends it alone, and
-// these tests hold that it is then no busy answer.
 const ompBusySentence = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 // A prompt refusal's outcome is read from its code alone: the busy code mints

@@ -1,27 +1,5 @@
 package supervise
 
-// The stale-plugin refresh gate as a machine meets it: one credit for one relaunch, taken before
-// the relaunch was decided and given back at the end of the decision that holds it unless a
-// launch of that relaunch is still owed on this claim (RefreshGate, admitRefresh, endRefreshLane,
-// dispatch://INFRA-2712 R1). The gate itself is counted in gate_test.go; what these tests hold
-// is the machine's half of it — that every path out of refreshPlugin which raises no relaunch
-// returns its credit at once, that a relaunch the pacing holds keeps its credit for exactly as
-// long as it waits, that a claim whose turn ends with a relaunch held asks the gate for one of
-// its own, and that each door a relaunch can leave by with no launch of it owed returns the
-// credit there (the two take-backs a store can refuse, at the end of this file). That the credit
-// is kept through the waits of a launch outside the pacing — a retry, a hold of the pause's gate
-// and a park at its issue pod's start gate — is held in refresh_bound_test.go.
-//
-// Beside the credit runs the re-read the admitted wake makes when its turn comes (R2): a refresh
-// can wait tens of minutes in a wave, and a claim that has registered on this daemon's contract
-// meanwhile, or started a turn, is relaunched by that wake not at all (refreshOverturned,
-// runWake). Those two tests are here rather than in plugin_refresh_wake_test.go because what the
-// aborted wake owes is the credit, and the proof that it is given back is the same assertion.
-//
-// The gate here is a fake that records what was asked of it (fakeAdmitter), so a test reads the
-// asks themselves rather than inferring them from a rate; the daemon's own pass over a fleet, and
-// the bound a real gate holds it to, are internal/daemon's (wake_wave_test.go).
-
 import (
 	"context"
 	"errors"
@@ -32,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// refreshAsks is everything one gate was asked for, as the fake counted it: how many admissions
-// were asked of it, how many it granted, and how many credits came back. A test states all three
-// at once, because the question a credit path raises is always the pair — was one taken, and did
-// it come back.
 type refreshAsks struct {
 	asked    int
 	granted  int
@@ -76,8 +50,6 @@ func (g *fakeAdmitter) Correct(waiting int) {
 	g.corrections = append(g.corrections, waiting)
 }
 
-// refusing sets what the gate answers the next admission with, which is how a test puts the gate
-// at its K without counting to it.
 func (g *fakeAdmitter) refusing(refuse bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -90,11 +62,6 @@ func (g *fakeAdmitter) counted() refreshAsks {
 	return g.asks
 }
 
-// wantAsks is the whole of what the gate was asked for at this point of the test, why naming what
-// the machine had just been asked to do. No machine corrects a gate — the correction is the
-// sweep's own call, made from the wakes the machines publish (internal/daemon's
-// refreshStalePlugins) — so a correction counted here is a machine reaching for a method that is
-// not its to call, and every one of these reads says so.
 func (g *fakeAdmitter) wantAsks(t *testing.T, why string, want refreshAsks) {
 	t.Helper()
 	if got := g.counted(); got != want {
@@ -107,25 +74,12 @@ func (g *fakeAdmitter) wantAsks(t *testing.T, why string, want refreshAsks) {
 	}
 }
 
-// gatedHarness is a paced harness whose machine holds a gate of its own, as every machine of a
-// daemon holds the one gate that daemon built (Deps.RefreshGate, openSupervision in
-// internal/daemon).
 func gatedHarness(t *testing.T, rate int) (*harness, *fakeAdmitter) {
 	t.Helper()
 	gate := newFakeAdmitter()
 	return pacedHarness(t, rate, func(d *Deps) { d.RefreshGate = gate }), gate
 }
 
-// refreshPass is the daemon's own stale-plugin pass over this one claim: a credit is asked of the
-// gate first, and the event is posted only where one was granted, carrying it (refreshStalePlugins
-// in internal/daemon, StalePlugin.Credit). It answers whether the claim was posted at all, since
-// a refused claim is left to the next sweep and nothing reaches the machine.
-//
-// It is the pass over a claim the snapshot shows idle, which is the only claim that pass takes
-// a credit for: the controller's own and one the snapshot shows in a turn are posted with no
-// credit at all. A case here that drives a claim in a turn through this helper is the window
-// where the snapshot and the machine disagree — the claim was idle when the pass read it — and
-// says so where it does it.
 func (h *harness) refreshPass(gate *fakeAdmitter, trigger string) bool {
 	h.t.Helper()
 	credit := gate.Admit()
@@ -136,7 +90,6 @@ func (h *harness) refreshPass(gate *fakeAdmitter, trigger string) bool {
 	return true
 }
 
-// mustRefreshPass is refreshPass over a claim the gate must admit.
 func (h *harness) mustRefreshPass(gate *fakeAdmitter, trigger string) {
 	h.t.Helper()
 	if !h.refreshPass(gate, trigger) {
@@ -201,9 +154,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
-	// The claim takes a task and starts a turn inside the wait. The task waits for the process
-	// the relaunch would start, as every task delivered over a waiting launch does (sendPending),
-	// so the turn is one of the worker's own.
 	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -224,8 +174,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 		t.Fatalf("the aborted refresh logged %v, want one line saying why it relaunched nothing", lines)
 	}
 
-	// The turn ends, and the next sweep finds the claim idle and still stale: it is admitted
-	// again, and this relaunch waits its own turn.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 
@@ -251,8 +199,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.m.deps.PluginContract = refreshContract
 	kept := h.locator()
 
-	// The task is sent and the agent acknowledges it, which is what arms the bound the park
-	// takes away (acked, waitOnMachine).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 
@@ -262,7 +208,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
 	}
 
-	// The shim reconnects inside the wait and the agent registers on this daemon's own contract.
 	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
 
@@ -299,40 +244,20 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 // asks. The lagged second admission names a control of its own, at the row.
 func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// prepare leaves the claim where the branch under test reads it, and says whether the
-		// claim's plugin is stale at all.
+		name    string
 		prepare func(h *harness, gate *fakeAdmitter)
-		// settle runs the claim on from the branch under test to where every credit of the row
-		// is accounted for, which for a branch that leaves a wake waiting is that wake's turn.
-		// It is nil for a branch that leaves none.
-		settle func(h *harness)
-		want   refreshAsks
+		settle  func(h *harness)
+		want    refreshAsks
 	}{
 		{"the contract is already this daemon's", func(h *harness, _ *fakeAdmitter) {
-			// The pass reads the claims before it posts, so a registration that landed in
-			// between leaves the machine a post for a fact already fixed.
 			h.reach(StateIdle)
 		}, nil, refreshAsks{asked: 1, granted: 1, released: 1}},
 		{"the lagged second admission, over a wake of this claim's that already waits", func(h *harness, gate *fakeAdmitter) {
-			// The pass reads the wakes the machines last published, so a wake parked a moment
-			// before it counted is one its reading misses and posts a credit for anyway
-			// (parkedWakes in internal/daemon, refreshPlugin): the post that lags reaches a
-			// machine whose refresh is already waiting.
 			h.reach(StateIdle)
 			h.m.deps.PluginContract = refreshContract
 			h.mustRefreshPass(gate, "boot")
 			h.wantWaitingWake(WakePluginRefresh)
 		}, func(h *harness) {
-			// A machine holds one credit, so the lagged post's own goes back to the gate where
-			// it arrives and the one the waiting wake holds goes back at that wake's turn,
-			// which is run here: a row that stopped at the post would read the arrival release
-			// alone and say nothing of the credit the gate is bounded by.
-			//
-			// The negative control of this row is the arrival release reverted (the post's
-			// credit taken in place of the one the machine already holds): the first credit is
-			// then held by nothing, the wake's turn gives back the second, and the lane is a
-			// credit short until a sweep's correction takes the first back (reclaimCredit).
 			waiting := h.wantWaitingWake(WakePluginRefresh)
 			h.advance(waiting.At.Sub(h.clock.Now()))
 		}, refreshAsks{asked: 2, granted: 2, released: 2}},
@@ -354,9 +279,6 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 			if h.m.View().WakeWaiting != nil {
 				waiting = 1
 			}
-			// The invariant is read before the row's own numbers are, and off the gate rather
-			// than off tc.want: after the assertion below the two are equal, so a check made
-			// there could fail for nothing the assertion has not already failed for.
 			asks := gate.counted()
 			if out := asks.granted - asks.released; out != waiting {
 				t.Fatalf("the gate holds %d credits out over %d wake of this claim's waiting, want one credit for each: a credit is held for a waiting wake and nothing else",
@@ -389,10 +311,7 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 	h.m.deps.PluginContract = refreshContract
 	starts := h.starts(h.token)
 
-	// Every credit is out over other claims of the same wave by the time this post is decided.
 	gate.refusing(true)
-	// Credit is omitted, as the daemon's pass omits it for a claim its snapshot read in a turn
-	// (refreshStalePlugins, StalePlugin.Credit).
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
 	h.wantState(StateIdle)
@@ -494,8 +413,6 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 		t.Fatal("no relaunch waits for the turn: the claim in a turn was decided where it stood")
 	}
 
-	// The gate is at its K by the time the turn ends: every credit is out over other claims of
-	// the same wave.
 	gate.refusing(true)
 	h.must(StreamTurnEnd{Claim: h.token})
 
@@ -513,8 +430,6 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 		t.Fatalf("the refused relaunch logged %v, want one line saying it waits for the next sweep", lines)
 	}
 
-	// A credit comes free, and the next sweep posts the claim as it stands then: idle, and still
-	// speaking the contract this daemon does not.
 	gate.refusing(false)
 	h.mustRefreshPass(gate, "sweep")
 
@@ -546,8 +461,6 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 	h.mustRefreshPass(gate, "sweep")
 	h.wantWaitingWake(WakePluginRefresh)
 
-	// The operator suspends the claim while its refresh waits: the stop lets the process go, and
-	// the wake parked over that process goes with it (the table's suspend row, suspendNow, letGo).
 	h.must(RequestSuspend{Claim: h.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
 
 	h.wantState(StateSuspended)
@@ -579,9 +492,6 @@ func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
-	// A task starts a turn inside the wait — the task itself waits for the process the relaunch
-	// would start (sendPending) — and the operator's suspend is held for that turn's end
-	// (holdSuspension). The hold is still standing when the wake's turn comes.
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:42", Row: 42, Generation: 7})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -601,10 +511,6 @@ func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
 	gate.wantAsks(t, "the refresh whose turn ended the suspension held over its claim", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
-// cleanupReservedAfterFirstCheckStore answers one lifecycle recheck and refuses every one after
-// it with a reserved tree cleanup, which is the launch path's second check refusing where the
-// relaunch's own first check passed: an operator's close reserves the tree's cleanup between
-// the two (relaunchStale's checkLaunch, launchAfter's, relaunchRefused).
 type cleanupReservedAfterFirstCheckStore struct {
 	*memStore
 	answered int
@@ -646,10 +552,6 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	kept := h.locator()
 	h.m.deps.Store = &cleanupReservedAfterFirstCheckStore{memStore: h.store}
 
-	// The pass's own admission, as refreshPass makes it: the event is posted carrying the credit
-	// the gate granted for it (refreshStalePlugins in internal/daemon, StalePlugin.Credit).
-	// The post is handled here rather than through that helper because the refusal hands its
-	// error back to the caller.
 	credit := gate.Admit()
 	if credit == nil {
 		t.Fatal("the sweep pass was refused its credit, want it granted")
@@ -673,11 +575,6 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	gate.wantAsks(t, "the refresh the launch path refused", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
-// taskTheAgentTook hands the claim a task and reads back the delivery its agent was prompted
-// with, before anything of this lane is decided: a task handed to a claim this daemon already
-// reads as stale is held rather than sent, since every `legion` call of that process is refused
-// (sendPending's staleRefusesClaim), and a task that was never prompted is settled by the turn
-// that ends rather than left in the worker's hands (acked, resultPending).
 func (h *harness) taskTheAgentTook() string {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
@@ -688,13 +585,6 @@ func (h *harness) taskTheAgentTook() string {
 	return p.ID
 }
 
-// turnEndsWithItsResultToCome is the window either take-back of a stale-plugin relaunch finds a
-// task in: the agent's turn on the task it was handed starts and ends before Oh My Pi says which
-// turn that prompt's was, so settle retires nothing and the claim is idle holding the task
-// confirmed (turnEnded's resultPending branch, turnOver). The start names the delivery, as a
-// reconnecting shim's replay of a start it already saw does (turnStarted): a bare start inside a
-// parked wake's wait is attributed to no delivery at all, because the park disarmed the wait for
-// the prompt (waitOnMachine).
 func (h *harness) turnEndsWithItsResultToCome(sent string) {
 	h.t.Helper()
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
@@ -706,30 +596,6 @@ func (h *harness) turnEndsWithItsResultToCome(sent string) {
 	}
 }
 
-// wantTakeBackRefused is the tail both doors of a refused take-back end in: one claim standing
-// exactly as the refusal found it, and the credit of the relaunch that met it back at the gate
-// (endRefreshLane, dispatch://INFRA-2712 R1). The claim is idle over the process it still runs
-// (kept), nothing was started and nothing resumed, no wake waits — the relaunch raised none, or
-// spent the one it had at the turn that met the refusal — and the task is still confirmed,
-// because the take-back's write did not land: the task stands exactly as the store holds it,
-// which is what keeps a restart from retiring a task no turn ever finished (interrupted).
-//
-// Then it reads that credit where losing it would be read. The claim is idle and still stale,
-// so the next sweep decides it again, and that post carries no credit, as the pass's post of a
-// claim its snapshot read in a turn does: the relaunch it raises asks the gate for one of its
-// own, which a machine still holding the credit of a relaunch that is gone would skip
-// (refreshPlugin's guard, Machine.refreshCredit).
-//
-// These are the two doors no release of this lane reached before: the credit sat out until the
-// sweep's own correction took it back a minute later, and until then the machine read it as
-// held, so its next uncredited post skipped the gate and parked a wake the gate never granted —
-// the one thing the bound promises cannot happen (Machine.refreshCredit, refreshPlugin).
-//
-// The negative control of both cases is the credit check removed from the end of a decision
-// (endRefreshLane): the uncredited post that follows then raises its relaunch having asked the
-// gate nothing, which this tail reads at the asks and at the wake the claim holds.
-//
-// why names the door, for the lines a failure of either case writes.
 func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, why string) {
 	h.t.Helper()
 	h.wantState(StateIdle)
@@ -771,13 +637,11 @@ func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.
 	kept := h.locator()
 	sent := h.taskTheAgentTook()
 
-	// The daemon's contract moves between the task and the sweep, as it does in life.
 	h.m.deps.PluginContract = refreshContract
 	h.mustRefreshPass(gate, "sweep")
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.turnEndsWithItsResultToCome(sent)
 
-	// The store refuses the take-back's write, which is as far as the turn gets.
 	h.store.fail("PutDelivery", errBoom)
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
@@ -802,9 +666,6 @@ func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *
 	h.turnEndsWithItsResultToCome(sent)
 	h.m.deps.PluginContract = refreshContract
 
-	// The pass's own admission, as refreshPass makes it (refreshStalePlugins in internal/daemon,
-	// StalePlugin.Credit). The post is handled here rather than through that helper because the
-	// refused take-back hands its error back to the caller.
 	h.store.fail("PutDelivery", errBoom)
 	credit2 := gate.Admit()
 	if credit2 == nil {

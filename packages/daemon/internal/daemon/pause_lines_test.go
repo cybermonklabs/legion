@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// pauseLine is one owner of the daemon's half of a pause whose line says what its transaction
-// wrote: seed builds the fixture on a pause rig of its own and answers it with act, the owner's
-// run on the store it is given, and wrote, which reads the run's durable write on the rig's own
-// pool. match is SQL that only the transaction of the owner's line sends, which the cut meets, and
-// line is the line's message.
 type pauseLine struct {
 	name, line, match string
 	seed              func(t *testing.T) (r *pauseRig, act func(st *store.Store) error, wrote func() bool)
@@ -29,8 +24,6 @@ func pauseLines() []pauseLine {
 				r := newPauseRig(t)
 				sup, _ := r.supervisor()
 				r.pauses.supervisor = sup
-				// A launch that passed the gate before the flag was set: live on its machine, and named
-				// by no stop of the pause's transaction.
 				launchedClaim(t, sup, pauseIssue, pauseIssue, claim.RoleImplementer)
 				held := r.pauseLegion()
 				return r, func(st *store.Store) error {
@@ -45,7 +38,6 @@ func pauseLines() []pauseLine {
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
 				held := r.pauseLegion()
-				// A role an earlier daemon launched before the pause reached it.
 				if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
 					t.Fatalf("seed the implementer's claim: %v", err)
 				}
@@ -60,7 +52,6 @@ func pauseLines() []pauseLine {
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t, claim.RoleImplementer)
 				held := r.pauseLegion()
-				// The implementer's stop, held for its turn: its row waits on its bounded retry.
 				if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = now() + interval '10 minutes'
 					where payload->>'op' = 'pause_stop'`); err != nil {
 					t.Fatal(err)
@@ -78,7 +69,6 @@ func pauseLines() []pauseLine {
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t, claim.RoleTester)
 				held := r.pauseLegion()
-				// No machine of the tester: its stop row ends failed.
 				sup, _ := r.supervisor()
 				runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, project: "legion",
 					dispatchProject: "LEGION", log: r.pauses.log, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}

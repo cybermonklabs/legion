@@ -1,33 +1,5 @@
 package daemon
 
-// Which rounds break their pod (R7 of #5285, spec v23): the spec's architect
-// ruled at 04:00Z, on the Legion reviewer's point 2, that a drift of the Kubernetes service
-// account the pod runs as breaks the pod, and that a drift of the leak check digest does not. GPT-6.1
-// Sol's non-blocking point on #5285 at 0259f8af asks that the classification come from a trusted
-// mark rather than from a search of the displayed reasons: the runtime marks a reason as breaking
-// where it decides the drift (runtime.BreakingDrift at the reason's start, the Sandbox runtime's
-// PodDrift for the account and for the exchange identity), and the round's recorded reasons carry
-// the mark at their start where any reason does. A value that a reason displays can hold the
-// mark's words without making the round break its pod. And the Legion reviewer's point 8: an
-// earlier round's keep of the pod holds no round over a drift that breaks the pod, which no role
-// can keep working under. Spec v25 adds a drift of the pod's exchange identity (the Sandbox
-// runtime's movedExchangeIdentity) to the drifts that break the pod, for the account's reason, and
-// spec v26 narrows it, on the Legion reviewer's Medium 2, to where a launch into the pod is refused
-// until the pod's round replaces it: under dispatch_token_broker with no transition file named, a
-// pod built before the exchange identity, so a round that kept such a pod would leave an issue
-// whose only claim waits on it unable to run again. Its row scripts the reason as PodDrift gives it
-// there (podUpdateExchangeDrift); round_exchange_drift_test.go reads each case off the real PodDrift.
-//
-// Each round here is over a working copy that holds a change. A round over a drift that breaks the
-// pod replaces the pod after the read and tells the issue's architect what it took; any other
-// round keeps the pod. Since dispatch://INFRA-4754 a drift that only drains opens no round, so the
-// one other round is the one the project's controller asks for (requestedPodUpdateReasons), and
-// the mark is set by the reason's kind (runtime.DriftReasons.String), never read off its text. The
-// rig scripts the reasons PodDrift gives, so that the leak check digest's reason carries no mark is
-// the Sandbox runtime's to hold (leak_check_test.go's TestAChangedManifestDigestIsDrift wants that
-// reason exactly), and no row here stands for it (the Legion reviewer's minor point 12 on
-// fa9deb04).
-
 import (
 	"strings"
 	"testing"
@@ -38,10 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// imageDrift is a drift of the image, which the roles can keep working under.
 const imageDrift = "image legion-worker:v22.16.2, now legion-worker:v22.17.0"
 
-// answerRoundOver is answerRound over every reason of reasons at once, each of its own kind.
 func (r *podUpdateRig) answerRoundOver(reasons []runtime.DriftReason, answering ...claim.Role) {
 	r.t.Helper()
 	r.driftsBy(reasons...)
@@ -49,8 +19,6 @@ func (r *podUpdateRig) answerRoundOver(reasons []runtime.DriftReason, answering 
 	r.answerAskedRound(answering...)
 }
 
-// answerAskedRound has the sweep ask each of answering in the round open over the rig's pod, and
-// has each answer.
 func (r *podUpdateRig) answerAskedRound(answering ...claim.Role) {
 	r.t.Helper()
 	for _, role := range answering {
@@ -62,10 +30,6 @@ func (r *podUpdateRig) answerAskedRound(answering ...claim.Role) {
 	r.settleAll()
 }
 
-// keptByTheControllersRound has the project's controller ask for the round over the rig's pod, a
-// round that does not break the pod, and has each of roles answer it (answerControllersRound); the
-// round's read finds the change in the working copy, so the round ends with the pod kept and the
-// decline row recorded.
 func (r *podUpdateRig) keptByTheControllersRound(roles ...claim.Role) {
 	r.t.Helper()
 	r.answerControllersRound(roles...)
@@ -75,8 +39,6 @@ func (r *podUpdateRig) keptByTheControllersRound(roles ...claim.Role) {
 	}
 }
 
-// wantReplacedAndTold holds the rig to one replacement of the pod over the change in the working
-// copy, one workspace-taken notice naming it, and no keep.
 func (r *podUpdateRig) wantReplacedAndTold(what string) {
 	r.t.Helper()
 	r.awaitReplacement(1, what)
@@ -105,8 +67,6 @@ func TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundChanged)
 			if !tc.breaks {
-				// The reason's text holds the mark's words, and its kind drains: the kind decides,
-				// so no round opens at all, and nothing reads or replaces the pod.
 				rig.driftsBy(tc.reasons...)
 				rig.sweepsSettled(roundSweeps)
 				rig.wantNoRound("over a drift of the image whose value holds the mark's words")

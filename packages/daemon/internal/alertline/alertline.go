@@ -42,11 +42,8 @@ var ErrNoTopic = errors.New("no alert topic is set (" + TopicVariable + ")")
 // of each alert. A daemon of an earlier release ignores the variable.
 const TopicVariable = "LEGION_ALERT_TOPIC"
 
-// topicName is a Pub/Sub topic's full name, as Pub/Sub's own rules spell its parts.
 var topicName = regexp.MustCompile(`^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~+%-]{2,254}$`)
 
-// publishBound bounds one publish, so a topic that does not answer holds the caller's work no
-// longer than this before the caller tries again.
 const publishBound = 30 * time.Second
 
 // Alert is one alert: the Dispatch project key it is of, its kind (a record.NoticeKind, or the
@@ -145,22 +142,8 @@ func (r *Route) Deliver(ctx context.Context, alert Alert) error {
 	return nil
 }
 
-// alertsPage is the default link of an alert's line: the Alerts part of Legion's published page on
-// running it, which names each kind of alert and its key. Alerts with no link of their own use it,
-// because the daemon knows no address of Dispatch that a person opens: its dispatch_url is a
-// service address.
 const alertsPage = "https://cybermonklabs.github.io/legion/legion/running-legion/#alerts"
 
-// programNotification is alert in the shape agent-infra's alert sink reads from a program that
-// publishes to an alert route itself (its envoy-cluster/alertsink.go, programNotice): origin
-// agent-infra, the one origin besides Cloud Monitoring and Datadog that the sink reads; level
-// notification, which the sink posts as a line in the route's channel; the kind, the issue, the
-// role and any detail as the line's subject, and alert.URL (or alertsPage when empty) as its link;
-// the program, this project's daemon; the key, the alert's key under the daemon's project, which
-// the sink claims with the day, so a publish repeated within the day posts once; and state firing,
-// since an alert of the daemon never clears. The summary and the whole text as the instructions
-// ride beside them for a reader that takes them, such as the sink's older path to an Envoy role;
-// the line names neither, so the text stays whole in the daemon's alert line.
 func (r *Route) programNotification(alert Alert) map[string]string {
 	summary := alert.Kind + " on " + alert.Issue
 	if alert.Role != "" {

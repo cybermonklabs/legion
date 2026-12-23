@@ -220,9 +220,6 @@ func TestGraphQLReadsTheDataOrTheErrors(t *testing.T) {
 	headers = map[string]string{}
 	mu.Unlock()
 
-	// GitHub may answer a query 200 for its secondary limit with errors of any type, or none: the
-	// signals a REST limit carries make it a limit all the same, with the wait they ask, and a
-	// message alone waits a minute.
 	for _, limit := range []struct {
 		name    string
 		answer  string

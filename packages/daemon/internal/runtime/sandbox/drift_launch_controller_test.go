@@ -49,9 +49,6 @@ func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testin
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
 	for name, tc := range map[string]struct {
-		// built is the configuration the controller's pod is created under, testOptions when nil,
-		// and now the one the restarted daemon reads. replaces holds the launch to replacing the
-		// pod itself, rather than to either way of bringing the controller onto the change.
 		built, now func(*Options)
 		replaces   bool
 	}{

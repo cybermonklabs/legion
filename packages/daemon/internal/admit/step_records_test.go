@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// stepWrites is every step record row issue's outbox holds, in the order they were written.
 func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRecord {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -47,9 +46,6 @@ func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRec
 	return got
 }
 
-// stepRun is one write of a step record as these tests name it: a start (end "") or an end with
-// its result, of kind and step of its task, the task default unless of names another, in
-// generation, under the count of starts its run's id is computed from (workflow.StepID).
 type stepRun struct {
 	end        string
 	task       string
@@ -67,13 +63,11 @@ func end(result, kind string, step int, generation uint64, starts int64) stepRun
 	return stepRun{end: result, task: "default", kind: kind, step: step, generation: generation, starts: starts}
 }
 
-// of is r written in task, a task of an owner's plan.
 func (r stepRun) of(task string) stepRun {
 	r.task = task
 	return r
 }
 
-// assertStepWrites fails unless key's step record rows are exactly want, in order.
 func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...stepRun) {
 	t.Helper()
 	got := stepWrites(t, pool, key)
@@ -105,25 +99,18 @@ func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...step
 	}
 }
 
-// closeFinishingTree parks and closes the finishing tree's root (seedFinishingTree), a person's
-// close, which lingers its tree.
 func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
-// reopenFinishingTree sets the closed root todo again, a person's re-admission of its tree. The
-// root closed with no merge in its record, so the person first confirms that its work never
-// merged (D17), and the todo re-admits the tree as today.
 func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	confirmNeverMerged(t, pool, finishedRoot)
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
-// handOverAtTheLingersEnd ends the closed tree's linger and applies the hand-over event of key,
-// which admits it as a root of its own carrying its run.
 func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	expireLinger(t, pool, admission, engine)
@@ -133,7 +120,6 @@ func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admiss
 	}
 }
 
-// seedAwaitingPullRequest gives the finishing tree's member in merging its open pull request #5.
 func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -144,14 +130,8 @@ func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// awaitingFirstRead is when the first read conflictReadOfAwaiting records found head-5
-// conflicting: two minutes before fixedNow. A second read's row names it
-// (record.ConflictConfirm.FirstReadAt), and so does the fact the row applies at its end.
 var awaitingFirstRead = fixedNow.Add(-2 * time.Minute)
 
-// conflictReadOfAwaiting gives the member in merging its open pull request #5 onto main with a
-// first read that found head-5 conflicting at awaitingFirstRead, the state a second read of that
-// head applies on (dispatch://INFRA-4374 R2). Its arguments are a row's arrange's.
 func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -249,7 +229,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
 		closeFinishingTree(t, pool, admission, engine)
-		// Every slot is taken, so the reopened root waits for one, and its promotion with it.
 		for _, key := range []string{"LEGION-50", "LEGION-51", "LEGION-52"} {
 			seedSlotted(t, pool, key, "Z")
 		}
@@ -274,10 +253,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
 		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 	})
-	// The member is held from merging when the linger closes: the hand-over raises its generation
-	// and the promotion starts no worker of a held member, so the promotion's own start
-	// (workflow.Engine.StartStepRecord) opens the new generation's merge, after it ends the run of
-	// the generation before, which the linger left open. Its merge then ends that new run passed.
 	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
@@ -296,9 +271,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 	})
 }
 
-// putOwnArchitect records the claim of the accepting member's own architect in state, suspended by
-// by, as the claim store holds it: idle while it holds its role, suspended once the outbox has run
-// its tree's close or an operator suspended it.
 func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -331,9 +303,8 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	t.Parallel()
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {
-		name string
-		by   supervise.SuspendSource
-		// again is the agent of the accepting member's new run.
+		name  string
+		by    supervise.SuspendSource
 		again claim.Token
 	}{
 		{name: "the tree's close suspended the member's own architect", by: supervise.SuspendedByDaemon, again: own},
@@ -354,8 +325,6 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))
 			}
 			assertStepWrites(t, pool, unstarted)
-			// The promotion's start of the member's own architect names its phase and carries no
-			// task, a row effects leaves out, so it is counted here.
 			var queued int
 			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2
 				and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'phase' = $3`,

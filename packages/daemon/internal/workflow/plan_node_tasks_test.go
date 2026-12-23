@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nodeTask is the task of a plan node: id, its steps as the plan writes them, the ids of the
-// tasks it needs, [] for none, and no attesters, not recorded, the attesters of every task of a run
-// of legacy mode, whose completions attest nothing (migratedPool).
 func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask {
 	if needs == nil {
 		needs = []string{}
@@ -22,8 +19,6 @@ func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask 
 	return record.PlanRecordTask{ID: id, Steps: steps, Needs: &needs}
 }
 
-// seededNode is the plan node of the run of key at generation on version of the owner's plan that
-// seedTasks and laterVersion write ("plan-artifact"), holding tasks.
 func seededNode(key string, generation uint64, version int, tasks ...record.PlanRecordTask) record.PlanRecord {
 	return record.PlanRecord{ID: PlanID(key, generation), Generation: generation, Source: record.PlanSourceOwner,
 		PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: version}, Tasks: tasks}
@@ -86,8 +81,6 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		}
 	})
 
-	// A hand-over's carry re-admits an orphan at a new generation in the phase it ran in, so its
-	// run never leaves admitted and its node is written at the carry (WritePlan).
 	t.Run("a carried run of two tasks", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

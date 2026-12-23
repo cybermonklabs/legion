@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// bootReleaseVersion is the version of the migration this file tests.
 const bootReleaseVersion = 20261217084909
 
 // 20261217084909 adds daemon_boot.release, null on every boot the table holds, so the first boot
@@ -26,7 +25,6 @@ func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	st := emptyStore(t)
 	migrateThrough(t, st, bootReleaseVersion-1)
 	at := time.Date(2026, 12, 16, 16, 50, 0, 0, time.UTC)
-	// The release before's insert names these columns and no other (insertBoot).
 	insert := func(project string) int64 {
 		t.Helper()
 		var id int64

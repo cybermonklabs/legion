@@ -156,9 +156,6 @@ func (c *Client) NegotiateProtocol(ctx context.Context) error {
 	return err
 }
 
-// messagesPage is how many messages each get_messages_page asks for: the most a page holds
-// (MAX_RPC_MESSAGE_PAGE_LIMIT, modes/rpc/rpc-messages.ts at the pin), which Oh My Pi cuts short
-// where the page would pass 768 KiB; a page holds its first message whatever that message's size.
 const messagesPage = 256
 
 // EachMessage hands each message of the session's current branch to each, in order, read a page

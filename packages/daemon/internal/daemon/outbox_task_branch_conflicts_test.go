@@ -1,13 +1,5 @@
 package daemon
 
-// A task_branch row decides which needs to join on its read of the plan, joins them on GitHub
-// holding no transaction, and then applies the end of the join as a fact, which the workflow
-// writes onto the task where the task's step waits for that join. Each test here opens that window
-// inside the row's own GitHub call, the merge of the need c, and makes there the store writes of a
-// fact that can land in it, under the lock every fact applies under (the project barrier,
-// treelock), as that fact makes them. A plan of several tasks with needs, which register_plan
-// takes, reaches the window; these plans are the state the start of tasks leaves it in.
-
 import (
 	"context"
 	"net/http"
@@ -29,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// newWindowRig is newTaskBranchRig whose fake GitHub runs during once, outside any transaction of
-// the executor, when it is asked to merge task c's head into another branch: between the row's read
-// of the plan and its write of the join's conflicts. A nil during runs nothing.
 func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	rig := newTaskBranchRig(t, tasks...)
@@ -55,9 +44,6 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 	return rig
 }
 
-// asAFact runs write in a transaction of its own that first takes the lock every fact applies
-// under (store.TransactScoped), as each fact whose store writes it makes does. It runs on the fake
-// GitHub's goroutine, so a failure is reported, not fatal.
 func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.TransactScoped(context.Background(), rig.pool, "take the barrier", treelock.Exclusive(), write); err != nil {
@@ -65,10 +51,6 @@ func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx conte
 	}
 }
 
-// laterVersionDropsC is the store writes of the owner's stop of task d (taskStopped's StopTask)
-// and of a later version that changes d's needs to a alone (planGiven: givenRows through PutPlan,
-// then the move of the changed stopped task to its first step, whose step waits for the join of its
-// needs again, one attempt after the last).
 func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 	issue := taskBranchIssue
 	v2 := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
@@ -90,9 +72,6 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 	return err
 }
 
-// readmitted is the store writes of admission's re-admission of the issue as an orphan root of
-// its own (admit's readmit): the record at the next generation, then the plan carried there, with
-// its run (carried) or from its start.
 func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
 	next := taskBranchIssue
 	next.Generation++
@@ -102,8 +81,6 @@ func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool
 	return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)
 }
 
-// conflictingNeeds gives tasks a and c work that conflicts, so the join of c into d's branch, which
-// starts at a's head, is refused as a conflict, and answers a's head.
 func conflictingNeeds(t *testing.T, rig *taskBranchRig) string {
 	t.Helper()
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"x.txt": "from a\n"}, "a")
@@ -111,8 +88,6 @@ func conflictingNeeds(t *testing.T, rig *taskBranchRig) string {
 	return a
 }
 
-// holdsOnlyItsNeeds fails where task d's row records as a conflict the join of a need d does not
-// hold.
 func holdsOnlyItsNeeds(t *testing.T, rig *taskBranchRig) {
 	t.Helper()
 	d := rig.task(t, "d")

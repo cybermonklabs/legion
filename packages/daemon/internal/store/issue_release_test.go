@@ -16,32 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// seedRunningRoot is the state an idle release binds to, and the opposite of a close's: the
-// root's issue row in the workflow at generation, not lingering, standing in implementing as its
-// walk leaves it there (seedRunningRootAt): the task default at the implementer's step, the
-// planner's run ended and the implementer's run open, each on its role's own claim
-// (`legion-legion-legion-208-implementer` for the implementer's), as the seed starts every run.
 func seedRunningRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	seedRunningRootAt(t, store, generation, phase.Implementing)
 }
 
-// seedRunningRootAt is seedRunningRoot standing at at (putRunIssue): on the task default where the
-// generation has no plan rows, and in the plan a test wrote first otherwise.
 func seedRunningRootAt(t *testing.T, store *Store, generation int, at phase.Phase) {
 	t.Helper()
 	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: at,
 		Generation: uint64(generation), Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
-// openRunningTree is a workflow tree admitted at epoch one whose root is still running: the one
-// shape a release authorizes and a close does not.
 func openRunningTree(t *testing.T, store *Store) {
 	t.Helper()
 	openRunningTreeAt(t, store, phase.Implementing)
 }
 
-// openRunningTreeAt is openRunningTree with its root standing at at (seedRunningRootAt).
 func openRunningTreeAt(t *testing.T, store *Store, at phase.Phase) {
 	t.Helper()
 	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, "workflow"); err != nil {
@@ -50,16 +40,11 @@ func openRunningTreeAt(t *testing.T, store *Store, at phase.Phase) {
 	seedRunningRootAt(t, store, 1, at)
 }
 
-// markRelease is the mark ReleaseIdleIssue leaves, written by hand so a fence can be tested on
-// its own: the ids of the release's first row, of its boundary and of its last, the newest
-// start row the pod's claims held when the release was marked, and the roles whose claims the
-// release's own stops have suspended so far.
 func markRelease(t *testing.T, store *Store, first, boundary, last, started int64, suspended ...claim.Role) {
 	t.Helper()
 	markReleaseOf(t, store, rootIssue, first, boundary, last, started, suspended...)
 }
 
-// markReleaseOf is markRelease for the pod of issue.
 func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, last, started int64, suspended ...claim.Role) {
 	t.Helper()
 	tokens := make([]string, 0, len(suspended))
@@ -86,10 +71,8 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		change string
-		// moved moves the root before the release reads it, as the workflow's move leaves it
-		// (moveRunIssue), nil for no move.
+		name      string
+		change    string
 		moved     func(t *testing.T, st *Store)
 		state     supervise.ClaimState
 		lastStart int64
@@ -100,9 +83,6 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 	}{
 		{name: "every role released", state: supervise.StateSuspended, want: ReleaseActs},
 		{name: "no mark: the release was cancelled or is over", state: supervise.StateSuspended, noMark: true, want: ReleaseOver},
-		// A claim holding a process is the pod being used again, which the teardown must not
-		// take: it is cancelled rather than waited on, since the check's read of the workspace is
-		// already older than whatever that process is doing.
 		{name: "held turn", state: supervise.StateWorking, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "uncertain launch", state: supervise.StateLaunchUncertain, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a role resumed into the pod", state: supervise.StateIdle, wantWait: "stored claim"},
@@ -143,10 +123,6 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			change:    "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'",
 		},
 		{
-			// R4's boundary never saw this one: the start ran before the role stop that would
-			// have caught it, so the claim is in the pod again and the teardown would take it.
-			// The cause is the one a role stop reads for the same start, so the records of a
-			// deployment carry one reason and not two.
 			name: "a role started again since the mark", state: supervise.StateSuspended,
 			lastStart: 7, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken,
 		},
@@ -167,24 +143,18 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				(9,'supervise','LEGION-208','{"op":"suspend","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
-			// The release's own workspace check, row 5 of its range, still in the outbox after
-			// failed attempts and under a lease that has expired: whatever its attempts, retry time
-			// or lease, nobody has read the workspace the teardown would delete.
 			name: "the release's own workspace check is still queued", state: supervise.StateSuspended, wantWait: "workspace check",
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error,lease_token,lease_until) values
 				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
 				3,now() + interval '1 hour','the workspace could not be read','expired',now() - interval '1 minute')`,
 		},
 		{
-			// A check below the mark's range is an earlier release's, and holds no pod of this one.
 			name: "an earlier release's check is still queued", state: supervise.StateSuspended, want: ReleaseActs,
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
 				(4,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
 				2,now() + interval '1 hour','the workspace could not be read')`,
 		},
 		{
-			// A pending check is a wait, and a wait never stands in for a cancel the store decides
-			// first: a reserved cleanup deletes the Sandbox itself.
 			name: "the tree's cleanup is reserved while the check is queued", state: supervise.StateSuspended, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208';
@@ -370,14 +340,11 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 		{name: "a merge-forward message queued below them", row: boundary, queued: first - 1, kind: "merge_forward",
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a board write queued below them", row: boundary, queued: first - 1, kind: "dispatch_status", want: ReleaseActs},
-		// The release's own rows are inside the range, so they are not work the pod was given.
 		{name: "a role stop of the release itself", row: boundary, queued: boundary + 1, kind: "supervise", want: ReleaseActs},
 		{name: "a start queued above the release's rows", row: boundary, queued: last + 1, kind: "supervise",
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a notice queued above them", row: boundary, queued: last + 1, kind: "notice",
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-		// A later role stop reads the claims and not the queue: the first role process is
-		// already stopped, so a delivery waits behind the release rather than cancelling it.
 		{name: "a later role stop with a delivery queued", row: boundary + 1, queued: last + 1, kind: "notice", want: ReleaseActs},
 		{name: "a start the lane already ran", row: boundary, started: 5, lastStart: 19,
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
@@ -438,17 +405,11 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 	}
 }
 
-// releaseThroughTheStore marks a release of issue's pod under project legion the way the idle
-// tick does — the three rows in one transaction with the mark that records them
-// (ReleaseIdleIssue) — and answers the ids the mark holds: the workspace check, the role stop that
-// is its boundary, and the teardown.
 func releaseThroughTheStore(t *testing.T, st *Store, issue string) (first, boundary, last int64) {
 	t.Helper()
 	return releaseRoleThroughTheStore(t, st, issue, claim.RoleArchitect)
 }
 
-// releaseRoleThroughTheStore is releaseThroughTheStore for a pod whose one live role is role: the
-// check reads the workspace through it, and its stop is the boundary.
 func releaseRoleThroughTheStore(t *testing.T, st *Store, issue string, role claim.Role) (first, boundary, last int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -502,8 +463,6 @@ func TestWorkThePodIsGivenAfterTheMarkCancelsTheReleaseAtItsBoundary(t *testing.
 			}
 			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 
-			// The delivery takes its id from the outbox's own sequence, as every writer of the
-			// outbox does, so it lands above every row the release queued.
 			if tc.kind != "" {
 				if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 					values ($1, $2, $3, 0, now(), '')`, tc.kind, rootIssue, tc.payload); err != nil {
@@ -525,7 +484,6 @@ func TestWorkThePodIsGivenAfterTheMarkCancelsTheReleaseAtItsBoundary(t *testing.
 				t.Fatalf("the boundary = %s for %s, want %s for %s: the pod was given work after the release was marked",
 					decision.Act, decision.Cause, ReleaseCancel, ReleaseCauseOvertaken)
 			}
-			// The mark stands until the cancel is carried out, and goes with it.
 			if !releaseMarked(t, st) {
 				t.Fatal("the cancel was decided and the mark was already gone; a cancel that fails would be unreadable")
 			}
@@ -579,7 +537,6 @@ func TestATurnBetweenTheMarkAndAStopCancelsTheRelease(t *testing.T) {
 				t.Fatalf("the mark's turn = %s, %v; want the architect's turn %s, read through the view", marked, err, turned)
 			}
 
-			// The turn is over by the stop: the claim is idle again, as it was at the mark.
 			turnAt(turned.Add(tc.later))
 			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
 			if err != nil {
@@ -628,7 +585,6 @@ func TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled(t *testing.T)
 			turnAt(turned)
 			first, _, _ := releaseThroughTheStore(t, st, rootIssue)
 
-			// The turn is over by the check: the claim is idle again, as it was at the mark.
 			turnAt(turned.Add(tc.later))
 			decision, err := st.IssueReleaseCheck(ctx, "legion", rootIssue, first)
 			if err != nil {
@@ -667,8 +623,6 @@ func TestARowOfACancelledReleaseNeitherActsNorCancelsTheReleaseRunningNow(t *tes
 	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()}); err != nil {
 		t.Fatalf("carry the first release's cancel out: %v", err)
 	}
-	// The notice is delivered and the pod goes quiet again, so a second release is marked. Its
-	// rows are a second set, and the first release's are still queued behind them.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1`, rootIssue); err != nil {
 		t.Fatal(err)
 	}
@@ -691,13 +645,11 @@ func TestARowOfACancelledReleaseNeitherActsNorCancelsTheReleaseRunningNow(t *tes
 	if boundary != boundaryB {
 		t.Fatalf("the mark names boundary %d, want the running release's %d", boundary, boundaryB)
 	}
-	// The running release's own rows still act.
 	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundaryB); err != nil || decision.Act != ReleaseActs {
 		t.Fatalf("the running release's boundary = %s, %v; want %s", decision.Act, err, ReleaseActs)
 	}
 }
 
-// releaseMarked is whether a release of the root issue is marked in flight.
 func releaseMarked(t *testing.T, st *Store) bool {
 	t.Helper()
 	var marked bool
@@ -708,18 +660,12 @@ func releaseMarked(t *testing.T, st *Store) bool {
 	return marked
 }
 
-// resumeRow is the row a cancel queues to bring one claim back, as the daemon's own builder
-// writes it (outbox.releaseResume) for a role whose wake the cancel did not drop: the `start` of
-// that role at the generation a start of it serves on the issue as the cancel read it
-// (record.Issue.GenerationOf), with no task.
 func resumeRow(_ claim.Token, role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 	read := record.Issue{Key: rootIssue, Tree: run.Tree, Generation: run.Generation, TreeGeneration: run.TreeGeneration}
 	return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
 		`{"op":"start","tree":%q,"role":%q,"generation":%d,"releaseResume":true}`, rootIssue, role, read.GenerationOf("start", role)))}, nil
 }
 
-// releasedClaim is one claim of the root issue the daemon's release left suspended as
-// `released`, which is the state a cancel resumes from.
 func releasedClaim(t *testing.T, st *Store, role claim.Role) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
@@ -730,8 +676,6 @@ func releasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// startRows are the roles of the `start` rows queued for the root issue, in id order: what a
-// cancel left behind to bring the pod's roles back.
 func startRows(t *testing.T, st *Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select payload->>'role' from outbox
@@ -836,8 +780,6 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 		t.Fatalf("message row = %q to %q, want the decline's own message to the architect", row.messageBodyRead, row.messageRole)
 	}
 
-	// The lane runs the check again — its row's first attempt committed the decline and failed to
-	// report it — and the mark is gone: nothing is written a second time.
 	again, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: at.Add(time.Minute)})
 	if err != nil || again.Declined || len(again.Resumed) != 0 {
 		t.Fatalf("a decline of a release that is over = %+v, %v; want nothing declined and nothing resumed", again, err)
@@ -866,8 +808,6 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
-	// declineAt marks a release whose stop has suspended the architect, with the architect's newest
-	// start row at started, and declines it.
 	declineAt := func(first, started int64, d IdleReleaseDecline) ReleaseCancelled {
 		t.Helper()
 		markRelease(t, st, first, first+2, first+4, started, claim.RoleArchitect)
@@ -907,8 +847,6 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 		t.Fatalf("after the first decline the row = %+v, want it declined and checked at %s in pod-a at start row 9, with one message", row, at)
 	}
 
-	// The role's turn ended the decline, and the next release's check read the same work again, in
-	// the pod a relaunch made, after a start row.
 	again := decline
 	again.At, again.PodUID = at.Add(20*time.Minute), "pod-b"
 	if second := declineAt(30, 11, again); second.Told {
@@ -919,7 +857,6 @@ func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
 			row, at, again.At)
 	}
 
-	// The role committed again without pushing: other work, so the role is told of it.
 	other := decline
 	other.At, other.Commits = at.Add(40*time.Minute), 2
 	if third := declineAt(40, 11, other); !third.Told {
@@ -1036,7 +973,6 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 		t.Fatal("the first decline told nobody")
 	}
 
-	// The same work, read through the implementer, who was never told of it.
 	toImplementer := work
 	toImplementer.At, toImplementer.Role, toImplementer.Message = at.Add(10*time.Minute), claim.RoleImplementer, messageTo(claim.RoleImplementer)
 	if !decline(toImplementer) {
@@ -1047,7 +983,6 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 			row, toImplementer.At)
 	}
 
-	// A read through the architect that failed: the work on record and the role it told stand.
 	unread := IdleReleaseDecline{At: at.Add(20 * time.Minute), Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"}
 	if decline(unread) {
 		t.Fatal("a read that failed told a role")
@@ -1062,7 +997,6 @@ func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
 		t.Fatalf("the idle view's decline after the failed read = %+v, want the work the read before found", view.Declined)
 	}
 
-	// The same work through the implementer again: no news.
 	again := toImplementer
 	again.At = at.Add(30 * time.Minute)
 	if decline(again) {
@@ -1139,8 +1073,6 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 		{name: "still released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, want: ReleaseActs},
 		{name: "resumed by rule, ready again", state: supervise.StateReady, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 		{name: "resumed by rule, idle again", state: supervise.StateIdle, want: ReleaseCancel, cause: ReleaseCauseOvertaken},
-		// A close, a linger or an operator that took the claim over re-stamps the source: that
-		// suspension is theirs to end, and the release is over either way.
 		{name: "taken over by another path", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon,
 			want: ReleaseCancel, cause: ReleaseCauseOvertaken},
 	} {
@@ -1155,7 +1087,6 @@ func TestAClaimTheReleaseSuspendedThatSomethingResumedOvertakesIt(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			// A later role stop of the same release, where the resumed claim is all there is to read.
 			stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary+1)
 			if err != nil {
 				t.Fatalf("IssueReleaseStop: %v", err)
@@ -1194,14 +1125,12 @@ func TestAReleasesMarkRecordsTheClaimsItsStopsSuspended(t *testing.T) {
 	if err := st.ReleaseSuspendedClaim(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), boundary); err != nil {
 		t.Fatalf("record the architect's suspension: %v", err)
 	}
-	// The row ran twice: one claim, one entry.
 	if err := st.ReleaseSuspendedClaim(ctx, "legion", rootIssue, rootToken(claim.RoleArchitect), boundary); err != nil {
 		t.Fatalf("record the architect's suspension again: %v", err)
 	}
 	if err := st.ReleaseSuspendedClaim(ctx, "legion", rootIssue, rootToken(claim.RoleImplementer), boundary+1); err != nil {
 		t.Fatalf("record the implementer's suspension: %v", err)
 	}
-	// A row of a release this mark is not records nothing.
 	if err := st.ReleaseSuspendedClaim(ctx, "legion", rootIssue, rootToken(claim.RoleTester), last+5); err != nil {
 		t.Fatalf("record a stale row's suspension: %v", err)
 	}
@@ -1239,26 +1168,18 @@ func TestAReleasesMarkRecordsTheClaimsItsStopsSuspended(t *testing.T) {
 func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// woken is a wake of the architect taken after this release's mark; late holds this
-		// release's own pod_releases row back until after that wake, as the lane's order does,
-		// and unrecorded leaves it unwritten, as a failed record does.
-		woken      bool
-		late       bool
-		unrecorded bool
-		want       ReleaseAct
-		cause      ReleaseCause
-		// teardown and teardownCause are the teardown's answer, where it is not the role stop's.
+		name          string
+		woken         bool
+		late          bool
+		unrecorded    bool
+		want          ReleaseAct
+		cause         ReleaseCause
 		teardown      ReleaseAct
 		teardownCause ReleaseCause
 	}{
 		{name: "no wake since the mark", want: ReleaseActs, teardown: ReleaseActs},
 		{name: "a wake for a claim an earlier release left released", woken: true,
 			want: ReleaseCancel, cause: ReleaseCauseOvertaken, teardown: ReleaseActs},
-		// The lane records a release's own row after the roles are stopped and the Sandbox
-		// suspended. So a wake between the stop and that row, and a wake of a release whose row
-		// the lane never wrote, reach a record where the newest release is the one before this
-		// one - the shape that refused every wake of a role the previous release had woken.
 		{name: "a wake before the release's own row is recorded", woken: true, late: true,
 			want: ReleaseCancel, cause: ReleaseCauseOvertaken, teardown: ReleaseActs},
 		{name: "a wake of a release whose record the lane never wrote", woken: true, unrecorded: true,
@@ -1271,9 +1192,6 @@ func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 			releasedClaim(t, st, claim.RoleArchitect)
 			releasedClaim(t, st, claim.RoleImplementer)
 			at := time.Now().UTC()
-			// The pod was woken once before this release: that wake is spent. Each release
-			// records its own row as the lane does (outbox.recordPodRelease), because a resume
-			// is recorded against the release it ends and a wake reads the newest one.
 			recordRelease(t, st, at.Add(-2*time.Hour))
 			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, "legion-legion-legion-208-architect", claim.RoleArchitect,
 				pods.WakeDelivery, at.Add(-time.Hour), 0); err != nil || !taken {
@@ -1304,8 +1222,6 @@ func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 			if stop.Act != tc.want || stop.Cause != tc.cause {
 				t.Fatalf("the role stop = %s for %s, want %s for %s", stop.Act, stop.Cause, tc.want, tc.cause)
 			}
-			// The lane deleted the check and the role stop as it ran them, so the teardown is the
-			// release's one row left.
 			if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3`,
 				rootIssue, first, boundary); err != nil {
 				t.Fatalf("finish the release's run rows: %v", err)
@@ -1322,8 +1238,6 @@ func TestAWakeTakenAfterTheMarkCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// recordRelease records one release of the tree's pod, as the outbox lane does when a release
-// runs: the row a wake's resume is recorded against.
 func recordRelease(t *testing.T, st *Store, at time.Time) {
 	t.Helper()
 	if _, _, err := st.RecordPodRelease(context.Background(), PodRelease{Project: "legion", Issue: rootIssue,
@@ -1332,8 +1246,6 @@ func recordRelease(t *testing.T, st *Store, at time.Time) {
 	}
 }
 
-// rootClaim records the root issue's claim of role in state, suspended by by ("" for a claim
-// that is not suspended).
 func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
@@ -1343,11 +1255,6 @@ func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimSt
 	}
 }
 
-// releaseTwoRolesThroughTheStore marks a release of the root's pod as the idle tick does, over
-// two live roles: the workspace check (its row's kind keeps the name issue_bundle), the
-// implementer's stop as the boundary, the architect's stop and the teardown, in one transaction.
-// The check has run, so its row is gone, as the lane deletes a row it finished. It answers the
-// boundary, the architect's stop and the teardown.
 func releaseTwoRolesThroughTheStore(t *testing.T, st *Store) (boundary, stop, last int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1376,8 +1283,6 @@ func releaseTwoRolesThroughTheStore(t *testing.T, st *Store) (boundary, stop, la
 	return boundary, stop, last
 }
 
-// stoppedByTheRelease is one role stop of the release run to its end: the claim of role suspended
-// as `released`, the stop's record of it on the mark, and its row gone from the outbox.
 func stoppedByTheRelease(t *testing.T, st *Store, role claim.Role, row int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1390,25 +1295,18 @@ func stoppedByTheRelease(t *testing.T, st *Store, role claim.Role, row int64) {
 	}
 }
 
-// queueStart queues a phase's `start` of the root's role above the release's rows, as a fact's
-// transaction does: a start that names phase and carries the phase's task.
 func queueStart(t *testing.T, st *Store, role claim.Role, phase string) {
 	t.Helper()
 	queueStartPayload(t, st, role, fmt.Sprintf(`{"op":"start","tree":%q,"role":%q,"generation":1,"phase":%q,"task":"the phase's task"}`,
 		rootIssue, role, phase))
 }
 
-// queueWakeStart queues a wake's own `start` of the root's role above the release's rows, as the
-// workflow's wake queues it in a fact's transaction (workflow's wakeRow): a start that names no
-// phase, carries the wake's task and carries kind, the kind of the resume the wake took, with the
-// wake's detail beside it.
 func queueWakeStart(t *testing.T, st *Store, role claim.Role, kind string) {
 	t.Helper()
 	queueStartPayload(t, st, role, fmt.Sprintf(`{"op":"start","tree":%q,"role":%q,"generation":1,"task":"the wake's task","wakeKind":%q,"wakeDetail":"the wake's detail"}`,
 		rootIssue, role, kind))
 }
 
-// queueStartPayload queues payload, a `start` of the root's role, as a supervise row of the outbox.
 func queueStartPayload(t *testing.T, st *Store, role claim.Role, payload string) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
@@ -1417,8 +1315,6 @@ func queueStartPayload(t *testing.T, st *Store, role claim.Role, payload string)
 	}
 }
 
-// queueSupervise queues req, a supervise request of the root issue, as the workflow's enqueue
-// writes it (record.NewOutboxRow), and answers the row's id.
 func queueSupervise(t *testing.T, st *Store, req record.SuperviseRequest) int64 {
 	t.Helper()
 	row, err := record.NewOutboxRow(rootIssue, req, time.Now().UTC())
@@ -1444,9 +1340,7 @@ func queueSupervise(t *testing.T, st *Store, req record.SuperviseRequest) int64 
 func TestAWakeOfARoleTheReleaseRecordedCancelsNeitherAStopNorTheTeardown(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// woken is a wake of the implementer taken after its stop recorded it, with the start
-		// the wake queued; phase is a phase's start of the implementer queued beside them.
+		name         string
 		woken, phase bool
 		want         ReleaseAct
 		cause        ReleaseCause

@@ -60,7 +60,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// memberStartRequests is each `start` row queued for member (record.SuperviseRequest with Op start).
 func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'`, member)
@@ -86,8 +85,6 @@ func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []reco
 	return starts
 }
 
-// startsNaming is each start among starts whose claim is want, the claim it starts
-// (record.SuperviseRequest.ClaimOf, as the executor reads it; a row naming none is the role's own).
 func startsNaming(t *testing.T, starts []record.SuperviseRequest, member string, want claim.Token) []record.SuperviseRequest {
 	t.Helper()
 	var named []record.SuperviseRequest
@@ -99,18 +96,6 @@ func startsNaming(t *testing.T, starts []record.SuperviseRequest, member string,
 	return named
 }
 
-// admissionStartsSecondClaim seeds a re-admitted tree's member in implementing whose implementer
-// step a second agent of the role, implementer-2, works — the step's open run is that claim's
-// (startRoleStep) — beside the role's own implementer claim and the reviewer's, all suspended
-// with the tree. It checks that the promotion gives the second claim the one StartPromotedWorker
-// start (ResumeTask) and the role's own claim one generic start (record.Store.IssueClaims brings
-// the other stored claims back by their tokens), which names no claim, as every row of a role's own
-// claim names none (record.SuperviseClaimNamed), so the role runs read it as that claim's. The
-// control reads OpenStepWorkers' worker as the role's own token (claim.NewToken in place of
-// record.RunWorker), which makes the role's own claim the owner the promotion keeps from the
-// generic starts while StartPromotedWorker's start still names the claim of the step scope's open
-// run, so the second claim takes that start and a generic one, two starts, and the role's own none;
-// a second control names the generic start by the raw token.
 func admissionStartsSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -137,8 +122,6 @@ func admissionStartsSecondClaim(t *testing.T) {
 	}
 	second := agentToken(t, member, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
 	roles := record.BuiltinDeployment.Roles
-	// The plan is written first, so the member's seed places it in that plan (seedPut) rather than
-	// in the task default it writes for a generation with no plan rows.
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
@@ -158,7 +141,6 @@ func admissionStartsSecondClaim(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	// The implementer's step runs on the second claim: the step's open run is that claim's.
 	startRoleStep(t, pool, member, claim.RoleImplementer, second, 1)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
@@ -175,18 +157,6 @@ func admissionStartsSecondClaim(t *testing.T) {
 	}
 }
 
-// entryRepairStartsSecondClaim seeds an issue holding a slot in implementing on a plan of two
-// tasks, a and b, each running at its implementer's step: a's agent the role's own name and b's
-// the numbered agent implementer-2, each step's open run that agent's claim raising its task's
-// entry (a's 4, b's 3), as TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask seeds two
-// agents of its own, both claims ready. The role's own claim was given a's entry 4, level with its
-// step; implementer-2's was given 2, behind b's entry 3. An admission pass's entry repair
-// (resumeSlottedWorkers) reads each open step's worker from that step's open run (phaseWorkersOf,
-// through readSlotHolders), weighs each by its own claim's run (owedOf) and sends the one behind
-// its entry that entry's work on its own task: one start, naming implementer-2's claim, for task b
-// at entry 3, and none of the role's own claim. A read of the worker narrowed to the role's own
-// token makes the own claim the worker of both steps, kept once and level with a's entry, and the
-// repair sends nothing, leaving implementer-2 behind its entry with nothing to wake it.
 func entryRepairStartsSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

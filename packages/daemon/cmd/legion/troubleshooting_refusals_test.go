@@ -14,21 +14,10 @@ import (
 	"testing"
 )
 
-// troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
-// this package: the heading of docs/site/src/content/docs/legion/troubleshooting.md's section on a
-// daemon that will not start, and the table under it, in the page's own bytes. The rows are read
-// from the copy, not the page itself.
 const troubleshootingExtract = "troubleshooting_refusals_extract.txt"
 
-// daemonWillNotStart is the heading of the refusal table every row below is taken from.
 const daemonWillNotStart = "## The daemon will not start"
 
-// refusalFixtures is every row of that table a fixture drives: the row's refusal text, as the
-// `It says` cell writes it, and a fixture that makes `legion config check` — the loader
-// (config.LoadForValidation) and the boot gate (daemon.CheckStart) behind it — print a message
-// the row matches. A row whose wording the code no longer produces fails here, printing the row
-// and the message, which is the whole point of the table: an operator reads the row and greps the
-// daemon's output for it.
 var refusalFixtures = map[string]func(t *testing.T) string{
 	"runtime.kubernetes.image must be pinned by digest (@sha256:…)": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, drop: []string{"image:"},
@@ -44,8 +33,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"advertise_host must be an IP address or a DNS name, …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, top: "advertise_host: http://legion.internal.example\n"}.refuse(t)
 	},
-	// The Kelvin sign, which no ASCII name holds: a URL's host that holds it is refused without
-	// being printed, as a value written whole as the host (bind) is.
 	"<key> must be an IP address or an ASCII DNS name; it holds a character that is not ASCII": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, drop: []string{"daemon_url:"}, top: "daemon_url: http://legion\u212a.internal.example:13370\n"}.refuse(t)
 	},
@@ -56,23 +43,17 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		return refusalFile{kubernetes: true, top: "worker_stop_timeout_seconds: 5\n"}.refuse(t)
 	},
 	"projects must configure <PROJECT>, the daemon's own project": func(t *testing.T) string {
-		// The daemon's own project is refused only beside the dispatch_url a workflow boot reads.
 		return refusalFile{kubernetes: true, drop: []string{"project:"}, top: "project: ABSENT\n"}.refuse(t)
 	},
 	"postgres_dsn is required (or set LEGION_POSTGRES_DSN)": func(t *testing.T) string {
 		return refusalFile{drop: []string{"postgres_dsn:"}}.refuse(t)
 	},
 	"<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …": func(t *testing.T) string {
-		// A daemon whose environment names the leak check's repository and not its manifest
-		// digest, as a deployment that set one of its two variables starts it.
 		t.Setenv("LEGION_LEAK_CHECK_REPOSITORY", "example-org/deployment")
 		t.Setenv("LEGION_LEAK_CHECK_MANIFEST_SHA256", "")
 		return refusalFile{}.refuse(t)
 	},
 	"connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec": func(t *testing.T) string {
-		// The store's refusal, made from the DSN alone (pg.PoolConfig, which daemon.CheckStart
-		// runs as store.Open does): it names the DSN's address and never its password. The same
-		// DSN in a mode in which pgx learns each parameter's type passes the check.
 		dsn := "postgres_dsn: postgres://legion:dsn-not-a-secret@127.0.0.1:1/legion?default_query_exec_mode="
 		accepted := refusalFile{drop: []string{"postgres_dsn:"}, top: dsn + "describe_exec\n"}.write(t)
 		var out, errb bytes.Buffer
@@ -95,7 +76,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		return refusalFile{top: "worker_backends: {architect: claude}\n"}.refuse(t)
 	},
 	"worker_backends runs a role on claude, and boot is missing …": func(t *testing.T) string {
-		// The boot gate's refusal, so the daemon's environment must name none of the three.
 		for _, variable := range []string{"LEGION_CLAUDE_PATH", "LEGION_BUN_PATH", "LEGION_CLAUDE_PLUGIN_DIR"} {
 			t.Setenv(variable, "")
 			if err := os.Unsetenv(variable); err != nil {
@@ -107,9 +87,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, top: "role_config_files: {tester: [/etc/legion-fallback/fallback.yml]}\n"}.refuse(t)
 	},
-	// A fixture names a path under the test's temporary directory as a YAML double-quoted string:
-	// in a flow collection, a plain scalar ends or turns into an indicator at a '?', ',' or ']' the
-	// directory may hold.
 	"role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …": func(t *testing.T) string {
 		missing := filepath.Join(t.TempDir(), "missing.yml")
 		return refusalFile{top: "role_config_files: {implementer: [" + strconv.Quote(missing) + "]}\n"}.refuse(t)
@@ -117,11 +94,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"role_config_files.<role> …": func(t *testing.T) string {
 		return refusalFile{top: "role_config_files: {implementer: []}\n"}.refuse(t)
 	},
-	// The one rule `legion config check` and the tmux boot both run over the names an operator
-	// gave (tmux.CheckOperatorNames): a provider key named for a variable every pane carries, and
-	// a pane variable the runtime sets itself.
 	"tmux runtime: provider key <NAME> is a variable every pane already carries": func(t *testing.T) string {
-		// The file the key reads is a real one, so the refusal is the name's and not a path's.
 		key := filepath.Join(t.TempDir(), "provider-key")
 		if err := os.WriteFile(key, []byte("ledger-key\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -131,19 +104,13 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself": func(t *testing.T) string {
 		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      LEGION_ISSUE: DEMO-1\n"}.refuse(t)
 	},
-	// The launcher directory first, on the pane environment's own PATH: the daemon's own leads
-	// with it here (refusalFile.write), so the refusal is the one `pane_env` asked for.
 	"the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …": func(t *testing.T) string {
 		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      PATH: /usr/bin:/bin\n"}.refuse(t)
 	},
-	// The tmux boot resolves, which `legion config check` resolves too (daemon's resolveTmux):
-	// a relative LEGION_TMUX_PATH is refused whatever tmux this host has.
 	`LEGION_TMUX_PATH is not an absolute executable path: "<path>"`: func(t *testing.T) string {
 		t.Setenv("LEGION_TMUX_PATH", "tmux")
 		return refusalFile{}.refuse(t)
 	},
-	// A pane user this host has no account for. The rows the probe makes, and the group row, need
-	// a second Unix account and the operator's sudo rule (refusalsNoFixtureDrives).
 	`runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)`: func(t *testing.T) string {
 		return refusalFile{top: "runtime:\n  tmux:\n    pane_user: legion-pane-no-such-account\n"}.refuse(t)
 	},
@@ -174,8 +141,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"projects.<KEY>.memory.config_files …": func(t *testing.T) string {
 		return refusalFile{project: "    memory: {mode: on, config_files: [/etc/legion-operator/memory.yml, /etc/legion-operator/memory.yml]}\n"}.refuse(t)
 	},
-	// The instructions name a path of a path's shape (lower-case letters, digits, ".", "_", "-" and
-	// "/"), which the refusal prints; a test's own directory holds capitals, which it does not.
 	"memory instructions file <path> could not be read: …": func(t *testing.T) string {
 		overlay := filepath.Join(t.TempDir(), "memory.yml")
 		if err := os.WriteFile(overlay, []byte("retry:\n  modelFallback: true\n"), 0o600); err != nil {
@@ -183,8 +148,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		}
 		return refusalFile{project: "    memory: {mode: on, config_files: [" + strconv.Quote(overlay) + "], instructions: /nonexistent-legion/missing.md}\n"}.refuse(t)
 	},
-	// The declared experiments. `experiments` is read on the project as the `memory` block is, so
-	// each of these is one project key and the kubernetes base only where a pod mount is in view.
 	"projects.<KEY>.memory and projects.<KEY>.experiments.memory are one experiment written twice: the memory block is the experiment named memory, so write the block or the key, not both": func(t *testing.T) string {
 		return refusalFile{project: "    memory: {}\n    experiments: {memory: {variants: [{name: memory}, {name: none}]}}\n"}.refuse(t)
 	},
@@ -201,8 +164,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		return refusalFile{project: "    experiments: [plan-length]\n"}.refuse(t)
 	},
 	`projects.<KEY>.experiments key "…" must match ^[a-z0-9-]{1,32}$: an experiment's name is recorded with every draw it makes`: func(t *testing.T) string {
-		// A name of the key grammar, with a "_" the experiment pattern refuses: a name outside the
-		// grammar is named by its line instead (the `unknown key` row).
 		return refusalFile{project: "    experiments: {plan_length: {variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
 	`projects.<KEY>.experiments.<NAME>.mode must be off, on, random, or hash (got "…")`: func(t *testing.T) string {
@@ -214,15 +175,12 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	`projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {unit: pod, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
-	// A word of no key's shape, named by its key and line alone (the capital is no key's).
 	"… at line <n> has no key's shape (…): it must be …": func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {mode: Sometimes, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
 	`projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {roles: [controller], variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
-	// An entry of no role grammar's word, named by its list and place alone (the capital is no
-	// role's): a project's default_steps, which no other row of the table reaches.
 	"… entry <n> is outside the role grammar: …": func(t *testing.T) string {
 		return refusalFile{project: "    default_steps: [implementer, Reviewer]\n"}.refuse(t)
 	},
@@ -254,7 +212,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		return refusalFile{project: "    experiments: {plan-length: {mode: random, variants: [{name: long, config_files: [" +
 			strconv.Quote(overlay) + "], instructions: /nonexistent-legion/missing.md}, {name: control}]}}\n"}.refuse(t)
 	},
-	// An experiment that sets how each issue is done: each arm's `plan`.
 	`projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {planning: {mode: random, unit: issue, variants: [{name: a, plan: alone}, {name: b, plan: default}]}}\n"}.refuse(t)
 	},
@@ -280,10 +237,6 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	},
 }
 
-// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why: a refusal no
-// read of the configuration makes, which is all `legion config check` runs, and a refusal of a
-// read it does make that needs a host this test does not have. Each names the test that does
-// drive it.
 var refusalsNoFixtureDrives = map[string]string{
 	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
 		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
@@ -370,15 +323,10 @@ func TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces(t *
 	}
 }
 
-// refusalWildcard is what a row's text leaves open: `…` and a `<…>` placeholder. A Go format
-// verb is no wildcard of this page: a row quotes what the daemon prints, and the daemon prints
-// the pattern or the value the verb stood for, never the verb.
 var refusalWildcard = regexp.MustCompile(`…|<[^<>]*>`)
 
-// codeSpan is one `…` span of a row's cell.
 var codeSpan = regexp.MustCompile("`([^`]+)`")
 
-// refusalPattern is one row's text as the expression a refusal must match whole.
 func refusalPattern(t *testing.T, text string) *regexp.Regexp {
 	t.Helper()
 	var expression strings.Builder
@@ -398,9 +346,6 @@ func refusalPattern(t *testing.T, text string) *regexp.Regexp {
 	return pattern
 }
 
-// refusalTexts is the code spans of a row's `It says` cell that are refusal texts: a refusal holds
-// a space, where the bare keys a cell also quotes do not. The first is the row's name in the two
-// tables above, the rest the alternatives the cell joins with "or".
 func refusalTexts(cell string) []string {
 	var texts []string
 	for _, span := range codeSpan.FindAllStringSubmatch(cell, -1) {
@@ -411,16 +356,12 @@ func refusalTexts(cell string) []string {
 	return texts
 }
 
-// troubleshootingRows is the `It says` cell of every row of the table under `## The daemon will
-// not start`, in the page's order, read out of troubleshootingExtract in this package's directory.
 func troubleshootingRows(t *testing.T) []string {
 	t.Helper()
 	body, err := os.ReadFile(troubleshootingExtract)
 	if err != nil {
 		t.Fatalf("read %s: %v", troubleshootingExtract, err)
 	}
-	// The header is the run of `#` lines the copy opens with; what stands under it is the page's
-	// own bytes, the heading's line first.
 	page := string(body)
 	for strings.HasPrefix(page, "#") {
 		_, page, _ = strings.Cut(page, "\n")
@@ -453,12 +394,6 @@ func troubleshootingRows(t *testing.T) []string {
 	return rows
 }
 
-// refusalFile is the legion.yaml one fixture writes: a file `legion config check` passes,
-// minus every base line drop names and plus the fixture's own keys, so a fixture's refusal is the
-// one thing it asks for. Its Postgres is unreachable and its App keys are never run, as every
-// `legion config check` fixture's are: the base is the one main_test.go's own passing fixtures are built
-// from (tmuxCheckKeys, kubernetesCheckKeys, kubernetesCheckRuntime, checkConfigKubeconfig), so a
-// key a passing file needs is written once for both.
 type refusalFile struct {
 	kubernetes bool
 	drop       []string
@@ -467,8 +402,6 @@ type refusalFile struct {
 	project    string
 }
 
-// refuse runs the real `legion config check` over the file and answers the one refusal it
-// printed, without the `legion config check: ` the command prefixes it with.
 func (f refusalFile) refuse(t *testing.T) string {
 	t.Helper()
 	config := f.write(t)
@@ -482,7 +415,6 @@ func (f refusalFile) refuse(t *testing.T) string {
 	return strings.TrimSuffix(strings.TrimPrefix(says, prefix), "\n")
 }
 
-// write writes the file and the files it names, and answers its path.
 func (f refusalFile) write(t *testing.T) string {
 	t.Helper()
 	legionState(t)

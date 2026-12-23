@@ -81,9 +81,6 @@ func PinnedCheckReads(argv []string) bool {
 	return pinnedIsRead(argv)
 }
 
-// pinnedReadAll and pinnedReadTwo are the pinned check's READ_ALL and READ_TWO, copied whole: the
-// first words of a call it reads as a read, and the first and second words, joined by `:`, of the
-// others.
 var (
 	pinnedReadAll = wordSet("auth browse completion config alias extension help licenses search status version --help -h --version")
 	pinnedReadTwo = wordSet("pr:view pr:list issue:view issue:list run:view run:list repo:view repo:list " +
@@ -93,8 +90,6 @@ var (
 		"codespace:list variable:list attestation:verify attestation:download")
 )
 
-// pinnedIsRead is the pinned check's is_read over words: an empty first word, a first word of
-// READ_ALL, or a first and second word of READ_TWO.
 func pinnedIsRead(words []string) bool {
 	first, second := "", ""
 	if len(words) > 0 {
@@ -106,32 +101,11 @@ func pinnedIsRead(words []string) bool {
 	return first == "" || pinnedReadAll[first] || pinnedReadTwo[first+":"+second]
 }
 
-// pinnedAPIValueOptions are the pinned check's API_VALUE_OPTS, the long gh api options its collect
-// takes a value for in the next word, and pinnedFieldOptions are its FIELD_ARGS.
 var (
 	pinnedAPIValueOptions = wordSet("--method --field --raw-field --header --jq --template --preview --cache --input --hostname")
 	pinnedFieldOptions    = wordSet("-f -F --field --raw-field")
 )
 
-// pinnedAPIRead is the pinned check's api_read over its collect's parse of args, the words of a
-// gh api call after `api`.
-//
-// collect reads each word in turn. The word after an option still waiting for its value is that
-// value; `--name=value` is the option and its value; a long option of API_VALUE_OPTS waits for its
-// value; and a single-dash word is scanned for the first of `XfFHpqt`, the short options that take
-// a value, and the rest of the word after that letter, past one `=`, is that option's value. An
-// option left with an empty value waits for the next word again, unless its word ends in `=`, and
-// a field option sets the field mark either way. The first word that begins with no `-` and is no
-// option and no value is the endpoint. The last method is kept, uppercased, and the last host and
-// the last input as given.
-//
-// api_read then reads a read where the host is github.com, the endpoint holds no `://` and is not
-// GitHub's GraphQL one, and the call has no input, and the method, or the field mark where no
-// method is given, is one of "0", "GET" and "HEAD": the check's `(st.M or str(st.F)) in ("0",
-// "GET", "HEAD")`, with the field mark 0 or 1. The endpoint is GraphQL's where it is `graphql` once
-// its leading slashes are gone and it is cut at its first `?` or `#` (the check's
-// graphql_endpoint, which also strips a leading scheme and host: an endpoint holding `://` is no
-// read before that matters).
 func pinnedAPIRead(args []string) bool {
 	var endpoint, method, host, input, pending string
 	field := false
@@ -172,8 +146,6 @@ func pinnedAPIRead(args []string) bool {
 	if host == "" {
 		host = "github.com"
 	}
-	// The check lowercases the host and compares it with github.com. Only an ASCII host of the
-	// same length can match, and EqualFold over the same number of bytes is that test.
 	if len(host) != len("github.com") || !strings.EqualFold(host, "github.com") || strings.Contains(endpoint, "://") {
 		return false
 	}
@@ -190,7 +162,6 @@ func pinnedAPIRead(args []string) bool {
 	return !field
 }
 
-// wordSet is the set of the words in words, separated by spaces.
 func wordSet(words string) map[string]bool {
 	set := map[string]bool{}
 	for _, word := range strings.Fields(words) {

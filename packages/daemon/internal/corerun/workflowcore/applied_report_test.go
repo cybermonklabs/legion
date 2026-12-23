@@ -25,8 +25,6 @@ import (
 // be refused).
 func TestAStartOnTheReportItsStepAppliedReadsItWhereTheCoreReadIt(t *testing.T) {
 	t.Parallel()
-	// setup is task default at its testing step, the tester's run of entry 1 there, its report
-	// failing, and the owe of the tester's step again, one pass on, carrying that report.
 	setup := func(t *testing.T) (*rig, workflow.Report, workflow.Owe, workflow.Effect) {
 		t.Helper()
 		r := newRig(t, phase.Testing, nil)
@@ -84,8 +82,6 @@ func TestAStartOnTheReportItsStepAppliedReadsItWhereTheCoreReadIt(t *testing.T) 
 
 	t.Run("an owe carrying a report the step did not apply is refused", func(t *testing.T) {
 		r, report, owe, end := setup(t)
-		// The step applies another report of the tester's; the owe carries the first, which the
-		// record does not hold, as a report the core holds from another step would be.
 		other := report
 		other.Key, other.Commit, other.Summary = "tester-other", "c4", "tests fail again"
 		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].Pass++ },

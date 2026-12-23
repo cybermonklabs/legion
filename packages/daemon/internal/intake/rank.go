@@ -35,8 +35,8 @@ type RankAsk struct {
 	ID                 uint64
 	Project            string
 	Returned, Starting []string
-	Holding            []string // Sorted keys of the project's slot holders.
-	Waiting            []string // Sorted keys of Returned and Starting that wait for a slot alone.
+	Holding            []string
+	Waiting            []string
 }
 
 // RankDecisionRead reports one completed read attempt of the line. ApplyFact needs an event ID

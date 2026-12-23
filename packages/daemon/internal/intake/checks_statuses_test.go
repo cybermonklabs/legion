@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// statusesSubject is the subject of every settlement below: sjawhar/legion#42's checks.
 const statusesSubject = "notifications.github.sjawhar.legion.pr.42.checks"
 
-// statusesHead is the head every settlement below is of.
 const statusesHead = "abcdef1234567890abcdef1234567890abcdef12"
 
-// settlementPayload is a settlement of statusesHead as Envoy's listener writes one, with the check
-// runs, failed and cancelled names given and no statuses field.
 func settlementPayload(runs []record.AttemptRun, failed, cancelled []string) map[string]any {
 	listed := make([]map[string]any, 0, len(runs))
 	for _, run := range runs {
@@ -32,7 +28,6 @@ func settlementPayload(runs []record.AttemptRun, failed, cancelled []string) map
 		"queued": checkGroup(nil), "skipped": checkGroup(nil)}
 }
 
-// decodeSettlement decodes payload as the consumer does, through its Envoy envelope.
 func decodeSettlement(t *testing.T, payload map[string]any) decodedMessage {
 	t.Helper()
 	text, err := json.Marshal(payload)
@@ -46,7 +41,6 @@ func decodeSettlement(t *testing.T, payload map[string]any) decodedMessage {
 	return decoded
 }
 
-// settledChecks is the PullRequestChecks a decoded settlement holds, failing the test on any other.
 func settledChecks(t *testing.T, decoded decodedMessage) PullRequestChecks {
 	t.Helper()
 	checks, ok := decoded.Fact.(PullRequestChecks)
@@ -106,8 +100,6 @@ func TestDecodeChecksReadsStatuses(t *testing.T) {
 	}
 }
 
-// fixtureName is a check name as packages/contracts/fixtures/checks-settlement writes it: a string,
-// or {repeat, times, then}, repeat written times over and then then.
 type fixtureName string
 
 func (n *fixtureName) UnmarshalJSON(data []byte) error {
@@ -180,7 +172,6 @@ func TestDecodeChecksReadsTheNewSettlementsCheckRunsAsToday(t *testing.T) {
 
 	without := settlementPayload(runs, failed, cancelled)
 	with := settlementPayload(runs, failed, cancelled)
-	// The fixture's statuses, byte for byte as the fixture writes them, as the listener does.
 	with["statuses"] = fixture.Settlement.Statuses
 	today, withStatuses := decodeSettlement(t, without), decodeSettlement(t, with)
 	before, after := settledChecks(t, today), settledChecks(t, withStatuses)

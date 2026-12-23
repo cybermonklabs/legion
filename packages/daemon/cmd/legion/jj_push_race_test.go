@@ -8,12 +8,8 @@ import (
 	"testing"
 )
 
-// rolePushWritesDuringPush writes rolePushRaceFile into the working copy as the real push starts,
-// once: a stand-in for another role's write into the issue's shared working copy that lands after
-// the step's snapshot and before the real push.
 const rolePushWritesDuringPush = `if [ -n "$is_push" ] && [ -z "$is_dry" ] && [ ! -e "$0.raced" ]; then : >"$0.raced"; printf 'raced\n' >"$PWD/` + rolePushRaceFile + `"; fi`
 
-// rolePushRaceFile is the file rolePushWritesDuringPush writes.
 const rolePushRaceFile = "raced.txt"
 
 // A write that another process makes into the working copy after the step's snapshot and before

@@ -14,16 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// markedWriteID is the UUID of the marked status writes below.
 const markedWriteID = "0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c"
 
-// idempotencyKeyPattern is the contracts' IDEMPOTENCY_KEY_PATTERN
-// (packages/contracts/src/dispatch-api-limits.ts): every key Dispatch takes, whose length the
-// generated IdempotencyKeyMax bounds.
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 
-// markedRequest is one request a stand-in Dispatch took: its method, its path, its content type,
-// its Idempotency-Key and its body.
 type markedRequest struct {
 	method, path, contentType, key, body string
 }
@@ -37,7 +31,6 @@ type markedRequest struct {
 // and pattern.
 func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 	t.Parallel()
-	// Each request the stand-in takes is handed over on made, which the test reads after each call.
 	made := make(chan markedRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -47,7 +40,6 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 		key := r.Header.Get(IdempotencyKeyHeader)
 		made <- markedRequest{method: r.Method, path: r.URL.EscapedPath(), contentType: r.Header.Get("Content-Type"),
 			key: key, body: string(body)}
-		// Dispatch's keyed layer names a keyed request's key back.
 		w.Header().Set(IdempotencyKeyHeader, key)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"key":"ACME-1","status":"todo","last_seq":13}`)
@@ -93,7 +85,6 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 		}
 	}
 
-	// The store holds a sequence in a bigint and a round in an integer.
 	if longest := statusWriteKey(markedWriteID, math.MaxInt64, math.MaxInt32); len(longest) > 87 || len(longest) > IdempotencyKeyMax ||
 		!idempotencyKeyPattern.MatchString(longest) {
 		t.Errorf("the longest marked write key %q has %d characters, want at most 87, within %d, of the contracts' pattern",

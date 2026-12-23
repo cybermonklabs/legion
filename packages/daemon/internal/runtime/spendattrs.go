@@ -75,32 +75,14 @@ func SpendArmsValue(variants []Variant) string {
 	return b.String()
 }
 
-// spendDetectorSpace is the whitespace the detector's own trim drops: ECMAScript's
-// String.prototype.trim set, which is not Go's unicode.IsSpace set. Both were measured in this
-// pod on 2026-11-11 over every code point to U+3100 and U+FEFF — node, keeping those whose
-// one-character string trims to empty, answered `9 a b c d 20 a0 1680 2000…200a 2028 2029 202f
-// 205f 3000 feff`, and unicode.IsSpace answered `9 a b c d 20 85 a0 1680 2000…200a 2028 2029
-// 202f 205f 3000` — so the two sets differ in exactly two code points, and this predicate is
-// unicode.IsSpace with those two taken out and put in.
-//
-// Go trims U+0085 (NEL) where JavaScript does not: `acme.project=widgets,<NEL>` is a member
-// strings.TrimSpace reads as the empty one the detector skips, while the detector keeps it, finds
-// no `=` in it and throws, costing the launch every attribute. JavaScript trims U+FEFF (ZWNBSP)
-// where Go does not: `<ZWNBSP>=v` is a member whose key the detector trims to empty and throws
-// on, and `acme.project=widgets,<ZWNBSP>` one the detector trims to empty and filters away.
 func spendDetectorSpace(r rune) bool {
 	return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
 }
 
-// spendTrailing is what SpendResourceAttributes drops off the end of an operator's value before
-// it appends: commas, and the whitespace of the detector's own trim (spendDetectorSpace), which
-// is what it would drop around the empty member they leave behind. It is the detector's set and
-// not Go's, so the composer never leaves behind a member the detector will not filter.
 func spendTrailing(r rune) bool {
 	return r == ',' || spendDetectorSpace(r)
 }
 
-// spendHex is the upper-case hex RFC 3986 writes a percent escape in.
 const spendHex = "0123456789ABCDEF"
 
 // SpendResourceAttributes is the whole value a launch's process carries in
@@ -155,8 +137,6 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	return b.String()
 }
 
-// spendMember appends one `key=value` member, with the comma that separates it from what is
-// already there and no comma when nothing is.
 func spendMember(b *strings.Builder, key, value string) {
 	if b.Len() > 0 {
 		b.WriteByte(',')
@@ -222,10 +202,6 @@ func SpendAttributesRefusal(value string) string {
 	return ""
 }
 
-// spendEncode is the percent-encoding of one side of a member the daemon writes: RFC 3986's
-// unreserved characters pass through and every other byte becomes %XX in upper-case hex, which is
-// what decodeURIComponent undoes exactly. It counts first and allocates second, so the real
-// values — every issue key and every role, which are unreserved throughout — cost no allocation.
 func spendEncode(s string) string {
 	escapes := 0
 	for i := range len(s) {
@@ -247,8 +223,6 @@ func spendEncode(s string) string {
 	return string(out)
 }
 
-// spendUnreserved is RFC 3986's unreserved set, the bytes decodeURIComponent gives back as they
-// stand: letters, digits, `-`, `.`, `_`, `~`.
 func spendUnreserved(c byte) bool {
 	switch {
 	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
@@ -257,20 +231,6 @@ func spendUnreserved(c byte) bool {
 	return c == '-' || c == '.' || c == '_' || c == '~'
 }
 
-// spendDecode is decodeURIComponent as the detector runs it: each `%XX` is one byte, every other
-// character stands, and a run of escaped bytes must be valid UTF-8 together. It answers the
-// decoded text, or "" and the problem to name in a refusal — a malformed escape (`%` without two
-// hex digits after it) or escapes that do not decode as UTF-8 (`%FF`, an overlong form, a
-// surrogate half), each of which throws in the detector and costs the launch every attribute.
-//
-// The standard library was measured against this in the review round and does not match.
-// url.PathUnescape gives an escaped byte and a raw one back alike, so a model built on
-// url.PathUnescape(s) alone refuses a raw byte of s that is not valid UTF-8 along with the
-// escapes that are not — and the detector accepts that byte, since process.env has already
-// replaced it with U+FFFD before decodeURIComponent sees it.
-// url.PathUnescape(strings.ToValidUTF8(s, "\uFFFD")) cures that and then measures a different
-// length, since ToValidUTF8 makes one U+FFFD of a whole run of invalid bytes where ranging over
-// the string makes one for each, which is what spendUTF16Len counts.
 func spendDecode(s string) (string, string) {
 	if !strings.ContainsRune(s, '%') {
 		return s, ""
@@ -315,7 +275,6 @@ func spendDecode(s string) (string, string) {
 	return b.String(), ""
 }
 
-// spendUnhex is one hex digit of a percent escape, in either case, and whether it was one.
 func spendUnhex(c byte) (byte, bool) {
 	switch {
 	case c >= '0' && c <= '9':
@@ -328,12 +287,6 @@ func spendUnhex(c byte) (byte, bool) {
 	return 0, false
 }
 
-// spendUTF16Len is the length the detector's `.length` reads: JavaScript counts UTF-16 code
-// units, so a rune outside the Basic Multilingual Plane counts as the two units its surrogate
-// pair takes (unicode/utf16.RuneLen, as packages/envoy/internal/dispatch/itemblocks/bounds.go's
-// Units16 counts the same thing). RuneLen answers -1 for a surrogate code point and for a rune
-// out of range, and a range over a string yields neither: a byte that is not valid UTF-8 yields
-// U+FFFD, one unit, as the JSON encoder would write it.
 func spendUTF16Len(s string) int {
 	n := 0
 	for _, r := range s {

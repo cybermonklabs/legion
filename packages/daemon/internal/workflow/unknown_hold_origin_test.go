@@ -20,18 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// legacyHeldRoot writes key as the release before the step runs leaves it, in that release's
-// columns: a root of its own at generation 1, held, with heldFrom the phase its hold came from, nil
-// for a hold of no phase, with no plan rows and no run, and its tree's lifecycle open. The step
-// runs' fill (step_runs_unplanned) gives such an issue its plan of one task, default, held at no
-// act.
 func legacyHeldRoot(t *testing.T, pool *pgxpool.Pool, key string, heldFrom any) {
 	t.Helper()
 	legacyRoot(t, pool, key, phase.Held, heldFrom, "in_progress")
 }
 
-// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle,
-// both as the release before wrote them (legacyTreeLifecycle).
 func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, heldFrom any, status string) {
 	t.Helper()
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
@@ -40,9 +33,6 @@ func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, he
 	legacyTreeLifecycle(t, pool, key)
 }
 
-// legacyHoldRules are the two slot rules that tell held from admitted, each the daemon's own with
-// one of the two phases taken off its list: under heldKeeps an issue standing at held keeps its
-// slot and one standing at admitted none, and under admittedKeeps the other way round.
 func legacyHoldRules() (heldKeeps, admittedKeeps record.SlotRule) {
 	without := func(name string, gone phase.Phase) record.SlotRule {
 		rule := record.MainRule
@@ -53,11 +43,6 @@ func legacyHoldRules() (heldKeeps, admittedKeeps record.SlotRule) {
 	return without("held keeps a slot, admitted none", phase.Admitted), without("admitted keeps a slot, held none", phase.Held)
 }
 
-// assertLegacyHold fails t unless key, as the record reads it now, stands held with the hold want
-// names (its From and its Reason), at stands where every reader of where it stands reads it
-// (record.StandsAt), and keeps its slot under heldKeeps exactly where it stands at held and under
-// admittedKeeps exactly where it stands at admitted (legacyHoldRules); and unless its one task
-// stands at no act in state, with the origin of its hold unknown where unknown says.
 func assertLegacyHold(t *testing.T, pool *pgxpool.Pool, key string, want record.Hold, stands phase.Phase, state record.TaskState, unknown bool) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -80,8 +65,6 @@ func assertLegacyHold(t *testing.T, pool *pgxpool.Pool, key string, want record.
 	}
 }
 
-// legacyTaskAt is the one task of the plan of key at generation, which fails t where that plan
-// holds no task or several.
 func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanTask {
 	t.Helper()
 	var task record.PlanTask
@@ -159,12 +142,6 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// A rollback runs the ways back newest first: the round counts', which adds back the columns the
-	// step runs copy, the sign-off moment's, which drops its column of the step runs'
-	// step_sign_offs, the generation bounds', which puts back the step runs' check on step_starts,
-	// the legacy reviewer runs', which deletes its version row alone, then those of the owner of a
-	// wait on open children and of the waits on step runs, which go back before the step runs do,
-	// then the step runs'.
 	wayBacks := []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
@@ -302,10 +279,6 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	}
 }
 
-// stepRunWaitsMigration and childrenWaitOwnerMigration are the versions of the migrations above the
-// step runs that a declared wait and an issue's wait on its open children stand on
-// (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
-// their ways back, newest first, before the step runs'.
 const (
 	stepRunWaitsMigration      = 20261208231848
 	childrenWaitOwnerMigration = 20261209072212

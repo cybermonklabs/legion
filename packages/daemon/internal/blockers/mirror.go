@@ -71,21 +71,10 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 	case intake.ChildAdoption:
-		// An adopted root is recorded already, so no observation of it reaches a handler
-		// (intake's settleObserved) and nothing else would bring the release's read here. Without
-		// it the adoption's own promotion, judging by a row written before the person's edit,
-		// starts a root that edit blocked (dispatch://INFRA-714/spec R3).
 		for _, child := range fact.Children {
 			if child.Seq == 0 {
 				continue
 			}
-			// The release's read carries the child's status, blockers and parent, so its reading
-			// carries those and leaves every other value as the copy holds it. The parent is among
-			// them because the children-first rule (record.ChildWaitsOf) reads the child under the
-			// parent that read showed. The project is this daemon's, since the release adopts only
-			// issues of its own project (api's releasableChild ends a chain before an ancestor of
-			// another project); a row written under no project would drop out of every project's
-			// read of its children.
 			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
 				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent), Blockers: record.Carry(child.BlockedBy)}
 			if err := m.put(ctx, tx, reading); err != nil {
@@ -107,21 +96,10 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	return intake.Result{}, nil
 }
 
-// put writes one reading of Dispatch into the copy, under the project the reading carries — the
-// project of the read that saw the issue, which for an event or a listing of the daemon's own
-// project is that project and for a blocker the turn re-read is whatever project its key names —
-// and behind the sequences PutDispatchIssue keeps: the reading changes only the values it
-// carries, each only where no reading has written it or an older one did, and one that does not
-// show the claim leaves the claim as it stands.
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
 	return m.store.PutDispatchIssue(ctx, tx, reading)
 }
 
-// readingOf is observed as a reading of Dispatch at its sequence: it carries all five values
-// observed, the status, the parent, the blockers, the labels and the rank, no parent being one of
-// the things it can have seen, so a child a person took out from under its parent is copied as
-// the issue Dispatch now shows and ends that parent's children-first wait. A claim observed is the
-// claim at that sequence.
 func readingOf(observed intake.IssueStatus) record.DispatchReading {
 	reading := record.DispatchReading{Key: observed.Key, Project: observed.Project, Seq: observed.Seq,
 		Status: record.Carry(observed.Status), Parent: record.Carry(observed.Parent), Blockers: record.Carry(observed.Blockers),

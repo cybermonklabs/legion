@@ -53,25 +53,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 )
 
-// placesSessions is why an operator's pod may not set a variable that decides where Oh My Pi keeps
-// a session: Legion places a pod's sessions where a resume reads them, which under the Kubernetes
-// runtime is the session database and nothing else, a pod's disk dying with the pod (INFRA-80).
 const placesSessions = "it decides where Oh My Pi keeps the session a resume reads"
 
-// baseline are the variables Apply sets where the pod's environment leaves them unset or empty,
-// which is when Oh My Pi would fill them from the working directory's .env: two of the variables
-// that place a pod's sessions, each with why an operator's pod may not set it instead
-// (Variable.Reserved). Another, OMP_CONFIG_ROOT, outranks PI_CONFIG_DIR; it is not here, so a
-// repository's .env that sets it moves the config root (see the package doc). Nothing else is set
-// on a pod's agent; a repository's own settings and .env are its own otherwise.
 var baseline = []struct{ name, value, reserved string }{
-	// Names the config root Oh My Pi's agent directory is joined under (.omp in the image), which
-	// chooses the models.yml and profile it reads, and the sessions under it: no settings overlay
-	// outranks it.
 	{"PI_CONFIG_DIR", ".omp", placesSessions},
-	// Outranks session.storage, and with OMP_SESSION_SQL_DSN_FILE would write the conversation to
-	// a database the repository names; `file` keeps each session a file. A runtime that keeps
-	// sessions in its own database sets sql and the URL file's pointer before Apply runs.
 	{"OMP_SESSION_STORAGE", "file", placesSessions},
 }
 
@@ -114,7 +99,6 @@ func Apply(environ []string) []string {
 	return out
 }
 
-// removed is environ without its entries for name.
 func removed(environ []string, name string) []string {
 	return slices.DeleteFunc(environ, func(pair string) bool { return strings.HasPrefix(pair, name+"=") })
 }
@@ -251,8 +235,6 @@ func EnsureScratch(environ []string) error {
 	return nil
 }
 
-// clearSetgid removes the set-group-ID bit from dir's mode, where it is set, and changes nothing
-// else of it: its access bits, its set-user-ID and sticky bits, its owner and its group.
 func clearSetgid(dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -316,7 +298,6 @@ func EnsureGhExtensions(environ []string, shipped string) error {
 	return nil
 }
 
-// lookup is environ by name: a name environ defines is present, with its value, "" included.
 func lookup(environ []string) map[string]string {
 	env := make(map[string]string, len(environ))
 	for _, pair := range environ {

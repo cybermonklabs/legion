@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// operatorSpendAttributes is the live deployment's OTEL_RESOURCE_ATTRIBUTES, with a placeholder
-// person, as an operator sets it in `runtime.tmux.pane_env`: the project, the lane, the credential
-// the gateway bills and the person who owns the spend. The tests of the composition start from
-// this value, so what they read is the shape an operator writes rather than one invented here.
 const operatorSpendAttributes = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 
 // Every pane carries the operator's own spend attributes with its own issue and role written
@@ -68,8 +64,6 @@ func TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *te
 			}
 		})
 	}
-	// The controller serves no issue, so no pane of it names one: an attribute of some other
-	// launch's issue would bill the controller's minutes to that issue.
 	in := PaneInputs{StateDir: "/state", OperatorEnv: map[string]string{runtime.SpendAttributesVariable: operatorSpendAttributes}}
 	for _, pair := range panePairs(controller, in, secretFiles("/state", controller)) {
 		if strings.HasPrefix(pair, runtime.SpendAttributesVariable+"=") && strings.Contains(pair, runtime.SpendIssueAttribute) {

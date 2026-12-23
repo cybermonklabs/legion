@@ -27,17 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Under tmux the daemon provisions every issue's workspace on its own host, each a jj workspace of
-// its repository's one shared clone, and a project of one repository may have hundreds to
-// provision at once — every claim a daemon taking over a store relaunches. Provisions of
-// different issues run side by side; each is handed its repository's one store lock
-// (workspace.Request.StoreLock), which workspace.Provision holds for every command on the clone,
-// so those never overlap, and lets go for the checkout, and the wait for one of the
-// provisionConcurrency checkout places (workspace.Request.CheckoutSlot), which it holds for the
-// checkout alone.
-
-// storeStep is a stand-in for the commands a provision runs on the shared clone: under the
-// request's store lock, counting how many run at once.
 func storeStep(t *testing.T, request workspace.Request, inStore, worst *atomic.Int32) {
 	t.Helper()
 	if request.StoreLock == nil {
@@ -104,7 +93,6 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 		t.Errorf("the two issues of one repository were handed store locks %p and %p, want the repository's one", locks["WIDGETS-1"], locks["WIDGETS-2"])
 	}
 
-	// Another repository's clone is another store: its provision is handed another lock.
 	var other sync.Locker
 	r.acts = outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 		other = request.StoreLock
@@ -185,8 +173,6 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			if request.StoreLock == nil || request.CheckoutSlot == nil {
 				return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed store lock %v and a checkout place %t, want both", request.Issue, request.StoreLock, request.CheckoutSlot != nil)
 			}
-			// The commands on the shared clone, under its store lock, which the first provision of
-			// acme/widgets holds until the test lets it go.
 			if request.Repo == widgets {
 				waiting.Add(1)
 			}
@@ -195,7 +181,6 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 				<-hold
 			}
 			request.StoreLock.Unlock()
-			// The checkout, in a place.
 			done, err := request.CheckoutSlot(ctx)
 			if err != nil {
 				return workspace.Workspace{}, err
@@ -251,12 +236,8 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 				if err != nil {
 					return workspace.Workspace{}, err
 				}
-				// The stand-in leaves the workspace's .jj, as a registration does, with no checkout
-				// marker in it.
 				return located, os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700)
 			},
-			// The stand-in provision leaves the workspace there and checked out, so the second
-			// launch's state read finds nothing to provision.
 			unprovisioned: func(_ context.Context, working workspace.Workspace) (string, error) {
 				if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
 					return "missing", nil
@@ -313,8 +294,6 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 		acts: outboxActs{
 			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 				provisions++
-				// The registration makes the workspace's directory and its .jj, with no checkout marker
-				// in it; the checkout writes its files.
 				if err := os.MkdirAll(filepath.Join(located.Dir, ".jj"), 0o700); err != nil {
 					return workspace.Workspace{}, err
 				}
@@ -342,7 +321,6 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
-	// The issue's first provision, a new claim's, registers the workspace and fails to check it out.
 	if err := r.provisionIn(context.Background(), "S1-2", repo, "main", false); !errors.Is(err, checkoutFailed) {
 		t.Fatalf("the first provision = %v, want its checkout's failure", err)
 	}
@@ -433,7 +411,6 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 		}
 	}
 
-	// The issue's first provision, a new claim's, checks the workspace out whole.
 	if err := r.provisionIn(ctx, "WIDGETS-7", repo, "main", false); err != nil {
 		t.Fatalf("the issue's first provision: %v", err)
 	}
@@ -442,8 +419,6 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	if err != nil || !ok {
 		t.Fatalf("the first provision's creation record = %s, %t, %v; want one", created, ok, err)
 	}
-	// What a role wrote, and the marker a daemon killed between the checkout's end and the
-	// marker's removal leaves.
 	work := filepath.Join(located.Dir, "work.txt")
 	const wantWork = "a role's work\n"
 	if err := os.WriteFile(work, []byte(wantWork), 0o644); err != nil {
@@ -465,7 +440,6 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 		t.Errorf("the creation record after the launch's provision = %s, %t, %v; want the first provision's %s, as no reset rewrote it", at, ok, err, created)
 	}
 
-	// An agent clears the workspace's sparse patterns and leaves a file the tree does not hold.
 	jj("sparse", "set", "--clear", "-R", located.Dir)
 	notes := filepath.Join(located.Dir, "notes.txt")
 	const wantNotes = "agent notes\n"
@@ -486,13 +460,6 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	}
 }
 
-// localGitHubRunner is a workspace.Runner for a real workspace.Provision on the daemon's host that
-// reaches a local bare remote wherever the provision names GitHub: the production runner
-// (workspace.NewRunnerIn) under fixtureenv.Isolated of a home of the test's, so neither the
-// provision's jj nor its git reads the configuration of the user who runs the tests, with the real
-// git and jj each wrapped to add git's file transport to the https-only allow-list the runner sets,
-// and the repository's GitHub URL in a command's argv (the shared clone's `jj git clone`) replaced
-// by the remote's path, which the clone's origin then names.
 type localGitHubRunner struct {
 	workspace.Runner
 	gitHub, remote string
@@ -509,8 +476,6 @@ func (r localGitHubRunner) Run(ctx context.Context, command workspace.Command) (
 	return r.Runner.Run(ctx, actual)
 }
 
-// newLocalGitHubRunner is a localGitHubRunner for repo under home, whose remote holds one commit on
-// main, its default branch, adding file with body.
 func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, file, body string) localGitHubRunner {
 	t.Helper()
 	root := t.TempDir()
@@ -539,11 +504,6 @@ func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, fil
 	}
 }
 
-// hostWorkspace makes issue's workspace under stateDir as a provision leaves it: a jj workspace of
-// the repository's shared clone, checked out whole (workspace.CheckedOut). A launch under a runtime
-// that leaves workspaces to the daemon's host (the fake runtime's default, as tmux) then finds it
-// whole and provisions nothing (specs.ensureWorkspace), so a test about something else never
-// reaches GitHub. The jj it runs reads none of the configuration of the user who runs the tests.
 func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 	t.Helper()
 	located, err := workspace.Location(stateDir, ghrepo.MustParse(repo), issue)
@@ -613,18 +573,10 @@ func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) 
 	store.Unlock()
 }
 
-// heldLockWait is how long stillHeld waits to see whether a Lock on a goroutine of its own returns
-// while the holder is still inside its critical section.
 const heldLockWait = 250 * time.Millisecond
 
-// freeLockWait is how long takenFree waits for a Lock on a goroutine of its own to return when the
-// lock is supposed to be free.
 const freeLockWait = 10 * time.Second
 
-// lockBeside takes lock on a goroutine of its own, unlocks it at once, releases the caller's entry
-// through release, and closes the channel it returned. A test that runs inside a holder's critical
-// section uses it to prove through Lock that the lock is held (stillHeld while inside, then
-// testwait.Receive once the holder returns) or free (takenFree).
 func lockBeside(lock sync.Locker, release func()) <-chan struct{} {
 	taken := make(chan struct{})
 	go func() {
@@ -636,17 +588,14 @@ func lockBeside(lock sync.Locker, release func()) <-chan struct{} {
 	return taken
 }
 
-// stillHeld reports whether lockBeside's Lock has not returned within heldLockWait.
 func stillHeld(taken <-chan struct{}) bool {
 	return !closedWithin(taken, heldLockWait)
 }
 
-// takenFree reports whether lockBeside's Lock returned within freeLockWait.
 func takenFree(taken <-chan struct{}) bool {
 	return closedWithin(taken, freeLockWait)
 }
 
-// closedWithin reports whether taken closes within bound.
 func closedWithin(taken <-chan struct{}, bound time.Duration) bool {
 	timer := time.NewTimer(bound)
 	defer timer.Stop()

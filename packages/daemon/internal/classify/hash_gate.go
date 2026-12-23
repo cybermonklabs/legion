@@ -11,49 +11,22 @@ import (
 // send is nil or zero, and a fact that carries neither DigestOwed nor the digest kind is a fact of
 // a Dispatch that gives no verdict.
 type GateFact struct {
-	// Kind is what the fact is: a review (DesignGateApproved, DesignGateChangesRequested), a
-	// version (DesignGateVersion) or a digest (DesignGateDigest). A read is of the review it shows:
-	// the approval it records, the changes request of its latest version, or neither, a version.
-	Kind DesignGateEventKind
-	// Version is a review's version, a version's number or the version a digest gives its verdict
-	// for; for a read, the version of the review it shows (approval.version), which is the version
-	// it records as approved, never its latest.
-	Version int
-	// Mark is where Dispatch recorded the fact: a review's own mark, which the approval it records
-	// (ApprovedMark) or the told changes request takes, and a digest's event mark, which its
-	// verdict takes. A version's mark orders nothing.
-	Mark record.EventMark
-	// Read says the fact is a read of Dispatch rather than a live event, and Latest is the read's
-	// latest_version, 0 for a live event.
-	Read   bool
-	Latest int
-	// DigestOwed is an artifact.version's or a read's digest_owed, nil where it sent none.
-	DigestOwed *bool
-	// Verdict is a digest's approval_current, or a read's verdict at Latest where DigestOwed is
-	// false (dispatch.Approval.Stands); it is read nowhere else. VerdictMark is a read's mark of
-	// that verdict, which is never before the review the read shows; a digest's verdict takes Mark.
-	Verdict     *bool
-	VerdictMark record.EventMark
-	// Digest is the content_sha256 of the version the verdict is for, where the fact names it (a
-	// digest's content_sha256, a read's current_sha256), and ApprovedSHA256 a digest's
-	// approved_sha256. Both are for a reader only (record.GateVerdict.Digest,
-	// record.DesignGate.ApprovedDigest): nothing is decided from them.
+	Kind           DesignGateEventKind
+	Version        int
+	Mark           record.EventMark
+	Read           bool
+	Latest         int
+	DigestOwed     *bool
+	Verdict        *bool
+	VerdictMark    record.EventMark
 	Digest         string
 	ApprovedSHA256 string
 }
 
 type GateFactResult struct {
-	Gate record.DesignGate
-	// SeedWanted says the fact is a review of a version below the row's latest in hash mode
-	// (SeedWanted, the function): it gave no verdict and changed nothing, since only a read of
-	// Dispatch (the gate seed) can say whether that approval covers the latest version. The caller
-	// drops the review as stale (workflow's artifactIgnored) and queues the seed.
+	Gate       record.DesignGate
 	SeedWanted bool
-	// Settled says the row owed its digest (record.DigestOwed) before the fact, or once the fact
-	// raised its latest version (a digest above it, a read of a newer one), and owes none after it:
-	// the effects the owed version deferred are due now, by today's rules, whatever the standing
-	// the row settled at. A return to version mode settles a row that owed its digest too.
-	Settled bool
+	Settled    bool
 }
 
 // ApplyGateFact applies one fact of a gated document to its row, by R3 of dispatch://INFRA-6065
@@ -177,12 +150,6 @@ func (f GateFact) review() bool {
 	return !f.Read && (f.Kind == DesignGateApproved || f.Kind == DesignGateChangesRequested)
 }
 
-// versionModeAgain applies a fact that carries no digest field, and is no review, to a row in
-// hash mode: an artifact.version or a read of a Dispatch that gives no verdict for the document
-// (one that has not converted it, or one rolled back). An artifact.version at or below the row's
-// latest version is late or replayed and changes nothing, so no old event undoes a verdict. Any
-// other clears every verdict column and applies by today's rule. A row that owed its digest has
-// settled: a basis its owed version would have ended under today's rule ends now (basisEnded).
 func versionModeAgain(gate record.DesignGate, fact GateFact) GateFactResult {
 	if !fact.Read && fact.Version <= gate.LatestVersion {
 		return GateFactResult{Gate: gate}
@@ -197,16 +164,6 @@ func versionModeAgain(gate record.DesignGate, fact GateFact) GateFactResult {
 	return GateFactResult{Gate: gate, Settled: owed}
 }
 
-// enteredHashMode is a row in version mode as it enters hash mode, before the fact that entered
-// it applies: its verdict at its latest version is what the version rule answers there over the
-// root's own approval (record.GateOpen of the row with its basis closed, record.CloseBasis),
-// marked by the newest review the row holds (LatestReview), no mark where it holds none, and the
-// standing told is what the version rule answers over the row as it stands (Departure D4). The two
-// differ for a step open on an ancestor's approval alone: the basis opened it at the version the
-// root registered, which is the standing the tree was told, but no person approved that version
-// of the root's own document, so its verdict is the person's approval the step kept apart
-// (KeptPerson), or none, at the latest version, which the row reads once the basis ends. A
-// pending step's approval is already the person's own.
 func enteredHashMode(gate record.DesignGate) record.DesignGate {
 	own, told := record.GateOpen(record.CloseBasis(gate)), record.GateOpen(gate)
 	mark, _, _ := LatestReview(gate)
@@ -245,10 +202,6 @@ func digestApplied(gate record.DesignGate, fact GateFact, entering bool) record.
 	return gate
 }
 
-// reviewApplied applies a person's review at or above the latest version of a row in hash mode:
-// today's rules, and the verdict at its version, true for an approval and false for a changes
-// request, where the row takes it (verdictTaken). A person's review is no fill, so no guard holds
-// it back.
 func reviewApplied(gate record.DesignGate, fact GateFact) record.DesignGate {
 	gate = ApplyDesignGateEvent(gate, fact.Kind, fact.Version, fact.Mark)
 	verdict := record.GateVerdict{Version: fact.Version, Current: fact.Kind == DesignGateApproved, Mark: fact.Mark}
@@ -269,8 +222,6 @@ func verdictTaken(gate record.DesignGate, verdict record.GateVerdict, entering, 
 	return verdict.Version > held.Version || verdict.Version == held.Version && verdict.Mark.After(held.Mark)
 }
 
-// changesRequestStands says whether the row records a changes request of version as told and no
-// approval of that version, a person's decision that a fill of the version does not overrule.
 func changesRequestStands(gate record.DesignGate, version int) bool {
 	if gate.ToldChangesVersion == nil || *gate.ToldChangesVersion != version {
 		return false
@@ -279,11 +230,6 @@ func changesRequestStands(gate record.DesignGate, version int) bool {
 	return approval == nil || approval.Version != version
 }
 
-// basisEnded ends the basis of a row a fact settled at a version of the root's own document above
-// the one the basis was registered at (record.RegisteredRootVersion), as today's newer version
-// ends it: a step open on the basis falls back to the person's approval it kept, and a pending
-// wait ends closed. prior is the row before the fact, in hash mode. The migration's way back ends
-// such a basis by the same rule in SQL, on each row that owes its digest.
 func basisEnded(prior, gate record.DesignGate) record.DesignGate {
 	if gate.Basis == nil || prior.Basis == nil || gate.LatestVersion <= record.RegisteredRootVersion(prior) {
 		return gate
@@ -291,10 +237,6 @@ func basisEnded(prior, gate record.DesignGate) record.DesignGate {
 	return record.EndPendingBasis(record.CloseBasis(gate))
 }
 
-// pendingAnswered ends the wait of a step pending on a basis whose own verdict reads it open
-// (record.GateOpen) at or above the version the basis was registered at: the root's own approval
-// stands, as a person's approval of the root's own document ends the wait. prior is the row before
-// the fact, in hash mode.
 func pendingAnswered(prior, gate record.DesignGate) record.DesignGate {
 	if gate.PendingOnBasis() && record.GateOpen(gate) && gate.Verdict.Version >= record.RegisteredRootVersion(prior) {
 		return record.EndPendingBasis(gate)
@@ -302,10 +244,6 @@ func pendingAnswered(prior, gate record.DesignGate) record.DesignGate {
 	return gate
 }
 
-// verdictAfterReviews gives the row's verdict the mark of each review the row holds, and of the
-// changes request toldChanges marks, that is marked after it (record.EventMark.After), keeping
-// its version and its answer, so a later fact of the verdict's version is ordered after the
-// newest review the row records (ApplyGateFact). A review with no mark is passed over.
 func verdictAfterReviews(gate record.DesignGate, toldChanges record.EventMark) record.DesignGate {
 	for _, review := range [...]record.EventMark{
 		reviewMark(gate.ApprovedVersion, gate.ApprovedMark), reviewMark(gate.ToldChangesVersion, gate.ToldChangesMark), toldChanges,

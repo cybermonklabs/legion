@@ -102,8 +102,6 @@ func CompiledJJ(tb testing.TB) string {
 	return compiled(tb, "jj")
 }
 
-// compiled is the first program called name on the test process's PATH that is a compiled
-// program, failing the test, with each one it passed over, where PATH holds none.
 func compiled(tb testing.TB, name string) string {
 	tb.Helper()
 	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
@@ -174,12 +172,6 @@ func (r Runner) Try(dir string, argv ...string) (string, error) {
 	return string(output), err
 }
 
-// command is argv in dir under the runner's environment, and the context that bounds it: one that
-// ends at the end of testwait's span from this call (testwait.Context), or at Ctx's end where Ctx
-// is set and ends first; a Ctx with a deadline of its own bounds the command alone. The command
-// leads a process group of its own, and when that context ends the whole group is killed, so no
-// child the command started (a git that a jj runs, say) outlives it; a child that still holds the
-// output then is cut off a second later (WaitDelay), so the wait ends too.
 func (r Runner) command(dir string, argv []string) (*exec.Cmd, context.Context) {
 	ctx := r.Ctx
 	if ctx == nil {
@@ -199,7 +191,6 @@ func (r Runner) command(dir string, argv []string) (*exec.Cmd, context.Context) 
 	return command, ctx
 }
 
-// causeOf is ctx's cause and a separator once ctx has ended, and nothing before.
 func causeOf(ctx context.Context) string {
 	if ctx.Err() == nil {
 		return ""
@@ -219,13 +210,6 @@ func InitWorkTree(dir, branch string) []string {
 	return gitInit(dir, branch, false)
 }
 
-// gitInit is git init in dir, bare when the repository is to have no working tree. It is always
-// quiet, because what init prints is a sentence about the directory it made and no fixture reads
-// it. An empty branch leaves --initial-branch out, so the repository takes the default branch name
-// git itself holds: under fixtureenv.Isolated, which shuts out both configuration files, that is
-// git's compiled-in one, and naming a branch there would make a repository other than the one the
-// fixture asks for. An empty dir leaves the directory out, for a fixture that gives its runner the
-// directory to run in instead.
 func gitInit(dir, branch string, bare bool) []string {
 	argv := make([]string, 0, 6)
 	argv = append(argv, "git", "init", "--quiet")

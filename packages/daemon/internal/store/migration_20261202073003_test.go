@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// answerQuestionsThreadReplyVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const answerQuestionsThreadReplyVersion = 20261202073003
 
 // 20261202073003 widens answer_questions.kind's check with thread_reply, the answer loop's

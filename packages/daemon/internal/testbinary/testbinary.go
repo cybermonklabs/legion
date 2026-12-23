@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// forbidden is the module path prefix of testcontainers-go and its modules.
 const forbidden = "github.com/testcontainers/"
 
 // LinksNoTestcontainers fails t when the test binary it runs in links a module of

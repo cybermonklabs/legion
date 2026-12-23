@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// orderProject is the Dispatch project of these issues, which is also the project the mirror
-// writes its rows under.
 const orderProject = "LEGION"
 
 // A person adding or removing a blocked_by link changes nothing else about the issue: Dispatch
@@ -48,7 +46,6 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 5,
 	})
-	// The edit: a newer event carrying the status the record already holds, and the new link.
 	edit := intake.DispatchIssue{
 		Key: issue, Seq: 6, Type: "issue.updated", Status: "todo", Title: "a root in the waiting line",
 		Rank: "U", HandedOver: true, ResolvedRepo: "acme/widgets", Blockers: []string{blocker},
@@ -68,13 +65,11 @@ func TestABlockedByOnlyEditIsMirroredAheadOfTheEngineThatSkipsIt(t *testing.T) {
 	if got := mirroredBlockers(t, pool, records, issue); !slices.Equal(got, []string{blocker}) {
 		t.Fatalf("the committed mirror row of %s says it waits on %v, want %v", issue, got, []string{blocker})
 	}
-	// The engine's own early return ran: it consumed nothing of the edit, not even its sequence.
 	if recorded := orderedIssue(t, pool, records, issue); recorded.LastDispatchSeq != 5 {
 		t.Fatalf("the engine took the edit at sequence %d, want the record left at 5: this event is not one the engine reacts to, "+
 			"and a mirror behind it would be a mirror that never ran", recorded.LastDispatchSeq)
 	}
 
-	// The control: the same event, the engine alone. Nothing records what the issue waits on.
 	alone := orderedPool(t)
 	seedOrderedIssue(t, alone, records, record.Issue{
 		Key: issue, Tree: issue, Project: orderProject, Title: "a root in the waiting line",
@@ -137,8 +132,6 @@ func TestAClaimEventIsMirroredAheadOfTheEngine(t *testing.T) {
 	}
 }
 
-// claimReader stands where admission stands and reads the mirrored claim of LEGION-208 inside
-// the fact's transaction.
 type claimReader struct {
 	records record.Store
 	holder  string
@@ -158,14 +151,6 @@ func (c *claimReader) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (inta
 	return intake.Result{}, nil
 }
 
-// mirrorReader is a handler standing where admission stands, last in the daemon's chain: it reads
-// the project's whole copy (record.Store.DispatchIssues) inside the transaction the fact is
-// applied in, and keeps what it saw for the test. Admission reads less of it, through the one
-// judgement of its line (blockers.JudgeLine): the rows of the keys a judgement names and of what
-// they wait on (blockers.Load, record.Store.DispatchIssuesOf), and the children under each parent
-// the children-first rule asks about (record.ChildWaitsOf, record.Store.DispatchChildren). Every
-// row either reads is a row of the whole copy, so a row this sees is one admission would. The
-// engine reads no row of the copy, only the claim kept beside one (record.Store.DispatchClaim).
 type mirrorReader struct {
 	records record.Store
 	rows    map[string]blockers.Row
@@ -180,7 +165,6 @@ func (m *mirrorReader) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (int
 	return intake.Result{}, nil
 }
 
-// mirroredBlockers is what the committed mirror says key waits on, and nil when key has no row.
 func mirroredBlockers(t *testing.T, pool *pgxpool.Pool, records record.Store, key string) []string {
 	t.Helper()
 	var rows []record.DispatchIssueRow
@@ -224,9 +208,6 @@ func seedOrderedIssue(t *testing.T, pool *pgxpool.Pool, records record.Store, is
 	}
 }
 
-// orderedPool is a migrated database of this test's own, cloned from the package's template and
-// dropped when the test ends. It is intake_test.go's migratedPool, which the internal test
-// package cannot lend this one; both clone the one template of the test binary they share.
 func orderedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_intake_order_test")

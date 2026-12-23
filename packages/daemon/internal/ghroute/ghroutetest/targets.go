@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
-// The resolver tables ghroute's TargetOf tests read (route_test.go, printed_test.go): the rows of
-// those tests that read no git remote, and the edited helps of gh's saved help some of them are
-// read under (EditedHelps). `legion gh` reads gh's help through its keep (cmd/legion's
-// ghHelpKeep), which cmd/legion's TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp holds to answer
-// every path of gh's saved help as that help does, and cmd/legion's
-// TestGhHelpKeepAnswersEveryPathAsEachEditedHelp every path of each edited help as that help does.
-// TargetOf reads gh's help only through its help argument, so each row read under one of those
-// helps, one that reads git remotes included, is decided through the keep as it is decided here,
-// with no run through the keep of its own.
-
 // NoGitRepository is the git remotes of a working directory that is no git repository: none. R is
 // ghroute.Remote, which this package cannot name (it imports ghroute not at all), so a caller
 // instantiates it: ghroutetest.NoGitRepository[ghroute.Remote].
@@ -90,47 +80,30 @@ func (c TargetCall) Help(saved func([]string) (string, error)) func([]string) (s
 	return EditedHelp(saved, edits)
 }
 
-// ghRepoAcme is the environment of a call whose GH_REPO names acme/widgets.
 var ghRepoAcme = map[string]string{"GH_REPO": "acme/widgets"}
 
 // FailsClosedCalls are the rows of ghroute's TestGhTargetOfFailsClosed that read no git remote:
 // TargetOf reads the owner a gh command targets from every selector gh's own help names, and fails
 // closed, an argument it cannot place refused, naming it, and a command naming two owners too.
 var FailsClosedCalls = []TargetCall{
-	// Round 4's: an option or another repository naming one owner while gh takes the command's
-	// own repository from the working directory or GH_REPO (deep 1, quality B, final B2).
 	{Argv: []string{"issue", "close", "3", "--duplicate-of", "https://github.com/sjawhar/legion/issues/5"}, Env: ghRepoAcme, Err: "more than one owner, acme (the GH_REPO value naming acme/widgets) and sjawhar"},
-	// Round 4's minor findings: options mentioning URLs or a team, and project link and unlink,
-	// which read GH_REPO with -R a plain string (deep 3, deep 4).
 	{Argv: []string{"project", "link", "1", "--owner", "acme"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Err: "more than one owner"},
 	{Argv: []string{"project", "unlink", "1", "--owner", "acme", "--team", "sjawhar/core"}, Err: "more than one owner"},
 	{Argv: []string{"project", "link", "1", "--team", "core", "-R", "acme/widgets"}, Err: `a --team value names no owner`},
-	// Round 5's: gh takes a passthrough leaf's repository from the first argument even after
-	// `--` (deep 1); project link and unlink read no repository of their own with --team
-	// (quality 2).
 	{Argv: []string{"repo", "fork", "--org", "acme", "--", "sjawhar/legion"}, Err: "more than one owner"},
 	{Argv: []string{"repo", "fork", "--", "sjawhar/legion", "--depth=1"}, Owner: "sjawhar"},
-	// What a clone leaf hands git clone after its repository is git's, not gh's: a value naming
-	// another owner's repository there routes nothing. Only the git clone flags ghroute's
-	// cloneGitFlagTakes holds pass, so a -R there, which git clone has no use for, is refused.
 	{Argv: []string{"repo", "clone", "--", "sjawhar/legion", "--depth=1", "--branch", "acme/w"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "clone", "--", "sjawhar/legion", "--depth=1", "-R", "acme/w"}, Err: "hands a git flag after -- to git clone"},
 	{Argv: []string{"project", "unlink", "1", "--team", "sjawhar/core"}, Env: ghRepoAcme, Owner: "sjawhar"},
-	// --version is gh's alone; before anything, gh reads the next word as a command, an
-	// alias's or an extension's among them.
 	{Argv: []string{"--version"}},
 	{Argv: []string{"--version", "hello"}, EditedAs: "an extension and a nested alias", Err: `"--version" comes before the command's name`},
 	{Argv: []string{"--version", "co"}, Err: `"--version" comes before the command's name`},
 	{Argv: []string{"-R", "sjawhar/legion", "--version", "hello"}, EditedAs: "an extension and a nested alias", Err: `"--version" comes before the command's name`},
 	{Argv: []string{"--help", "--version"}, Err: `"--version" comes before the command's name`},
-	// A first word gh's own help does not list, whose help gh may answer by installing an
-	// extension, and the commands that run another program on gh's token.
 	{Argv: []string{"stack", "view"}, Err: "the command's first word is no command gh's own help lists"},
 	{Argv: []string{"ext", "exec", "hello"}, Err: "the command's first word is no command gh's own help lists"},
 	{Argv: []string{"extension", "exec", "hello"}, Err: "`gh extension exec` runs another program"},
 	{Argv: []string{"help", "extension", "exec"}, Err: "`gh extension exec` runs another program"},
-	// Options name a repository as arguments do: by ghOptionKinds, an issue by URL among them,
-	// and one a later gh adds refused; a URL in an option naming none is text.
 	{Argv: []string{"issue", "edit", "1", "--add-blocked-by", "https://github.com/sjawhar/legion/issues/2", "-R", "acme/widgets"}, Err: "more than one owner"},
 	{Argv: []string{"issue", "edit", "1", "--add-sub-issue", "2", "-R", "acme/widgets"}, Owner: "acme"},
 	{Argv: []string{"issue", "create", "--title", "t", "--body", "b", "--parent", "https://github.com/sjawhar/legion/issues/1"}, Owner: "sjawhar"},
@@ -139,38 +112,25 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"pr", "comment", "1", "--body", "https://example.com/sjawhar/legion", "-R", "acme/widgets"}, Owner: "acme"},
 	{Argv: []string{"repo", "edit", "acme/widgets", "--homepage", "https://github.com/sjawhar/legion"}, Owner: "acme"},
 	{Argv: []string{"pr", "view", "1", "--mirror", "sjawhar/legion", "-R", "acme/widgets"}, EditedAs: "a repository option of pr view", Err: "names a repository, an owner, a team or a URL in a way this does not know"},
-	// gh api's placeholders as gh reads them, the colon form too, in a typed field's value.
 	{Argv: []string{"api", "graphql", "-F", "o=:owner", "-F", "r=:repo", "-f", "query=q"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "repos/:owner/:repo/pulls"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "graphql", "-f", "o=:owner", "-f", "query=q"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}},
 	{Argv: []string{"api", "repos/{owner}/{repo}/commits/{branch}"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Owner: "sjawhar"},
-	// A pr command reads OWNER/REPO#N as a branch of its own repository. `gh agent-task` sends
-	// the token to the Copilot API host GitHub names, so it is refused whatever it names, an
-	// issue URL and a pull request's alike; and `--editor` runs an editor after the guard has
-	// read the call. Each is refused before any repository is read. (`gh gist edit` and `gh auth
-	// login`, `logout`, `refresh` and `switch`, whose help these saved files do not hold, are
-	// refused in cmd/legion's TestRealGhAndGitSendTheTargetOwnersToken, with the real gh.)
 	{Argv: []string{"agent-task", "view", "sjawhar/legion#1"}, Err: "`gh agent-task` sends the token to the Copilot API host"},
 	{Argv: []string{"issue", "comment", "1", "-R", "acme/widgets", "-e"}, Err: `"--editor" runs an editor program`},
 	{Argv: []string{"pr", "comment", "1", "-R", "acme/widgets", "--editor"}, Err: `"--editor" runs an editor program`},
-	// -e is refused where it is --editor, and taken where the leaf's help gives it another
-	// option: `gh secret set`'s -e is --env.
 	{Argv: []string{"secret", "set", "TOKEN", "-R", "acme/widgets", "-e", "production", "--body", "x"}, Owner: "acme"},
 	{Argv: []string{"pr", "view", "sjawhar/legion#1", "-R", "acme/widgets"}, Owner: "acme"},
-	// The first re-review's reproductions.
 	{Argv: []string{"-R", "sjawhar/legion", "pr", "view", "1", "--json", "title"}, Owner: "sjawhar"},
 	{Argv: []string{"--repo=sjawhar/legion", "pr", "view", "1", "--json", "title"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "--", "repos/sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"pr", "view", "--json", "title", "--", "https://github.com/sjawhar/legion/pull/1"}, Owner: "sjawhar"},
 	{Argv: []string{"repo", "deploy-key", "add", "key.pub", "-R", "sjawhar/legion", "--title", "-Racme/widgets"}, Owner: "sjawhar"},
 	{Argv: []string{"pr", "--json", "number", "view", "https://github.com/sjawhar/legion/pull/1"}, Err: "an option given before the command's name is refused"},
-	// The first review's reproductions.
 	{Argv: []string{"api", "repos/sjawhar/legion"}, Env: ghRepoAcme, Owner: "sjawhar"},
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion", "--json", "title"}, Env: ghRepoAcme, Owner: "sjawhar"},
 	{Argv: []string{"pr", "view", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets"}, Err: "more than one owner, acme (a -R value naming acme/widgets) and sjawhar (a URL argument naming sjawhar/legion)"},
 	{Argv: []string{"repo", "view", "--json", "nameWithOwner", "sjawhar/legion"}, Env: ghRepoAcme, Owner: "sjawhar"},
-	// The second re-review's reproductions. --help is a boolean, the last of its values
-	// deciding, before the command's name or after; only true is help.
 	{Argv: []string{"api", "repos/sjawhar/legion", "--help=false"}, Owner: "sjawhar"},
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion", "--help=false"}, Owner: "sjawhar"},
 	{Argv: []string{"--help", "pr", "view", "1", "-R", "sjawhar/legion", "--help=false"}, Owner: "sjawhar"},
@@ -179,27 +139,20 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion", "--help=false", "-h"}},
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion", "--help=maybe"}, Err: `"--help" has a value that is no boolean`},
 	{Argv: []string{"--help=false", "api", "repos/sjawhar/legion"}, Owner: "sjawhar"},
-	// A name in --repos is a repository of the --org.
 	{Argv: []string{"secret", "set", "TOKEN", "--org", "sjawhar", "--repos", "legion", "--body", "dummy", "-R", "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"secret", "set", "TOKEN", "-o", "sjawhar", "-r", "legion,smoke", "--body", "dummy"}, Owner: "sjawhar"},
 	{Argv: []string{"secret", "set", "TOKEN", "--org", "sjawhar", "--repos", "legion,acme/widgets", "--body", "dummy"}, Err: "more than one owner"},
 	{Argv: []string{"secret", "set", "TOKEN", "--user", "--repos", "legion", "--body", "dummy"}, Err: "no --org says whose"},
-	// pflag's optional value after a shorthand: -c takes its default, and the rest of the
-	// word is more shorthands.
 	{Argv: []string{"browse", "-c", "-R", "sjawhar/legion", "--no-browser"}, Owner: "sjawhar"},
 	{Argv: []string{"browse", "-cnR", "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"browse", "-c=abc", "-R", "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"browse", "-c", "abc"}},
-	// A gh alias, which may carry a repository of its own, and an extension, which reads gh's
-	// token itself, are refused before their help is read, at any depth, and so is the Copilot
-	// CLI gh runs.
 	{Argv: []string{"co", "https://github.com/sjawhar/legion/pull/1"}, Err: `"co" is a gh alias`},
 	{Argv: []string{"pr", "pv2", "1"}, EditedAs: "an extension and a nested alias", Err: `"pv2" is a gh alias`},
 	{Argv: []string{"hello", "-R", "sjawhar/legion"}, EditedAs: "an extension and a nested alias", Err: `"hello" is a gh extension`},
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion"}, EditedAs: "an extension and a nested alias", Owner: "sjawhar"},
 	{Argv: []string{"pr", "ls", "-R", "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"copilot"}, Err: "`gh copilot` runs another program"},
-	// A search query names its owner in plain qualifiers, one to an argument, or not at all.
 	{Argv: []string{"search", "issues", "repo:sjawhar/legion", "is:open"}, Owner: "sjawhar"},
 	{Argv: []string{"search", "issues", "bug OR crash"}, Env: ghRepoAcme},
 	{Argv: []string{"search", "issues", "(repo:sjawhar/legion)"}, Err: "a word of the search query is a search qualifier this cannot read for certain"},
@@ -213,21 +166,15 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"api", "-X", "GET", "search/issues", "-f", "q=repo:sjawhar/legion is:open"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "search/issues?q=%28repo:sjawhar/legion%29"}, Err: "is a search qualifier this cannot read for certain"},
 	{Argv: []string{"api", "-X", "GET", "search/issues", "-F", "q=@query.txt"}, Err: "reads the search query from a file"},
-	// gh sends its token only to GH_HOST, and GH_TOKEN or GITHUB_TOKEN in place of any file's.
 	{Argv: []string{"api", "repos/sjawhar/legion"}, Env: map[string]string{"GH_HOST": "ghe.example.com"}, Err: "GH_HOST names another host than github.com"},
 	{Argv: []string{"api", "repos/sjawhar/legion"}, Env: map[string]string{"GH_HOST": "GitHub.com"}, Owner: "sjawhar"},
 	{Argv: []string{"pr", "list"}, Env: map[string]string{"GH_TOKEN": "ghp_x"}, Err: "GH_TOKEN is set"},
 	{Argv: []string{"pr", "list"}, Env: map[string]string{"GITHUB_TOKEN": "ghp_x"}, Err: "GITHUB_TOKEN is set"},
-	// An argument the leaf's usage names in a way this does not know, or has no place for.
 	{Argv: []string{"pr", "view", "https://github.com/sjawhar/legion/pull/1"}, EditedAs: "pr view's URL spelled <URL>", Err: "<URL>"},
 	{Argv: []string{"pr", "view", "1"}, EditedAs: "pr view's URL spelled <URL>", Err: "<URL>"},
 	{Argv: []string{"pr", "view", "1", "2"}, Err: "the 2nd argument has no place in `gh pr view`'s usage"},
 	{Argv: []string{"pr", "list", "sjawhar/legion"}, Err: "the 1st argument has no place in `gh pr list`'s usage"},
 	{Argv: []string{"api", "repos/acme/widgets", "repos/sjawhar/legion"}, Err: "the 2nd argument has no place in `gh api`'s usage"},
-	// The third re-review's: gh's help of an extension runs the extension, so the target of
-	// `gh help` is read as a command's path, a gh alias or an extension refused before anything
-	// runs; gh's own help and its topics are not. And a plural slot, `{<numbers> | <urls>}`,
-	// takes one or more arguments, every one a selector.
 	{Argv: []string{"help"}},
 	{Argv: []string{"help", "pr", "view"}},
 	{Argv: []string{"help", "environment"}},
@@ -239,12 +186,10 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"issue", "edit", "1", "2", "--title", "x", "-R", "sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/sjawhar/legion/issues/2", "--title", "x"}, Owner: "sjawhar"},
 	{Argv: []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/acme/widgets/issues/2", "--title", "x"}, Err: "more than one owner"},
-	// A URL is one in any case, as gh parses it.
 	{Argv: []string{"pr", "view", "HTTPS://GITHUB.COM/sjawhar/legion/pull/1"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "HTTPS://API.GITHUB.COM/repos/sjawhar/legion"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "HTTPS://UPLOADS.GITHUB.COM/repos/sjawhar/legion/releases/1/assets?name=x"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "REPOS/sjawhar/legion"}, Owner: "sjawhar"},
-	// A command naming no repository, and GH_REPO where the leaf reads it.
 	{Argv: []string{"pr", "list"}},
 	{Argv: []string{"pr", "list"}, Env: ghRepoAcme, Owner: "acme"},
 	{Argv: []string{"api", "graphql", "-f", "query=q", "-F", "owner=Sjawhar", "-F", "name=legion"}, Env: ghRepoAcme, Owner: "sjawhar"},
@@ -264,7 +209,6 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"auth", "status", "-h", "github.com"}},
 	{Argv: []string{"browse", "--commit"}},
 	{Argv: []string{"search", "issues", "is:open"}, Env: ghRepoAcme},
-	// Explicit selectors.
 	{Argv: []string{"api", "-X", "GET", "https://api.github.com/orgs/Acme/teams"}, Owner: "acme"},
 	{Argv: []string{"pr", "-R", "sjawhar/legion", "view", "1"}, Owner: "sjawhar"},
 	{Argv: []string{"pr", "create", "--fill", "-R", "github.com/Acme/widgets"}, Owner: "acme"},
@@ -275,10 +219,7 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"search", "issues", "--owner", "acme", "bug"}, Owner: "acme"},
 	{Argv: []string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/other"}, Owner: "sjawhar"},
 	{Argv: []string{"secret", "set", "TOKEN", "--org", "acme"}, Owner: "acme"},
-	// A managed user's login ends in `_<shortcode>`, which is a GitHub login, and is keyed
-	// lowercased as every owner is.
 	{Argv: []string{"pr", "view", "1", "-R", "Mona-Cat_Octo/widgets"}, Owner: "mona-cat_octo"},
-	// Refusals.
 	{Argv: []string{"pr", "view", "1", "--bogus"}, Err: "an option the command's help does not list is given to `gh pr view`"},
 	{Argv: []string{"pr", "view", "1", "-Z"}, Err: "a short option the command's help does not list is given to `gh pr view`"},
 	{Argv: []string{"pr", "nonexist"}, Err: "gh has no command `gh pr` and a subcommand its help does not list"},
@@ -287,22 +228,14 @@ var FailsClosedCalls = []TargetCall{
 	{Argv: []string{"api", "repositories/12345"}, Err: "by its id"},
 	{Argv: []string{"api", "https://ghe.example.com/api/v3/repos/acme/w"}, Err: "another host"},
 	{Argv: []string{"api", "--hostname", "ghe.example.com", "repos/acme/w"}, Err: "another host"},
-	// An absolute endpoint is GitHub's own https://api.github.com/… or https://uploads.github.com/…
-	// or nothing: gh sends the bundle's token to whatever host and scheme it names, so an http://
-	// one hands the token over in the clear, GitHub's 301 to https coming only after it has it.
 	{Argv: []string{"api", "http://api.github.com/repos/acme/w"}, Err: "is no https URL"},
 	{Argv: []string{"api", "HTTP://API.GITHUB.COM/repos/acme/w"}, Err: "is no https URL"},
 	{Argv: []string{"api", "ftp://api.github.com/repos/acme/w"}, Err: "is no https URL"},
 	{Argv: []string{"api", "-X", "POST", "http://api.github.com/repos/acme/w/issues/1/comments"}, Err: "is no https URL"},
-	// gh api's whole URL is placed only over https and on api.github.com or uploads.github.com,
-	// spelled in ASCII: another GitHub host, http, and `ſ` (U+017F), which strings.EqualFold
-	// folds onto `s`, are refused.
 	{Argv: []string{"api", "https://github.com/repos/acme/widgets"}, Err: "another host"},
 	{Argv: []string{"api", "https://gist.github.com/repos/acme/widgets"}, Err: "another host"},
 	{Argv: []string{"api", "https://upload\u017f.github.com/repos/acme/widgets/releases/1/assets?name=x"}, Err: "the endpoint's host is another host than api.github.com or uploads.github.com"},
 	{Argv: []string{"api", "http://uploads.github.com/repos/acme/widgets/releases/1/assets?name=x"}, Err: "is no https URL"},
-	// A host is compared in ASCII alone: `İ` (U+0130), which strings.ToLower lowers to `i`,
-	// makes no github.com of `gİthub.com`, in -R, a URL argument or --hostname.
 	{Argv: []string{"pr", "view", "1", "-R", "g\u0130thub.com/acme/widgets"}, Err: "names another host than github.com"},
 	{Argv: []string{"pr", "view", "https://g\u0130thub.com/acme/widgets/pull/1"}, Err: "names another host than github.com"},
 	{Argv: []string{"api", "--hostname", "g\u0130thub.com", "repos/acme/w"}, Err: "names another host than github.com"},
@@ -331,7 +264,6 @@ type WalkedCalls struct {
 	Calls   []TargetCall
 }
 
-// hBeforeTheCommand is the refusal of a -h before the command's name.
 const hBeforeTheCommand = `"-h" comes before the command's name, and only -R/--repo and --help may (gh can take the word after such a -h as its value`
 
 // HBeforeTheCommandCalls are the rows of ghroute's TestGhTargetOfFailsClosed with a -h before
@@ -358,7 +290,6 @@ var HBeforeTheCommandCalls = WalkedCalls{Version: "2.98.0", Calls: []TargetCall{
 // the command names, and none where they name two of the owner's or a selector names the owner
 // alone.
 var OneRepositoryCalls = []TargetCall{
-	// One repository, named by each selector that names one.
 	{Argv: []string{"pr", "view", "1", "-R", "sjawhar/legion"}, Owner: "sjawhar", Repo: "legion"},
 	{Argv: []string{"--repo=sjawhar/Legion", "pr", "view", "1"}, Owner: "sjawhar", Repo: "legion"},
 	{Argv: []string{"repo", "clone", "sjawhar/legion"}, Owner: "sjawhar", Repo: "legion"},
@@ -371,16 +302,10 @@ var OneRepositoryCalls = []TargetCall{
 	{Argv: []string{"api", "search/issues?q=repo:sjawhar/legion+is:open"}, Owner: "sjawhar", Repo: "legion"},
 	{Argv: []string{"pr", "list"}, Env: map[string]string{"GH_REPO": "sjawhar/Legion"}, Owner: "sjawhar", Repo: "legion"},
 	{Argv: []string{"api", "repos/{owner}/{repo}/pulls"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Owner: "sjawhar", Repo: "legion"},
-	// The same repository named twice is still the one: an option's URL beside -R.
 	{Argv: []string{"pr", "comment", "1", "--body", "https://github.com/acme/widgets/pull/9", "-R", "acme/widgets"}, Owner: "acme", Repo: "widgets"},
-	// Two spellings of the one repository are one repository, not two: the pull request's URL
-	// spells it as GitHub shows it and -R as the bundle's directory is named.
 	{Argv: []string{"pr", "view", "https://github.com/sjawhar/Legion-Smoke/pull/7", "-R", "sjawhar/legion-smoke"}, Owner: "sjawhar", Repo: "legion-smoke"},
-	// Two repositories of the one owner: the command reaches both, so it runs as the owner.
 	{Argv: []string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/other"}, Owner: "sjawhar"},
 	{Argv: []string{"secret", "set", "TOKEN", "-o", "sjawhar", "-r", "legion,smoke", "--body", "dummy"}, Owner: "sjawhar"},
-	// A selector naming the owner alone: whatever else of the owner's gh resolves is in
-	// reach, so the one repository another selector names is not the command's alone.
 	{Argv: []string{"repo", "list", "Sjawhar"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "orgs/acme/teams"}, Owner: "acme"},
 	{Argv: []string{"api", "users/sjawhar/repos"}, Owner: "sjawhar"},
@@ -390,7 +315,6 @@ var OneRepositoryCalls = []TargetCall{
 	{Argv: []string{"secret", "set", "TOKEN", "--org", "acme"}, Owner: "acme"},
 	{Argv: []string{"api", "graphql", "-f", "query=q", "-F", "owner=Sjawhar", "-F", "name=legion"}, Owner: "sjawhar"},
 	{Argv: []string{"api", "repos/sjawhar/{repo}/pulls"}, Env: map[string]string{"GH_REPO": "sjawhar/legion"}, Owner: "sjawhar"},
-	// A command naming no owner at all names no repository either.
 	{Argv: []string{"pr", "list"}},
 	{Argv: []string{"api", "user"}},
 }
@@ -409,10 +333,6 @@ var RefusalAdvice = map[string]string{
 	"api search/issues?q=(repo:a/b)": "name it in the endpoint",
 }
 
-// sentBy is the leakguard.GhSent that steps build, each in turn, on the zero value: calls of
-// its exported methods Names and UsesStdin (sentNames, sentUsesStdin), the two ghroute's
-// sentFiles builds its answer with. Its fields of standard input are leakguard's own and no
-// literal here can set them, so an answer to compare whole is built so.
 func sentBy(steps ...func(*leakguard.GhSent)) *leakguard.GhSent {
 	sent := &leakguard.GhSent{}
 	for _, step := range steps {
@@ -421,13 +341,10 @@ func sentBy(steps ...func(*leakguard.GhSent)) *leakguard.GhSent {
 	return sent
 }
 
-// sentNames is the step of sentBy that names path as option's value (leakguard.GhSent.Names).
 func sentNames(option, path, field string, use leakguard.StdinUse) func(*leakguard.GhSent) {
 	return func(sent *leakguard.GhSent) { sent.Names(option, path, field, use) }
 }
 
-// sentUsesStdin is the step of sentBy that names standard input with use alone
-// (leakguard.GhSent.UsesStdin).
 func sentUsesStdin(use leakguard.StdinUse) func(*leakguard.GhSent) {
 	return func(sent *leakguard.GhSent) { sent.UsesStdin(use) }
 }
@@ -506,7 +423,6 @@ var SentFileCalls = []SentFileCall{
 		Want: sentBy(sentNames("--field", "-", "query", leakguard.StdinField)),
 	},
 	{
-		// The options are read in the order their names sort, so the field before --input.
 		Name: "a GraphQL query read from standard input beside a request body on it",
 		Argv: []string{"api", "graphql", "--input", "-", "-F", "query=@-"},
 		Want: sentBy(sentNames("--field", "-", "query", leakguard.StdinField),
@@ -561,7 +477,6 @@ var SentFileCalls = []SentFileCall{
 			sentNames("--input", "-", "", leakguard.StdinRequestBody)),
 	},
 	{
-		// Named once, by the option whose name sorts first.
 		Name: "the same file named twice",
 		Argv: []string{"api", "repos/acme/widgets/pulls/1", "-F", "body=@body.md", "--input", "body.md"},
 		Want: sentBy(sentNames("--field", "body.md", "body", leakguard.StdinField)),
@@ -589,7 +504,6 @@ func WriteRoutedBundle(t testing.TB) string {
 			"sjawhar": ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("octocat/moved", "sjawhar/moved"), ghrepo.MustRename("sjawhar/gone", "nobody/gone")},
-		// No pane reads this bundle: the helper writes it for a routing test of this process.
 	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
@@ -617,20 +531,12 @@ type RoutedCall struct {
 func RoutedCalls(root string) []RoutedCall {
 	pane := RoutedPane(root)
 	return []RoutedCall{
-		// Reads naming two owners with no directory, by a search query's qualifiers and by a
-		// GraphQL query's variables.
 		{Argv: []string{"search", "issues", "owner:octocat", "org:hubot"}, Env: pane, Dir: pane["GH_CONFIG_DIR"]},
 		{Argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", "org=hubot", "-f", "query=query($owner:String!,$org:String!){a:repositoryOwner(login:$owner){login} b:organization(login:$org){login}}"}, Env: pane, Dir: pane["GH_CONFIG_DIR"]},
-		// A read where no GH_CONFIG_DIR names the directory a command naming no owner runs with.
 		{Argv: []string{"repo", "view", "octocat/hello", "--json", "name"}, Err: OctocatNotServed},
-		// A write naming an owner with no directory, and a GraphQL mutation naming one.
 		{Argv: []string{"issue", "create", "-R", "octocat/hello", "--title", "t", "--body", "b"}, Env: pane, Err: OctocatNotServed},
 		{Argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", `query=mutation{addStar(input:{starrableId:"x"}){clientMutationId}}`}, Env: pane, Err: OctocatNotServed},
-		// A read naming an owner with no directory beside one the bundle serves.
 		{Argv: []string{"api", "graphql", "-f", "owner=octocat", "-f", "org=sjawhar", "-f", "query={viewer{login}}"}, Env: pane, Err: OctocatNotServed},
-		// The repository a configured rename pair moves: refused naming the pair where its `to`
-		// owner has no directory, though its `from` owner has one, and served from the `to`
-		// owner's directory where that owner has one, though its `from` owner has none.
 		{Argv: []string{"repo", "view", "sjawhar/gone", "--json", "name"}, Env: pane, Err: "the configured rename sjawhar/gone -> nobody/gone"},
 		{Argv: []string{"repo", "view", "octocat/moved", "--json", "name"}, Env: pane, Dir: ghconfig.Dir(root, "sjawhar")},
 	}
@@ -722,8 +628,6 @@ var SelectorKindReads = func() []SelectorKindRead {
 		{Leaf: "search prs", Kind: "option --owner (owner)", Argv: []string{"search", "prs", "fix", "--owner", "octocat"}},
 		{Leaf: "search prs", Kind: "option --project (owner/name)", Argv: []string{"search", "prs", "--project", "octocat/1", "--json", "number"}},
 		{Leaf: "search repos", Kind: "option --owner (owner)", Argv: []string{"search", "repos", "--owner", "octocat", "--json", "name"}},
-		// gh api's endpoint forms, the GraphQL variables naming an owner and GH_REPO, which no
-		// help lists.
 		{Leaf: "api", Kind: "endpoint repos/<owner>/<repo>/…", Argv: []string{"api", "repos/octocat/hello/pulls"}},
 		{Leaf: "api", Kind: "endpoint repos/<owner>/<repo>", Argv: []string{"api", "repos/octocat/hello"}},
 		{Leaf: "api", Kind: "endpoint orgs/<owner>", Argv: []string{"api", "orgs/octocat"}},
@@ -733,12 +637,9 @@ var SelectorKindReads = func() []SelectorKindRead {
 		{Leaf: "api", Kind: "GraphQL variable organization", Argv: []string{"api", "graphql", "-f", "organization=octocat", "-f", "query=query($organization: String!) { organization(login: $organization) { login } }"}},
 		{Leaf: "api", Kind: "GraphQL variable login", Argv: []string{"api", "graphql", "-f", "login=octocat", "-f", "query=query($login: String!) { user(login: $login) { login } }"}},
 		{Leaf: "pr list", Kind: "GH_REPO", Argv: []string{"pr", "list"}, Env: map[string]string{"GH_REPO": "octocat/hello"}},
-		// The two members that are no read: octocat's gets the OwnerNotServedError refusal.
 		{Leaf: "api", Kind: "endpoint https://api.github.com/…", Argv: []string{"api", "https://api.github.com/repos/octocat/hello"}, Refused: true},
 		{Leaf: "api", Kind: "a search endpoint's q field", Argv: []string{"api", "search/issues", "-f", "q=repo:octocat/hello"}, Refused: true},
 	}
-	// A search query's qualifiers naming an owner, as the query words of every search leaf, and
-	// as the q of gh api's search endpoint.
 	for _, qualifier := range []string{"repo:octocat/hello", "owner:octocat", "user:octocat", "org:octocat"} {
 		for _, leaf := range []string{"search code", "search commits", "search issues", "search prs", "search repos"} {
 			reads = append(reads, SelectorKindRead{Leaf: leaf, Kind: "argument query", Argv: append(strings.Fields(leaf), qualifier)})

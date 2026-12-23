@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The decisions of one task read that task's own standing, not the issue's phase, which names the
-// least finished task of a plan of several (issuePhaseOfTasks). Each case runs task a ahead of
-// task b, which keeps the issue at b's phase.
-
-// aheadOfB is the root holding tasks a and b, each `implementer reviewer` with agents of its
-// own (a: implementer-2 and reviewer-2, b: implementer-3 and reviewer-3), each running at its
-// implementer's step, and c, needing both, waiting. a's own pull request is #44, on the branch the
-// first start gives it; stepRoot's #42 is gone, so #44 is the one row of a's branch.
 func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -234,9 +226,7 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// seed seeds the plan with task held from reviewing and the open pull request number at
-		// head, and answers the engine and the release of task's hold.
+		name       string
 		seed       func(t *testing.T, pool *pgxpool.Pool) (engine *Engine, release func())
 		task, head string
 		number     int

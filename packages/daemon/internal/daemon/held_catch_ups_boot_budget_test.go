@@ -23,19 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// bootSweepToItsBudget is the fake runtime whose first orphan reconciliation with grace zero, the
-// boot's, sweeps until the context it runs on ends, then returns no error. It tells on
-// ended when that call began and returned, the deadline of the context it was given and why that
-// context ended. Every later reconciliation is the fake's own and waits for nothing: the
-// periodic sweep's (a grace above zero), and the retries with grace zero that relaunchUnfinished
-// makes, on a context with no deadline, after a boot whose reconciliation failed.
 type bootSweepToItsBudget struct {
 	*fake.Runtime
 	once  sync.Once
 	ended chan bootSweepEnded
 }
 
-// bootSweepEnded is how the boot's orphan reconciliation of a bootSweepToItsBudget ended.
 type bootSweepEnded struct {
 	began, returned, deadline time.Time
 	err                       error
@@ -101,8 +94,6 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 
 	select {
 	case ended := <-rt.ended:
-		// The call is given its whole bound, less the moment between the bound's start and the
-		// call, and never more, and its context cut it no earlier than the deadline it was given.
 		bound := bootOrphanReconcileBound()
 		given := ended.deadline.Sub(ended.began)
 		if !errors.Is(ended.err, context.DeadlineExceeded) || given > bound || given < bound-3*time.Second ||
@@ -220,7 +211,6 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 	})
 
 	t.Run("the boot serves while a cache pass waits out its bound", func(t *testing.T) {
-		// Keep this row out of the parallel tests: readiness must be observed during the pass.
 		const interval = 5 * time.Second
 		cfg, st := heldCatchUpBoot(t)
 		wait := testwait.Context(t)
@@ -252,7 +242,6 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		o := heldCatchUpOverrides(rt)
 		o.orphanSweep = interval
 		logs := &syncBuffer{}
-		// This returns only after an actual GET /healthz has answered OK.
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 		var start cachePassStart
 		select {

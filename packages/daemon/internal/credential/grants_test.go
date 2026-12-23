@@ -49,8 +49,6 @@ func TestGrantServesEveryRedemptionUntilItExpires(t *testing.T) {
 		t.Fatalf("Redeem of an unknown id = %v, want ErrUnavailable", err)
 	}
 
-	// An expired record is kept for an hour, so a command that outran its grant hears it expired;
-	// the first mint after that hour prunes it.
 	now = issued.ExpiresAt.Add(time.Hour)
 	if _, err := grants.MintController("ses_controller", 0); err != nil {
 		t.Fatalf("MintController: %v", err)

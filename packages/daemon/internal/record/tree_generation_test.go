@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// runRoot and runMember are the tree of the tests of the tree's run: its root and a member at
-// work in it.
 const runRoot, runMember = "ACME-1", "ACME-2"
 
-// runIssue is key standing in runRoot's tree at generation one, in the workflow.
 func runIssue(key string) Issue {
 	issue := Issue{Key: key, Tree: runRoot, Project: "ACME", Title: key, Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -30,7 +27,6 @@ func runIssue(key string) Issue {
 	return issue
 }
 
-// runGenerationOf is the tree_generation the record holds for key, read from its row.
 func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 	t.Helper()
 	var generation int64
@@ -57,8 +53,6 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
 	}
-	// The member's idle release as ReleaseIdleIssue marks it, its rows 5 to 10, and the claim its
-	// stops suspended.
 	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', '{}', now())`, runMember); err != nil {

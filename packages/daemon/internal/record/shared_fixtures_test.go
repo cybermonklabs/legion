@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// These fixtures serve both record and record_test. The external tests use the bodies exported
-// by export_test.go, so the packages share setup without an import cycle.
-
-// The plan fixture: the owner, a second owner, the issue and the plan document of the plan tests,
-// the role of its first step and the moment it is given at.
 const (
 	planOwner   claim.Token = "legion-legion-legion-208-architect"
 	otherOwner  claim.Token = "legion-legion-legion-300-architect"
@@ -26,7 +21,6 @@ const (
 
 var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
-// planRole fills every stored role field so round trips expose a dropped column.
 func planRole(issue string, generation uint64, version int, name string) PlanRole {
 	return PlanRole{
 		Issue: issue, Generation: generation, Role: name, PlanVersion: version,
@@ -34,9 +28,6 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 	}
 }
 
-// ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip the plan tests can fail for.
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
@@ -75,8 +66,6 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 	return plan
 }
 
-// chainIssue is one member of the tree the chain tests are read over, on the repository every
-// record carries.
 func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {
 	issue := Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: key, HandedOver: true,
@@ -87,7 +76,6 @@ func chainIssue(key, tree, parent string, stands phase.Phase, status string) Iss
 	return issue
 }
 
-// recordOf is the record of key among members.
 func recordOf(members []Issue, key string) Issue {
 	for _, member := range members {
 		if member.Key == key {
@@ -97,7 +85,6 @@ func recordOf(members []Issue, key string) Issue {
 	return Issue{}
 }
 
-// inLine says whether key stands in the waiting line.
 func inLine(line []LineEntry, key string) bool {
 	for _, entry := range line {
 		if entry.Issue.Key == key {
@@ -107,7 +94,6 @@ func inLine(line []LineEntry, key string) bool {
 	return false
 }
 
-// withPriority is issue with its own Dispatch priority set to priority.
 func withPriority(issue Issue, priority Priority) Issue {
 	issue.Priority = priority
 	return issue

@@ -7,16 +7,10 @@ import (
 	"time"
 )
 
-// runRetrosVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const runRetrosVersion = 20261126164240
 
-// runRetrosRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const runRetrosRelease = "the release that runs no retro after an issue's close"
 
-// runRetroSeed is a database at the release before the run retros migration, on which a test
-// seeds the issues, the step starts and the phases rows the migration fills run_retros from.
 type runRetroSeed struct {
 	t     *testing.T
 	store *Store
@@ -29,8 +23,6 @@ func (s runRetroSeed) exec(statement string, args ...any) {
 	}
 }
 
-// issue is the record of key in tree, standing in phase (held from heldFrom for holdReason where
-// phase is held) at generation, whose last move was at runRetroMoved.
 func (s runRetroSeed) issue(key, tree, parent, phase, heldFrom, holdReason string, generation int, takenBack bool) {
 	s.t.Helper()
 	s.exec(`insert into issues (key, tree, project, title, parent, phase, held_from, hold_reason, generation, status, rank,
@@ -39,8 +31,6 @@ func (s runRetroSeed) issue(key, tree, parent, phase, heldFrom, holdReason strin
 		key, tree, parent, phase, heldFrom, holdReason, generation, takenBack, runRetroMoved)
 }
 
-// stepStart is key's step_starts row of kind at place, whose latest start was of run generation at
-// at, ended: what record.RaiseStepStarts writes, whose record names the generation of the start.
 func (s runRetroSeed) stepStart(key, kind string, place, generation int, at time.Time) {
 	s.t.Helper()
 	s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
@@ -49,52 +39,34 @@ func (s runRetroSeed) stepStart(key, kind string, place, generation int, at time
 		key, kind, place, at, generation)
 }
 
-// merger is key's phases row of the merger, with the task its step carried and the entry raised on
-// it: the row the merger's start in a run leaves, which a re-admission clears the task of
-// (record.Store.ClearGeneration) and keeps the entry of.
 func (s runRetroSeed) merger(key, stepTask string, entry int, raisedAt *time.Time) {
 	s.t.Helper()
 	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, entry_raised_at)
 		values ($1, 'merger', '', '', 0, '', $2, $3, $4)`, key, entry, stepTask, raisedAt)
 }
 
-// runRetroMoved is when every seeded issue last moved.
 var runRetroMoved = time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 
-// seedRunRetroIssues is the database of a release with no run retros: one issue for each way the
-// migration decides that a run started and that it had its retro. The keys are LEGION-50nn, a
-// group of tens for each rule.
 func seedRunRetroIssues(t *testing.T, store *Store) {
 	t.Helper()
 	seed := runRetroSeed{t: t, store: store}
 	first := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 	retro := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
-	// A root a person put back to todo after its tree finished (readmit): it is at admitted again
-	// in generation 2 with TakenBack still set, and its only step start is of generation 1. A root
-	// whose TakenBack is set and that never had a step start is the same.
 	seed.issue("LEGION-5001", "LEGION-5001", "", "admitted", "", "", 2, true)
 	seed.stepStart("LEGION-5001", "step", 1, 1, first)
 	seed.issue("LEGION-5002", "LEGION-5002", "", "admitted", "", "", 1, true)
 
-	// A parent held at admitted for its children (admit's waitsForChildren) above a child that
-	// started, and a grandchild that started beneath that child: the run started in each issue
-	// above one that started. The child's sibling never started, and a start does not go down.
 	seed.issue("LEGION-5010", "LEGION-5010", "", "admitted", "", "", 1, false)
 	seed.issue("LEGION-5011", "LEGION-5010", "LEGION-5010", "implementing", "", "", 1, false)
 	seed.stepStart("LEGION-5011", "step", 2, 1, first)
 	seed.issue("LEGION-5012", "LEGION-5010", "LEGION-5011", "planning", "", "", 1, false)
 	seed.issue("LEGION-5013", "LEGION-5010", "LEGION-5010", "admitted", "", "", 1, false)
 
-	// A closed child that started, beneath a parent that has not yet: a closed run is a run that
-	// started, so the parent above it is started too.
 	seed.issue("LEGION-5040", "LEGION-5040", "", "admitted", "", "", 1, false)
 	seed.issue("LEGION-5041", "LEGION-5040", "LEGION-5040", "done", "", "", 1, false)
 	seed.stepStart("LEGION-5041", "step", 1, 1, first)
 
-	// A retro step start in the run is a retro the run had, whatever its result (the row keeps
-	// none): this child is done in generation 3, and its retro started in generation 3. Another
-	// child is in generation 2 and its only retro start is of generation 1, which is another run's.
 	seed.issue("LEGION-5020", "LEGION-5020", "", "implementing", "", "", 1, false)
 	seed.issue("LEGION-5021", "LEGION-5020", "LEGION-5020", "done", "", "", 3, false)
 	seed.stepStart("LEGION-5021", "step", 1, 3, first)
@@ -103,8 +75,6 @@ func seedRunRetroIssues(t *testing.T, store *Store) {
 	seed.stepStart("LEGION-5022", "retro", 0, 1, first)
 	seed.stepStart("LEGION-5022", "step", 1, 2, retro)
 
-	// The phases that say the retro ran or passed with no step start of it: retro, merging, a hold
-	// from either, but a hold from retro for its children stands in place of the retro.
 	seed.issue("LEGION-5030", "LEGION-5030", "", "retro", "", "", 1, false)
 	seed.issue("LEGION-5031", "LEGION-5031", "", "merging", "", "", 1, false)
 	seed.issue("LEGION-5032", "LEGION-5032", "", "held", "retro", "children", 1, false)
@@ -112,18 +82,11 @@ func seedRunRetroIssues(t *testing.T, store *Store) {
 	seed.issue("LEGION-5034", "LEGION-5034", "", "held", "merging", "", 1, false)
 	seed.issue("LEGION-5037", "LEGION-5037", "", "held", "implementing", "escalated", 1, false)
 
-	// The merger's phases row: one whose step carries a task was entered in this run, so the merger
-	// started and the retro passed before it and the work came back; one whose task a re-admission
-	// cleared keeps its entry of an earlier run, which says nothing of this one.
 	seed.issue("LEGION-5035", "LEGION-5035", "", "implementing", "", "", 2, false)
 	seed.merger("LEGION-5035", "default", 1, &retro)
 	seed.issue("LEGION-5036", "LEGION-5036", "", "implementing", "", "", 2, false)
 	seed.merger("LEGION-5036", "", 3, &first)
 
-	// A child set back to todo (its second run, at admitted) whose second run has not started: its
-	// newest run that started is the first, which a close of it owes the retro of unless that run
-	// had one (the workflow's retroAtClose reads the newest run of any generation). One child's
-	// first run had a retro step start; the other's had none.
 	seed.issue("LEGION-5050", "LEGION-5050", "", "implementing", "", "", 1, false)
 	seed.issue("LEGION-5051", "LEGION-5050", "LEGION-5050", "admitted", "", "", 2, false)
 	seed.stepStart("LEGION-5051", "step", 1, 1, first)

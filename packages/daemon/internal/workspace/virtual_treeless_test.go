@@ -54,11 +54,8 @@ func TestTheForkPointFetchFromAGitCacheIsTreeless(t *testing.T) {
 	}
 }
 
-// emptyTree is the id of the tree that holds nothing.
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-// objectKinds counts the objects of the repository at gitDir by kind, the empty tree aside, with
-// no lazy fetch.
 func objectKinds(t *testing.T, gitDir string) map[string]int {
 	t.Helper()
 	cmd := exec.Command("git", "--git-dir="+gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")

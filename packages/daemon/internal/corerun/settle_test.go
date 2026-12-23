@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
-// settling is the tally core held to a rule over each whole apply, as the workflow engine holds the
-// end of a step's run to a whole fact: its carrier refuses a ctx no fact was opened on, and its
-// settle records how many asks the subject's queue holds, which it can count only after the last
-// carrier, and refuses a tally of 13, which rolls the whole apply back.
 type settling struct{ tally }
 
 type openFact struct{}

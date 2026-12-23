@@ -377,7 +377,6 @@ SET LOCAL role TO DEFAULT;
 SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ('cloudsql_session_read_only', 'google_db_advisor.ai_rewritten_query_return_count', 'google_db_advisor.debug_option', 'google_db_advisor.enable_ai_perfagent_advice', 'google_db_advisor.enable_ai_tune_sql', 'google_db_advisor.enable_llm_call_in_background_job', 'google_db_advisor.enable_workload_capture', 'google_db_advisor.flash_llm_model_id', 'google_db_advisor.llm_model_id', 'google_db_advisor.max_index_width', 'google_db_advisor.max_num_cached_query_costs', 'google_db_advisor.max_num_indexable_columns', 'google_db_advisor.max_statement_length', 'google_db_advisor.max_storage_size_in_mb', 'google_db_advisor.min_workload_cost_saving_ratio', 'google_db_advisor.recommendation_max_time_in_seconds', 'google_db_advisor.recommend_indexes_on_partitions', 'google_db_advisor.reset_query_rewrite_stats', 'google_db_advisor.test_hook', 'google_db_advisor.top_k_slowest_statements', 'google_db_advisor.without_cost_comparison', 'google_db_advisor.without_rewrite_rules', 'google_job_scheduler.debug_option', 'google_job_scheduler.enable_task_scheduler', 'google_job_scheduler.max_parallel_workers_per_job', 'io_combine_limit', 'transaction_timeout');
 SAVEPOINT work`
 
-// openingVersion caches the capability reported by one physical connection's startup.
 type openingVersion uint8
 
 const (
@@ -386,9 +385,6 @@ const (
 	openingCapable
 )
 
-// parseOpeningVersion reads the entire leading decimal major, accepting the server's vendor and
-// beta/rc/devel suffixes without allocating. It returns unread for a missing leading digit or int
-// overflow, rather than saturating. Older majors retain their own setting refusals.
 func parseOpeningVersion(status string) openingVersion {
 	if len(status) == 0 || status[0] < '0' || status[0] > '9' {
 		return openingUnread

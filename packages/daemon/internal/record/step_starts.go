@@ -44,7 +44,6 @@ func (t TaskID) Generation() uint64 { return t.generation }
 // String is the task's id, as the plan names it.
 func (t TaskID) String() string { return t.id }
 
-// zero says whether t names no stored task. Generation 0 is a valid plan generation.
 func (t TaskID) zero() bool { return t.issue == "" || t.id == "" }
 
 var errNoTask = errors.New("the task identity names no task: only a read of the store gives one")
@@ -328,48 +327,16 @@ type RunStart struct {
 	Entry     RunEntry
 	Record    func(StepRef) StepRecord
 
-	// PullRequestRead distinguishes a decided nil from a start that leaves the choice to the store.
 	PullRequestRead bool
 	PullRequest     *PullRequest
 }
 
-// runRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
-// role the run stores (step_starts.role), which the statement that inserts the run writes from the
-// plan rows in force at its start and no write changes after (Postgres.StartRun, by the database
-// function step_run_role of store migration 20261207052831, the one statement of the rule
-// PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
-// architect for a step of the key owner (the owner's acceptance, OwnerClaim), the role of the
-// plan step at the run's place otherwise, and on the task default of a generation with no plan
-// rows the role of its place on today's line. A later version of the plan that puts another role
-// at the run's place, or takes its step off the line, so leaves the run the role it ran as: the
-// claim cannot give it, since the agent of a key on a step of one role can run a step of another.
-// It is the empty string for a run no plan step named when that migration filled it.
-//
-// Every reader of that role embeds this text: the run reads (Run.Role, runRole), the rowRunEntry
-// entry read, the run phase and standing read (stepStandsFence), and the step role of an issue
-// (stepRoleSQL).
 func runRoleSQL(row string) string {
 	return row + `.role`
 }
 
-// runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
-// the run stores it (runRoleSQL, Run.Role).
 var runRole = builtSQL(runRoleSQL("step_starts"))
 
-// stepRoleSQL is the role of the custom step an issue stands at, over key and generation, SQL
-// expressions of the issue's key and generation, read from its step-run rows (step_starts). Only
-// a run whose stored role runs as phase.Step participates: a built-in step of another task can
-// precede it in task id order without replacing the role the issue serves at step.
-// It reads the first open custom-step run in task id order, including a held task's open run,
-// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
-// has no run until its start is delivered. The subquery finds at most one row, and a later plan
-// version that changes or removes the step leaves the stored run's role unchanged.
-//
-// It is the one function of that role, and both its readers embed this text: the issue's own read,
-// which computes the role the state route serves (observedStepRoleColumn,
-// Issue.ObservedStepRole), and each write of an issue, which records the same function's answer
-// in issues.observed_step_role (Postgres.PutStanding), the copy the state events compare before and
-// after a write, since a move writes the rows before the issue.
 func stepRoleSQL(key, generation string) string {
 	return `coalesce((select ` + runRoleSQL("r") + ` from step_starts r
 		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
@@ -379,12 +346,6 @@ func stepRoleSQL(key, generation string) string {
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
 
-// stepRolePhasesSQL projects pods.RunPhase's step-role mapping into SQL once, from the same
-// built-in role definitions. An unknown, nonempty role runs as step. It maps the role of a run
-// (stepRoleSQL, stepStandsFence) and the role word of a plan step (standsAtStepSQL) alike, and for
-// a plan step it answers what plan.RunsAs answers: no plan step holds the empty role
-// (plan.ParseSteps), nor architect, the role of the owner's acceptance run, which plan.Validate
-// refuses as the role of a step.
 var stepRolePhasesSQL = builtSQL(func() string {
 	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
 	for _, role := range plan.BuiltinRolesInOrder() {
@@ -394,24 +355,6 @@ var stepRolePhasesSQL = builtSQL(func() string {
 	return cases + " else '" + string(phase.Step) + "' end"
 }())
 
-// standsAtStepSQL is whether the issue of a row of issues named issue stands at step, held from
-// step or not (StandsAtOf), computed from the plan rows of its generation and its wait on its open
-// children, never from the copy of its phase (issues.phase): the SQL statement of the step half of
-// the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
-// tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
-// task in the state running, held or stopped stands at the phase its place derives: the phase the
-// role of its plan step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or
-// admitted at no act. Where a task runs, the issue stands where the running task first by its
-// rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
-// on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
-// task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands, at its retro where it is
-// held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
-// term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
-// which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
-// rows has no task row, and stands at no step. Task ids are compared in the database's own
-// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
-// `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
 	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
 		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
@@ -428,15 +371,11 @@ func standsAtStepSQL(issue string) string {
 		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`)
 }
 
-// orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
-// implementing, a step of a role the deployment defines standing at the place of implementing, and
-// 0 for every other phase: the workflow's orderRank, which issuePhaseOfTasks ranks tasks by.
 func orderRankSQL(p string) string {
 	return `coalesce(array_position(` + string(phaseOrderSQL) + `, case when ` + p + ` = '` + string(phase.Step) + `' then '` +
 		string(phase.Implementing) + `' else ` + p + ` end), 0)`
 }
 
-// phaseOrderSQL is today's order (phase.Order) as an SQL array of text.
 var phaseOrderSQL = builtSQL(func() string {
 	order := "array["
 	for i, p := range phase.Order {
@@ -448,14 +387,6 @@ var phaseOrderSQL = builtSQL(func() string {
 	return order + "]::text[]"
 }())
 
-// stepStandsFence is the shared fence of a start or delivery: the actual claim token runs an open
-// run of issue at generation in current, and its task is neither held nor stopped. A run belonging
-// to the task's current join stands at its lead run's stored role's phase, or its lead plan step's
-// phase before that run starts, and ceases to stand when its own report is taken. Other runs keep
-// their stored role's phase. issue, generation, token and current are SQL expressions; taskMatches
-// is the condition on the run's task that follows them, empty for a reader with no selected task
-// (queuedStartStandsSQL writes the queued plan task's, where an empty name keeps legacy starts
-// claim-scoped).
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
@@ -489,18 +420,11 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 			and t.task = r.task and t.state in ('held', 'stopped')))`
 }
 
-// queuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
-// role's own token under the row's project, as SuperviseRequest.ClaimOf resolves it. row is an
-// outbox row, whose project column is generated from its issue key's project.
 func queuedStartClaimSQL(row string) string {
 	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
 		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
 }
 
-// queuedStartStandsSQL is stepStandsFence for the queued row's selected task and actual claim,
-// with its issue's current generation fence. Admission projects the answer beside each owed row
-// (OwedStarts), and the slot wait of a backstop asks the same predicate (WaitsForItsSlot) rather
-// than comparing aggregate phases.
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
 	task := `coalesce(` + row + `.payload->>'planTask', '')`
@@ -510,18 +434,13 @@ func queuedStartStandsSQL(row string) string {
 			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
-// runColumns is every column of step_starts in the order scanRun reads them, and the role that
-// works the run (runRole) last. Each statement that reads them names the table step_starts with no
-// alias, as runRole names it.
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
 	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
 
-// runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
 
-// keyArgs is ref's key, the parameters runKey names, followed by extra.
 func (r StepRef) keyArgs(extra ...any) []any {
 	args := make([]any, 6+len(extra))
 	args[0], args[1], args[2] = r.task.issue, int64(r.task.generation), r.task.id
@@ -530,21 +449,14 @@ func (r StepRef) keyArgs(extra ...any) []any {
 	return args
 }
 
-// describe names r in an error.
 func (r StepRef) describe() string {
 	return fmt.Sprintf("run %d of %s %s/%s/%d at generation %d", r.starts, r.task.issue, r.task.id, r.kind, r.place, r.task.generation)
 }
 
-// errNoRun is the refusal of a store write or read given a zero reference. Only a store read or
-// insertRun builds a reference, so the call reads and writes nothing for one that names no run.
 var errNoRun = errors.New("the step reference names no run: only a read of the store gives one")
 
-// zero says whether r names no run: the zero StepRef, one of the zero TaskID, or one of no kind,
-// none of which a read of the store builds. Every store write and read that takes a
-// StepRef refuses such a one with errNoRun before it reaches the store.
 func (r StepRef) zero() bool { return r.task.zero() || r.kind == "" }
 
-// startRefusal is shared by both start paths, before either reaches SQL.
 func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 	switch {
 	case task.zero():
@@ -584,13 +496,6 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	return insertRun(ctx, tx, describe, task, place, starts, start)
 }
 
-// insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
-// with what start names (StartRun, OpenUncountedStep), answering the stored row. The run's branch
-// is its task's at the task's generation, else the issue's. A caller that decided the own pull
-// request of that branch supplies it, including a decided nil, so the text, commit and stored
-// identity use one decision. Otherwise ownOnBranch chooses it: a linked one on no task's branch,
-// one of another repository and one a later pull request of the branch passes over name no run.
-// The start commit is the one the record names, and a new run names no end commit.
 func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
 	written := start.Record(ref)
@@ -619,7 +524,6 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	if own != nil {
 		prRepo, prNumber = &own.Repo, &own.Number
 	}
-	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
@@ -825,8 +729,6 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 	return stands, nil
 }
 
-// stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
-// starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
 var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
 
 // WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
@@ -853,8 +755,6 @@ var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue 
 	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
 	and ` + queuedStartStandsSQL("outbox") + `)`)
 
-// queryRuns is every run query answers on args, each read by scanRun.
-// Callers add their read's context only on failure.
 func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -923,11 +823,7 @@ func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error)
 
 // SignOffTaken is what the move into merging found on the acceptance's place (TakeSignOff).
 type SignOffTaken struct {
-	// Owed is a sign-off of the move's generation: the merger's start it owes carries the mark.
-	Owed bool
-	// Unproved is the reason the records prove neither that an earlier release's sign-off of that
-	// generation was still owed nor that a move into merging used it (store migration
-	// 20261206053940_sign_off_wake), and "" for none. Such a start carries no mark.
+	Owed     bool
 	Unproved string
 }
 
@@ -1156,16 +1052,6 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 	return true, nil
 }
 
-// legacyRowEntry is the entry facts the release before this one raised for the step at place on
-// issue, on the phases row it read the step's worker's entry from: the row of that step, of the
-// role that works it at generation (step_run_role, the rule each run's role is written by), else
-// that role's row of no step, which stood for the step's row until the step's entry moved it there
-// (RoleRowAt's rule at that release, Store.MovePhaseToStep); the zero RunEntry where that row holds
-// no entry or there is no such row. It reads the columns store migration 20261207052831's fill
-// copies onto each run of the current generation it finds, from the same row by the same rule, so a
-// run the boot opens for a place with no run, or after an uncounted run of an earlier generation
-// (OpenUncountedStep), holds what the release before's worker stood on. No write of this release
-// changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
 	var entry RunEntry
 	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
@@ -1187,7 +1073,6 @@ func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uin
 	return entry, nil
 }
 
-// scanOptionalRun maps a missing row to the zero run and false without adding caller context.
 func scanOptionalRun(row pgx.Row) (Run, bool, error) {
 	run, err := scanRun(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1199,7 +1084,6 @@ func scanOptionalRun(row pgx.Row) (Run, bool, error) {
 	return run, true, nil
 }
 
-// scanRun reads one row of runColumns.
 func scanRun(row pgx.Row) (Run, error) {
 	var run Run
 	var generation, launch int64

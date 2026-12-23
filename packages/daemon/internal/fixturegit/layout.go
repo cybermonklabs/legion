@@ -24,28 +24,15 @@ import (
 // that an operation on the repository opens itself, as a row that redirects it outside the
 // repository reads it.
 type GitPath struct {
-	// Name is the path under the git directory, slash-separated; "." is the git directory itself.
-	// The names that depend on the repository's objects are patterns In fills (Objects): the
-	// layout page's own pattern for the directory of a loose object (looseObjects), the file of
-	// the loose commit's object in it (looseObject), and the index of the repository's one pack
-	// (packIndex).
-	Name string
-	// Dir says the path is a directory; otherwise it is a file.
-	Dir bool
-	// Source is where the path comes from: the layout page's entry, or what opens it.
+	Name   string
+	Dir    bool
 	Source string
 }
 
 const (
-	// looseObjects is the layout page's name for the directory of a loose object, which In fills
-	// with the first two hex digits of the repository's loose commit: the directory that holds its
-	// object.
 	looseObjects = "objects/[0-9a-f][0-9a-f]"
-	// looseObject is the file of the loose commit's object in that directory, which In names by
-	// the commit's other 38 hex digits.
-	looseObject = looseObjects + "/[0-9a-f]{38}"
-	// packIndex is the index of the repository's one pack, which In names by the pack's hash.
-	packIndex = "objects/pack/pack-[0-9a-f]{40}.idx"
+	looseObject  = looseObjects + "/[0-9a-f]{38}"
+	packIndex    = "objects/pack/pack-[0-9a-f]{40}.idx"
 )
 
 // GitLayout is each path git 2.47.3 resolves for a repository and each path the operations on a
@@ -308,13 +295,8 @@ type Planted struct {
 	Path, Named, FIFO, Outside string
 }
 
-// refTableConfig is what RefTableConfig adds to the configuration: the lines `git init
-// --ref-format=reftable` writes, which a later section of the same key overrides an earlier one by.
 const refTableConfig = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefstorage = reftable\n"
 
-// worktreeConfig is the configuration git opens config.worktree under (Configure):
-// extensions.worktreeConfig, and the repository format version 1, under which alone git reads an
-// extension.
 const worktreeConfig = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n"
 
 // Configure appends to the configuration of gitDir the lines under which alone git opens p, where
@@ -330,8 +312,6 @@ func (p GitPath) Configure(tb testing.TB, gitDir string) {
 	}
 }
 
-// lockTimeouts is, for each held-lock redirect, the key of core that sets how long git waits for
-// the lock it holds, which that redirect sets to -1.
 var lockTimeouts = map[Redirect]string{PackedRefsLockHeld: "packedRefsTimeout", RefLockHeld: "filesRefLockTimeout"}
 
 // Plant redirects p in gitDir outside the repository by r, and answers what it planted. The place
@@ -459,7 +439,6 @@ func (o Outside) Plant(tb testing.TB, gitDir string, p GitPath, r Redirect) Plan
 	return planted
 }
 
-// appendConfig appends lines to the configuration of gitDir.
 func appendConfig(tb testing.TB, gitDir, lines string) {
 	tb.Helper()
 	config, err := os.OpenFile(filepath.Join(gitDir, "config"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
@@ -475,10 +454,6 @@ func appendConfig(tb testing.TB, gitDir, lines string) {
 	}
 }
 
-// configValue is value in double quotes, as a configuration's value: outside quotes git reads a
-// `#` or `;` as the start of a comment, and a test's temporary directory, whose name comes from
-// the test's, can hold either. It fails the test for a value holding a quote, a backslash or a
-// newline, which inside quotes git would read otherwise, and which no path a test makes holds.
 func configValue(tb testing.TB, value string) string {
 	tb.Helper()
 	if strings.ContainsAny(value, "\"\\\n") {
@@ -487,8 +462,6 @@ func configValue(tb testing.TB, value string) string {
 	return `"` + value + `"`
 }
 
-// hold creates the file at path, which must not be there yet, and holds it open in the test's own
-// process until the test ends.
 func hold(tb testing.TB, path string) {
 	tb.Helper()
 	file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -498,12 +471,6 @@ func hold(tb testing.TB, path string) {
 	tb.Cleanup(func() { _ = file.Close() })
 }
 
-// decoys writes into dir, at its top and below jj/, keep/, jj/keep/ and refs/jj/keep/, a file of
-// each kind the operations on a repository write or remove: a packed-refs.new, a packed-refs.lock,
-// an x.lock, and two files that each hold the loose commit, as a loose ref does; and a tmp_pack_x
-// at its top and below pack/ and objects/pack/, which a removal of partial packs reaches through a
-// link at objects/pack, at objects or at the git directory. Each is created new, so none takes the
-// place of what Plant moved there.
 func (o Outside) decoys(tb testing.TB, dir string) {
 	tb.Helper()
 	files := map[string]string{}
@@ -594,9 +561,6 @@ func CopyTree(tb testing.TB, from, to string) {
 	}
 }
 
-// copyFile copies the regular file from to to, which must not exist yet, with its mode. It writes
-// through programfile.Write, since a copied file can be one a test then runs (a hook of the
-// repository), and a fork beside a plain write would hold its write descriptor at that run.
 func copyFile(tb testing.TB, from, to string) {
 	tb.Helper()
 	info, err := os.Lstat(from)
@@ -759,8 +723,6 @@ func Returns(t *testing.T, fifo, what string, stop, call func()) {
 	testwait.Receive(t, what, done)
 }
 
-// giveBothEndsUntil gives the fifo at fifo both ends (giveBothEnds) every 10 ms until done is
-// closed.
 func giveBothEndsUntil(fifo string, done <-chan struct{}) {
 	for {
 		giveBothEnds(fifo)
@@ -772,9 +734,6 @@ func giveBothEndsUntil(fifo string, done <-chan struct{}) {
 	}
 }
 
-// giveBothEnds opens the fifo at path for reading and writing and closes it again, which on Linux
-// opens a fifo at once and lets a plain open of it for either end return; a path that is no fifo
-// is left alone.
 func giveBothEnds(path string) {
 	if info, err := os.Lstat(path); err != nil || info.Mode()&fs.ModeNamedPipe == 0 {
 		return

@@ -140,8 +140,6 @@ func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	}
 }
 
-// heldFixtureStatement is one statement of a held-wake fixture: pgx sends a parameterized
-// statement alone, so each runs in its own Exec.
 type heldFixtureStatement struct {
 	sql  string
 	args []any

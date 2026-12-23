@@ -2,8 +2,6 @@ package supervise
 
 import "testing"
 
-// freeCredits is how many credits gate grants now, at most wakeRate+1, each given back again at
-// once, so a test can read the gate's free share without changing it.
 func freeCredits(gate *RefreshGate) int {
 	var granted []*RefreshCredit
 	for len(granted) <= wakeRate {
@@ -100,8 +98,7 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 // does not read the refresh wake the machine waits on takes back the credit it still holds.
 func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// plant is the path planted after the credited post parked its wake, nil for none.
+		name  string
 		plant func(m *Machine)
 	}{
 		{"the machine let it go without giving it back", func(m *Machine) {

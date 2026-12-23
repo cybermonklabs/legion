@@ -2,12 +2,8 @@ package store
 
 import "testing"
 
-// stepSuspensionVersion is the version of the migration this file tests, so the test migrates
-// through everything up to it and no further, and reverses it alone.
 const stepSuspensionVersion = 20261203131223
 
-// stepSuspensionRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const stepSuspensionRelease = "the release that marks a claim's step suspension and records a delivery's agent"
 
 // 20261203131223 adds claims.step_suspended and pending_task_deliveries.agent, and the release

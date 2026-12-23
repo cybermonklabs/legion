@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 )
 
-// kindNotingTokens is handoffTokens that notes the caller kind (githubrate.CallerOf) of the context
-// of each mint and each installation read.
 type kindNotingTokens struct {
 	handoffTokens
 	mu    sync.Mutex

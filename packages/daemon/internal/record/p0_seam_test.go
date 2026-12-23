@@ -43,7 +43,6 @@ func TestStartsNowAndHoldersOfAreTheReplaysSeam(t *testing.T) {
 		if got := startsNow(issue); got != row.starts {
 			t.Errorf("%s: StartsNow = %t, want %t", row.name, got, row.starts)
 		}
-		// Add counts one holder as HoldersOf counts the same holder alone.
 		var one SlotHolders
 		add(&one, issue)
 		if alone := holdersOf([]Issue{issue}, []Slot{{Issue: issue.Key}}); one != alone {
@@ -57,12 +56,8 @@ func TestStartsNowAndHoldersOfAreTheReplaysSeam(t *testing.T) {
 			want.Capped++
 		}
 	}
-	// An issue among the records that holds no slot is no holder, whatever its priority.
 	waiting := withPriority(linePartIssue("LEGION-W", "LEGION-W", "todo", phase.Admitted, "N"), P0)
 	issues = append(issues, waiting)
-	// A slot whose issue the records do not hold, and a slot of another project's issue whose
-	// record is that project's, are counted nowhere: the replay's caller owns an incomplete
-	// snapshot, and a project counts its own holders alone.
 	other := linePartIssue("OTHER-3", "OTHER-3", "in_progress", phase.Implementing, "M")
 	other.Project, other.Priority = "OTHER", P0
 	slots = append(slots, Slot{Issue: "LEGION-99", Index: len(slots)}, Slot{Issue: other.Key, Index: len(slots) + 1})

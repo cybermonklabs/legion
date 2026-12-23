@@ -43,8 +43,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				pool := migratedPool(t)
 				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at.phase, Generation: 1, Status: at.status, Rank: "U"}, at.phase)
-				// The pull request stands on the one below it in the stack, whose merge retargets it
-				// to main.
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 42, Branch: "legion/LEGION-208", Base: "legion/LEGION-207", HeadSHA: "head",
 					CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
@@ -79,8 +77,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
 						got.Pass, got.BackwardMoves)
 				}
-				// In merging, the rebase queues its read-only observation, never a message,
-				// worker start or write to Dispatch. The other phases queue nothing.
 				var wantKinds []string
 				if at.phase == phase.Merging {
 					wantKinds = []string{"forward_merge_read"}
@@ -100,7 +96,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	}
 }
 
-// outboxKinds is the kind of every row the outbox holds, in the order queued.
 func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select kind from outbox order by id")

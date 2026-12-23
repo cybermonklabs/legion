@@ -10,10 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// storedMessage is a delivery JetStream stored at stored, with pending more behind it, seen by a lag
-// watch: it answers its metadata and its subject, and every other call fails the row by the call's
-// name (unexpectedMessage), since watching a consumer's lag reads a delivery and ends none.
-// delivered is JetStream's count of its deliveries, this one included; 0 reads as its first.
 type storedMessage struct {
 	unexpectedMessage
 	stored    time.Time
@@ -29,8 +25,6 @@ func (m storedMessage) Metadata() (*jetstream.MsgMetadata, error) {
 
 func (storedMessage) Subject() string { return "notifications.github.acme.widgets.push.branch.main" }
 
-// observeStored has watch observe m with its metadata, as consumeConsumer parses it once per
-// delivery and hands it on.
 func observeStored(watch *lagWatch, m storedMessage) {
 	metadata, _ := m.Metadata()
 	watch.observe(m, metadata)

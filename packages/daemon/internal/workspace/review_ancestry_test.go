@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// at is the fixture's Git with its author and committer dates at when seconds after a fixed time.
 func (f *reviewFixture) at(when int) *reviewFixture {
 	date := strconv.Itoa(1_700_000_000+when) + " +0000"
 	dated := *f
@@ -25,19 +24,12 @@ func (f *reviewFixture) at(when int) *reviewFixture {
 	return &dated
 }
 
-// merge merges other into the clone's HEAD and answers the merge.
 func (f *reviewFixture) merge(message, other string) string {
 	f.t.Helper()
 	f.fixture.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "merge", "--quiet", "--no-ff", "-m", message, other)
 	return f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "HEAD")
 }
 
-// reviewShadowedBase is a history whose one merge base of the base tip and the head is x, while
-// y, the parent of x's parent m, is a common ancestor of both on paths of its own as well: the base
-// tip merges x and a child of y, and the head merges a child of x and another child of y. m adds a
-// line that the head's change takes away again, so the diff from x shows that revert and the diff
-// from y does not. y's commit date is later than x's, as a skewed clock may make it, so a Git that
-// cannot see that y is an ancestor of x takes y, the newer, for the merge base.
 type reviewShadowedBase struct{ y, m, x, base, head string }
 
 func newReviewShadowedBase(f *reviewFixture) reviewShadowedBase {
@@ -60,11 +52,6 @@ func newReviewShadowedBase(f *reviewFixture) reviewShadowedBase {
 	return h
 }
 
-// forgeCommitGraph writes the shared store's commit-graph of every commit a branch reaches, then
-// takes the parent edges of the commit oid out of the graph, as any role that writes the workspace
-// could. The graph names each commit by its position in its list of IDs (the OIDL chunk), and the
-// commit's entry in the CDAT chunk holds its root tree, its two parents' positions and its
-// generation and date.
 func (f *reviewFixture) forgeCommitGraph(oid string) {
 	f.t.Helper()
 	f.fixture.Run(f.ws.Clone, f.git, "commit-graph", "write", "--reachable")
@@ -73,18 +60,15 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	// The header: "CGPH", version 1, hash version 1 (SHA-1), the chunk count, no base graph.
 	if len(graph) < 8 || string(graph[:4]) != "CGPH" || graph[4] != 1 || graph[5] != 1 || graph[7] != 0 {
 		f.t.Fatalf("unexpected commit-graph header % x", graph[:min(len(graph), 8)])
 	}
-	// The chunk table: an ID and an offset of 12 bytes per chunk, and one more offset that ends
-	// the last chunk.
 	chunks := make(map[string][]byte)
 	for i := range int(graph[6]) {
 		entry := graph[8+12*i:]
 		chunks[string(entry[:4])] = graph[binary.BigEndian.Uint64(entry[4:12]):binary.BigEndian.Uint64(entry[16:24])]
 	}
-	const entryBytes, parentNone = sha1.Size + 16, 0x70000000 // GRAPH_PARENT_NONE
+	const entryBytes, parentNone = sha1.Size + 16, 0x70000000
 	ids, data := chunks["OIDL"], chunks["CDAT"]
 	if len(ids) == 0 || len(ids)%sha1.Size != 0 || len(data) != len(ids)/sha1.Size*entryBytes {
 		f.t.Fatalf("commit-graph holds %d bytes of IDs and %d of commit data", len(ids), len(data))
@@ -108,7 +92,6 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 	}
 	binary.BigEndian.PutUint32(entry[sha1.Size:], parentNone)
 	binary.BigEndian.PutUint32(entry[sha1.Size+4:], parentNone)
-	// The file ends with the SHA-1 of everything before it.
 	sum := sha1.Sum(graph[:len(graph)-sha1.Size])
 	copy(graph[len(graph)-sha1.Size:], sum[:])
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -138,8 +121,6 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	}
 	f.forgeCommitGraph(h.x)
 
-	// Control: Git with the reader's environment, which reads the shared store's commit-graph,
-	// gives X and Y for the merge bases over the forged graph, and X alone with no commit-graph.
 	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
 	if err != nil {
 		t.Fatal(err)
@@ -349,7 +330,6 @@ func reviewImportDenseHistory(stream *strings.Builder, lanes, layers int, date f
 	for i := range lanes {
 		reviewImportCommit(stream, history, 2+i, ":1", date(0, i), mark(i))
 	}
-	// Rotating the pairs makes a tip reach every lane within ten edges.
 	for layer := 1; layer < layers; layer++ {
 		prev := 2 + (layer-1)*lanes
 		for i := range lanes {
@@ -437,7 +417,6 @@ func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {
 			from = id(parents[0])
 			parents = parents[1:]
 		}
-		// Distinct dates make a date bucket hold only one commit.
 		reviewImportCommit(&stream, "refs/heads/"+ref, mark, from, mark, message)
 		for _, parent := range parents {
 			fmt.Fprintf(&stream, "merge %s\n", id(parent))
@@ -911,8 +890,6 @@ func TestReviewUsesShorterPathWhenCheckingWhetherToRepair(t *testing.T) {
 func TestReviewPreparationDoesNotNeedAMissingAncestorBelowAReadableCommonOne(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	// CL/CR→C→O, X→O, Y→O. O is missing. C dominates O.
-	// The parent order controls whether C or O enters the common batch first.
 	o := f.commit("o", map[string]string{"notes.txt": "o\n"})
 	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", o+"^{tree}")
 	c := reviewFixtureCommitTree(f, tree, "c", o)
@@ -920,7 +897,6 @@ func TestReviewPreparationDoesNotNeedAMissingAncestorBelowAReadableCommonOne(t *
 	y := reviewFixtureCommitTree(f, tree, "y", o)
 	cl := reviewFixtureCommitTree(f, tree, "cl", c)
 	cr := reviewFixtureCommitTree(f, tree, "cr", c)
-	// Set up the workspace once; both subtests use it sequentially.
 	anchor := reviewFixtureCommitTree(f, tree, "anchor", cr, y)
 	f.checkout(anchor)
 	type p2Case struct {

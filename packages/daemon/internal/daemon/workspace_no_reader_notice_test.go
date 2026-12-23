@@ -32,12 +32,9 @@ import (
 func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// absent is whether the architect's role topic has no live holder.
-		absent bool
-		// architect is the outcome the architect's row writes, and delivered whether it writes the
-		// moment of a delivery.
+		name      string
+		state     supervise.ClaimState
+		absent    bool
 		architect string
 		delivered bool
 	}{

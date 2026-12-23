@@ -19,8 +19,6 @@ import (
 func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(childToken)
-	// launched is a kept rig with the child's first pod launched, and a time after its Sandbox was
-	// made, which is a time a round over that pod can have opened at.
 	launched := func(t *testing.T) (*rig, time.Time) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))

@@ -22,10 +22,6 @@ import (
 	"time"
 )
 
-// The parts of Google's V4 signing scheme for Cloud Storage
-// (https://cloud.google.com/storage/docs/authentication/signatures) that a signed download the
-// double serves must carry: the one algorithm, the form of X-Goog-Date, the longest life an address
-// may state, and the payload hash of an address that signs no payload.
 const (
 	v4Algorithm       = "GOOG4-RSA-SHA256"
 	v4DateFormat      = "20060102T150405Z"
@@ -33,7 +29,6 @@ const (
 	v4UnsignedPayload = "UNSIGNED-PAYLOAD"
 )
 
-// v4Parameters are the query parameters a V4 signed address carries, each exactly once.
 var v4Parameters = []string{"X-Goog-Algorithm", "X-Goog-Credential", "X-Goog-Date", "X-Goog-Expires", "X-Goog-SignedHeaders", "X-Goog-Signature"}
 
 // Verifier checks a request against Google's V4 signing scheme for Cloud Storage, as Google's
@@ -62,7 +57,6 @@ type Refusal struct {
 // Error is the refusal's code and details.
 func (r *Refusal) Error() string { return r.Code + ": " + r.Details }
 
-// accessDenied is a Refusal with code AccessDenied and details.
 func accessDenied(details string) *Refusal {
 	return &Refusal{Code: "AccessDenied", Details: details}
 }
@@ -133,11 +127,6 @@ func (v Verifier) Verify(method, host string, u *url.URL) (bucket, object string
 	return bucket, object, nil
 }
 
-// v4Canonical builds the V4 canonical request of a request of method for path (decoded) and query,
-// received with Host host, and the string to sign over it: the method, the path and the query
-// without X-Goog-Signature, each RFC 3986 encoded and the query sorted, the host header without its
-// port, the signed headers ("host"), and the unsigned payload; then the algorithm, X-Goog-Date, the
-// credential's scope and the canonical request's SHA-256 in hex.
 func v4Canonical(method, host, path string, query url.Values) (canonical, toSign string) {
 	type pair struct{ name, value string }
 	var pairs []pair
@@ -174,9 +163,6 @@ func v4Canonical(method, host, path string, query url.Values) (canonical, toSign
 	return canonical, strings.Join([]string{v4Algorithm, date, scope, hex.EncodeToString(digest[:])}, "\n")
 }
 
-// rfc3986 percent-encodes s as RFC 3986 asks of a V4 canonical request: every byte but the
-// unreserved letters, digits, '-', '.', '_' and '~', and '/' too where slash is true (a path's
-// separators), as %XX in upper-case hex.
 func rfc3986(s string, slash bool) string {
 	const digits = "0123456789ABCDEF"
 	var b strings.Builder
@@ -193,8 +179,6 @@ func rfc3986(s string, slash bool) string {
 	return b.String()
 }
 
-// xmlError is Cloud Storage's XML error answer, which its XML API, the one a signed download
-// reaches, answers a refusal with.
 type xmlError struct {
 	XMLName          xml.Name `xml:"Error"`
 	Code             string   `xml:"Code"`
@@ -204,7 +188,6 @@ type xmlError struct {
 	CanonicalRequest string   `xml:"CanonicalRequest,omitempty"`
 }
 
-// writeXMLError answers status with Cloud Storage's XML error.
 func writeXMLError(w http.ResponseWriter, status int, answer xmlError) {
 	body, err := xml.Marshal(answer)
 	if err != nil {
@@ -217,10 +200,6 @@ func writeXMLError(w http.ResponseWriter, status int, answer xmlError) {
 	_, _ = w.Write(body)
 }
 
-// download serves a signed download, a path-style GET /<bucket>/<object> of Cloud Storage's XML
-// API: 403 with the Refusal where the double's Verifier refuses the address, 404 where it holds no
-// such object, and otherwise the object's bytes, streamed from its file with http.ServeContent,
-// with the headers Cloud Storage sends of an object.
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeXMLError(w, http.StatusMethodNotAllowed, xmlError{Code: "MethodNotAllowed", Message: "fakegcs serves a signed GET alone, not " + r.Method + "."})
@@ -268,13 +247,10 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", o.created, f)
 }
 
-// rpcError is a Google API's JSON error answer, IAM's among them, as testdata/iam-sign-403.json
-// holds it: the status, the message, the RPC status name, and the error's details.
 type rpcError struct {
 	Error rpcErrorBody `json:"error"`
 }
 
-// rpcErrorBody is an rpcError's one field.
 type rpcErrorBody struct {
 	Code    int            `json:"code"`
 	Message string         `json:"message"`
@@ -282,8 +258,6 @@ type rpcErrorBody struct {
 	Details []rpcErrorInfo `json:"details,omitempty"`
 }
 
-// rpcErrorInfo is one detail of an rpcError, a google.rpc.ErrorInfo: why, in which domain, and the
-// metadata IAM gives a refusal of a permission.
 type rpcErrorInfo struct {
 	Type     string            `json:"@type"`
 	Reason   string            `json:"reason"`
@@ -291,13 +265,10 @@ type rpcErrorInfo struct {
 	Metadata map[string]string `json:"metadata"`
 }
 
-// writeRPCError answers code with a Google API's JSON error of status, message and details.
 func writeRPCError(w http.ResponseWriter, code int, status, message string, details []rpcErrorInfo) {
 	writeJSON(w, code, rpcError{Error: rpcErrorBody{Code: code, Message: message, Status: status, Details: details}})
 }
 
-// signBlobDenied answers IAM's refusal of signBlob to a caller that may not sign as the account, in
-// testdata/iam-sign-403.json's shape, with an error id of its own.
 func signBlobDenied(w http.ResponseWriter) {
 	id := strings.ToLower(rand.Text())
 	troubleshooter := "https://console.cloud.google.com/iam-admin/troubleshooter/summary;errorId=" + id
@@ -315,24 +286,16 @@ func signBlobDenied(w http.ResponseWriter) {
 		}})
 }
 
-// signBlobRequest is the IAM Credentials API's SignBlobRequest: the bytes to sign, in base64, and a
-// delegation chain, which the double does not implement.
 type signBlobRequest struct {
 	Payload   string   `json:"payload"`
 	Delegates []string `json:"delegates"`
 }
 
-// signBlobResponse is the IAM Credentials API's SignBlobResponse, as Google documents it: the id
-// of the key that signed, and the signature in base64.
 type signBlobResponse struct {
 	KeyID      string `json:"keyId"`
 	SignedBlob string `json:"signedBlob"`
 }
 
-// signBlob answers POST /v1/projects/<project>/serviceAccounts/<email>:signBlob, IAM Credentials'
-// signBlob: an RSA-SHA256 PKCS #1 v1.5 signature of the payload with the double's key, for its own
-// account alone, as IAM signs with a Google-managed key of the account. It answers IAM's 403 for any
-// other account and while RefuseSigning is on.
 func (s *Server) signBlob(w http.ResponseWriter, r *http.Request) {
 	email, ok := signBlobAccount(r.URL.Path)
 	if !ok {
@@ -376,9 +339,6 @@ func (s *Server) signBlob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, signBlobResponse{KeyID: s.keyID, SignedBlob: base64.StdEncoding.EncodeToString(signature)})
 }
 
-// signBlobAccount reads the account a signBlob path names, decoded:
-// /v1/projects/<project>/serviceAccounts/<email>:signBlob, where the project is "-" or any one
-// segment.
 func signBlobAccount(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, "/v1/projects/")
 	if !ok {
@@ -395,9 +355,6 @@ func signBlobAccount(path string) (string, bool) {
 	return email, true
 }
 
-// metadataFlavored answers the metadata server's 403 and false for a request without the header
-// Metadata-Flavor: Google, which the metadata server requires of every request, and for any method
-// but GET its 405. Every answer carries Metadata-Flavor: Google, as the metadata server's do.
 func metadataFlavored(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Metadata-Flavor", "Google")
 	if r.Header.Get("Metadata-Flavor") != "Google" {
@@ -411,8 +368,6 @@ func metadataFlavored(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// metadataEmail answers the metadata server's instance/service-accounts/default/email: the
-// account's address as plain text, with no line feed, as testdata/metadata-email.txt holds it.
 func (s *Server) metadataEmail(w http.ResponseWriter, r *http.Request) {
 	if !metadataFlavored(w, r) {
 		return
@@ -421,16 +376,12 @@ func (s *Server) metadataEmail(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, s.email)
 }
 
-// tokenAnswer is the metadata server's answer to instance/service-accounts/default/token.
 type tokenAnswer struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`
 	TokenType   string `json:"token_type"`
 }
 
-// metadataToken answers the metadata server's instance/service-accounts/default/token: the
-// double's token, which Options.RequireToken makes every Storage and IAM request present, good for
-// the hour less a second the metadata server states. It ignores the scopes a client asks for.
 func (s *Server) metadataToken(w http.ResponseWriter, r *http.Request) {
 	if !metadataFlavored(w, r) {
 		return

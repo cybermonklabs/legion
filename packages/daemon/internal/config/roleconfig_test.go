@@ -76,8 +76,6 @@ func TestRoleConfigFilesRefusals(t *testing.T) {
 	}
 }
 
-// rolePod is a pod block whose ConfigMap volume projects two items into a directory mount and
-// mounts a third key by sub_path, beside a whole Secret volume.
 const rolePod = `    pod:
       env: {PI_CONFIG_FILES: /etc/legion-operator/overlay.yml}
       volumes:

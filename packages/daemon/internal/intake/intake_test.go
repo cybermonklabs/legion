@@ -48,8 +48,6 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, e
 	return f(ctx, tx, fact)
 }
 
-// filtersTake reports whether one of filters takes subject, as the NATS server matches a
-// consumer's filter subject (server.SubjectMatchesFilter).
 func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
@@ -366,8 +364,6 @@ func TestAFactCancelledAfterItsIDReadDoesNotCommit(t *testing.T) {
 	}
 }
 
-// cancelAtCommit is a pool whose transactions cancel the context of the fact they apply as they
-// commit: the cancel a stopping daemon sends while a fact's commit is on its way to the server.
 type cancelAtCommit struct {
 	store.TxPool
 	cancel context.CancelFunc
@@ -400,7 +396,6 @@ func (tx cancelingTx) Commit(ctx context.Context) error {
 func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 	t.Parallel()
 	updatedAt := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	// mark is a captured Dispatch event's place in its issue's log: its seq and created_at.
 	mark := func(seq int64, at string) record.EventMark {
 		created, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
@@ -408,8 +403,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 		}
 		return record.EventMark{Seq: seq, At: created}
 	}
-	// The captured issue events carry external_links: [], so each names the links, and they are
-	// none (DispatchIssue.LinksKnown).
 	cases := []struct {
 		name    string
 		subject string
@@ -458,10 +451,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want: DispatchArtifact{Key: "CAPTURE-3", ArtifactID: "e7860036-ca1a-4ec6-8bd0-51d5f1b6fbd8", Kind: DispatchArtifactChangesRequested, Version: 2, Reason: "Captured reviewer reason",
 				Actor: dispatch.Actor{Kind: "user", ID: "smoke"}, Mark: mark(7, "2026-09-23T00:45:50.37209Z")},
 		},
-		// The ask and claim envelopes below are built by hand from Dispatch's own types
-		// (model.AskEventPayload, model.CommentEventPayload with ask_state and ask_waiting_on, and
-		// the issue payload with claim and previous_claim), not captured from a running Dispatch as
-		// the envelopes above were; ask_events_decode_test.go covers the fields they leave out.
 		{
 			name:    "Dispatch ask opened (hand-built)",
 			subject: "notifications.dispatch.issue.CAPTURE-4.ask.opened",
@@ -482,9 +471,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want: DispatchAskClosed{Key: "CAPTURE-4", Ask: "6c83cb7f-8f4e-4820-9e05-7c94fa725007", Kind: "question", State: "resolved", Actor: dispatch.Actor{Kind: "session", ID: "session-architect"},
 				Mark: mark(10, "2026-09-23T00:46:35Z")},
 		},
-		// A hand-on moves which person's Inbox the ask sits in, and no root waits on a person,
-		// so the daemon reads the type by ignoring it (decode.go's default arm): no fact, no
-		// error, and nothing of the workflow moves.
 		{
 			name:    "Dispatch ask handed to another person (hand-built)",
 			subject: "notifications.dispatch.issue.CAPTURE-4.ask.asked_of",
@@ -525,12 +511,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-released.json",
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
-		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session. Its payload is
-		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
-		// was set to 0, captured from the issue's event log; the envelope around it is written in
-		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
-		// reads it as an update of the resolved priority alone.
 		{
 			name:    "Dispatch issue updated in its resolved priority alone (captured payload)",
 			subject: "notifications.dispatch.issue.CAPTURE-12.issue.updated",
@@ -803,9 +783,7 @@ func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
 	for _, tc := range []struct {
 		file, fact string
-		// branchOf answers the Branch of a fact of the file's action, false for a fact of any
-		// other type.
-		branchOf func(Fact) (string, bool)
+		branchOf   func(Fact) (string, bool)
 	}{
 		{file: "pr-opened.json", fact: "PullRequestOpened", branchOf: func(fact Fact) (string, bool) {
 			opened, ok := fact.(PullRequestOpened)
@@ -936,9 +914,6 @@ func TestAGitHubEventOfAHeardRepositoryInAnotherCaseIsDecoded(t *testing.T) {
 	}
 }
 
-// settingsSubject is the subject Dispatch publishes its stored settings.repo_project.updated
-// events on for the project. The test uses this subject only to show that no consumer of the
-// daemon filters on it.
 func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }
@@ -1036,8 +1011,6 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode of an unlisted repository's event = %#v, %v; want no fact", decoded.Fact, err)
 	}
-	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
-	// events are published on, never on none, which would hear every subject of the stream.
 	if err := consumers.SetRepositories(testwait.Context(t), nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
@@ -1204,10 +1177,6 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			if (kind == "pr" || kind == "review" || kind == "push") && decoded.Fact == nil {
 				t.Fatalf("%s's %s event decoded no fact", repository, kind)
 			}
-			// The decodes read these keys with `, _`, so a listener that stopped sending one of them
-			// would leave the decode above green and lose the field. The golden is the listener's own
-			// output, so comparing the whole decoded fact with the golden's payload is the
-			// cross-package contract: a key the daemon reads may not go.
 			field := func(key string) string {
 				t.Helper()
 				value, ok := golden.Payload[key].(string)
@@ -1379,8 +1348,6 @@ func TestADispatchServerStartedMessageIsNoFact(t *testing.T) {
 	}
 }
 
-// deployedEvent is Dispatch's issue.deployed event of issue as its delivery timeline appends it,
-// with payload as the event's payload object.
 func deployedEvent(issue, payload string) string {
 	return `{"id":31,"issue_key":"` + issue + `","seq":7,"type":"issue.deployed","actor":{"kind":"system","id":"delivery-timeline"},"notify":true,"payload":` + payload + `}`
 }
@@ -1588,11 +1555,8 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
 	for _, tc := range []struct {
-		ref string
-		// after replaces the push's after, head-captured, when it is set.
-		after string
-		// branch is the issue branch the push decodes to a Push on, base the branch it decodes to a
-		// BasePush on; both empty is a ref that decodes to no fact.
+		ref    string
+		after  string
 		branch string
 		base   string
 	}{
@@ -1609,7 +1573,6 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 		{ref: "refs/heads/"},
 		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 40)},
 		{ref: "refs/heads/main", after: strings.Repeat("0", 40), base: "main"},
-		// A SHA-256 repository's zero commit is 64 zeros, and its deletion is no fact either.
 		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 64)},
 		{ref: "refs/heads/main", after: strings.Repeat("0", 64), base: "main"},
 	} {
@@ -1780,10 +1743,6 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 	}
 }
 
-// consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until its testwait.Context ends, in place of the five seconds nats.go gives a
-// request whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
-// machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1834,7 +1793,6 @@ func TestOpenConsumersRefusesAZeroRepository(t *testing.T) {
 	}
 }
 
-// capturedRepositories is the repository every captured GitHub envelope names.
 var capturedRepositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}
 
 func consumerSpec(logs *lockedBuffer) ConsumerSpec {
@@ -1846,18 +1804,10 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
 		ReadDispatchEvent:        readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
-		// normalizedSpec's own default, set here as well for the rows that hand the spec to
-		// newDurableNames without normalizedSpec, which takes the clock's Now as it builds.
-		Clock: clock.Real(),
+		Clock:                    clock.Real(),
 	}
 }
 
-// capturedEvents is the event feed of the fake Dispatch consumerSpec reads Dispatch facts back
-// from (ConsumerSpec.ReadDispatchEvent): the event each captured envelope of testdata/dispatch
-// carries, as Dispatch's feed stores it, by its issue key and id, for each envelope whose event_id
-// names it (dispatch-<id>, the form Dispatch's publisher writes). A row that publishes one of those
-// envelopes sees its event read back and applied; any other Dispatch event is one this Dispatch
-// does not store, and is dropped.
 var capturedEvents = sync.OnceValues(func() (map[feedRead]json.RawMessage, error) {
 	files, err := filepath.Glob(filepath.Join("testdata", "dispatch", "*.json"))
 	if err != nil {
@@ -1886,8 +1836,6 @@ var capturedEvents = sync.OnceValues(func() (map[feedRead]json.RawMessage, error
 	return events, nil
 })
 
-// readCapturedEvent is consumerSpec's reader of Dispatch's events: the captured event of key's id
-// (capturedEvents) and true, false where none is captured.
 func readCapturedEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	events, err := capturedEvents()
 	if err != nil {
@@ -1897,9 +1845,6 @@ func readCapturedEvent(_ context.Context, key string, id int64) (json.RawMessage
 	return bytes.Clone(event), ok, nil
 }
 
-// capturedFeed is a fake Dispatch's feed (dispatchFeed) that stores every captured event
-// (capturedEvents), as consumerSpec's reader serves them, for a row that stores events of its own
-// beside them.
 func capturedFeed(t *testing.T) *dispatchFeed {
 	t.Helper()
 	events, err := capturedEvents()
@@ -1946,10 +1891,6 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 	return js, testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 }
 
-// publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until its testwait.Context ends, in place of the five seconds nats.go gives a
-// request whose context has no deadline (its defaultAPITimeout), so a NATS server the machine
-// holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
 	ack, err := js.Publish(testwait.Context(t), subject, data)
@@ -1959,12 +1900,6 @@ func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) 
 	return ack
 }
 
-// assertAcknowledgedThrough waits for consumer to have acknowledged every message of its filter up
-// to the one last names, with none left to deliver. It reads the stream position, not a count of
-// deliveries, because one message can be delivered more than once (the delivery mechanism:
-// ConsumerSpec.HandlerLimit's comment in consume.go). That is at-least-once delivery the consumer
-// deduplicates and which a delivery count would read as more. Its reads wait for the server until
-// the row's hang guards end (testwait.Remaining), as assertNoAckPending's do.
 func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer string, last *jetstream.PubAck) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1978,11 +1913,6 @@ func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer s
 	})
 }
 
-// assertNoAckPending waits for consumer to owe no acknowledgement. Its reads wait for the server
-// until the row's hang guards end (testwait.Remaining), in place of the five seconds nats.go gives
-// a request whose context has no deadline: a read that fails only makes the next poll read again,
-// but each held read spends five seconds of the wait's own bound and the last one it makes decides
-// the row.
 func assertNoAckPending(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -2079,8 +2009,6 @@ func writeHandlers(t *testing.T, pool *pgxpool.Pool) []string {
 	return handlers
 }
 
-// migratedPool is a pool on a database carrying every migration, cloned from the package's
-// template (testpg.ClonePool).
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_intake_test")
@@ -2121,7 +2049,6 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	read, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	letFirstFinish := func() { releaseOnce.Do(func() { close(release) }) }
-	// A failing wait must still let the first fact finish, or its open transaction holds the pool.
 	defer letFirstFinish()
 	first := make(chan error, 1)
 	go func() {
@@ -2171,7 +2098,6 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 	inside, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	letFirstFinish := func() { releaseOnce.Do(func() { close(release) }) }
-	// A failing read must still let the first fact finish, or its open transaction holds the pool.
 	defer letFirstFinish()
 	var applied sync.WaitGroup
 	errs := make(chan error, 1+2*int(raw.Config().MaxConns))
@@ -2194,9 +2120,6 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 		})
 	}
 	asked.Wait()
-	// Without the turn the burst takes every connection of the pool, each waiting on the lock; with
-	// it, only the fact inside its handler holds one. The read goes once the pool is full or a second
-	// has passed, whichever is first, so it never runs ahead of a burst that would starve it.
 	testwait.Holds(time.Second, testwait.Poll, func() bool { return raw.Stat().AcquiredConns() == raw.Config().MaxConns })
 	read, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -2367,7 +2290,6 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	if issue, ok := otherDaemon.Fact.(DispatchIssue); !ok || issue.ActorSession != "legion-daemon:OTHER" || issue.DaemonActor {
 		t.Fatalf("fact = %#v, want the session actor legion-daemon:OTHER", otherDaemon.Fact)
 	}
-	// The same event on OTHER-3, an issue of another project, written by this daemon's own session.
 	onOther := strings.ReplaceAll(payload, "CAPTURE", "OTHER")
 	envelope["payload"] = strings.Replace(onOther, `"actor":{"kind":"user","id":"smoke"}`, `"actor":{"kind":"session","id":"legion-daemon:CAPTURE"}`, 1)
 	envelope["topic"] = "notifications.dispatch.issue.OTHER-3.issue.updated"
@@ -2396,7 +2318,6 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 		if err := json.Unmarshal(capturedGitHubEnvelope(t, name), &envelope); err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		// The envelope carries its payload as JSON text.
 		var payload map[string]any
 		if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
 			t.Fatalf("parse %s's payload: %v", name, err)
@@ -2440,8 +2361,6 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 			t.Fatalf("review with the time %#v = %#v, unread %q, %v; want it untimed and nothing reported", absent, decoded.Fact, decoded.Unread, err)
 		}
 	}
-	// A capped review's body is marked (`body_truncated: "true"`), so a truncated review-App review
-	// can be told apart from one whose full body simply carries no Legion footer.
 	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"body_truncated": "true"})
 	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || !review.BodyTruncated {
 		t.Fatalf("review with body_truncated true = %#v, %v; want BodyTruncated set", decoded.Fact, err)
@@ -2589,8 +2508,6 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 // review of the pull request the daemon records is applied once its read passes.
 func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 	t.Parallel()
-	// rateLimitWait is far longer than the 25 ms nak delay the other row is retried after, so the
-	// delay each row's nak asks for tells the two apart.
 	const rateLimitWait = 2 * time.Second
 	for _, tc := range []struct {
 		name    string
@@ -2607,28 +2524,6 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			js, _ := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
-			// The permission reads this test counts are the handler's own, so nothing but the
-			// failed read and its retry may read the permission. AckWait bounds each read the
-			// handler makes (recordedPullRequest, resolveReviewPermission), and any fixed window
-			// lets the machine decide whether one is cut: consumerSpec's 200 ms is the length of
-			// this handler's own work on a loaded runner - two pool reads and the fact's
-			// transaction - and a minute cuts a permission read of 61 s, whose nak brings a third
-			// read. So the window, and the row's wait for the review to be applied, are
-			// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a
-			// read a loaded machine makes slow is waited out, leaving the failed read and its retry
-			// as the only two reads, and only one that outlasts the window fails the row, by name,
-			// before the binary's own timeout.
-			// The window is also what makes the count of two sound: a third read needs the whole
-			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
-			// handler's own work and
-			// that trip together, about 717 ms, are far below this window. The progress keeper
-			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
-			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in
-			// about 200 ms, long before the first tick is due (keepInProgress, ackprogress.go).
-			// Where the margin closes, a third read can be made no earlier than a second delivery
-			// of the message (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-			// consume.go).
 			spec.AckWait = testwait.Remaining(t)
 			var mu sync.Mutex
 			var asks []time.Time
@@ -2653,12 +2548,6 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			if len(asks) != 2 {
 				t.Fatalf("the permission was read %d times, want twice", len(asks))
 			}
-			// What the row holds is the delay the intake asked JetStream for: nakResolve logs it with
-			// the failure, from the value it passes to NakWithDelay. The time between the two
-			// permission reads is no measure of that delay, since it also holds the redelivery's own
-			// handling up to its permission read (the pull-request read among it), which a loaded
-			// machine or a slow store stretches; it is held from below alone, since no redelivery
-			// comes before the delay asked.
 			want := spec.NakDelay
 			if tc.limited {
 				want = rateLimitWait

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// storedReaderRun obtains its identity from the store, then supplies a pure reader's run snapshot.
-// This follows openRun's fixture convention while allowing a task other than t.
 func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, role claim.Role, token claim.Token, entry int64) Run {
 	t.Helper()
 	run := start(t, tx, issue, place, token, planGivenAt)
@@ -22,7 +20,6 @@ func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, rol
 	return run
 }
 
-// noPhaseRows holds no report or open run. Before a start, the assigned step name is its holder.
 type noPhaseRows struct{ Store }
 
 func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
@@ -70,7 +67,6 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// runReadsByIssue counts the open-run reads shared by all holders of one member.
 type runReadsByIssue struct {
 	Store
 	reads map[string]int
@@ -227,9 +223,6 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 	}
 }
 
-// owedHoldersStore is the Store ReadOwedHolders reads of one tree whose one issue is member: its
-// issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
-// (RoleRuns).
 type owedHoldersStore struct {
 	phaseRowsStore
 	member Issue
@@ -333,7 +326,6 @@ func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T)
 	}
 }
 
-// holderPlanReads counts a holder read's plan queries; the run-based holder must need none.
 type holderPlanReads struct {
 	owedHoldersStore
 	plans int

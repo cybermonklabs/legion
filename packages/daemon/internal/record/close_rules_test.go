@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// rulesClean is RuleFaults.clean of the close core's Lean model (Cores/Close/Faults/RuleFaults.lean):
-// an issue merged as m1 into main of o/r, entered in generation 2 at second 1, whose read of
-// generation 2 at second 5 lists no check and holds no approval. Its close waits for nothing.
 func rulesClean(t *testing.T) CloseFacts {
 	t.Helper()
 	return CloseFacts{Repo: "o/r", Merge: Merge{Number: 1, Head: "h1", SHA: "m1", Base: "main", Repo: "o/r"},
@@ -19,7 +16,6 @@ func rulesClean(t *testing.T) CloseFacts {
 		Read: &CheckRead{Generation: 2, ReadAt: time.Unix(5, 0), Answer: rulesAnswer(t, CheckReadAnswer{})}}
 }
 
-// rulesAnswer is answer as the close read stores it.
 func rulesAnswer(t *testing.T, answer CheckReadAnswer) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(answer)

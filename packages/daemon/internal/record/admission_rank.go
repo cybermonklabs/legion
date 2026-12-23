@@ -22,20 +22,17 @@ const (
 // RankDecision is Dispatch's ordering of the line it was asked for, and its comparison of that
 // line's first issue that waits for a slot with each holder.
 type RankDecision struct {
-	Project string      `json:"project"`
-	Setting RankSetting `json:"rank_order"`
-	Bands   []RankBand  `json:"bands"`
-	// First is the first key of Waiting in the decision's line, "" where Waiting is empty.
+	Project      string       `json:"project"`
+	Setting      RankSetting  `json:"rank_order"`
+	Bands        []RankBand   `json:"bands"`
 	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
 	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
-	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.
-	// Waiting is the keys the request named as waiting for a slot alone, sorted
-	// (blockers.SlotWaiters). Dispatch's answer does not repeat it, so the daemon keeps it.
-	Waiting []string `json:"waiting"`
+	RequestedAt  time.Time    `json:"requested_at"`
+	Waiting      []string     `json:"waiting"`
 }
 
 // CoversHolders reports whether the decision lists each of the project's current holders once.
@@ -220,7 +217,6 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 	switch decision.Setting {
 	case PriorityFirst:
 	case BoardRankAlone:
-		// Dispatch emits only nonempty bands, so an empty line needs no band.
 		if len(decision.Bands) > 1 || len(decision.Bands) == 1 && decision.Bands[0].Band != BandAll {
 			return nil, 0, false
 		}
@@ -234,8 +230,6 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 		}
 		at[entry.Issue.Key] = i
 	}
-	// band is the decision's band of each entry it ranks, -1 for one it does not, and starting
-	// holds each band's starting entries in the decision's order.
 	band := make([]int, len(line))
 	for i := range band {
 		band[i] = -1

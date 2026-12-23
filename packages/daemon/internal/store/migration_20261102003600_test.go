@@ -54,9 +54,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
 		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow,
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		// A write of done observed at done matches the re-assert arm and the close arm alike. The
-		// re-assert arm is first and wins, which is right for the row main queued in that shape:
-		// its sessionStatusWrite re-asserting the daemon's own done over a session's.
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
 			want:    record.ReassertStatusRow,
 			payload: `{"status":"done","observedStatus":"done"}`},
@@ -89,8 +86,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 	}
-	// The hand-over's fence is the one thing beside the kind that decides whether its row may
-	// write, so the migration must leave it where it was.
 	var tree string
 	var linger int64
 	if err := store.Pool().QueryRow(ctx,

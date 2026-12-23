@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// waitingMember is one issue of the waiting line as the state carries it: its place in the line,
-// the part it waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView). The block under `admission:` reads those three and the issue's key and
-// nothing else, so the rest of the issue is left as the zero value.
 func waitingMember(key string, place, length int, part, reason string) api.Issue {
 	return api.Issue{Key: key, WaitingLine: &api.WaitingLineView{
 		Place: place, Length: length, Part: part, Reason: reason}}
@@ -45,7 +41,6 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 		"LEGION-20": waitingMember("LEGION-20", 2, 3, "starting", fmt.Sprintf(queued, "1st")),
 		"LEGION-11": waitingMember("LEGION-11", 3, 3, "starting", fmt.Sprintf(queued, "2nd")),
 	}
-	// Twelve waiting, which is two more than the block names.
 	long, longLine := map[string]api.Issue{}, make([]string, 12)
 	for i := range longLine {
 		key := fmt.Sprintf("LEGION-%d", 100+i)
@@ -58,9 +53,6 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 		named = append(named, "  "+key+" "+fmt.Sprint(long[key].WaitingLine.Place)+" of 12, starting: "+long[key].WaitingLine.Reason)
 	}
 	named = append(named, "  and 2 more")
-	// A member of a daemon at the contract that added `waitingLine` and below the one that added
-	// the sentence: a place and no reason. Beside it a member of a daemon below both, carrying no
-	// `waitingLine` at all, which is the same case and takes the same line.
 	placeOnly := map[string]api.Issue{
 		"LEGION-12": waitingMember("LEGION-12", 1, 2, "returned", ""),
 		"LEGION-20": {Key: "LEGION-20"},
@@ -106,8 +98,6 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 		})
 	}
 
-	// The block is printed where an operator reads it: under the `admission:` counts of plain
-	// `legion state`, from the body the daemon serves.
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":["LEGION-10"],"waiting":["LEGION-12"],"rank":{"setting":"board_rank_alone","order":["LEGION-12"],"readAt":"2026-12-01T14:00:00Z","unread":null}},"pendingStatusWrites":[],` +
 		`"issues":{"LEGION-12":{"key":"LEGION-12","generation":1,"phase":"merging","status":"retro",` +
@@ -131,10 +121,6 @@ func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
 	}
 }
 
-// englishPlace is the ordinal this test writes its fixture sentences with, which the daemon's own
-// render writes with a function of its own (projection's englishOrdinal): the fixture states the
-// words rather than reading them from the code that produced them, so a change to either is read
-// here as the change it is.
 func englishPlace(n int) string {
 	return map[int]string{
 		1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 5: "5th", 6: "6th",

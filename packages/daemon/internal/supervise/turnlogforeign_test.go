@@ -56,7 +56,6 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	delivery := h.pending().ID
 
-	// The task's own turn, start to end, with no prompt_result behind it yet.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
@@ -65,7 +64,6 @@ func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
 		t.Fatalf("the task is not still in the worker's hands: pending %+v, state %s", p, h.state())
 	}
 
-	// A turn of the agent's own in that window.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})

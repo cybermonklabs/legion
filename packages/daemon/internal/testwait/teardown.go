@@ -42,8 +42,6 @@ func TeardownContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), end)
 }
 
-// teardownDeadlineOf is the test binary's deadline: a *testing.T names its own; another testing.TB
-// (a benchmark) has the -timeout flag's.
 func teardownDeadlineOf(t testing.TB) (time.Time, bool) {
 	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
 		return named.Deadline()

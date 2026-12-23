@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// These are the statements at 0aa49c56, whose schema and planner settings the base copy keeps.
 const productionShapeBaseIdlePods = `select distinct issue from claims
 			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`
 
@@ -93,7 +92,6 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 	if err != nil {
 		t.Fatal("parse the snapshot connection's configuration")
 	}
-	// The store's idle transaction bound would end the snapshot before the dead rows are written.
 	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +102,6 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
-	// A repeatable-read transaction takes its snapshot, and so its xmin, at its first statement.
-	// This one reads no table, so it holds no lock that a later migration's alter table waits for.
 	var one int
 	if err := snapshot.QueryRow(ctx, "select 1").Scan(&one); err != nil {
 		t.Fatal(err)
@@ -161,7 +157,6 @@ func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	headSetup := meteredStore(t, headDSN, nil)
 	applyProductionShapeMigrations(t, headSetup, laterMigrations)
 	for _, index := range claimIndexes {
-		// A concurrent build waits for the held snapshot; the daemon's build path is tested separately.
 		build := strings.Replace(index.build, "create index concurrently", "create index", 1)
 		if build == index.build {
 			t.Fatalf("%s has no concurrent create index to make plain", index.name)

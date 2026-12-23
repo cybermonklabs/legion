@@ -5,7 +5,6 @@ import (
 	"io"
 )
 
-// separator is what a write must hold for the rule to have a URL to find in it.
 var separator = []byte("://")
 
 // Writer is w with URLCredentials applied to each write: the text of a write reaches w with the
@@ -38,7 +37,6 @@ func Writer(w io.Writer) io.Writer {
 	return urlWriter{out: w}
 }
 
-// urlWriter is Writer's answer: out, behind the rule.
 type urlWriter struct{ out io.Writer }
 
 func (w urlWriter) Write(p []byte) (int, error) {
@@ -46,8 +44,6 @@ func (w urlWriter) Write(p []byte) (int, error) {
 		return w.out.Write(p)
 	}
 	text := URLCredentials(string(p))
-	// The rule can replace as well as remove, so only a text equal to the write is the write as it
-	// was; a text of the same length can be a replaced authority.
 	if text == string(p) {
 		return w.out.Write(p)
 	}

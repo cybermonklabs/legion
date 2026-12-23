@@ -1,15 +1,5 @@
 package api
 
-// This file is the request half of the gate that answers.go and shaping.go are the answer half
-// of. An answer is served down to the contract its caller reads. A request is not shaped at all:
-// readBody decodes every plugin body strictly and refuses a member its Go type does not name, so
-// a field a later contract takes out of a request type refuses every older plugin that still
-// sends it. The records under `packages/contracts/fixtures/daemon-api/request-shapes.json` hold
-// the field paths of every request a plugin sends, one record per route from this daemon's own
-// contract on, and request_shapes_test.go fails a later request type that no longer reads a
-// recorded field, unless the field is a row of AcceptedByName below, and a later daemon that
-// reads no body at a recorded route, unless the route is a row of RemovedRoutes below.
-
 import "reflect"
 
 // AcceptedField is one field of a plugin's request body that a contract took out of its request
@@ -18,15 +8,9 @@ import "reflect"
 // change what the call means, the route refuses that value with a sentence of its own, and the
 // row's Ignoring says so.
 type AcceptedField struct {
-	// Route is the route that reads the field, as `METHOD /path`.
-	Route string
-	// Field is the field's path in the request body, written as a key path of an answer is
-	// written (contract_shapes_test.go's keyPathRule).
-	Field string
-	// LeftAt is the first contract whose request type does not carry the field.
-	LeftAt int
-	// Ignoring is what ignoring the field means: why a body that carries it is read as the call
-	// its plugin meant, and which value, if any, is refused.
+	Route    string
+	Field    string
+	LeftAt   int
 	Ignoring string
 }
 
@@ -45,18 +29,13 @@ type AcceptedField struct {
 // contract's request does not carry it (request_shapes_test.go's requestShapesAt).
 func AcceptedByName() []AcceptedField { return registry().acceptedByName }
 
-// frozenAcceptedByName is the rows of AcceptedByName that the numbered entries accepted.
 var frozenAcceptedByName = []AcceptedField{
-	// Contract 86 took `ready` out of HandoffCompleteRequest with READY and the daemon's merge.
 	{Route: "POST /legion/v1/handoff/complete", Field: "ready", LeftAt: stateMachineContract,
 		Ignoring: "a plugin from 46 to 85 sends ready on every handoff_complete: false, its default, " +
 			"meant what a completion means now, so it is read and ignored; true armed the daemon's merge of the pull request, " +
 			"which no daemon at contract 86 or later makes, so true is refused (READY_RETIRED)"},
 }
 
-// childRouteRemovedContract is the contract of version.go's entry for dispatch://INFRA-3178,
-// which removed the child route removedChildRoute now answers: the owning architect writes the
-// child's status in Dispatch instead. frozenContracts names it, as the entry's constant.
 const childRouteRemovedContract = 205
 
 // RemovedRoutes is every route a recorded contract's plugin sends a body to that this daemon
@@ -73,15 +52,8 @@ const childRouteRemovedContract = 205
 // registry's own, which no caller writes to.
 func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
-// frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.
 var frozenRemovedRoutes = map[string]int{
-	// The child route removedChildRoute answers.
 	"POST /legion/v1/children/park": childRouteRemovedContract,
 }
 
-// requestDecoded is told the pattern of the route and the Go type of every body decodeJSON
-// decodes. It is nil in a daemon and set by one test of this package, which holds each pair to
-// the table of the request types a plugin sends (request_shapes_test.go's pluginRequests): the
-// request gate walks the types that table names, so a handler that decodes another type would
-// leave the gate reading a type no route reads.
 var requestDecoded func(pattern string, into reflect.Type)

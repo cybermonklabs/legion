@@ -31,8 +31,6 @@ import (
 // on one branch is never read; one that keeps a fork's, or another branch's.
 func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 	t.Parallel()
-	// pull is pull request number as GitHub lists it: open onto onto of base, from ref of head, a
-	// repository named null where its name is "".
 	pull := func(number int, onto, ref, base, head string) string {
 		repo := func(name string) string {
 			if name == "" {
@@ -43,15 +41,12 @@ func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 		return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":%q,"repo":%s},"head":{"ref":%q,"sha":"head-%d","repo":%s}}`,
 			number, onto, repo(base), ref, number, repo(head))
 	}
-	// listed is pull request number onto main from legion/LEGION-208, the branch the list asks for.
 	listed := func(number int, base, head string) string {
 		return pull(number, "main", "legion/LEGION-208", base, head)
 	}
 	own := listed(42, "acme/widgets", "acme/widgets")
 	for _, tc := range []struct {
-		name string
-		// moved is the name GitHub renamed acme/widgets to, which answers every request to the old
-		// name with a 301 to it; "" for none.
+		name  string
 		moved string
 		pulls []string
 		want  []int

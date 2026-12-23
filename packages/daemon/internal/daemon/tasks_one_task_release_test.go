@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// defaultStepsAtTesting is an issue of one task, the project's default steps `implementer tester
-// reviewer` as the task default, that the release before left at its tester's step.
 var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: stepplan.DefaultTask,
 	steps: []string{"implementer", "tester", "reviewer"}, place: 2}
 
@@ -113,9 +111,6 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}
 }
 
-// composedTask waits for the latest run of role's step at the left task's place, at the issue's
-// generation, to hold the task this release composed for that step's start (record.RunEntry.Task,
-// step_starts.entry_task), which the claim's delivery keeps and sends, and answers it.
 func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	r.t.Helper()
 	var task string
@@ -130,8 +125,6 @@ func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	return task
 }
 
-// branchesGiven is each name plan_branches holds as given for the issue, `<branch>` and ` one task`
-// where it was given as to a plan of one task, in branch order.
 func (r *leftIssueRig) branchesGiven() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select branch, one_task from plan_branches where issue = $1 order by generation, branch`, r.key)
@@ -157,9 +150,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-// retryHeld is the owner of the held issue retrying it, as its architect retries an issue held for
-// a failed claim (retry_or_escalate, `POST /legion/v1/phase/retry` with the decision retry and no
-// task named), in a turn of its own.
 func (r *leftIssueRig) retryHeld() {
 	r.t.Helper()
 	architect := r.meet(claim.RoleArchitect)
@@ -171,10 +161,6 @@ func (r *leftIssueRig) retryHeld() {
 	}
 }
 
-// wentOnFromItsStep fails the test unless the issue went on from the step the release before left
-// it at: the first step of its task the walk took after the boot is that step, at its place, taken
-// by the claim of its role; no step at an earlier place was taken. Its caller's walkOn(nil) has
-// already driven the issue to done.
 func (r *leftIssueRig) wentOnFromItsStep() {
 	r.t.Helper()
 	left := r.left

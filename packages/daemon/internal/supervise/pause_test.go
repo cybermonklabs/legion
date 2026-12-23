@@ -1,9 +1,5 @@
 package supervise
 
-// The project's pause as a machine meets it (dispatch://INFRA-3759, the plan's decisions 5 to 8,
-// 14 and 22): the flag the daemon reads from its pause service, the stop transaction it writes a
-// pause's stop through, and the resume's event, each as a double on the package's own harness.
-
 import (
 	"bytes"
 	"context"
@@ -24,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// pauseFlag is the daemon's pause flag as a test drives it (Deps.Paused): the open pause's id, 0
-// while the project runs. clearAfterNextRead has it read the pause once more and none after, as a
-// resume that clears the flag between two reads of one decision leaves it.
 type pauseFlag struct {
 	mu    sync.Mutex
 	id    int64
@@ -55,17 +48,12 @@ func (f *pauseFlag) clearAfterNextRead() {
 	f.clear = true
 }
 
-// stopCall is one call of the stop transaction: the claim and the stop it was handed, and whether
-// it landed.
 type stopCall struct {
 	claim  Claim
 	stop   PauseStop
 	landed bool
 }
 
-// stopTransaction is the daemon's stop transaction as a double (Deps.PauseStopped): it writes the
-// claim, and the delivery the claim carries, as the plain write would, and records each call. The
-// next fails calls fail with err instead, writing nothing.
 type stopTransaction struct {
 	store *memStore
 	mu    sync.Mutex
@@ -92,7 +80,6 @@ func (s *stopTransaction) PauseStopped(ctx context.Context, c Claim, stop PauseS
 	return s.store.PutClaim(ctx, c)
 }
 
-// failNext makes the next n calls fail with err.
 func (s *stopTransaction) failNext(n int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,8 +92,6 @@ func (s *stopTransaction) made() []stopCall {
 	return slices.Clone(s.calls)
 }
 
-// wantStops is the stop transaction asked exactly these stops, in order, each landed as given
-// (sameStop).
 func (s *stopTransaction) wantStops(t *testing.T, want ...stopCall) []stopCall {
 	t.Helper()
 	got := s.made()
@@ -122,9 +107,6 @@ func (s *stopTransaction) wantStops(t *testing.T, want ...stopCall) []stopCall {
 	return got
 }
 
-// sameStop is whether got is the stop want names: its pause and the launch it owes, and its pod
-// and its moment where want names them. A row that names no pod and no moment states the pause
-// and the launch alone, and holds every stop of them, wherever and whenever the machine made it.
 func sameStop(got, want PauseStop) bool {
 	return got.Pause == want.Pause && got.LaunchOwed == want.LaunchOwed &&
 		(want.PodUID == "" || got.PodUID == want.PodUID) && (want.At.IsZero() || got.At.Equal(want.At))
@@ -138,9 +120,6 @@ func stopsOf(calls []stopCall) []PauseStop {
 	return stops
 }
 
-// pauseHarness is a machine over the queued claim c whose daemon has a pause service and a stop
-// transaction: the project runs until the test sets the flag. tune changes the Deps before the
-// machine is built.
 func pauseHarness(t *testing.T, c Claim, tune ...func(*Deps)) (*harness, *pauseFlag, *stopTransaction) {
 	t.Helper()
 	h := newBareHarness(t)
@@ -158,12 +137,10 @@ func pauseHarness(t *testing.T, c Claim, tune ...func(*Deps)) (*harness, *pauseF
 	return h, flag, stops
 }
 
-// pauseStop is the pause's own stop row reaching the claim (the daemon's pause_stop executor).
 func pauseStop(token claim.Token, pause int64) RequestSuspend {
 	return RequestSuspend{Claim: token, By: SuspendedByReleased, Pause: pause, Reason: "the project is paused"}
 }
 
-// heldPause is the pause the claim's held suspension names, and whether one is held.
 func (h *harness) heldPause() (int64, bool) {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
@@ -173,7 +150,6 @@ func (h *harness) heldPause() (int64, bool) {
 	return h.m.held.Pause, true
 }
 
-// armed is whether timer kind is armed on the machine now.
 func (h *harness) armed(kind TimerKind) bool {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
@@ -181,21 +157,12 @@ func (h *harness) armed(kind TimerKind) bool {
 	return ok
 }
 
-// owedStopsNow is the pause stops the machine owes, read under its lock.
 func (h *harness) owedStopsNow() []PauseStop {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
 	return slices.Clone(h.m.owedStops())
 }
 
-// countedPacer is a pacer over limiter on clock, as the daemon builds its own (internal/daemon's
-// run), and the count of the places joined in it so far. A join reads the pacer's clock once
-// (wakepace.Pacer's join), so the joins are the reads the join makes (pacerMethod); the pacer also
-// reads its clock at each turn it gives and at a bound a caller sets on a place
-// (wakepace.Place.LetOutBy), which join no place. read, when not nil, is called at each read,
-// before it. A waiting place has drawn no token, so a count of tokens taken, which these tests
-// once read off a wrapped Reserve, is now a count of the places the machines joined: each paced
-// launch that enters the pacing joins one.
 func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepace.Pacer, func() int) {
 	var joins atomic.Int64
 	pacer := wakepace.NewPacer(limiter, func() time.Time {
@@ -210,10 +177,6 @@ func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepac
 	return pacer, func() int { return int(joins.Load()) }
 }
 
-// pacerMethod names the method of internal/wakepace that called the clock or timer function a
-// test hands its pacer (wakepace.NewPacer's now and at), read off the stack: "(*Pacer).join" for
-// a join's read of the clock and its arm of the turn its place waits for, "(*Place).LetOutBy" for
-// a bound's, and "" where no frame of the package is on the stack.
 func pacerMethod() string {
 	const pkg = "/internal/wakepace."
 	pcs := make([]uintptr, 16)
@@ -229,9 +192,6 @@ func pacerMethod() string {
 	}
 }
 
-// countedJoins sets the harness's pacing to a pacer of its own over a limiter at the pace
-// pacedDeps sets (countedPacer), before any machine is built over it, and answers how many places
-// the machines have joined in it.
 func countedJoins(h *harness) func() int {
 	limiter := wakepace.New(h.deps.WakePace.Rate, 1, func(time.Duration) time.Duration { return wakePart })
 	pacer, joined := countedPacer(h.deps.Clock, limiter, nil)
@@ -337,8 +297,6 @@ func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testin
 func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 	t.Parallel()
 	const providerError = "overloaded_error"
-	// stopAskedAgain has the send's outcome, which the gate releases, bring no result, and then the
-	// pause's stop asked again reach the claim the hold has kept idle with its task.
 	stopAskedAgain := func(t *testing.T, h *harness, gated *gatedConn, task string) {
 		t.Helper()
 		gated.release <- struct{}{}
@@ -361,8 +319,7 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// answer ends the send and the prompt's work, after the turn's end and while the hold stands.
+		name   string
 		answer func(t *testing.T, h *harness, gated *gatedConn, task string)
 	}{
 		{name: "acknowledged, then the provider's refusal as the result", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
@@ -539,7 +496,6 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 		h.must(h.backstopOf(last, swept))
 
 		gated(t, h, func() int { return taken() - before }, 1, StateWorking)
-		// The turn is held to a deadline of now and cut off there, its task taken back.
 		stopped(t, h, stops, func() int { return taken() - before }, 1)
 		if p := h.pending(); !p.ConfirmedAt.IsZero() {
 			t.Fatalf("the stopped claim holds %+v, want its task taken back for the launch it is owed", p)
@@ -559,8 +515,6 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 // result (stopWaitsForResult), which the restarted machine's harness does not send for it.
 func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
 	t.Parallel()
-	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
-	// records them.
 	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {
 		t.Helper()
 		stopped := &[]string{}
@@ -706,10 +660,6 @@ func TestAPausesStopOfAClaimWhoseRecordSaysItsProcessDiedOwesItsLaunch(t *testin
 // gate already (wake.paid, wake.ran).
 func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 	t.Parallel()
-	// passed is a harness whose pacing lets every launch out at once — a pacer over a limiter that
-	// paces nothing, which lets every place out at its join — and begins the pause as it lets out
-	// the first launch after arm, past that launch's pause check (reserveWake); taken is the count
-	// of the places joined in the pacing (countedPacer).
 	passed := func(t *testing.T) (h *harness, flag *pauseFlag, stops *stopTransaction, taken func() int, arm func()) {
 		t.Helper()
 		var armed atomic.Bool
@@ -725,9 +675,6 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		return h, flag, stops, taken, func() { armed.Store(true) }
 	}
 	const refusedStopLine = "supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for the project's pause to end all the same"
-	// staleRelaunch is the runtime finding the idle claim's live process at an address a process
-	// launched now is not handed, past the pause's start: the relaunch lets that process go, and
-	// the pause meets its try after its write. It answers the process let go.
 	staleRelaunch := func(t *testing.T, h *harness, arm func()) runtime.Locator {
 		t.Helper()
 		h.reach(StateIdle)
@@ -1168,12 +1115,10 @@ func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		reach func(*harness)
-		state ClaimState
-		// open is the pause the project stands under when the stop arrives, 0 for none.
-		open int64
-		// heldBy is the source of the suspension the claim holds before the stop and after it.
+		name   string
+		reach  func(*harness)
+		state  ClaimState
+		open   int64
 		heldBy SuspendSource
 	}{
 		{name: "an idle claim", reach: func(h *harness) { h.reach(StateIdle) }, state: StateIdle},
@@ -1211,9 +1156,6 @@ func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 	}
 }
 
-// cutShortSpawn holds Spawn until its context ends, and calls ended then, before the launch
-// returns: a moment between a suspension's cut of the start (Handle, stopStart) and its decision,
-// which runs once the cut launch lets the machine go.
 type cutShortSpawn struct {
 	*fake.Runtime
 	entered chan struct{}
@@ -1337,11 +1279,6 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 		}
 		stops.failNext(1, brokenConnection())
 
-		// The turn ends with its prompt's result still to come, so the pause's stop waits for that
-		// result (stopWaitsForResult), which says the turn finished its task: the stop runs there,
-		// and the retirement of the task after it, in the same decision (settle). The stop's
-		// transaction fails, and the retirement writes it first, with the task, before it retires
-		// the task.
 		if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
 			t.Fatalf("the turn's end, whose stop waits for its prompt's result: %v", err)
 		}
@@ -1420,7 +1357,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		stops.failNext(100, brokenConnection())
 		task := h.pending().ID
 
-		_ = h.handleQuiet(StreamTurnEnd{Claim: h.token}) // its own claim write goes through the failing stop
+		_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
 		if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true,
 			Error: "overloaded_error", HTTPStatus: 529}); err != nil {
 			t.Fatalf("the provider error = %v", err)
@@ -1633,9 +1570,6 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 8, LaunchOwed: true}, landed: true})
 	})
 
-	// parked is a harness whose pacing parks its first launch a minute out — a pacer over a
-	// limiter of one wake a minute whose one token the test spends before any launch — and the
-	// count of the places joined in it (countedPacer).
 	parked := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, func() int) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1646,9 +1580,6 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		h.start(queuedClaim())
 		return h, flag, stops, taken
 	}
-	// letOutOnce is the wake's turn meeting a pause that is over when the gate's own stop, which
-	// the same moment of the clock fires, reads it again: the gate holds the wake and lets it out
-	// at once, and the wake, which has paid, launches on no second place, writing its one line.
 	letOutOnce := func(t *testing.T, h *harness, flag *pauseFlag, stops *stopTransaction, taken func() int, pause int64) {
 		t.Helper()
 		flag.set(pause)
@@ -1670,8 +1601,6 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		stops.wantStops(t)
 	}
 
-	// A wake the pacing parked took its place at the wake gate; a pause that meets its let-out at
-	// its turn holds it, and its let-out runs it with no second place (wake.paid).
 	t.Run("a wake the pacing parked, met by the pause at its turn", func(t *testing.T) {
 		h, flag, stops, taken := parked(t)
 		h.must(RequestSpawn{Claim: h.token})
@@ -1680,9 +1609,6 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		letOutOnce(t, h, flag, stops, taken, 7)
 	})
 
-	// A launch the gate held at the wake gate took no place there; its let-out joins one for it
-	// and parks it, and a second pause that meets it at that turn holds it again, whose let-out
-	// joins no second place (letOutHeldLaunch, wake.paid).
 	t.Run("a let-out the pacing parked, met by a second pause at its turn", func(t *testing.T) {
 		h, flag, stops, taken := parked(t)
 		flag.set(7)

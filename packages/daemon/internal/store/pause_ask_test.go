@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stopsAsked is the claims of stops, in order.
 func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	tokens := make([]claim.Token, len(stops))
 	for i, stop := range stops {
@@ -48,8 +47,6 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 		t.Fatalf("pause_stop rows of LEGION-211 = %d, want the one the catch-up queued", got)
 	}
 
-	// The implementer stops; a role the boot finds live — its claim written live since the pause
-	// read the claims — has never been asked.
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, "", pausedAt.Add(time.Minute), false)
 		return err
@@ -125,8 +122,6 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
 
-	// The claim's turn held the stop, whose row waits; the stop transaction makes it due by the
-	// claim's issue, and answers the key whose lane runs it.
 	if _, err := st.Pool().Exec(ctx, `update outbox set next_at = $2 where id = $1`, row.ID, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}

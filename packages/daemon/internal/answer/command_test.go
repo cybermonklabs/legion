@@ -31,12 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unrunCredential is an api_key_command, for the tests that build an engine and run no model call.
 var unrunCredential = config.AnswerCredential{Command: "agent-secrets get anthropic"}
 
-// commandEngine is an engine built over a routes file and an environment that carries every
-// variable an answer's Oh My Pi must not get, its provider's key given by credential, for the tests
-// that only read what it would start.
 func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -234,7 +230,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRoles := string(modelRoles)
-	clear(rawChains) // The caller may discard or reuse both JSON objects after parsing.
+	clear(rawChains)
 	clear(modelRoles)
 	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"
 	for _, tc := range []struct {
@@ -243,8 +239,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		fallback  bool
 		want      map[string][]string
 		rolesJSON string
-		// roles are the raw record's keys in the file's order, before judge.
-		roles []string
+		roles     []string
 	}{
 		{name: "a request with chains", chains: chains, fallback: true, want: map[string][]string{
 			"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
@@ -314,7 +309,6 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			if err := got.ModelRoles.Decode(&have); err != nil {
 				t.Fatal(err)
 			}
-			// JSON gives YAML's integer and float representations the same comparison type.
 			encoded, err := json.Marshal(have)
 			if err != nil {
 				t.Fatal(err)
@@ -463,7 +457,7 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		store   Store
-		refusal string // "" for a request taken
+		refusal string
 	}{
 		{"a files store", Store{SessionDir: "/state/sessions/INFRA-7"}, ""},
 		{"a database store naming a row of the session", Store{DSNFile: dsnFile, SessionFile: row}, ""},
@@ -575,7 +569,6 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 	}
 }
 
-// replyPlum is a stand-in turn that replies the answer every key test expects.
 var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered","text":"The code word is plum.","needs":""}`}
 
 // TestAnswerReadsTheKeyAgainAfterA401 answers at a stand-in that refuses key A with a 401 and takes
@@ -690,8 +683,6 @@ func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 	}
 }
 
-// keyCommandFailure is the error Oh My Pi records on the model call whose provider's key command
-// printed no key (ApiKeyCommandError, config/api-key-resolver.ts at the pin).
 const keyCommandFailure = "The apiKey command for provider anthropic produced no key"
 
 // TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone removes the engine's key directory after

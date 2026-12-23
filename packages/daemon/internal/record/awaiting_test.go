@@ -26,12 +26,9 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			ClaimedBy: "session:ses_architect", ClaimSeq: 9}))
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 11,
 			WaitingOn: "human", WaitingOnSeq: 11, ByTree: true}))
-		// A gate's request only a version's turn reached holds its highest sequence in its turn.
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-approval", Kind: AskApproval, Artifact: "artifact-1",
 			WaitingOn: "agent", WaitingOnSeq: 12}))
 
-		// The newest hand-back's time is kept: an older one, or the same one read again with no
-		// time, leaves it.
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11, At: at}))
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 7, At: at.Add(-time.Hour)}))
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11}))
@@ -58,10 +55,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("issue %+v, want it an answered awaiting root", read)
 		}
 
-		// The handout takes the highest sequence the record holds of the issue, every fence of its
-		// asks included, and clears what the architect handed back; a stale copy written over it,
-		// as the daemon writes an issue (PutStanding, at the awaiting_person its wait stands it in),
-		// moves neither.
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		after, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
@@ -74,14 +67,11 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
 			t.Fatalf("handout_seq = %d, declared_seq = %d after a stale copy, want them kept", kept.HandoutSeq, kept.DeclaredSeq)
 		}
-		// A newer claim the claims mirror holds is the highest the record holds at the next handout.
 		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-1", "user:alice", 15))
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		if claimed, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || claimed.HandoutSeq != 15 {
 			t.Fatalf("handout after a claim at 15 = %+v, %v; want 15", claimed, err)
 		}
-		// The claim Unresumable reads is the claims mirror's, a claim seen before the issue's first
-		// mirrored row included.
 		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-2", "user:alice", 4))
 		if holder, err := records.DispatchClaim(ctx, tx, "LEGION-2"); err != nil || holder != "user:alice" {
 			t.Fatalf("claim of an issue with no mirrored row = %q, %v; want user:alice", holder, err)
@@ -95,8 +85,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("declared = %d at %s, want it cleared", cleared.DeclaredSeq, cleared.DeclaredAt)
 		}
 
-		// A design-changes notice takes in the hand-backs at or before its review, and keeps a
-		// newer one applied first.
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 20, At: at}))
 		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 18))
 		kept20, err := records.Issue(ctx, tx, "LEGION-1")
@@ -111,7 +99,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
 
-		// Leaving the phase takes the wait with it.
 		admitted := *cleared
 		admitted.Awaiting = nil
 		seedAt(t, tx, admitted, phase.Admitted)
@@ -149,8 +136,6 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 			t.Fatalf("awaiting = %+v, want the reviewed version 3 of artifact-1 on the criteria step read back", read.Awaiting)
 		}
 
-		// The earlier release's write of a later answer: every awaiting column it names, and
-		// none of the version's, the document's and the step's.
 		_, err = tx.Exec(ctx, `update issues set awaiting_answered_at = $2, awaiting_answered_detail = 'version 5: "again"' where key = $1`,
 			"LEGION-1", at.Add(time.Hour))
 		must(t, err)

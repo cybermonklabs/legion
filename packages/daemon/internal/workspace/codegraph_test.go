@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stubCodegraph puts a fake `codegraph` executable first on PATH. Its `status --json` reports
-// uninitialized until `init` runs, which creates a `.codegraph/` directory in the directory it is
-// run from — real codegraph's own side effect, which nextCodegraphStep's dirExists check reads —
-// and reports initialized with a complete index from then on. It records every invocation's argv
-// to callLog, one call per line, and each invocation's environment, as env prints it, to a file
-// of its own named callLog.env.<random> (codegraphEnvironments reads them), so the test can see
-// exactly what warmCodegraphIndex ran and with what environment.
 func stubCodegraph(t *testing.T, callLog string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -62,11 +55,6 @@ esac
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// codegraphEnvironments returns the variables of each environment stubCodegraph recorded beside
-// callLog, one map per invocation, read whole by name (envlisting). It lists callLog's directory
-// and keeps the names that start with callLog's own, rather than matching a glob: a temporary
-// directory can hold a glob character, and an unclosed [ stops the pattern from compiling, while
-// a * or ? would make it match other paths too.
 func codegraphEnvironments(t *testing.T, callLog string) []map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(callLog))
@@ -106,8 +94,6 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 		t.Fatalf("codegraph calls = %q, want both status --json and init", calls)
 	}
 
-	// Warming the same directory again is a no-op re-index: codegraph runs status again, but
-	// never a second init, since the marker already reports initialized.
 	before := len(strings.Split(strings.TrimSpace(string(calls)), "\n"))
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	calls, err = os.ReadFile(callLog)
@@ -142,13 +128,9 @@ esac
 	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The stub's held `codegraph init` exits once its scratch directory is removed, so no stub
-	// loop is left running past this test regardless of how it ends.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	dir := t.TempDir()
 
-	// The stub holds its init until the release below, so a call that waited on the build never
-	// returns and this wait fails.
 	testwait.Receive(t, "WarmCodegraphIndexInBackground to return while codegraph init still runs", inFlight(func() struct{} {
 		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
 		return struct{}{}
@@ -185,8 +167,6 @@ func waitFor(t *testing.T, done func() bool, what string) {
 func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
 	// Not parallel: removes codegraph from the process PATH with t.Setenv.
 	dir := t.TempDir()
-	// Narrowed to a fresh, empty directory so this test proves the missing-CLI path even on a
-	// machine (like this one) that has a real `codegraph` on its ordinary PATH.
 	t.Setenv("PATH", t.TempDir())
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
@@ -204,15 +184,12 @@ func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
 // process's argv in /proc/<pid>/cmdline.
 func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	// Not parallel: changes the process PATH and plants secret environment variables.
-	// The call log sits under a directory whose name holds a glob character, as a machine's
-	// temporary directory can, so the recorded environments must be read without a pattern.
 	logDir := filepath.Join(t.TempDir(), "tmp-glob[x")
 	if err := os.Mkdir(logDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	callLog := filepath.Join(logDir, "calls.log")
 	stubCodegraph(t, callLog)
-	// Unique values, so that only a variable they reached can hold one (envlisting).
 	token, grant := envlisting.Unique("ghs_"), envlisting.Unique("grant-")
 	t.Setenv("GH_TOKEN", token)
 	t.Setenv("LEGION_GRANT", grant)
@@ -226,8 +203,6 @@ func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
 	if len(calls) == 0 {
 		t.Fatal("codegraph was never invoked")
 	}
-	// The call log holds each call's arguments alone ("$*"), no path of the machine's, and the
-	// planted values are Unique, so a plain search of it finds only a value that reached argv.
 	for _, planted := range []string{token, grant} {
 		if strings.Contains(string(calls), planted) {
 			t.Fatalf("codegraph's argv carried a secret: %q", calls)
@@ -385,8 +360,6 @@ esac
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// A process actually named "codegraph" in its own argv, so codegraphLockHeldByLiveProcess's
-	// /proc/<pid>/cmdline check — the PID-reuse hardening — sees what a real builder's PID would.
 	builderScript := filepath.Join(binDir, "codegraph-builder")
 	if err := execfile.Write(builderScript, []byte("#!/bin/bash\nexec -a codegraph sleep 86400\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -396,11 +369,6 @@ esac
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = builder.Process.Kill() })
-	// Start returns once execve has closed the child's close-on-exec pipe, before the kernel has
-	// laid out the new argv: /proc/<pid>/cmdline reads empty until it has, and again across the
-	// script's own `exec -a`, and an empty cmdline reads as not codegraph. A real builder writes its
-	// PID to the lock from its own running code, after its exec has finished, so the lock is written
-	// only once the stand-in is there too: argv[0] is codegraph.
 	waitFor(t, func() bool {
 		cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(builder.Process.Pid) + "/cmdline")
 		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
@@ -434,9 +402,6 @@ func TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge(t *testing.T) {
 	// Not parallel: each row puts a codegraph stub on the process PATH with t.Setenv.
 	for _, tc := range []struct {
 		name string
-		// age is how old the lock's mtime is when warming reads it; negative is in the future.
-		// Zero means the stub's own `status` creates the lock, as a build taking it while warming
-		// runs would, so the lock is as young as it can be when warming reads it.
 		age  time.Duration
 		want []string
 	}{
@@ -519,8 +484,6 @@ esac
 	}
 }
 
-// stubCalls is the argv of every invocation stubCodegraph recorded, in order; nil when it was
-// never run.
 func stubCalls(t *testing.T, callLog string) []string {
 	t.Helper()
 	calls, err := os.ReadFile(callLog)
@@ -649,8 +612,6 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 		}
 		return dir, lease
 	}
-	// at runs f once, when acquireWarmLease reaches step. The seam is cleared before f runs, so the
-	// contender f itself runs — which reaches the same steps — is not caught by it again.
 	at := func(t *testing.T, step string, f func()) {
 		t.Helper()
 		warmLeaseStep = func(s string) {
@@ -771,10 +732,6 @@ func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
 	if err := os.Chtimes(lease, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	// Once B has judged the lease stale, A's takeover runs to completion: A removes the stale
-	// lease and creates its own fresh one at the path, and the filesystem hands the new file the
-	// freed inode — kept alive through a hard link for the moment between A's remove and A's
-	// create, which is what makes the reuse certain here.
 	warmLeaseStep = func(step string) {
 		if step != "judged stale" {
 			return
@@ -830,8 +787,6 @@ func TestAStalledHoldersReleaseLeavesItsSuccessorsLeaseAtTheSameInode(t *testing
 	if !heldA {
 		t.Fatal("A did not take the free lease")
 	}
-	// A stalls past the stale threshold and B takes over: B's fresh lease at the path, another
-	// token in it, the inode A's file had.
 	kept := lease + ".kept"
 	for _, err := range []error{os.Link(lease, kept), os.Remove(lease), os.Link(kept, lease), os.Remove(kept)} {
 		if err != nil {
@@ -898,10 +853,6 @@ func TestAStalledHoldersHeartbeatLeavesItsSuccessorsLeaseAtTheSameInode(t *testi
 			t.Fatalf("A's lease after a tick of its own heartbeat: %v (%v), want its mtime past %s", info, err, past)
 		}
 
-		// A stalls past the stale threshold and B takes over: B's fresh lease at the path, another
-		// token in it, the inode A's file had. Its mtime is then set 30 s back, so the only thing
-		// that could bring it forward is A's heartbeat refreshing a lease that is not its own. No
-		// tick runs meanwhile: the heartbeat handled its last one before synctest.Wait returned.
 		kept := lease + ".kept"
 		for _, err := range []error{os.Link(lease, kept), os.Remove(lease), os.Link(kept, lease), os.Remove(kept)} {
 			if err != nil {
@@ -979,8 +930,6 @@ func TestALiveHoldersHeartbeatOutlivesAnUnreadableLease(t *testing.T) {
 		}
 		refreshedAfterATick("A's heartbeat on its own lease")
 
-		// The lease is unreadable for three ticks — each finds no file at the path — and then back,
-		// 30 s old again, so the only thing that could bring its mtime forward is A's heartbeat.
 		away := lease + ".away"
 		if err := os.Rename(lease, away); err != nil {
 			t.Fatal(err)
@@ -1090,11 +1039,6 @@ esac
 	}
 }
 
-// captureStderr swaps os.Stderr — which has no seam — for the write end of a pipe, drained into a
-// buffer, until the returned function is called or the test ends; that function restores
-// os.Stderr, closes the pipe and returns everything written meanwhile. No test that calls it runs
-// in parallel, and go test starts the package's parallel tests only once every test that is not
-// parallel has ended, so the swap races no other test's lines.
 func captureStderr(t *testing.T) func() string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -1245,26 +1189,12 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 			t.Fatalf("stderr lacks the line %q:\n%s", want, stderr)
 		}
 	})
-	// The two rows below hold the build's bound on a fake clock, and the test sets the order of
-	// everything the row's verdict reads (boundRow): the stub marks each step it reached, and waits
-	// for the test's mark before the next, so no real-clock span decides which of two things came
-	// first. Each row's cleanups let the stub's processes go whatever the row did, so a row that
-	// fails leaves none running.
 	t.Run("a build its own bound ended: the timeout named", func(t *testing.T) {
 		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400")
 		r.reached("the stub's init to print its line", "printed")
 		r.endTheBound()
 		r.answered("timed out after 1s: parsing 512 files")
 	})
-	// A build killed by some other signal before its bound, whose child then holds its pipes past
-	// the bound, was ended by that signal and not by the bound: the bound's end SIGTERMs a shell
-	// that is gone. The stub's init prints, marks "printed" and waits for "go", which the test
-	// writes once it sees the init's bound armed; the stub then starts a child that holds its pipes
-	// until "release", and kills its own shell, and the child marks "gone" once the shell is
-	// reaped. Only then does the test end the bound, and only after that does it write "release".
-	// codegraphStopGrace, the real WaitDelay that would close the held pipes on its own, is
-	// lengthened to testwait.Remaining, so it is the release that ends the run, at the moment the
-	// test sets.
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
 		grace := codegraphStopGrace
 		codegraphStopGrace = testwait.Remaining(t)
@@ -1282,10 +1212,6 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 	})
 }
 
-// boundRow is one row of TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing
-// whose build runs under a bound on a fake clock (c): the warm-up of dir on its own goroutine
-// (done), a stub whose init runs the row's script, a directory for the marks the stub and the
-// test leave each other (marks), and the stderr the warm-up wrote (captured).
 type boundRow struct {
 	t        *testing.T
 	c        *clocktest.Fake
@@ -1295,14 +1221,6 @@ type boundRow struct {
 	captured func() string
 }
 
-// newBoundRow starts the warm-up of a fresh workspace under a 1 s bound on a fake clock, with a
-// stub whose `init` runs script, which names the marks directory as %[1]s, one literal shell word
-// (shellprefix.Literal) that a mark's name follows: `%[1]s/printed`. Its cleanup, which runs
-// before the marks directory is removed, ends the warm-up's context and writes "release", waits
-// for the warm-up to return, and, once the test has written "go" (which lets a stub start a child
-// that holds its pipes), waits for that child's "left": the context's end SIGTERMs the build's
-// shell, and "release" lets the child go. So a stub the row left waiting is gone when the row is,
-// whatever the row did; a stub's loops also end once the marks directory is gone.
 func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), script string) *boundRow {
 	t.Helper()
 	bound := codegraphTimeout
@@ -1327,13 +1245,11 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	return r
 }
 
-// reached waits for the stub's mark name.
 func (r *boundRow) reached(what, name string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, what, func() bool { _, err := os.Stat(filepath.Join(r.marks, name)); return err == nil })
 }
 
-// mark leaves the stub the mark name.
 func (r *boundRow) mark(name string) {
 	r.t.Helper()
 	if err := os.WriteFile(filepath.Join(r.marks, name), nil, 0o600); err != nil {
@@ -1341,17 +1257,12 @@ func (r *boundRow) mark(name string) {
 	}
 }
 
-// endTheBound waits for the build's bound to be armed on the fake clock and moves the clock past
-// it.
 func (r *boundRow) endTheBound() {
 	r.t.Helper()
 	r.c.AwaitArmed(r.t, "the build's bound", 1)
 	r.c.Advance(codegraphTimeout)
 }
 
-// settle waits for the warm-up's wait for its context after a build a signal ended
-// (codegraphStopSettle) to be armed on the fake clock and moves the clock past it: the row's
-// context runs on, as a build no stop ended leaves it.
 func (r *boundRow) settle() {
 	r.t.Helper()
 	at := r.c.Now().Add(codegraphStopSettle)
@@ -1361,8 +1272,6 @@ func (r *boundRow) settle() {
 	r.c.Advance(codegraphStopSettle)
 }
 
-// answered waits for the warm-up to return and wants its stderr to carry the line of the build's
-// end, which ends in end.
 func (r *boundRow) answered(end string) {
 	r.t.Helper()
 	testwait.Receive(r.t, "the warm-up to return", r.done)

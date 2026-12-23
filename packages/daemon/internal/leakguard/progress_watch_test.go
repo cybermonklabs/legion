@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// watchNeverEnded is why a row's wait for the watch's end of its read fails. Each wait runs on a
-// synctest bubble's clock, where t.Deadline panics, so it is testwait.ReceiveWithin's, bounded by
-// testwait.DefaultSpan on that clock: the watch arms its timer again each time it fires, so a read
-// it never ended would run the bubble's clock on forever rather than block the bubble.
 const watchNeverEnded = "the watch never ended the read, and its timer, armed again each time it fires, ran the bubble's clock on"
 
 // The watch over a read (watchProgress), on the fake clock of a synctest bubble: it ends the read
@@ -30,8 +26,7 @@ func TestTheWatchEndsAReadItsBoundAfterItsLastProgress(t *testing.T) {
 	t.Parallel()
 	const bound, step = 2 * time.Minute, 70 * time.Second
 	for _, row := range []struct {
-		name string
-		// progress makes the row's progress once, now; arrived is the last time a pack was written.
+		name     string
 		progress func(w *watch, arrived *atomic.Int64)
 	}{
 		{"a git's output", func(w *watch, _ *atomic.Int64) { w.progressed() }},
@@ -127,9 +122,7 @@ func TestTheWatchCountsAPackThatFinishedBetweenTwoSamples(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		renamed bool
-		// answer is how long after the pack is whole the git that asked for it answers, and 0
-		// where it never does.
-		answer time.Duration
+		answer  time.Duration
 	}{
 		{"a whole pack, then an answer a minute later", true, time.Minute},
 		{"a whole pack nothing answers after", true, 0},
@@ -285,8 +278,7 @@ func TestAnotherWorktreesFetchHoldsNothingUp(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * time.Minute
 	for _, row := range []struct {
-		name string
-		// fetch writes foreign fetches into packs until began plus 10 minutes, or read's end.
+		name  string
 		fetch func(packs *fakePacks, read context.Context, began time.Time)
 	}{
 		{"a fetch of 0.5 s every 6 s", func(packs *fakePacks, read context.Context, began time.Time) {
@@ -421,22 +413,17 @@ func TestTheWatchCountsAPackThatFinishesJustBeforeTheBound(t *testing.T) {
 	})
 }
 
-// fakePacks is a pack directory a synctest row keeps, its tmp_pack_* files, when each was last
-// written and whether it is the read's own, which arriving reads through a packWatch as a push's
-// directory is read (packsArriving).
 type fakePacks struct {
 	mu      sync.Mutex
 	written map[string]packFile
 }
 
-// write writes a pack of the read's own, as its fetch's index-pack would.
 func (f *fakePacks) write(name string, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.written[name] = packFile{at: at, ours: true}
 }
 
-// writeForeign writes a pack another worktree's fetch holds.
 func (f *fakePacks) writeForeign(name string, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

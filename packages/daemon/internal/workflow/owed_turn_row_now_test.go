@@ -42,8 +42,6 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 			seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleTester, claim.RoleTester, claim.RoleTester}, 3, tester)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
-				// The open run of step 3 the seed started raised no entry; the start of each step
-				// raises the tester's entry as written here, step 2's last but one.
 				open, _, err := records.LatestRun(ctx, tx, root.Key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
 				if err != nil {
 					return err

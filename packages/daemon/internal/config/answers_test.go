@@ -12,33 +12,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// The answers block's pieces a table row assembles: one provider of each credential source, a
-// price for each provider's model, the runtime.kubernetes lines of one of the two database
-// stores, and the warning each of those stores gets for a block that names no connection to it,
-// and the one a block that names no model provider gets under any runtime.
 const (
-	anthropicByFile   = "    anthropic: {base_url: \"https://gateway.internal.example/anthropic/\", api_key_file: keys/anthropic}\n"
-	openaiByCommand   = "    openai: {base_url: https://gateway.internal.example/openai, api_key_command: printf openai-key}\n"
-	opusPrice         = "    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n"
-	gptPrice          = "    openai/gpt-6.1: {input: 1.25, output: 10, cache_write: 0, cache_read: 0.125}\n"
-	cloudSQLStore     = "    session_store: cloudsql-iam\n    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam}\n"
-	daemonDSNFile     = "  conversation_store: {dsn_file: conversations-dsn}\n"
-	daemonIAMLogin    = "  conversation_store: {user: legion-daemon@example-project.iam}\n"
-	noStoreKey        = "  conversation_store: {}\n"
-	answersOffDSN     = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store postgres, answers.conversation_store.dsn_file names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.dsn_file to the file holding the postgres:// URL of the database the conversations live in"
-	answersOffUser    = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store cloudsql-iam, answers.conversation_store.user names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.user to the IAM login the daemon signs in to runtime.kubernetes.session_database's instance as"
-	answersOffNoModel = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.routes_file to the Oh My Pi model-routes file the agents read, answers.providers to at least one of its providers with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
-	// answersOffNoStoreEither ends the provider line where a Kubernetes file names no connection to
-	// the conversation store either.
+	anthropicByFile         = "    anthropic: {base_url: \"https://gateway.internal.example/anthropic/\", api_key_file: keys/anthropic}\n"
+	openaiByCommand         = "    openai: {base_url: https://gateway.internal.example/openai, api_key_command: printf openai-key}\n"
+	opusPrice               = "    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n"
+	gptPrice                = "    openai/gpt-6.1: {input: 1.25, output: 10, cache_write: 0, cache_read: 0.125}\n"
+	cloudSQLStore           = "    session_store: cloudsql-iam\n    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam}\n"
+	daemonDSNFile           = "  conversation_store: {dsn_file: conversations-dsn}\n"
+	daemonIAMLogin          = "  conversation_store: {user: legion-daemon@example-project.iam}\n"
+	noStoreKey              = "  conversation_store: {}\n"
+	answersOffDSN           = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store postgres, answers.conversation_store.dsn_file names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.dsn_file to the file holding the postgres:// URL of the database the conversations live in"
+	answersOffUser          = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store cloudsql-iam, answers.conversation_store.user names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.user to the IAM login the daemon signs in to runtime.kubernetes.session_database's instance as"
+	answersOffNoModel       = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.routes_file to the Oh My Pi model-routes file the agents read, answers.providers to at least one of its providers with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
 	answersOffNoStoreEither = ", and answers.conversation_store to the daemon's connection to the conversation store as well"
 	tmuxPostgresStore       = "runtime: {tmux: {session_store: postgres, session_dsn_file: session-dsn}}\n"
 )
 
-// The routes file the tests' answers blocks name: routesYAML, an Oh My Pi model-routes file in
-// the shape of deploy/kubernetes/operator-route/models.yml whose providers use each API the loop
-// may call a model through, Anthropic's Messages, OpenAI's Responses and a gateway's OpenAI
-// Chat Completions; routesFileLine, the block's routes_file naming it beside legion.yaml, where
-// writeAnswersFile writes it; and the gateway's provider and the price of its model.
 const (
 	routesYAML = `providers:
   anthropic:
@@ -59,14 +48,10 @@ const (
 	kimiPrice      = "    gateway/kimi-k3.1-pro: {input: 0.6, output: 2.5, cache_write: 0, cache_read: 0.15}\n"
 )
 
-// answersBlock is an `answers` block naming the routes file beside legion.yaml (routesFileLine),
-// of providers, prices and whatever else rest adds.
 func answersBlock(providers, prices, rest string) string {
 	return "answers:\n" + routesFileLine + "  providers:\n" + providers + "  prices:\n" + prices + rest
 }
 
-// writeAnswersFile is writeConfigFile with routesYAML beside legion.yaml as models.yml, the file
-// routesFileLine names.
 func writeAnswersFile(t *testing.T, body string) string {
 	t.Helper()
 	path := writeConfigFile(t, body)
@@ -74,7 +59,6 @@ func writeAnswersFile(t *testing.T, body string) string {
 	return path
 }
 
-// writeRoutesFile writes a routes file, body, at path.
 func writeRoutesFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -183,9 +167,9 @@ func TestAnswersBoundsTheFileSetsOverrideTheDefaults(t *testing.T) {
 func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
-		want       ConversationStore // with dsn_file relative to the file's directory
+		want       ConversationStore
 		refusal    string
-		warning    string // the one warning of a block the loader leaves off
+		warning    string
 	}{
 		{
 			name: "postgres, dsn_file",
@@ -354,8 +338,6 @@ func TestAnswersUnderAFileSessionStoreIsRefusedAsWithoutTheBlock(t *testing.T) {
 // store, so a block that names neither gets that line alone. With no provider, `prices` may be
 // absent, null or empty, since there is nothing to price.
 func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
-	// want is the one line: the provider line, which under Kubernetes names the conversation
-	// store too where the file names no connection to it either.
 	type runtimeFile struct{ name, file, store, want string }
 	runtimes := []runtimeFile{
 		{"tmux", minimalFile, "", answersOffNoModel},

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedRig is a rig at planning whose planner completed its plan at c1 under its run of entry 1,
-// and the report that completion carries.
 func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	t.Helper()
 	r := newRig(t, phase.Planning, nil)

@@ -217,7 +217,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("TokenFromHosts = %v, want %q", err, tc.want)
 			}
-			// Seven characters: the head of a scalar yaml.v3's TypeError quotes.
 			for i := 0; i+7 <= len(token); i++ {
 				if strings.Contains(err.Error(), token[i:i+7]) {
 					t.Fatalf("the refusal %q holds %q of the token", err, token[i:i+7])
@@ -305,9 +304,6 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	assertMode(t, looseDir)
 }
 
-// ghBinary is the real GitHub CLI to prove the rendered files against: LEGION_GH_PATH when the test
-// runs in a Legion pane or pod, whose `gh` on PATH is the `legion gh` wrapper in front of it, and
-// otherwise the `gh` on PATH. A machine with neither skips.
 func ghBinary(t *testing.T) string {
 	t.Helper()
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
@@ -332,8 +328,6 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// TempDir's cleanup removes the directory, which it cannot do while it is read-only; cleanups
-	// run last-registered first, so this one runs before TempDir's.
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
 	rendered := RenderInstallation(token, "implement", time.Now().Add(time.Hour), "101")
 	files := map[string]string{HostsFile: rendered.Hosts, ConfigFile: rendered.Config}
@@ -349,8 +343,6 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	if err := os.Mkdir(home, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing of the running environment reaches gh: a GH_TOKEN or GH_HOST would outrank the
-	// files, and gh ignores an empty value exactly as an unset one.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,

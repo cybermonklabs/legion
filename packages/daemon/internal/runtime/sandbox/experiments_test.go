@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The two experiments every test here declares, each with one arm that names an overlay and an
-// instructions file and one control arm that names neither: alpha's files sit under alphaDir and
-// beta's under betaDir, two mounts of the operator's pod, so the order of the two in a launch's
-// values can only come from the order the project's file declares them in.
 const (
 	alphaDir = "/etc/legion-alpha"
 	betaDir  = "/etc/legion-beta"
@@ -28,9 +24,6 @@ var (
 	betaOverlays  = []string{betaDir + "/beta.yml"}
 )
 
-// twoExperimentVariants are the arms of the two experiments as the runtime is handed them
-// (Options.ExperimentVariants, experiment.DeclaredVariants' order): every arm of the first
-// experiment, then every arm of the second.
 func twoExperimentVariants() []runtime.Variant {
 	return []runtime.Variant{
 		{Experiment: "alpha", Name: "on", ConfigFiles: alphaOverlays},
@@ -40,8 +33,6 @@ func twoExperimentVariants() []runtime.Variant {
 	}
 }
 
-// mountExperiments adds to the operator's pod one ConfigMap volume per named directory, each
-// with a volume name of its own, as the operator mounts an arm's overlays.
 func mountExperiments(o *Options, dirs ...string) {
 	for _, dir := range dirs {
 		volume, mount := memoryMount(dir)
@@ -52,10 +43,6 @@ func mountExperiments(o *Options, dirs ...string) {
 	}
 }
 
-// twoExperimentRuntime is the test runtime of a deployment declaring both experiments, with
-// baselineRoleFiles as role_config_files and both ConfigMaps mounted on every pod. reversed is
-// the same deployment whose file declares beta before alpha: the negative control, which the
-// runtime is handed in that order and nothing else distinguishes.
 func twoExperimentRuntime(t *testing.T, reversed bool) *Runtime {
 	t.Helper()
 	return runtimeWithOptions(t, func(o *Options) {
@@ -68,10 +55,6 @@ func twoExperimentRuntime(t *testing.T, reversed bool) *Runtime {
 	})
 }
 
-// drawnIntoBoth is role's launch for a tree drawn into the `on` arm of both experiments, with
-// the daemon's copies of the two arms' instructions written under dir. reversed is the same
-// launch under the file that declares beta first: the arms reach the spec in the file's order,
-// which is the one thing the two differ by.
 func drawnIntoBoth(t *testing.T, dir string, role claim.Role, reversed bool) runtime.SpawnSpec {
 	t.Helper()
 	write := func(name, text string) string {

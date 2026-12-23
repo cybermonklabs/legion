@@ -24,10 +24,8 @@ func TestEachMakerDoesWhatItsNameSaysToADirectoryThatStands(t *testing.T) {
 	paneUser := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	var none Modes
 	for _, tc := range []struct {
-		name string
-		make func(path string) error
-		// stood is the mode of the directory that stands at the path before the maker runs, and
-		// 0 where nothing stands there.
+		name        string
+		make        func(path string) error
 		stood, want fs.FileMode
 	}{
 		{

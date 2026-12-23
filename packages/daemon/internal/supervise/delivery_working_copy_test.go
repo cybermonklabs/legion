@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// twoClaimsOfOneIssue is the implementer (queuedClaim) and the tester (testerClaim) of one issue,
-// LEGION-209, each a machine of its own with its own runtime and connection, both ready.
 func twoClaimsOfOneIssue(t *testing.T) (implementer, tester *harness) {
 	t.Helper()
 	implementer = newHarness(t)

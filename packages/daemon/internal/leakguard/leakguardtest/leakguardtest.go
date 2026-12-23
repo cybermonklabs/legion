@@ -77,17 +77,10 @@ func Companions(t testing.TB, dir, program string) {
 	}
 }
 
-// recordVar names the file a recording stand-in appends what it was asked to, which is how a test
-// reads whether the check ran at all and with what. A stand-in run without it records nowhere.
 const recordVar = "LEAK_CHECK_RECORD"
 
-// stdinVar names the file the guard hands a check that answered the exit-4 handshake: the call's
-// standard input, buffered. It is the guard's own variable (leakguard's gh.go), spelled here
-// because this package imports the guard not at all.
 const stdinVar = "PUBLIC_LEAK_CHECK_STDIN"
 
-// readsStdin is what every plain stand-in begins with: the real check reads its standard input,
-// and one that did not would leave the guard writing into a pipe nobody drains.
 const readsStdin = "cat >/dev/null 2>&1\n"
 
 // The plain stand-ins. Passes clears every write; Refuses refuses it as the check refuses one of

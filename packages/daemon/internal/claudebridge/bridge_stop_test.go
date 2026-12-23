@@ -140,7 +140,6 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 	switch body {
 	case toolStop, "stoppable interrupt-at-init.jsonl", "stoppable interrupt-race-success.jsonl",
 		"stoppable interrupt-in-stop-hook.jsonl", "stop-provider":
-		// The model frame proves that the bridge has processed the step's init.
 		if got := r.nextRaw()["type"]; got != "legion_set_model" {
 			r.t.Fatalf("want the step's init before stop, got %s", got)
 		}
@@ -244,7 +243,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.expectInterrupts(0)
-		for range 3*framesHighWater + 1 { // the burst plus the tool call of interrupt-tool.jsonl
+		for range 3*framesHighWater + 1 {
 			if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
 				t.Fatalf("while draining backpressure, got %s", got)
 			}
@@ -262,7 +261,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.logged("held-stop waits for Claude Code's output")
 		r.release("stop-result")
 		r.sawInput("out natural result")
-		r.endPrompt("prompt", false) // also drains the tool summaries
+		r.endPrompt("prompt", false)
 		c.stopAnswer("held-stop", "nothing")
 		r.prompt("next", "say next")
 		r.expect("agent_start", nil)
@@ -289,7 +288,6 @@ func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 			t.Fatalf("while draining backpressure, got %s", got)
 		}
 	}
-	// The loop has taken the shim's request with the shim caught up, so it has judged the stop.
 	if !r.state("judged") {
 		t.Fatal("the turn ended before the rest of its result was written")
 	}
@@ -312,7 +310,6 @@ func testEarlyStop(t *testing.T, command bool) {
 	if command {
 		r.sawInput(`"request_id":"command-open"`)
 	} else {
-		// The dropped interrupt was measured on a turn after the first.
 		r.prompt("warmup", "say first")
 		r.expect("agent_start", nil)
 		r.endPrompt("warmup", false)
@@ -644,7 +641,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 				}
 			}
 			inbox.deliveryAnswer("keep", "", "")
-			r.endPrompt("prompt", false) // kept delivery is a step of the original turn
+			r.endPrompt("prompt", false)
 			if backpressure {
 				r.expectInterrupts(0)
 			} else {
@@ -758,8 +755,6 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	t.Run("an unread watch cannot hold shutdown", func(t *testing.T) {
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
-		// Fill the socket with one large watch id and verify that the blocked reader does not
-		// prevent a turn's edges, or keep its connection open during shutdown.
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
 		r.prompt("next", "say next")
@@ -831,8 +826,6 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	}
 	r.release("finish")
 	r.endPrompt("prompt", false)
-	// Claude Code reads its input in order, so an interrupt written for a refused line is read
-	// before the next prompt.
 	r.prompt("next", "say next")
 	r.expect("agent_start", nil)
 	r.endPrompt("next", false)
@@ -857,7 +850,6 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("exited", turn)
 	r.waitInterrupts(1)
-	// SIGTERM ends the stand-in before it writes a result (the result gate remains closed).
 	r.stopped()
 	c.deliveryAnswer("exited", "Claude Code has exited", "")
 	r.expectInterrupts(1)

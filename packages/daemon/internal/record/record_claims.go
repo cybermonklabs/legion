@@ -55,26 +55,19 @@ func ClaimLeftReasons() []ClaimLeftReason {
 // ClaimLeft is the entry Issue.ClaimLeft holds, as issues.claim_left stores it in JSON: the holder a
 // claim release left the claim with, why, and when.
 type ClaimLeft struct {
-	// Holder is the holder Dispatch named (dispatch.Claim.Holder, "<kind>:<id>"), empty where it
-	// named none: a claim with no actor (ClaimLeftUnread) and a read Dispatch refused
-	// (ClaimLeftRefused).
 	Holder string          `json:"holder,omitempty"`
 	Reason ClaimLeftReason `json:"reason"`
-	// At is the executor's clock when its row left the claim.
-	At time.Time `json:"at"`
+	At     time.Time       `json:"at"`
 }
 
 // SessionClaim is the claim claim_sessions holds a session's name for (kind session), read with
 // that claim's row (Store.SessionClaim). Session tells whether the claim names that session now or
 // left it behind.
 type SessionClaim struct {
-	Token string
-	// Tree and Issue are "" for the project controller's claim, which stands on no issue.
-	Tree  string
-	Issue string
-	Role  claim.Role
-	// Session is the claim's current session (claims.session): the asked name when the claim names
-	// it now, and another name, or "", when the claim left it behind.
+	Token   string
+	Tree    string
+	Issue   string
+	Role    claim.Role
 	Session string
 }
 
@@ -196,117 +189,29 @@ type QueuedSupervise struct {
 // (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
 // turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
-	State supervise.ClaimState
-	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
-	// is the move into merging, which tells the merger's launch the merge forward it owes
-	// (workflow's askMergerAtEntry).
-	Launch         uint64
-	Tree           string
-	Session        string
-	CompletedPhase supervise.PhaseCompletion
-	WorkRevision   supervise.WorkRevision
-	SuspendedBy    supervise.SuspendSource
-	LastStartRow   int64
-	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
-	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
-	// a worker the round itself prompts, whose replacement is what starts it again, from one
-	// nothing will prompt (workflow.SilentPhaseWorker).
-	UpdateRound string
-	// Step is the claim's record of its agent's last step as far as the two columns this read
-	// takes it: At from step_at and TurnStartedAt from turn_started_at, both of them the zero
-	// time where the column is null, and none of the call's own fields (supervise.StepRecord,
-	// whose other columns say which call was open and are no rule's to read). It is the whole
-	// record rather than one moment so that a reader asks it the one question the record
-	// answers, supervise.StepRecord.LastStep, as the daemon's stall backstop asks it, and so no
-	// second reading of "the last step" is written anywhere.
-	//
-	// What it is for: a rule over a run that must tell a worker still moving from one nothing
-	// will prompt (workflow.SilentPhaseWorker, whose lastStep this is) needs the moment from
-	// the record, because the one reader that has the live claim at hand is the sweep over the
-	// supervisor, and admission has no claim of that supervisor at all (admit's silentWorkers).
-	Step supervise.StepRecord
-	// ActivityAt, ActivityBackground and ActivityNextReminderAt are the activity report of the
-	// process this claim runs now (POST /legion/v1/claims/activity, store's PutClaimActivity):
-	// when that session read what it was doing, zero for one that has reported nothing; whether
-	// that reading found background work of the session's own running; and when the phase
-	// reminder armed in that session is due, zero when none was live. ActivityBackgroundSince is
-	// when that work was first reported running, in the stretch of reports that have each said it
-	// runs since (supervise.Claim's ActivityBackgroundSince), zero where the newest report says
-	// nothing runs. The kinds that report named (activity_kinds) are no part of this read: a rule
-	// over a run asks whether such work is running and how long it has run, never what it is,
-	// where the idle release names the kinds in the hold it records.
-	//
-	// A report an earlier process of this claim made is no report, and these four read as the
-	// zero values that say nothing has been reported: the launch that replaced that process
-	// cleared it (store's putClaim, which clears the five activity columns on every write that
-	// moves the claim's generation). So a worker whose pod was replaced while a background task
-	// of its own ran reads here as what it is — a session that has said nothing yet — rather
-	// than as one still waiting on work its replacement killed.
-	//
-	// What they are for: a worker that waits on its own async job or subagent, and one whose own
-	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
-	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
-	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
-	// the worker of the open phase that owes it, so not of the agent of a retro after a close. A
-	// worker whose work has run past the background bound is named to its architect and on the
-	// controller's tick (workflow.BackgroundStalledWorker), by ActivityBackgroundSince.
+	State                   supervise.ClaimState
+	Launch                  uint64
+	Tree                    string
+	Session                 string
+	CompletedPhase          supervise.PhaseCompletion
+	WorkRevision            supervise.WorkRevision
+	SuspendedBy             supervise.SuspendSource
+	LastStartRow            int64
+	UpdateRound             string
+	Step                    supervise.StepRecord
 	ActivityAt              time.Time
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
 	ActivityNextReminderAt  time.Time
-	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
-	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
-	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
-	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
-	// a claim that is not retired now, which is the only state that reader looks at.
-	RetiredAtWriteMark int64
-	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
-	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
-	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
-	Role claim.Role
-	// GivenEntry is the phase entry of the last task of the claim's own role this claim was queued
-	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
-	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it, through
-	// GivenEntryOf.
-	GivenEntry int64
-	// RoleEntries is what the claim records of the entries of each other role whose step's task it
-	// was queued (supervise.Claim.RoleEntries, claims.role_entries), none for a claim that works
-	// its own role alone.
-	RoleEntries supervise.RoleEntries
-	// LastReady is when the claim's agent last said it could be prompted (supervise.Claim.LastReady,
-	// last_ready), and the zero time for a claim whose agent never has. The ready of every launch
-	// writes it, a relaunch's included (supervise's ready). Its readers are the first stall arm
-	// (admit's architectTookNothing): a task waits for an agent that is up to take it, so while
-	// the claim is ready, working or idle the arm counts the task from the later of its entry's
-	// first queueing and this moment; and a production check's look bound after a project's
-	// pause (internal/daemon's lookBoundAfterPause), which counts from no earlier than this moment
-	// where it is after the pause's end.
-	LastReady time.Time
-	// Handshake is the claim's handshake of the last entry it was queued a task of
-	// (supervise.Claim.Handshake): that entry, the run its task was of, when a task of it was
-	// first queued to the claim and when a turn first confirmed one, the zero value where the
-	// claim was queued no task carrying an entry. The claim's machine writes the queued moment
-	// at the first queue of an entry and keeps it through every later task of the same entry and
-	// run, a re-send after an unconfirmed retirement among them (supervise's EntryHandshake
-	// queued), where the task's own QueuedAt is that later task's, and it keeps the first
-	// confirmation through every later relaunch, but for one a refusal or a let-go says no turn
-	// of the worker made (supervise's EntryHandshake unconfirmed). Its readers are the first
-	// stall arm (admit's architectTookNothing), which counts the task of an entry from when that
-	// entry was first queued, as R7 says (dispatch://INFRA-2614), and the third (admit's
-	// architectSlowBeforeGate), which counts its bound from no earlier than that first
-	// confirmation where there is one.
-	Handshake supervise.EntryHandshake
-	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
-	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
-	// phase and the production check look a turn with no task of its own behind it still works,
-	// zero for none. Their one reader is the close's notice to a kept turn, which tells no turn of
-	// a retro or of an open look that its phase work stops (workflow's phaseTurn).
-	ServingRetroRun  supervise.RetroRun
-	ServingCheckLook supervise.CheckLook
-	Pending          *supervise.Delivery
+	RetiredAtWriteMark      int64
+	Role                    claim.Role
+	GivenEntry              int64
+	RoleEntries             supervise.RoleEntries
+	LastReady               time.Time
+	Handshake               supervise.EntryHandshake
+	ServingRetroRun         supervise.RetroRun
+	ServingCheckLook        supervise.CheckLook
+	Pending                 *supervise.Delivery
 }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
@@ -368,8 +273,6 @@ func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (boo
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
 }
 
-// architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
-// only where the architect is not the tree root's.
 func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
 		return false, nil
@@ -560,8 +463,6 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			if phaseAt, ok := run.Phase(); ok {
 				heldAt = phaseAt
 			}
-			// The task's pull request the claim's run names, an ended run's too: a later row of
-			// the same branch is no run's own.
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)

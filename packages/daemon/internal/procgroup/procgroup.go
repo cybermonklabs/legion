@@ -86,10 +86,6 @@ func StopGraceNow() time.Duration { return programbound.Of(&StopGraceBound) }
 // it rather than by a copy of their own (stopsignal_test.go, realtools_test.go).
 const StopGrace = time.Second
 
-// stopPoll is how often the grace asks whether the group is gone. Short enough that a command
-// which leaves on its SIGTERM ends the grace about as soon as the kernel has reported its exit,
-// long enough that a command which ignores SIGTERM costs fifty questions over the grace rather
-// than thousands.
 const stopPoll = 20 * time.Millisecond
 
 // Configure sets cmd's own process group (SysProcAttr.Setpgid), a Cancel that stops the whole
@@ -140,21 +136,9 @@ func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (
 		group := -cmd.Process.Pid
 		err := syscall.Kill(group, syscall.SIGTERM)
 		if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
-			// The group was already gone by the time the signal reached it — cmd's own process
-			// exited in the race window between ctx firing and this call, and no child of it is
-			// left either. Nothing more is sent. exec's watchCtx goroutine treats any other error
-			// here as a real cancellation failure, wrapping it as "exec: canceling Cmd: <err>" and
-			// returning that from Wait even when the command's own exit was a clean success; it
-			// special-cases exactly one answer to mean "nothing to cancel, the process already
-			// finished on its own" — an error equivalent to os.ErrProcessDone.
 			return os.ErrProcessDone
 		}
 		if groupOutlivedGrace(group, now, sleep) {
-			// The SIGKILL's own error is dropped rather than returned: an ESRCH here is the group
-			// having gone between the last question and this signal, and a Cancel that answered it
-			// would read as "nothing was killed", which turns a timed-out clone into a retryable
-			// network failure (transientCloneFailure, internal/workspace/fetch.go). The SIGTERM's
-			// answer is the one this Cancel reports.
 			_ = syscall.Kill(group, syscall.SIGKILL)
 		}
 		return err
@@ -163,13 +147,6 @@ func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (
 	return KilledByContext(cmd)
 }
 
-// groupOutlivedGrace reports whether the process group still answers once StopGrace is over. group
-// is the negated leader pid, as kill takes a group. It asks every stopPoll with signal 0, which
-// signals nothing and answers ESRCH once no member of the group is left, and stops at the first
-// such answer, so a command that leaves on its SIGTERM costs the grace nothing; any other answer
-// (EPERM for a member this process may not signal) counts as still there. The window between the
-// last question and the caller's SIGKILL is the one a cancel that kills unconditionally has too,
-// so the poll can only send fewer signals than the kill alone did.
 func groupOutlivedGrace(group int, now func() time.Time, sleep func(time.Duration)) bool {
 	for deadline := now().Add(StopGraceNow()); ; sleep(stopPoll) {
 		if f := fault.ProcKillError(syscall.Kill(group, 0)); f != nil && f.Class == fault.Gone {
@@ -219,11 +196,7 @@ func Err(err error) error {
 
 // Ending is how a command ended, read out of its run's error (Ended).
 type Ending struct {
-	// Exited is the run's *exec.ExitError when the command exited on its own, so that its
-	// ExitCode is the status the command chose, and nil otherwise.
 	Exited *exec.ExitError
-	// Signal is the signal's own words (`signal: killed`) when a signal ended the command, which
-	// leaves it no status: its ExitCode answers -1.
 	Signal string
 }
 

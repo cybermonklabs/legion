@@ -35,13 +35,11 @@ import (
 // ImageGit is the image's git wrapper, packages/daemon/docker/git, the first git on a pod's PATH.
 const ImageGit = "/opt/legion/bin/git"
 
-// imageGit is ImageGit, or the stand-in a test points it at.
 var imageGit = ImageGit
 
 // ImageJJ is the image's jj wrapper, packages/daemon/docker/jj, the first jj on a pod's PATH.
 const ImageJJ = "/opt/legion/bin/jj"
 
-// imageJJ is ImageJJ, or the stand-in a test points it at.
 var imageJJ = ImageJJ
 
 // LauncherDir is root's bin: the directory of the legion launcher and of the gh, git and jj
@@ -88,10 +86,6 @@ func Install(root, legionExecutable, path string, modes paneuser.Modes) error {
 	return installWrapper(bin, legion, path, "jj", imageJJ, modes)
 }
 
-// installWrapper writes bin's script name (git, jj), which execs legion, quoted, as
-// `legion <name> --after <bin>`, unless the first executable program of that name on path,
-// leaving out bin itself, is the image's wrapper at image (imageGit, imageJJ): it then removes the
-// script of that name an earlier Install wrote.
 func installWrapper(bin, legion, path, name, image string, modes paneuser.Modes) error {
 	if isImage(firstOnPath(path, name, bin), image) {
 		return removeScript(bin, name)
@@ -99,10 +93,6 @@ func installWrapper(bin, legion, path, name, image string, modes paneuser.Modes)
 	return installScript(bin, name, "#!/bin/sh\nexec "+legion+" "+name+" --after "+shellprefix.Literal(bin)+" -- \"$@\"\n", modes)
 }
 
-// firstOnPath is the first executable program named name (git, jj) on path, leaving out each
-// entry that is bin, or "" when there is none. It is the first of the programs that
-// `legion <name> --after <bin>` chooses among (lookpath.Others), so Install reads the program
-// that a pane's wrapper of that name would run.
 func firstOnPath(path, name, bin string) string {
 	if found, _ := lookpath.Others(path, name, bin); len(found) > 0 {
 		return found[0].Path
@@ -110,8 +100,6 @@ func firstOnPath(path, name, bin string) string {
 	return ""
 }
 
-// isImage is whether program is the image's wrapper at image (imageGit, imageJJ), by
-// os.SameFile, so a link to it counts too.
 func isImage(program, image string) bool {
 	if program == "" {
 		return false
@@ -124,7 +112,6 @@ func isImage(program, image string) bool {
 	return err == nil && os.SameFile(found, wrapper)
 }
 
-// removeScript removes bin's script name that an earlier Install wrote, where there is one.
 func removeScript(bin, name string) error {
 	if err := os.Remove(filepath.Join(bin, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove the %s script of an earlier install: %w", name, err)
@@ -147,14 +134,6 @@ func Path(path, root string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// installScript writes one script into the launcher directory, replacing any earlier one
-// atomically: it writes the script under a new hidden name beside it and renames it over the old
-// one (paneuser.Modes.WriteFile), which holds the fork lock from the open to the close, since an
-// agent runs the script by name off its PATH as soon as the rename lands. The directory is
-// brought to the mode a pane enters it by at every install, and the script to the mode a pane
-// runs it at before its rename, so a pane never finds one it cannot run: 02750 and 0750 of the
-// pane user's group under a pane user (paneuser.Modes), and the 0700 Legion has always written
-// without one.
 func installScript(dir, name, contents string, modes paneuser.Modes) error {
 	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)

@@ -80,7 +80,6 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 					w.Write([]byte("[]"))
 				}))
 				t.Cleanup(server.Close)
-				// The default client trusts no certificate the test server minted for itself.
 				return New(server.URL, dispatchtest.Contract, BearerTransport("test-token", nil))
 			},
 			wantTransient: false,
@@ -92,13 +91,9 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 				}))
 				server.Config.ErrorLog = log.New(io.Discard, "", 0)
-				// Pinned to TLS 1.2, where the server's alert ends the handshake itself; at TLS 1.3
-				// the server decides once the client's handshake is done, and the client meets the
-				// alert at whichever write or read reaches it first.
 				server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert, MaxVersion: tls.VersionTLS12}
 				server.StartTLS()
 				t.Cleanup(server.Close)
-				// The client trusts the server's certificate, so the alert is all that fails.
 				return New(server.URL, dispatchtest.Contract, BearerTransport("test-token", server.Client().Transport))
 			},
 			wantTransient: false,
@@ -115,12 +110,6 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 			wantTransient: false,
 		},
 		{
-			// net/http turns the client's tls.RecordHeaderError into http.ErrSchemeMismatch only
-			// where the answer starts "HTTP/" (net/http/client.go). A port that answers in neither
-			// TLS nor HTTP/1.x, such as an SSH server, leaves the record error itself, and no wait
-			// fixes that either. Python's http.server, which answers the TLS client hello as an
-			// HTTP/0.9 request with no status line, gave the real `legion start` the same error:
-			// "tls: first record does not look like a TLS handshake".
 			name: "an https:// URL pointed at a port that answers in neither TLS nor HTTP/1.x",
 			client: func(t *testing.T) *HTTPClient {
 				listener, err := net.Listen("tcp", "127.0.0.1:0")

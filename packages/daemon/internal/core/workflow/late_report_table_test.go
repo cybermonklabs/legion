@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// lateReportState is the copy's Faults/LateReportTaken.lean lateState, and with completed its currentState: a
-// implements, passed at a1, its own pull request merged; c attests a and waits for attestation at its reviewer's
-// place after the review returned a (its evidence holds c's fail of a), its own pull request open at c1; the
-// reviewer's row requested changes at c1 and is not completed, or with completed is completed at 50 and c waits
-// for nothing.
 func lateReportState(completed, aMerged bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}

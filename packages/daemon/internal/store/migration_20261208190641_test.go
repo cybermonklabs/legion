@@ -49,7 +49,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		records := record.NewStore()
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
-			// Each issue holds a distinct pull request under the repository-and-number key.
 			pr.Number = 42 + at
 			if pr.ForwardRead != nil {
 				read := *pr.ForwardRead
@@ -57,10 +56,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 				pr.ForwardRead = &read
 			}
 			held[key] = pr
-			// The issue and its pull request are written in the columns their tables have at this
-			// version, the ask and the read encoded as PutPullRequest encodes them: today's writers
-			// name columns later migrations add, such as children_wait_owner
-			// (20261209072212_children_wait_owner) and draft (20261212225005_pull_request_draft).
 			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
 				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,
 				key, strings.Split(key, "-")[0]); err != nil {

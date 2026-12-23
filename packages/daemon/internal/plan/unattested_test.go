@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// unattestedReason is Unattested's reason for task, whose last step of the type implementation is
-// role at step at and whose work no step attests.
 func unattestedReason(task, role string, at int) string {
 	return fmt.Sprintf("task %s has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, "+
 		"%s at step %d, or a task that needs %s with a tester or reviewer step and no step of the type implementation.", task, role, at, task)
@@ -40,7 +38,6 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 	refused := func(task, role string, at int) Refusal {
 		return Refusal{Task: task, Reason: unattestedReason(task, role, at)}
 	}
-	// tasks is the plan of one task for each pair of words it is given: the task's id, then its steps.
 	tasks := func(idsAndSteps ...string) Plan {
 		if len(idsAndSteps)%2 != 0 {
 			t.Fatalf("tasks(%q): each task takes two words, its id and its steps", idsAndSteps)
@@ -51,7 +48,6 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 		}
 		return p
 	}
-	// needing is p with task needing needs; p must hold task.
 	needing := func(p Plan, task string, needs ...string) Plan {
 		for i := range p.Tasks {
 			if p.Tasks[i].ID == task {
@@ -95,13 +91,9 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 		{name: "an attesting task whose needs reach the task through a task that implements",
 			plan: needing(needing(tasks("a", "implementer", "b", "implementer reviewer", "c", "tester"), "b", "a"), "c", "b"),
 			want: []Refusal{refused("a", "implementer", 1)}},
-		// A task that names no steps runs the default steps, which implement: the engine's
-		// ImplementationInputs stops at it, so c's tester attests b alone.
 		{name: "an attesting task whose needs reach the task through a task that runs the default steps",
 			plan: needing(needing(Plan{Tasks: []Task{oneTask("a", "implementer").Tasks[0], {ID: "b"}, oneTask("c", "tester").Tasks[0]}}, "b", "a"), "c", "b"),
 			want: []Refusal{refused("a", "implementer", 1)}},
-		// A need of no task of the plan names no task: it attests none, the first task of the plan
-		// among them.
 		{name: "an attesting task whose one need names no task of the plan", plan: needing(tasks("a", "implementer", "c", "tester"), "c", "x"),
 			want: []Refusal{refused("a", "implementer", 1)}},
 		{name: "each task no step attests, in task order", plan: tasks("b", "implementer", "a", "coder implementer"),
@@ -118,15 +110,10 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 		{name: "an integration task's tester", plan: needing(tasks("a", "implementer", "c", "tester"), "c", "a")},
 		{name: "an integration task's reviewer through a task that implements nothing",
 			plan: needing(needing(tasks("a", "implementer", "m", "acceptance:owner", "c", "reviewer"), "m", "a"), "c", "m")},
-		// A task of a sub-owner names no steps and so implements nothing: the search reads through it
-		// as the engine's ImplementationInputs reads through a task with no step of that type.
 		{name: "an integration task's reviewer through a task of a sub-owner",
 			plan: needing(needing(Plan{Tasks: []Task{oneTask("a", "implementer").Tasks[0], {ID: "f", Owner: "architect"}, oneTask("c", "reviewer").Tasks[0]}}, "f", "a"), "c", "f")},
-		// A need of no task of the plan attests nothing and ends no search: c's next need is a.
 		{name: "an integration task's tester that needs a task the plan does not hold before the task",
 			plan: needing(tasks("a", "implementer", "c", "tester"), "c", "x", "a")},
-		// The search ends on a cycle of needs, which Validate refuses as such, and d's need of a
-		// attests a.
 		{name: "integration tasks that need each other, one of which needs the task",
 			plan: needing(needing(tasks("a", "implementer", "c", "tester", "d", "reviewer"), "c", "d"), "d", "c", "a")},
 		{name: "a task that names no steps", plan: Plan{Tasks: []Task{{ID: "a"}}}},
@@ -234,8 +221,6 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 		{name: "a later version that adds a task no step attests",
 			given:   needing(plans("a", "implementer", "b", "implementer"), "b", "a"),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("b", "implementer", 1)}, warned: []Refusal{named("a", "implementer", 1)}},
-		// The rest of the block is compared too: a version that gives the task only a new need
-		// changes the task.
 		{name: "a later version that changes only the task's needs",
 			given:   needing(plans("a", "implementer", "b", "implementer reviewer"), "a", "b"),
 			inForce: plans("a", "implementer", "b", "implementer reviewer"), refused: []Refusal{named("a", "implementer", 1)}},
@@ -245,20 +230,13 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 			inForce: plans("a", "implementer tester"), refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that deletes the task whose tester attested the task", given: plans("a", "implementer"),
 			inForce: needing(plans("a", "implementer", "c", "tester"), "c", "a"), refused: []Refusal{named("a", "implementer", 1)}},
-		// Each plan is judged with its own role blocks: the auditor attested a in the plan in
-		// force, where its block gave it the type review, and attests nothing in the version
-		// given, whose block gives it no type.
 		{name: "a later version whose role block takes the type off the task's auditor",
 			given:   withRoles(plans("a", "implementer auditor"), PlanRole{Name: "auditor"}),
 			inForce: withRoles(plans("a", "implementer auditor"), PlanRole{Name: "auditor", Type: TypeReview}), refused: []Refusal{named("a", "implementer", 1)}},
-		// The steps are compared word for word, keys among them.
 		{name: "a later version that gives the task's implementer a key", given: plans("a", "implementer:k"),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
-		// The text is compared too: a version that changes only the task's text changes the task.
 		{name: "a later version that changes only the task's text", given: retexted(plans("a", "implementer"), "a", "Build the widget again."),
 			inForce: plans("a", "implementer"), refused: []Refusal{named("a", "implementer", 1)}},
-		// The plan in force of the default steps: a task that names no steps runs them, and is no
-		// task a later version leaves as it was.
 		{name: "a later version over the default steps", given: plans("a", "implementer"),
 			inForce: Plan{Tasks: []Task{{ID: DefaultTask}}}, refused: []Refusal{named("a", "implementer", 1)}},
 		{name: "a later version that attests the task", given: plans("a", "implementer reviewer"), inForce: plans("a", "implementer")},
@@ -324,7 +302,6 @@ func TestUnattestedSinceJudgesEachStepAtTheTypeTheWorkflowRunsItAt(t *testing.T)
 	}
 }
 
-// cmpOr is s, or or where s is empty.
 func cmpOr(s, or string) string {
 	if s == "" {
 		return or

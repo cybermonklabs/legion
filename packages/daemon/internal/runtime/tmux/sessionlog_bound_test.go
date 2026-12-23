@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
-// paneChoseMark is in every path these rows' pane user's helper answers, so a row picks out the
-// records that name one.
 const paneChoseMark = "pane-chose-"
 
-// recordsNaming is every record of logs, a JSON handler's output, that holds text, decoded.
 func recordsNaming(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -115,13 +112,10 @@ func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *t
 	wrote := paneChoseMark + strings.Repeat("Q", 1<<20)
 	searched := "/home/legion-pane/" + wrote
 	for _, row := range []struct {
-		name string
-		host *paneUserSessions
-		// carried is whether the launch resumes a session recorded before the deployment named a
-		// pane user, which it carries first, rather than one it knows by its id alone.
+		name    string
+		host    *paneUserSessions
 		carried bool
-		// quoted is how long the text the failure quotes is.
-		quoted int
+		quoted  int
 	}{
 		{"the search's failure to look", &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
 			return paneuser.FindSessionAnswer{Error: wrote}

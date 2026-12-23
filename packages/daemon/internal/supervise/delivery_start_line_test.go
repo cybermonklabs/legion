@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// nextChangeAt is where the role of a next change's task starts its working copy of the
-// implementer's issue: the issue's branch, which the merge moved to the head of main, and the final
-// head of that merge's pull request.
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
-// startLine is the line every phase task of the next change at nextChangeAt opens with
-// (workingCopyLine), blank line included: the command, and the plain jj a role whose `legion` has
-// no such command runs instead (startFallback).
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
 	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
@@ -34,18 +28,13 @@ const startLine = "Start your working copy at this change's branch before you ch
 	`if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
 	"`.\n\n"
 
-// fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
-// has no working-copy command, up to the backtick that opens it.
 const fallbackLabel = "With a `legion` that has no working-copy command: `"
 
-// nextChangeTask is a phase task of a next change of the implementer's issue, generation 6, carrying
-// the start at the issue's branch.
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		StartAt: nextChangeAt}
 }
 
-// opensWith says whether sent opens with line.
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
 // Every phase task of a next change's generation opens with the line that starts its role's working
@@ -118,10 +107,6 @@ func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	}
 }
 
-// restoredStartTask is a daemon restarted over a ready claim that holds a task of a next change
-// whose prompt no agent acknowledged (Delivery.DeliveredAt zero). The restart arms its question
-// over the task (askFirst), as over every unconfirmed task it restores. The agent is in a turn of
-// its own, an Envoy message's, so it answers a prompt busy.
 func restoredStartTask(t *testing.T) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -189,9 +174,6 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 	}
 }
 
-// startFallbackOf is the plain jj the start line of a next change's task at at gives a role whose
-// `legion` has no working-copy command, cut from the line as workingCopyLine composes it: what
-// stands between fallbackLabel and the backtick that ends the line's last sentence.
 func startFallbackOf(t *testing.T, at StartAt) string {
 	t.Helper()
 	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})

@@ -37,12 +37,9 @@ func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 	t.Parallel()
 	const pushed = "h3"
 	for _, tc := range []struct {
-		name string
-		// push lands h3 on D's pull request; pushFirst lands it before the owner's sign-off, and
-		// otherwise after the sign-off.
+		name            string
 		push, pushFirst bool
-		// mergesMain is the forward-merge read's answer for the commits from D's joined head to h3.
-		mergesMain bool
+		mergesMain      bool
 	}{
 		{name: "a merge of main lands after the sign-off", push: true, mergesMain: true},
 		{name: "a merge of main lands before the sign-off", push: true, pushFirst: true, mergesMain: true},
@@ -63,7 +60,6 @@ func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 			if read, queued := f.queuedForwardRead("d"); queued {
 				f.answerForwardRead(read, tc.mergesMain)
 			}
-			// A later fact's settle reads the record again: the gate does not wait for one more.
 			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 			})
@@ -100,8 +96,6 @@ func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 	t.Parallel()
 	f := approvedAcceptanceFixture(t)
 	f.signOff()
-	// The pending merging observation of head-d to h3, its outbox row queued, stands before the push
-	// lands h3, so the first settle that sees D's pull request at h3 meets it.
 	merging := record.ForwardMergeRead{ID: "merging-read", Generation: 1, Task: "d", Repo: f.pulls["d"].Repo,
 		Number: f.pulls["d"].Number, From: "head-d", Head: "h3"}
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -142,9 +136,7 @@ func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 func TestACloseAndSameHeadReopenAsksTheCarryReadAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// finished drops the read's row while the pull request is closed, as the outbox does when the
-		// fence owes it nothing.
+		name     string
 		finished bool
 	}{
 		{name: "the row finished while closed", finished: true},
@@ -228,8 +220,6 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 	t.Parallel()
 	const joined, moved = "head-d", "head-d-forward"
 
-	// Walk m to its merge, then add d to the stored plan with no steps. m needs d, so m remains
-	// the merging task. d's joined head has no ancestry read or run in this generation.
 	rig, _, gen := walkedMergeBesideTasks(t, nil, nil)
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), record.NewStore()
@@ -368,9 +358,6 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 	}
 }
 
-// approvedAcceptanceFixture is D of TestAPassCarriesAcrossAMergeOfMainToTheMergesGate at its
-// acceptance: its passed head h2 (head-d), its reviewer's approval of h2 and its pass of D there
-// (the attestation the merge's gate reads), and its own pull request #44 open at h2.
 func approvedAcceptanceFixture(t *testing.T) *mergesOfMainGate {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -394,16 +381,12 @@ func approvedAcceptanceFixture(t *testing.T) *mergesOfMainGate {
 	return &mergesOfMainGate{attestationFixture: f, head: "head-d"}
 }
 
-// mergesOfMainGate is the fixture of TestAPassCarriesAcrossAMergeOfMainToTheMergesGate: D's
-// attestation fixture and the head its pull request stands at.
 type mergesOfMainGate struct {
 	*attestationFixture
 	head  string
 	moved int
 }
 
-// signOff is the owner's acceptance of D as the engine's signOff makes it: the sign-off's mark,
-// then the move its trigger takes, on the reviewer's row the owner read.
 func (f *mergesOfMainGate) signOff() {
 	f.t.Helper()
 	onTask(f.t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -423,7 +406,6 @@ func (f *mergesOfMainGate) signOff() {
 	})
 }
 
-// push lands head on D's pull request #44, a synchronize from the head it stood at.
 func (f *mergesOfMainGate) push(head string) {
 	f.t.Helper()
 	pr := f.pulls["d"]
@@ -434,8 +416,6 @@ func (f *mergesOfMainGate) push(head string) {
 	f.head = head
 }
 
-// answerOwnRead answers the ancestry read of D's own head, queued at the merge's gate, as the
-// outbox reads it: at the head D joined, which holds every input D needs (it needs none).
 func (f *mergesOfMainGate) answerOwnRead() {
 	f.t.Helper()
 	read, queued := f.queuedRead("d")
@@ -446,7 +426,6 @@ func (f *mergesOfMainGate) answerOwnRead() {
 	f.answerRead(read, joined, map[string]string{}, map[string]string{"head:d": joined})
 }
 
-// queuedForwardRead is the forward-merge read queued of task id's pull request, and whether one is.
 func (f *mergesOfMainGate) queuedForwardRead(id string) (record.ForwardMergeRead, bool) {
 	f.t.Helper()
 	var found record.ForwardMergeRead
@@ -463,10 +442,6 @@ func (f *mergesOfMainGate) queuedForwardRead(id string) (record.ForwardMergeRead
 	return found, queued
 }
 
-// answerForwardRead delivers Dispatch's answer to read as its forward-merge route sends it: where
-// mergesMain, every commit from read.From to read.Head is a two-parent merge of main, the one at
-// read.Head a conflict's resolution whose tree no clean re-merge writes (base_merges_only, not
-// forward_merge_only); otherwise one of them is no merge of main.
 func (f *mergesOfMainGate) answerForwardRead(read record.ForwardMergeRead, mergesMain bool) {
 	f.t.Helper()
 	conflicts := "[]"

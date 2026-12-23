@@ -74,8 +74,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		} {
 			seedAt(t, tx, seeded, seeded.Phase)
 		}
-		// The member at step: its plan `implementer checker`, its task running at the checker's
-		// step, and that step's open run, the run the record of it reads its step role from.
 		version := record.PlanVersion{Issue: stepping, Generation: 1, Version: 1, ArtifactID: "artifact-plan-6", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-1-architect", GivenAt: now}
 		task := record.PlanTask{Issue: stepping, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the change.",
@@ -144,7 +142,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// scans is the count of scans of each user table that Postgres shows the transaction.
 	scans := func(when string) map[string]int64 {
 		t.Helper()
 		rows, err := tx.Query(ctx, `select relname, seq_scan + coalesce(idx_scan, 0) from pg_stat_xact_user_tables`)
@@ -171,7 +168,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("judge the admission: %v", err)
 	}
-	// Each conditional read of the judgement found the rows it reads, so each of them ran.
 	facts := judged.Facts
 	var unread []string
 	for read, found := range map[string]bool{
@@ -220,8 +216,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("an admission judgement reads %v, which judgedTables does not hold: a write to one of them leaves the pass's last judgement in use (admit's finalJudgement); it read %v",
 			outside, scanned)
 	}
-	// The premise of the list's step_starts: the judgement read the step role of the member at
-	// step, which its record computes from that step's open run.
 	if !slices.Contains(scanned, "step_starts") {
 		t.Fatalf("the transaction counts scans of %v and none of step_starts: the judgement read no step role of %s, the member at step", scanned, stepping)
 	}

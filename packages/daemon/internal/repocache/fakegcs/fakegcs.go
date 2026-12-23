@@ -67,16 +67,11 @@ import (
 // in the shape of a Google service account's address, the one testdata/metadata-email.txt holds.
 const DefaultEmail = "legion-cache@example-project.iam.gserviceaccount.com"
 
-// objectsDir and uploadsDir are the double's two directories under Options.Root: the files of the
-// objects it holds, each named by its generation, and the temporary files of the uploads it is
-// receiving, which a completed upload renames into objectsDir.
 const (
 	objectsDir = "objects"
 	uploadsDir = "uploads"
 )
 
-// metadataPrefix is the path under which the GCE metadata server answers, the one
-// cloud.google.com/go/compute/metadata asks below GCE_METADATA_HOST.
 const metadataPrefix = "/computeMetadata/v1/"
 
 // Options is one double's: the scratch directory it keeps its objects in (Root, which it creates
@@ -113,9 +108,6 @@ const (
 	RouteOther         Route = "other"
 )
 
-// authenticated reports whether a request of the route is a Storage or IAM request, one that
-// Options.RequireToken makes present the metadata server's token. The metadata server's own paths
-// take no token, and a signed download is authorized by its address alone.
 func (r Route) authenticated() bool {
 	switch r {
 	case RouteList, RouteGet, RouteDelete, RouteUpload, RouteUploadChunk, RouteSignBlob:
@@ -161,8 +153,6 @@ type Server struct {
 	keyID        string
 	verifier     Verifier
 
-	// mu guards every field below it. An object, once installed, never changes: a later upload of
-	// its name installs a new one in its place.
 	mu             sync.Mutex
 	objects        map[objectKey]*object
 	lastGeneration int64
@@ -177,8 +167,6 @@ type Server struct {
 	refuseSigning  bool
 }
 
-// fault is one armed failure: the request of its kind numbered at (counted from the double's
-// start) answers status.
 type fault struct {
 	at     int
 	status int
@@ -266,8 +254,6 @@ func (s *Server) FailDelete(n, status int) {
 	s.deleteFaults = append(s.deleteFaults, fault{at: s.deletions + n, status: status})
 }
 
-// nextFault counts one more request of a kind (*seen) and answers the status of the fault armed for
-// it, removing that fault, or 0 where none is. The caller holds s.mu.
 func nextFault(seen *int, faults *[]fault) int {
 	*seen++
 	for i, f := range *faults {
@@ -314,9 +300,6 @@ func (h *Hold) Reached() <-chan struct{} { return h.reached }
 // Release does nothing.
 func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
 
-// waitAtHold stops an upload of bucket/name at the first Hold that matches it, taking that Hold,
-// until the Hold is released (true) or the request ends (false: its client gave up, or the server
-// stops). With no Hold that matches, it answers true at once.
 func (s *Server) waitAtHold(ctx context.Context, bucket, name string) bool {
 	s.mu.Lock()
 	var hold *Hold
@@ -364,9 +347,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	serve(w, r)
 }
 
-// route names the request's route and the handler that serves it. A Storage JSON API path is read
-// in its escaped form, since an object's name is one escaped path segment there, and a signed
-// download's path in its decoded form, since there an object's name is the rest of the path.
 func (s *Server) route(r *http.Request) (Route, http.HandlerFunc) {
 	path := r.URL.EscapedPath()
 	switch {
@@ -421,9 +401,6 @@ func (s *Server) route(r *http.Request) (Route, http.HandlerFunc) {
 	return RouteDownload, s.download
 }
 
-// objectPath reads the part of a Storage JSON API path after /b/: a bucket, then "o", then, for one
-// object, its name as one escaped segment. It answers ok false for any other shape, a name holding
-// an unescaped slash among them, which Cloud Storage reads as no object either.
 func objectPath(rest string) (bucket, name string, hasName, ok bool) {
 	parts := strings.Split(rest, "/")
 	if len(parts) < 2 || len(parts) > 3 || parts[1] != "o" {
@@ -443,12 +420,6 @@ func objectPath(rest string) (bucket, name string, hasName, ok bool) {
 	return bucket, name, true, true
 }
 
-// validBucket reports whether name is a bucket name of Cloud Storage's form, the shape
-// workspace.ValidBucketName holds the daemon's configured bucket and a /packs manifest's bucket to:
-// 3 to 222 lower-case letters, digits, dashes, underscores and dots, starting and ending with a
-// letter or a digit, with 1 to 63 of them between two dots. It is a copy of that rule rather than a
-// call of it, since the double's files import the standard library alone (the package's own
-// comment says why). The double holds any bucket so named, making it on its first upload.
 func validBucket(name string) bool {
 	if len(name) < 3 || len(name) > 222 {
 		return false
@@ -524,7 +495,6 @@ func (r *Running) Close() error {
 	return err
 }
 
-// writeJSON answers status with v as JSON, as Cloud Storage and IAM answer.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {

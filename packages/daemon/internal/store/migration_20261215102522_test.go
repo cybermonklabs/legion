@@ -11,19 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// generationBoundsVersion is the version of the migration this file tests, which replaces the
-// generation check 20261207052831_step_runs writes on step_starts, so every database applies it
-// after that one.
 const generationBoundsVersion = 20261215102522
 
-// generationBoundsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const generationBoundsRelease = "the release that bounds the generation of a run and of a plan"
 
-// migrateGenerationBounds is Migrate over the embedded migrations through this one alone
-// (pg.Pool.Migrate), the set the release that ships it deploys, and answers how many it applied. A
-// migration a later release adds is never applied here, so the upgrade's count is of this
-// migration alone, whatever lands above it.
 func migrateGenerationBounds(t *testing.T, store *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()
@@ -65,7 +56,6 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 		}
 	})
 
-	// A plan at each generation, its version, a task and a step, as register_plan writes it.
 	plan := func(generation int) []string {
 		return []string{
 			fmt.Sprintf(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -201,9 +191,6 @@ func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			('LEGION-301', 'LEGION-301', 'LEGION', 'admitted again', 'implementing', 2, 'in_progress', 'A', 1),
 			('LEGION-302', 'LEGION-302', 'LEGION', 'at its first run', 'implementing', 1, 'in_progress', 'B', 1)`,
-		// The re-admitted issue's open run of generation 0, its ended run of a place that already
-		// holds a row at generation 1, the open run of the issue standing at generation 1, and the
-		// open run of an issue the record holds no row of.
 		`insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values
 			('LEGION-301', 0, 'a', 'step', 1, 1, 'legion-legion-legion-301-implementer', 'open', 0, 'legion/LEGION-301', 'implementer'),
 			('LEGION-301', 0, 'b', 'step', 1, 1, 'legion-legion-legion-301-implementer', 'ended', 0, 'legion/LEGION-301', 'implementer'),

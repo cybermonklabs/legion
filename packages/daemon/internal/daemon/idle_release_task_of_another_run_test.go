@@ -26,8 +26,7 @@ import (
 func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// generation and at are the run and the phase of the task the worker holds unconfirmed.
+		name       string
 		generation uint64
 		at         phase.Phase
 	}{
@@ -37,8 +36,6 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
 			r.standAt(phase.Implementing)
-			// The worker took entry 1 and holds a task of entry 2 unconfirmed, while its row stands
-			// on entry 3: it is behind its entry.
 			worker := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 			task := undeliveredTask(c.at, 2)
 			task.Generation = c.generation
@@ -48,8 +45,6 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			// The issue as the release's teardown reads it, in implementing at run 1 with its
-			// running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)

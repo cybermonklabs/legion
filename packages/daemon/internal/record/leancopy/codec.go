@@ -133,7 +133,6 @@ type Answer struct {
 // CheckRead is record.CheckRead without Issue and RecordedAt; Answer is Go's reading of its
 // Answer (AnswerOf).
 type CheckRead struct {
-	// Generation is a uint64, written as Writer.Int64 writes its bits.
 	Generation uint64
 	ReadAt     Time
 	Failure    string
@@ -143,12 +142,11 @@ type CheckRead struct {
 // ProductionCheck is record.ProductionCheck with the fields the production term and
 // ReplacedAssessment read.
 type ProductionCheck struct {
-	Repo     string
-	Number   int64
-	MergeSHA string
-	ClosedAt *Time
-	Outcome  string
-	// Generation is a uint64, written as Writer.Int64 writes its bits.
+	Repo       string
+	Number     int64
+	MergeSHA   string
+	ClosedAt   *Time
+	Outcome    string
 	Generation uint64
 	RelookSeq  int64
 }
@@ -309,8 +307,6 @@ func DecodeDone(b []byte) (bool, error) {
 	done := r.Bool()
 	return done, r.Done()
 }
-
-/* The writers, in Cores/Close/Codec.lean's order. */
 
 func PutTime(w *leancodec.Writer, t Time) {
 	w.Int64(t.Sec)
@@ -500,8 +496,6 @@ func PutWait(w *leancodec.Writer, c record.CloseWait) {
 	leancodec.List(w, c.Unmerged, PutUnmergedHead)
 }
 
-/* The readers, each the inverse of its writer; a list of no element reads as nil. */
-
 func GetTime(r *leancodec.Reader) Time { return Time{Sec: r.Int64(), Nsec: r.Int64()} }
 
 func getOption[T any](r *leancodec.Reader, get func(*leancodec.Reader) T) *T {
@@ -618,8 +612,6 @@ func GetWait(r *leancodec.Reader) record.CloseWait {
 		Production: r.String(), Defects: strs(r), Requests: strs(r), OpenChange: r.Bool(), Tell: strs(r), Told: strs(r),
 		Unmerged: leancodec.ReadList(r, GetUnmergedHead)}
 }
-
-/* The marks of Cores/Close/Codec.lean, as Cores/Codec.lean places them. */
 
 func markStrings(place int64, xs []string) []string {
 	return leancodec.MarkList(place, xs, leancodec.MarkString)
@@ -763,8 +755,6 @@ func MarkWait(p int64, c record.CloseWait) record.CloseWait {
 		Tell: markStrings(p+12, c.Tell), Told: markStrings(p+13, c.Told),
 		Unmerged: leancodec.MarkList(p+14, c.Unmerged, MarkUnmergedHead)}
 }
-
-/* The rune spans of the judge's kinds JudgeRunes and JudgeRunesBrokenTable. */
 
 // RuneAnswer is one rune's answers: unicode.ToLower, unicode.ToUpper, unicode.SimpleFold and
 // unicode.IsSpace.

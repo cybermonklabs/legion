@@ -39,7 +39,6 @@ func CloseCommentKey(repo string, number int, body string) string {
 	return NewCloseComment("", repo, number, body).Key
 }
 
-// closeCommentKey is CloseCommentKey of the body whose SHA-256 is digest, in lower-case hex.
 func closeCommentKey(repo string, number int, digest string) string {
 	encoded, _ := json.Marshal(struct {
 		Repo   string `json:"repo"`
@@ -159,14 +158,6 @@ func (s *Postgres) ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key 
 	return nil
 }
 
-// renameCloseComments writes to over from, compared without case, on each close comment of issue,
-// with the key made again of to (closeCommentKey), since the close of a pull request after the
-// rename keys its comment on the issue's recorded repository, which this pass writes as to: a
-// comment written under from is then found written, and none is written again. The row keeps its
-// marker, so a read after the rename for a send whose outcome is not known looks for the marker the
-// comment was sent with. A row another close already keeps under the new key is the one later
-// closes read, so the row under from is deleted instead. It answers how many rows it wrote or
-// deleted.
 func renameCloseComments(ctx context.Context, tx pgx.Tx, issue, from, to string) (int, error) {
 	describe := fmt.Sprintf("write %s over %s on the close comments of %s", to, from, issue)
 	rows, err := tx.Query(ctx, `select key, number, body_digest from close_comments where issue = $1 and lower(repo) = lower($2)`, issue, from)

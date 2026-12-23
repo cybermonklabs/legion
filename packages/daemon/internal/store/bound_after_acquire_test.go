@@ -41,9 +41,6 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	if err := one.PutClaim(ctx, c); err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
-	// holdTheConnection takes the pool's one connection in a transaction of its own for held, and
-	// answers once it holds it, with the moment it took it; the transaction ends by itself after
-	// held. The moment is read inside the holder, so a slow wake of the caller cannot shorten it.
 	holdTheConnection := func(t *testing.T) (<-chan error, time.Time) {
 		t.Helper()
 		holding, ended := make(chan time.Time, 1), make(chan error, 1)
@@ -141,7 +138,6 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 }
 
-// began reports whether err carries the Postgres layer's begun-write mark.
 func began(err error) bool {
 	var begun pg.BegunWriteError
 	return errors.As(err, &begun) && begun.WriteBegun()

@@ -72,7 +72,6 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
 			if tc.failedForward {
-				// The failed forward is reported after the old publish's row finished.
 				report := laneReport{"evt-released", "delivery_failed", architectTopic(t, "LEGION-1"),
 					"workspace-kept on LEGION-1", kept, record.OutboxKey(78), oldSession}
 				for range 2 {
@@ -85,7 +84,6 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			} else {
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-				// The row runs twice, as a run whose finish was lost runs again.
 				for range 2 {
 					if err := runner.notice(ctx, row, kept); err != nil {
 						t.Fatalf("run the workspace-kept notice: %v", err)

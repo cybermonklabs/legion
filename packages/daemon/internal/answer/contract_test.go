@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The gh call and the two replies every contract run's stand-in makes.
 var (
 	ghView      = toolUse{id: "call_gh_1", name: "gh", input: `{"args":["pr","view","7","--repo","acme/widgets"]}`}
 	firstReply  = toolUse{id: "call_reply_1", name: "reply", input: `{"kind":"answered","text":"FIRST: the code word is plum, and acme/widgets#7 is open at 4f2a9c1.","needs":""}`}
@@ -309,26 +308,12 @@ func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
 	}
 }
 
-// refusal is the first stand-in's answer to the answer's first model call: an OpenAI Responses
-// stream that fails with OpenAI's refusal of content it flags for cybersecurity risk, after it
-// reported standInUsage, so the refused call has tokens to price. The refusal ends the request it
-// answers: that request's fallback walk passes over every route whose model the catalog places in
-// OpenAI's family, or in no family it knows, and the answer goes on on the next model of its chain
-// of another family; Oh My Pi cools no route for the refusal and keeps nothing of it for a later
-// request (RefusalWalk, packages/ai/src/refusal-walk.ts at the pin).
 func refusal() step {
 	return step{body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."}`)}
 }
 
-// fallbackChain is the asking agent's chain that a fallback test's request carries, and nothing
-// else gives the answer: from the session's model, the first stand-in's openai/gpt-5.2, to the
-// second stand-in's anthropic/claude-sonnet-5-5. The catalog places claude-sonnet-5-5 in
-// Anthropic's family, so the refusal leaves its route open; a second OpenAI model would leave the
-// answer no model to go on on.
 var fallbackChain = fmt.Sprintf(`{%q:[%q]}`, openaiResponses.provider+"/"+openaiResponses.model, anthropicMessages.provider+"/"+anthropicMessages.model)
 
-// secondPrice is the second stand-in's model's price in answers.prices, below the session model's
-// (newRig's), so a call priced at the other model's price costs another sum.
 var secondPrice = config.AnswerPrice{Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1}
 
 // TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain gives the answer, through its request
@@ -437,7 +422,7 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 // (ProviderError) after one.
 func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *testing.T) {
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
-	work := filepath.Join(r.dir, "agent-work") // The working directory agentSession gave the session.
+	work := filepath.Join(r.dir, "agent-work")
 	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
 		t.Fatalf("the agent's working copy %s holds %v (%v); want it empty, with no project settings to assign vision", work, entries, err)
 	}
@@ -611,9 +596,6 @@ func TestANullRoleMatchesTheAgentsReferenceRun(t *testing.T) {
 	compareFallbackWithReference(t, r, `{"plan":["anthropic/claude-sonnet-5-5"]}`, `{"plan":null}`, nil)
 }
 
-// compareFallbackWithReference gives both runs the original input objects. The reference resumes
-// a byte-for-byte copy made before the answer, so even a broken answer that switches models cannot
-// change its starting model or role. The reference overlay never passes through the engine writer.
 func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, observe func(settingsDocument)) {
 	t.Helper()
 	original, err := os.ReadFile(r.sessionFile)
@@ -673,7 +655,6 @@ func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, ob
 	}
 }
 
-// modelCallSequence merges both stand-ins' new requests by arrival time and reads each model id.
 func modelCallSequence(t *testing.T, r *rig, beforeFirst, beforeSecond int) []string {
 	t.Helper()
 	type call struct {
@@ -796,7 +777,6 @@ func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
 	}
 }
 
-// readAnswerSettings reads the per-answer overlays while their model calls are held open.
 func readAnswerSettings(t *testing.T, engine *Engine) []settingsDocument {
 	t.Helper()
 	files, err := os.ReadDir(engine.work)
@@ -821,7 +801,6 @@ func readAnswerSettings(t *testing.T, engine *Engine) []settingsDocument {
 	return documents
 }
 
-// assertSettingsKeyOrder checks the YAML mapping itself, before Oh My Pi reads or expands it.
 func assertSettingsKeyOrder(t *testing.T, name string, mapping yaml.Node, want ...string) {
 	t.Helper()
 	var keys []string
@@ -876,9 +855,6 @@ func TestARefusedCallWithNoChainIsAProviderError(t *testing.T) {
 	}
 }
 
-// assertSessionHoldsTheAnswer checks the agent's session as a new Oh My Pi reads it: the question
-// as a user message, the gh call and its result, the first reply's call, and no reply call with a
-// result that says it ran: the abort that ends the answer withdrew both.
 func assertSessionHoldsTheAnswer(t *testing.T, messages []omprpc.Message, question, ghOutput string) {
 	t.Helper()
 	calls := map[string]omprpc.Block{}
@@ -917,7 +893,6 @@ func assertSessionHoldsTheAnswer(t *testing.T, messages []omprpc.Message, questi
 	}
 }
 
-// processesResuming are the processes whose command line resumes session.
 func processesResuming(t *testing.T, session string) []int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc")
@@ -942,8 +917,6 @@ func processesResuming(t *testing.T, session string) []int {
 	return found
 }
 
-// callID is a tool call's id as the stand-in gave it: Oh My Pi keeps an OpenAI Responses call as
-// `<call id>|<item id>`.
 func callID(id string) string {
 	call, _, _ := strings.Cut(id, "|")
 	return call

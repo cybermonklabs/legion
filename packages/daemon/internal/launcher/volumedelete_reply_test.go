@@ -151,8 +151,6 @@ func TestTheDeletersStandardErrorIsKeptToItsBound(t *testing.T) {
 	if !errors.Is(gone, errRemoverGone) {
 		t.Fatalf("the remover answered %v, want %v", gone, errRemoverGone)
 	}
-	// The bytes kept, each newline among them written as "; " on the one line (trailing), the
-	// mark, and the parentheses: the first write's one newline is the only one kept.
 	trailing := said.trailing()
 	if bound := len(" (") + volumeDeleteSaidBytes + strings.Count(first+"\n", "\n") + len(volumeDeleteSaidCut) + len(")"); len(trailing) > bound {
 		t.Errorf("what the child said is carried as %d bytes, want at most %d", len(trailing), bound)
@@ -245,8 +243,6 @@ func TestTheDeletersCutTextsKeepNoPartOfAURLTheirCutFallsInside(t *testing.T) {
 	})
 }
 
-// discardRequests is a deleter's request pipe that goes nowhere, for a case that writes its
-// replies itself.
 type discardRequests struct{}
 
 func (discardRequests) Write(p []byte) (int, error) { return len(p), nil }

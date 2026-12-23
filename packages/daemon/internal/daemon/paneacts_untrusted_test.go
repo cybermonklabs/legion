@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// sayingSwitch is a paneuser.Switch that answers with the lines it holds, as a helper writes
-// them. The pane user owns the helper, so a process of that user's that may trace it can make it
-// write any line it likes: these are the lines such a helper writes.
 type sayingSwitch struct{ lines []string }
 
 func (s sayingSwitch) Host(_ context.Context, _ string, _ any, answer func(line []byte) error) error {
@@ -67,7 +64,6 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		}
 	})
 
-	// The fix-up's own act (credentialFixUp), whose failure the boot logs and goes on past.
 	t.Run("a clone line naming a path outside the state directory's clones", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
@@ -103,6 +99,4 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 	})
 }
 
-// rewroteMark is the line the rows above name each clone the fix-up rewrote with, so a row reads
-// whether it named any.
 const rewroteMark = "the fix-up rewrote a shared clone"

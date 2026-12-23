@@ -1,9 +1,5 @@
 package fake
 
-// podupdate.go is the fake's part for the daemon's update rounds: the scripting of a round's
-// drift, replacements and recorded acts, the calls a round makes of the runtime, from PodDrift
-// to ReplaceIssuePod, and the end of an issue's pod that a project release asks (EndIssuePod).
-
 import (
 	"context"
 	"fmt"
@@ -256,8 +252,6 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 	return decide(ctx, state)
 }
 
-// actState is ReadAct's reading of act on the issue's pod, which its caller makes under the pods'
-// launch turn (turn), with mu free.
 func (r *Runtime) actState(issue string, act runtime.RecordedAct) (runtime.ActState, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -310,10 +304,6 @@ func (r *Runtime) EndIssuePod(ctx context.Context, issue string, authorize func(
 	return nil
 }
 
-// podGone is whether the issue's Sandbox no longer holds pod: the fake replaced it by issue or at a
-// launch (replaced), a replacement's suspension landed over it (suspendedOver), or IssuePod answers
-// another pod or none for the issue (ScriptIssuePod). An issue no ScriptIssuePod named is taken to
-// hold it. Called with mu held.
 func (r *Runtime) podGone(issue, pod string) bool {
 	_, gone := r.replaced[pod]
 	gone = gone || r.suspendedOver[pod]
@@ -324,9 +314,6 @@ func (r *Runtime) podGone(issue, pod string) bool {
 	return gone
 }
 
-// podTaken is whether pod is taken from the issue's Sandbox: a ReplacePod replaced it (took), or
-// the Sandbox no longer holds it (podGone). It is the fake's one test of a taken pod, as the
-// Sandbox runtime has one (podTaken). Called with mu held.
 func (r *Runtime) podTaken(issue, pod string) bool {
 	return r.took[pod] || r.podGone(issue, pod)
 }

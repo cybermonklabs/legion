@@ -159,9 +159,6 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	return "", nil
 }
 
-// phaseWaitEndCause is the part of WaitEndCause that reads where the issue and the run's task
-// stand: the issue in the workflow, its tree neither closed nor lingering, and the run's step
-// open at its phase with its task neither held nor stopped (StepStands).
 func phaseWaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if !InWorkflow(issue) {
 		return "left the workflow", nil

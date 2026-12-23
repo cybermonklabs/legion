@@ -1,20 +1,5 @@
 //go:build e2e
 
-// The issue-pod start live proof's driver (scripts/e2e/issue-pod-start-kind.sh, which builds it
-// with `-tags e2e`, owns each arm's throwaway kind cluster, and reads the second pod's
-// workspace-init log, workspace and clone with kubectl). Its legion.yaml is read by the daemon's
-// own loader, and the Agent Sandbox runtime the daemon's own sandboxOptions builds launches two
-// issues' roots, one after the other, on the public repository the script names, through Agent
-// Sandbox's controller and the gvisor runtime class, as the shared clone proof launches its two
-// (TestAnIssuePodGetsOneRepositoryLive; burstable_kind_test.go builds the runtime,
-// issue_pod_start_kind_test.go holds the file's parts). The first pod's launch makes the repository
-// cache. Once that cache is Ready the driver ends the first pod through the runtime's own release
-// (ReleaseIssue), since the typed clients cannot delete a Sandbox, so the second pod's
-// workspace-init, the start the proof measures, runs with the first pod gone and the cache idle.
-// What the proof stands in for lies outside the start, as the shared clone proof's does: the agent
-// is a sleep stub, the store answers as the daemon's does for an issue's first launch, and the
-// roles' gh files hold a placeholder token.
-
 package daemon
 
 import (
@@ -38,20 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// issuePodStartLiveWait bounds each of the proof's waits on the cluster: each pod's launch, whose
-// Spawn returns once the pod's workspace-init has ended and its launcher has connected, and the
-// repository cache's Ready.
 const issuePodStartLiveWait = 30 * time.Minute
 
 const issuePodStartLiveTipWait = 10 * time.Minute
 
-// issuePodStartLiveBound is the driver's whole run: the first launch, the cache, the tip and the
-// second launch, each at its bound, and five minutes for the release and the reads between them.
-// The script runs the test binary with a -test.timeout above it.
 const issuePodStartLiveBound = 3*issuePodStartLiveWait + issuePodStartLiveTipWait + 5*time.Minute
 
-// issuePodStartLiveInit is the issue pod's one init container, whose run the proof measures
-// (internal/runtime/sandbox's initContainer).
 const issuePodStartLiveInit = "workspace-init"
 
 // TestTwoIssuePodsStartLive writes the proof's legion.yaml and launches two issues' roots on the
@@ -97,8 +74,6 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 		t.Fatalf("load %s: %v", path, err)
 	}
 	roots := startLiveRoots(ctx, t, cfg, log, repo, branch)
-	// A launch that fails ends the test before its own read of the pods, so a container the kernel
-	// killed for memory is named here too.
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -155,8 +130,6 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 	if ended == nil {
 		t.Fatalf("pod %s's %s has not ended: %+v", second.Name, issuePodStartLiveInit, provision.State)
 	}
-	// A run the kubelet restarted is two provisions, the second on what the first left, so its
-	// last run is not the start the proof measures.
 	if provision.RestartCount != 0 {
 		t.Fatalf("pod %s's %s ran %d times; its last run is not one provision's", second.Name, issuePodStartLiveInit, provision.RestartCount+1)
 	}
@@ -175,8 +148,6 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 	}
 }
 
-// launchWithin is roots.launch with its Spawn bounded by limit: the launch runs under a context that
-// ends at limit, and roots keeps its own context for what follows.
 func launchWithin(roots *liveRoots, issue string, limit time.Duration) *corev1.Pod {
 	roots.t.Helper()
 	outer := roots.ctx
@@ -187,9 +158,6 @@ func launchWithin(roots *liveRoots, issue string, limit time.Duration) *corev1.P
 	return roots.launch(issue)
 }
 
-// issuePodVolume answers pod's issue claim, the one Kubernetes makes from the pod's ephemeral
-// volume and names `<pod>-<volume>`, and the PersistentVolume that claim is bound to, waiting a
-// minute at most for the binding.
 func issuePodVolume(roots *liveRoots, pod *corev1.Pod) (string, string) {
 	t := roots.t
 	t.Helper()
@@ -222,9 +190,6 @@ func issuePodVolume(roots *liveRoots, pod *corev1.Pod) (string, string) {
 	}
 }
 
-// awaitRolesRunning reads pod again until its roles container is running, within limit, and
-// answers it as the API server then holds it: a launch returns once the pod's launcher has
-// connected, and the pod it listed may not show the container's start yet.
 func awaitRolesRunning(roots *liveRoots, pod *corev1.Pod, limit time.Duration) *corev1.Pod {
 	t := roots.t
 	t.Helper()
@@ -251,7 +216,6 @@ func awaitRolesRunning(roots *liveRoots, pod *corev1.Pod, limit time.Duration) *
 	}
 }
 
-// liveContainerStatus is the status of pod's container name among statuses.
 func liveContainerStatus(t *testing.T, pod *corev1.Pod, statuses []corev1.ContainerStatus, name string) corev1.ContainerStatus {
 	t.Helper()
 	for _, status := range statuses {
@@ -263,7 +227,6 @@ func liveContainerStatus(t *testing.T, pod *corev1.Pod, statuses []corev1.Contai
 	return corev1.ContainerStatus{}
 }
 
-// refuseOutOfMemory fails the proof when outOfMemory names a container, or cannot read the pods.
 func refuseOutOfMemory(ctx context.Context, roots *liveRoots) {
 	roots.t.Helper()
 	killed, err := outOfMemory(ctx, roots)
@@ -275,9 +238,6 @@ func refuseOutOfMemory(ctx context.Context, roots *liveRoots) {
 	}
 }
 
-// outOfMemory names, as `<pod>/<container>`, each container of a pod of the proof's namespace
-// that the kernel killed for memory (OOMKilled), in its state now or in the one before its last
-// restart.
 func outOfMemory(ctx context.Context, roots *liveRoots) ([]string, error) {
 	pods, err := roots.clients.CoreV1().Pods(roots.namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -301,9 +261,6 @@ func outOfMemoryText(killed []string) string {
 	return fmt.Sprintf("OOMKilled: the kernel killed %s for memory; raise both arms' memory limit alike (issuePodStartLiveResources)", strings.Join(killed, ", "))
 }
 
-// awaitLiveFile answers the trimmed content of the file at path once it holds any, within limit.
-// The script writes the file whole and renames it into place, so a read never sees part of it;
-// what names what the file is to hold.
 func awaitLiveFile(ctx context.Context, t *testing.T, path string, limit time.Duration, what string) string {
 	t.Helper()
 	deadline := time.Now().Add(limit)

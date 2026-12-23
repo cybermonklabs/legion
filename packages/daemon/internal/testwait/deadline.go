@@ -39,15 +39,9 @@ import (
 // keeps the cause but gives Err context.Canceled, which no real limit gives, so code that tells one
 // end from another by Err passes a test it should fail.
 func StandInDeadline(parent context.Context) (ctx context.Context, pass func(cause error), cancel context.CancelFunc) {
-	// causes holds the cause: context.Cause finds a cause only in the context the standard
-	// library's own cancel records it in, which it looks up through Value. It is cut from parent's
-	// cancellation (WithoutCancel), so it ends only as this context ends, with this context's cause.
 	causes, record := context.WithCancelCause(context.WithoutCancel(parent))
 	d := &standInDeadline{parent: parent, causes: causes, record: record, done: make(chan struct{})}
-	// A context derived from d, or a select already waiting on Done, learns parent's end when d
-	// ends, which this does for those that do not ask d first.
 	stop := context.AfterFunc(parent, d.endWithParent)
-	// pass and cancel look at parent first too: a parent that ended before them ended d then.
 	pass = func(cause error) {
 		if cause == nil {
 			cause = context.DeadlineExceeded
@@ -64,10 +58,6 @@ func StandInDeadline(parent context.Context) (ctx context.Context, pass func(cau
 	return d, pass, cancel
 }
 
-// standInDeadline is StandInDeadline's context. Its Done is a channel of its own, not causes',
-// so a context derived from it does not take causes for its parent (the standard library's
-// parentCancelCtx compares the two channels) and learns its end the way it learns any other
-// context's: from Err and context.Cause once Done is closed.
 type standInDeadline struct {
 	parent   context.Context
 	causes   context.Context
@@ -105,16 +95,12 @@ func (d *standInDeadline) Err() error {
 	return d.err
 }
 
-// endWithParent ends d as parent ended, where parent has ended and d has not.
 func (d *standInDeadline) endWithParent() {
 	if err := d.parent.Err(); err != nil {
 		d.end(err, context.Cause(d.parent), time.Time{})
 	}
 }
 
-// end ends d with err and cause, and with passedAt as the moment its deadline passed (zero for an
-// end that is no pass), unless d has ended already. The cause and the moment are recorded before
-// Done is closed, so whoever Done wakes reads both.
 func (d *standInDeadline) end(err, cause error, passedAt time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

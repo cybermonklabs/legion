@@ -28,8 +28,6 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	pool := migratedPool(t)
 	seedLiveRoot(t, pool, "LEGION-208", 0)
 	seedLiveRoot(t, pool, "LEGION-300", 1)
-	// The re-parented root: its own tree, finished and set back to todo, carrying the mark of the
-	// run it stood in (record.Issue.TakenBack), which is what makes it a root no tree adopts.
 	seedAt(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "todo",
 		DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4}, phase.Done)
@@ -40,7 +38,6 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 		applyMirrored(t, pool, engine, id, intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: seq,
 			Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, Rank: "Z", HandedOver: true})
 	}
-	// read applies what the seed's executor reads of a parent R1's path is closed on.
 	read := func(id string, seed record.ReparentSeed) {
 		t.Helper()
 		applyMirrored(t, pool, engine, id, intake.ReparentRead{Issue: "LEGION-500", Parent: seed.Parent, Tree: seed.Tree, Ran: seed.Ran})
@@ -66,7 +63,6 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 		t.Fatalf("the notices to the tree of LEGION-208 = %q, want the one the issue was told", told)
 	}
 
-	// An edit of the issue that leaves it under the same parent says nothing new.
 	reparent("edited-under-208", "LEGION-208", 6)
 	if again := reparentSeeds(t, pool, "LEGION-500"); len(again) != 1 {
 		t.Fatalf("the re-parent seeds after a second event under the same parent = %#v, want the first alone", again)
@@ -75,14 +71,11 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 		t.Fatalf("the messages after a second event under the same parent = %q, want the first alone", again)
 	}
 
-	// A move under another live tree is another parent, and that tree's architect has not heard it.
 	reparent("moved-under-300", "LEGION-300", 7)
 	seeds = reparentSeeds(t, pool, "LEGION-500")
 	if len(seeds) != 2 || seeds[1].Parent != "LEGION-300" || seeds[1].Tree != "LEGION-300" {
 		t.Fatalf("the re-parent seeds after the move under LEGION-300 = %#v, want a second reading LEGION-300", seeds)
 	}
-	// The first seed's read, run late, names a parent the root is no longer told under: it tells
-	// nothing.
 	read("read-208-late", seeds[0])
 	read("read-300", seeds[1])
 	if moved := dispatchMessages(t, pool, "LEGION-500"); len(moved) != 2 || !strings.Contains(moved[1], "LEGION-300") {
@@ -177,8 +170,6 @@ func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 	}
 }
 
-// seedLiveRoot records a root of a live tree: admitted in its slot, its gate open, planning
-// (seedAt).
 func seedLiveRoot(t *testing.T, pool *pgxpool.Pool, key string, slot int) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -187,19 +178,16 @@ func seedLiveRoot(t *testing.T, pool *pgxpool.Pool, key string, slot int) {
 	seedSlot(t, pool, record.Slot{Issue: key, Index: slot, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
-// dispatchMessages is the body of every message the daemon has queued for issue, oldest first.
 func dispatchMessages(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, "select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id", issue)
 }
 
-// noticeReasons is the reason of every notice the daemon has queued for issue's architect.
 func noticeReasons(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 order by id", issue)
 }
 
-// reparentSeeds is every re-parent seed the outbox holds for issue, oldest first.
 func reparentSeeds(t *testing.T, pool *pgxpool.Pool, issue string) []record.ReparentSeed {
 	t.Helper()
 	var seeds []record.ReparentSeed
@@ -234,7 +222,6 @@ func outboxStrings(t *testing.T, pool *pgxpool.Pool, query, issue string) []stri
 	return got
 }
 
-// toldParent is the parent the issue's record says it was told it stays its own tree under.
 func toldParent(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	var issue *record.Issue
@@ -249,7 +236,6 @@ func toldParent(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return issue.ToldParent
 }
 
-// treeOf is the tree the record puts key in.
 func treeOf(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	var issue *record.Issue

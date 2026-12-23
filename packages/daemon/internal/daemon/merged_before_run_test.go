@@ -67,14 +67,6 @@ func TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMer
 	})
 }
 
-// mergedBeforeItsRunToVerifying makes the rig of one issue, ACME-1, in a project that runs a
-// production check, with doneByChecksBothChecks as its Verification document, on pull request #41
-// at its head, which GitHub merged as M before the boot and whose merged row in the store names
-// base as its base (mergedBeforeTheBoot). It publishes GitHub's closed of the merge and waits for
-// the daemon to apply it, then walks the issue from its first step through its retro, and checks it
-// stands in verifying, status testing, with no slot, and that no merger was launched. It answers the
-// rig and a moment before the sign-off, the move that took the merge: no read of the issue's checks
-// began before it.
 func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig, time.Time) {
 	t.Helper()
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
@@ -123,9 +115,6 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 	return r, entered
 }
 
-// mergedBeforeItsRunSnapshot is nil where merge, the walk's issue's merge snapshot, names pull
-// request #41 at its head, merged as M into main on acme/widgets at GitHub's merged_at of it, and
-// says what differs otherwise.
 func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {
 	want := record.Merge{Number: doneByChecksPull, Head: stepRecordsHead, SHA: doneByChecksMergeCommit, Base: "main", Repo: liveRepo}
 	pull, _ := r.standIn.pullRequest(doneByChecksPull)
@@ -137,10 +126,6 @@ func mergedBeforeItsRunSnapshot(r *doneByChecksRig, merge record.Merge) error {
 	return nil
 }
 
-// readsItsMergeAndOpensItsProductionCheck is the walk's issue waiting in verifying on its merge, M:
-// the first read of its checks that began after entered names M as main's merge commit,
-// close-wait.md names M, and the tester is told look 1 of the production check, which stands open
-// at generation 1 at M once that look's turn ends with no report.
 func readsItsMergeAndOpensItsProductionCheck(r *doneByChecksRig, entered time.Time) {
 	t := r.t
 	t.Helper()

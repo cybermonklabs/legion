@@ -18,21 +18,12 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The packages that say what register_plan and stop_task answer of their own: this one, whose
-// plan.go holds the two routes and the functions that write their refusals (writeFailure), the
-// workflow, whose planGiven and taskStopped decide each fact the routes commit, and intake, whose
-// constructors write each refusal the workflow answers with. Of this package only plan.go is
-// read: the refusals of the helpers every architect route shares (the grant's redemption, the
-// body's decoding, the fact's intake) are no part of this census, since they are no answer of these
-// two routes alone.
 const (
 	planRouteFile     = "plan.go"
 	planRouteWorkflow = "../workflow"
 	planRouteIntake   = "../intake"
 )
 
-// historyEntry opens an entry of version.go's contract history: `// <n>: ` at the start of a
-// comment line.
 var historyEntry = regexp.MustCompile(`(?m)^// \d+: `)
 
 // Every refusal code register_plan and stop_task answer of their own is named in an entry of the
@@ -60,8 +51,6 @@ func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 		t.Fatal("version.go holds no `// <n>: ` entry: the contract history could not be read")
 	}
 	history := string(source[first[0]:])
-	// An entry after the numbered ones is a file of its own, whose text is the rest of the history
-	// (contracts.go).
 	entries, err := filepath.Glob("contract_[0-9]*_*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -85,28 +74,16 @@ func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 	t.Logf("codes the two routes answer of their own, each held to the history of version.go and %d entry files: %v", len(entries), codes)
 }
 
-// codeCensus is the type-checked source of this package, the workflow and intake: each function
-// the census may walk into, which is every function of the workflow and of intake and each
-// function of this package's plan.go.
 type codeCensus struct {
 	fset  *token.FileSet
 	funcs map[*types.Func]censusFunc
 }
 
-// censusFunc is one function the census may walk into: its declaration and the type information of
-// its package.
 type censusFunc struct {
 	decl *ast.FuncDecl
 	info *types.Info
 }
 
-// loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
-// go command it runs works in the checkout's directory of this package (testcheckout): under
-// Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
-// refuses. NeedImports lists each package's imports, which is how PrintErrors reaches them:
-// go/packages type-checks an import that has no export data from its source and keeps that
-// import's errors on the import, so without it a type error in a package these import is never
-// counted.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	config := &packages.Config{
@@ -150,8 +127,6 @@ func loadCodeCensus(t *testing.T) codeCensus {
 	return census
 }
 
-// named is each function of the package named pkg whose name is one of names, and fails where one
-// is missing.
 func (c codeCensus) named(t *testing.T, pkg string, names ...string) []*types.Func {
 	t.Helper()
 	var found []*types.Func
@@ -169,14 +144,6 @@ func (c codeCensus) named(t *testing.T, pkg string, names ...string) []*types.Fu
 	return found
 }
 
-// reached is every code a function reachable from start writes, walking each static call and each
-// call of an interface method into every function of the census that implements it:
-//
-//   - the Code of a Failure, PlanRefusal or Refusal literal (refusalType);
-//   - the argument of each call for a string parameter named code, as writeFailure's, the
-//     workflow's refused and intake's staleGeneration take one, whatever the callee.
-//
-// Each of those expressions is read by code, which fails where it cannot say what code it is.
 func (c codeCensus) reached(t *testing.T, start []*types.Func) []string {
 	t.Helper()
 	seen := map[*types.Func]bool{}
@@ -221,9 +188,6 @@ func (c codeCensus) reached(t *testing.T, start []*types.Func) []string {
 	return codes
 }
 
-// callees is the function a call names where it is static (typeutil.StaticCallee), and for a call
-// of an interface method the method itself and each function of the census that implements it; a
-// call of a function value names nothing.
 func (c codeCensus) callees(info *types.Info, call *ast.CallExpr) []*types.Func {
 	if callee := typeutil.StaticCallee(info, call); callee != nil {
 		return []*types.Func{callee.Origin()}
@@ -254,14 +218,6 @@ func (c codeCensus) callees(info *types.Info, call *ast.CallExpr) []*types.Func 
 	return callees
 }
 
-// code is the refusal code expr names, read from the type checker. A compile-time string constant
-// is its value, written as a literal or as a constant of any package. Two other forms carry a code
-// another expression of the census produces, and are read as no code of their own: a parameter
-// named code of the function expr stands in, whose callers' arguments reached reads at each call;
-// and the Code field of another refusal (refusalType), as writeRefusal passes on the one the
-// workflow decided. Any other expression fails the census, naming its file and line, since a code
-// the census cannot say is no code it can hold to the history, and reading it as no code would
-// pass a refusal no entry names.
 func (c codeCensus) code(t *testing.T, fn censusFunc, expr ast.Expr) []string {
 	t.Helper()
 	if value := fn.info.Types[expr].Value; value != nil && value.Kind() == constant.String {
@@ -283,7 +239,6 @@ func (c codeCensus) code(t *testing.T, fn censusFunc, expr ast.Expr) []string {
 	return nil
 }
 
-// parameterOf is whether variable is a parameter of fn.
 func parameterOf(fn censusFunc, variable *types.Var) bool {
 	for _, field := range fn.decl.Type.Params.List {
 		for _, name := range field.Names {
@@ -295,8 +250,6 @@ func parameterOf(fn censusFunc, variable *types.Var) bool {
 	return false
 }
 
-// refusalType is whether typ, or what it points to, is one of the answers that carry a refusal's
-// code: this package's Failure and PlanRefusal, and intake's Refusal.
 func refusalType(typ types.Type) bool {
 	if pointer, ok := types.Unalias(typ).(*types.Pointer); ok {
 		typ = pointer.Elem()

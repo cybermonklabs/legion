@@ -13,7 +13,6 @@ import (
 // closes the connections forwarded so far and forwards new ones; Cut also refuses new ones, closing
 // each connection it accepts at once, so a client stays disconnected until Restore.
 type CutProxy struct {
-	// Addr is the proxy's host:port on loopback.
 	Addr    string
 	mu      sync.Mutex
 	conns   []net.Conn

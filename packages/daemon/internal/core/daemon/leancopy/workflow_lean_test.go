@@ -122,8 +122,6 @@ func TestLean_wrapped_outage_ask_outside_bound(t *testing.T) {
 	workflowRun.Check(t, "Daemon.WorkflowWitness.wrapped_outage_ask_outside_bound")
 }
 
-// routeFaults are the planted wrong routes of the acceptance review: each module refutes a routed
-// statement by a concrete run, and its control shows the copy answers otherwise on that run.
 var (
 	routeOwnerOnly = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteOwnerOnly",
 		"Daemon.Faults.RouteOwnerOnly.owner_only_breaks_workflow_obligation_created",

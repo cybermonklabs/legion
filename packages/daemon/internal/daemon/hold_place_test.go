@@ -17,11 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// slotTakenLine is what admission logs as an issue takes one of the cap's slots (admit's logSlot).
 const slotTakenLine = "admission: slot taken"
 
-// heldRuntimeTick applies a controller tick through the runtime's own handler pair, which is one
-// admission pass over the whole waiting line.
 func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "controller", eventID, intake.ControllerTick{}, w.handlers...); err != nil {
@@ -29,7 +26,6 @@ func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 	}
 }
 
-// waitingLine is the line the state route serves, in its order.
 func waitingLine(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var line []string
@@ -90,9 +86,6 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 			waitingLine(t, pool), want)
 	}
 
-	// The boot holds the roots its catch-up will read, in the reconcile's own transaction, and
-	// then makes its admission pass: the pass breaks at the held root, so the one behind it takes
-	// nothing and both keep their places.
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.holdForCatchUp(context.Background(), tx)
 	}); err != nil {
@@ -109,8 +102,6 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 		t.Fatalf("the line under the hold = %v, want %v: a held root keeps its place", waitingLine(t, pool), want)
 	}
 
-	// The catch-up is the hold's own release: it reads the root's window, releases it and applies
-	// the fact admission decides it on, all in the boot's own path.
 	if err := w.catchUpAwaiting(context.Background()); err != nil {
 		t.Fatalf("catch up the held root: %v", err)
 	}

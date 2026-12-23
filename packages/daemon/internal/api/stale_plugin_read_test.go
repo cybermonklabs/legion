@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// failedInstallRead is the line the stale-caller refusal writes for a read of whether a claim's
-// launch installs a plugin that failed (staleClaim).
 const failedInstallRead = "api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin"
 
 // A read of whether a stale claim's launch installs a plugin that fails while its caller waits is

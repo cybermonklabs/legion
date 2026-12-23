@@ -1,8 +1,5 @@
 package daemon
 
-// A whole daemon over a database whose connection breaks under one claim write (INFRA-1132): a
-// real pool, a real worker stream, a real claim, and a turn the agent really starts.
-
 import (
 	"context"
 	"log/slog"
@@ -46,8 +43,6 @@ import (
 // login would end another test's connection.
 func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	t.Parallel()
-	// A database of this test's own, and a pool of its own on it: the reads below and the kill go
-	// over a connection the daemon does not own and the kill does not end.
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
@@ -58,8 +53,6 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, daemonBuilt), slog.New(slog.NewJSONHandler(logs, nil)))
 
-	// One claim, driven to a turn start as a worker drives it: the operator spawns it, its shim
-	// connects over the worker stream, its agent registers and says it is ready.
 	spawn := architect()
 	token := d.spawn(spawn)
 	launch := lastLaunch(t, rt, token)
@@ -73,9 +66,6 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 		return storedClaimState(t, pool, token) == supervise.StateReady
 	})
 
-	// The test holds the claim's row, so the turn start's write waits on it inside its
-	// transaction, and the daemon's one backend is ended, by its application name alone, while it
-	// waits there.
 	ctx := context.Background()
 	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -86,8 +76,6 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 		t.Fatalf("hold the claim's row: %v", err)
 	}
 
-	// The agent starts a turn. The claim stands working in the daemon's memory; its write waits on
-	// the row, its connection is ended under it, and the row is behind what memory holds.
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the turn start's claim write to wait on the claim's row", func() bool {
 		return daemonBackends(t, pool, application, lockwaittest.Waiting) == 1
@@ -105,35 +93,23 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 		t.Fatalf("the row reads %s straight after the broken write, want the ready row it left", got)
 	}
 
-	// The claim's next decision makes the write the database did not take. A second agent_start is
-	// a turn already in flight, which the table ignores — the repair at the head of the decision is
-	// the whole of what this drives.
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the claim to read working in the database", func() bool {
 		return storedClaimState(t, pool, token) == supervise.StateWorking
 	})
-	// The line is waited for rather than read once: the row and the line are written by the one
-	// decision but not in one step, so a loaded machine can serve the working row to the wait
-	// above before the line reaches the log (measured on 2026-11-14, under another Go suite of
-	// this pod, where this read failed at 0.59s and the line stood in the log it printed).
 	testwait.Eventually(t, "the daemon to log the claim write it made for the broken connection", func() bool {
 		return strings.Contains(logs.String(), loggedMessage(owedWriteMadeLine))
 	})
 
-	// No daemon was restarted: the one boot this test started is the one that wrote the row.
 	if count, _ := boots(t, cfg); count != 1 {
 		t.Fatalf("the project records %d boots, want the one: the claim caught up with no restart", count)
 	}
 }
 
-// daemonDSN is the database pool holds, as the daemon under test is given it: the test's own
-// database, with the application name the kill selects on, one connection, and a health check far
-// enough away that the pool never replaces that connection on its own.
 func daemonDSN(t *testing.T, pool *store.Pool, application string) string {
 	t.Helper()
 	dsn, err := url.Parse(pool.Config().ConnString())
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's DSN does not parse")
 	}
 	query := dsn.Query()
@@ -144,10 +120,6 @@ func daemonDSN(t *testing.T, pool *store.Pool, application string) string {
 	return dsn.String()
 }
 
-// terminateDaemonBackends ends every backend whose application name is application, on the test's
-// own connection, and answers how many it ended. It selects on that name and on nothing else: the
-// name is this test's alone, and a kill by database or by login would end the connections of
-// whatever else runs against the same PostgreSQL.
 func terminateDaemonBackends(t *testing.T, pool *store.Pool, application string) int {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -168,8 +140,6 @@ func terminateDaemonBackends(t *testing.T, pool *store.Pool, application string)
 	return count
 }
 
-// storedClaimState is token's state as the database holds it, read on the test's own connection:
-// what the daemon's memory holds is no part of this test's question.
 func storedClaimState(t *testing.T, pool *store.Pool, token claim.Token) supervise.ClaimState {
 	t.Helper()
 	var state supervise.ClaimState

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// storedAgentNames is the name of each stored step of task in plan, in the order of its places.
 func storedAgentNames(t *testing.T, plan *record.StoredPlan, task string) []claim.Agent {
 	t.Helper()
 	if plan == nil {
@@ -37,8 +36,6 @@ func TestAStoredStepIsNamedForItsRole(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 
 		got := storedAgentNames(t, planStandingOf(t, pool, engine, root.Key, root.Generation).plan, defaultTask)
-		// The default steps are todaysStoredSteps: four of them each named for its role, and the
-		// owner's acceptance, whose agent is the issue's own architect, with no name.
 		if want := []claim.Agent{"planner", "implementer", "tester", "reviewer", ""}; !slices.Equal(got, want) {
 			t.Fatalf("the default steps of %s are stored with the names %q, want %q, each its role's and none for the owner's", root.Key, got, want)
 		}

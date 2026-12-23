@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// forkHeadSHA is the head of the fork's pull request a test's handoffGitHub lists.
 const forkHeadSHA = "f0f0000000000000000000000000000000000f0f"
 
 // The implementer's completion reads the open pull requests on the issue's branch through

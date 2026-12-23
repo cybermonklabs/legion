@@ -33,24 +33,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonAccount is the ServiceAccount whose projected token the daemon presents in these tests, and
-// daemonServices the hub's BROKER_NATS_SERVICES: that account under a daemon/-/* entry, which the
-// auth service answers with natsgrant.Daemon() whole. daemonUser is the user it admits the daemon's
-// connection as (its decision's name), which /connz?auth=true reports as that connection's
-// authorized user.
 const (
 	daemonAccount  = "system:serviceaccount:legion-example:legion-daemon"
 	daemonServices = "daemon/-/*=" + daemonAccount
 	daemonUser     = "daemon/" + daemonAccount
 )
 
-// connectTimeout bounds a connect's dial and handshake, which here wait on the auth service's
-// decision: room for a loaded machine, as natscred's rig tests leave their connects.
 const connectTimeout = 10 * time.Second
 
-// readServiceToken is these tests' verifier of the daemon's token in the broker's place
-// (testnatscallout.Verifier): the account, issue and expiry the unsigned token names, read
-// unverified, as natscred's rig reads a platform token (natscred/rig_test.go, readPlatformToken).
 func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -70,16 +60,11 @@ func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, t
 	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
 }
 
-// refusingVerifier is readServiceToken behind a count of refusals still to make: it refuses that
-// many of the tokens it is given next, as the broker refuses a token while it cannot read the key
-// set of the token's issuer, and reads every other one. The auth service asks it on goroutines of
-// its own.
 type refusingVerifier struct {
 	mu     sync.Mutex
 	refuse int
 }
 
-// refuseNext makes the verifier refuse the next n tokens it is given.
 func (v *refusingVerifier) refuseNext(n int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -99,9 +84,6 @@ func (v *refusingVerifier) verify(ctx context.Context, raw string) (string, bool
 	return readServiceToken(ctx, raw)
 }
 
-// writeToken writes token to path as the kubelet writes a projected token: whole, to a file of its
-// own beside path, renamed over the one before, so no reader reads a part of it. The mode is a
-// projected token's, 0644, which nothing that reads the token holds against it.
 func writeToken(t *testing.T, path, token string) {
 	t.Helper()
 	next := path + ".next"
@@ -113,8 +95,6 @@ func writeToken(t *testing.T, path, token string) {
 	}
 }
 
-// tokenFile is a file of its own under t's temporary directory holding token, written as
-// writeToken writes it.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -122,10 +102,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// connectService is natsauth.ConnectService of the token in file, under the configuration key, to
-// hub, named for t, with the options the daemon's workflow gives it (LogEvents into logs, or
-// nowhere when logs is nil, and ReconnectForever) and connectTimeout, then options; it is closed
-// when t ends, and a connect that fails fails t with the auth service's log.
 func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *lockedBuffer, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	var sink io.Writer = io.Discard
@@ -141,17 +117,12 @@ func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *l
 	return conn
 }
 
-// hubConnection is one client connection as the hub's monitoring endpoint reports it with
-// auth=true: the user it was authorized as, which for a client the auth service admitted is the
-// name its decision gave (daemon/<account> for a daemon entry), and for a static user its public
-// key (testnatscallout.Hub.StaticKeys).
 type hubConnection struct {
 	CID            uint64 `json:"cid"`
 	Name           string `json:"name"`
 	AuthorizedUser string `json:"authorized_user"`
 }
 
-// hubConnections is every client connection the hub's monitoring endpoint lists at /connz?query.
 func hubConnections(t *testing.T, hub *testnatscallout.Hub, query string) []hubConnection {
 	t.Helper()
 	monitor := hub.MonitorURL()
@@ -175,8 +146,6 @@ func hubConnections(t *testing.T, hub *testnatscallout.Hub, query string) []hubC
 	return connz.Connections
 }
 
-// authorizedAs is the user the hub authorized conn's open connection as, read from its monitoring
-// endpoint by the client id the server gave that connection.
 func authorizedAs(t *testing.T, hub *testnatscallout.Hub, conn *nats.Conn) string {
 	t.Helper()
 	cid, err := conn.GetClientID()
@@ -190,9 +159,6 @@ func authorizedAs(t *testing.T, hub *testnatscallout.Hub, conn *nats.Conn) strin
 	return listed[0].AuthorizedUser
 }
 
-// decidedConnections is each connection the hub lists at /connz?auth=true&state=all, open or
-// closed, but its two static users' (testnatscallout.Hub.StaticKeys: the admin's and the auth
-// service's own): every connection the auth service decided, by the client id the server gave it.
 func decidedConnections(t *testing.T, hub *testnatscallout.Hub) map[uint64]hubConnection {
 	t.Helper()
 	static := hub.StaticKeys()
@@ -205,8 +171,6 @@ func decidedConnections(t *testing.T, hub *testnatscallout.Hub) map[uint64]hubCo
 	return decided
 }
 
-// requireEveryDecidedConnectionIsTheDaemon fails t naming each of decided that the hub authorized
-// as anyone but the daemon (daemonUser).
 func requireEveryDecidedConnectionIsTheDaemon(t *testing.T, decided map[uint64]hubConnection) {
 	t.Helper()
 	for _, each := range decided {
@@ -217,10 +181,6 @@ func requireEveryDecidedConnectionIsTheDaemon(t *testing.T, decided map[uint64]h
 	}
 }
 
-// requirePresentedInOrder fails t unless every token the auth service was given (given) is one of
-// held, the tokens the file held in the order it held them, and they were given in that order:
-// each CONNECT presented the token the file held when it read it, and none made after a rewrite
-// presented a token from before it.
 func requirePresentedInOrder(t *testing.T, given []string, held ...string) {
 	t.Helper()
 	last := 0
@@ -238,7 +198,6 @@ func requirePresentedInOrder(t *testing.T, given []string, held ...string) {
 	}
 }
 
-// presentations is how many of given are token.
 func presentations(given []string, token string) int {
 	n := 0
 	for _, each := range given {
@@ -249,7 +208,6 @@ func presentations(given []string, token string) int {
 	return n
 }
 
-// linesNaming is each line of text that holds every one of words, case aside.
 func linesNaming(text string, words ...string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(text, "\n") {
@@ -261,8 +219,6 @@ func linesNaming(text string, words ...string) []string {
 	return lines
 }
 
-// permissionRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined.
 func permissionRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
@@ -345,8 +301,6 @@ func TestTheDaemonServiceTokenFileResolvesByItsKeyThenItsVariable(t *testing.T) 
 	})
 }
 
-// seedNamed is which of seeds (each by its name) seed is, so a failure says which seed a
-// credential presents without printing it.
 func seedNamed(seed string, seeds map[string]string) string {
 	if seed == "" {
 		return "no seed"
@@ -579,8 +533,6 @@ func TestTheDaemonServiceTokenIsRefusedBesideANATSURLWithUserinfo(t *testing.T) 
 	})
 }
 
-// createNotificationStream creates ENVOY_NOTIFICATIONS, the daemon's stream, as the hub's admin,
-// as the daemon's grant tests create it (internal/daemon's createDaemonNotificationStream).
 func createNotificationStream(t *testing.T, admin *nats.Conn) {
 	t.Helper()
 	js, err := jetstream.New(admin)
@@ -707,11 +659,6 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	})
 }
 
-// keeperBound is how long a test waits for natscred's keeper to move a connection to a later
-// token: it wakes ServiceRenewBefore before the token it presented lapses, two seconds after the
-// test began here, reads the file each second and reconnects once its probe is admitted, so a few
-// seconds suffice, and the bound leaves a loaded machine room. It is far inside the first token's
-// life, which is what a keeper that never runs is measured against.
 const keeperBound = 30 * time.Second
 
 // Every connection a service-token connection opens presents the token its file holds at that
@@ -757,8 +704,6 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 	if refused := hub.Refused(t, "no_credential"); refused != 0 {
 		t.Errorf("the auth service refused %d connections as no_credential, want none\n%s", refused, hub.ServiceLog())
 	}
-	// The server moves a closing connection to its closed list on a goroutine of its own, so the
-	// inventory is read until it lists a connection for each token given, or a while has passed.
 	var decided map[uint64]hubConnection
 	testwait.Holds(connectTimeout, 50*time.Millisecond, func() bool {
 		decided = decidedConnections(t, hub)
@@ -832,12 +777,6 @@ func TestAServiceTokenConnectionRetriesARefusedReconnectThroughTheAuthService(t 
 	requirePrintsNoCredential(t, "the daemon's log", logs.String(), []printedCredential{{"the token", token}})
 }
 
-// startAttempt is the start's attempt at its first NATS connect, as internal/daemon's
-// readinessAttempt makes it over workflow.connect: dial, and an error the credential waits out
-// (Credential.WaitsOut) is transient, logged with its text and tried again, and every other is a
-// refusal. It counts each attempt in attempts and closes a connection it made when t ends; past
-// limit attempts it ends the run's context through stop, so a wait that never stops fails the
-// test rather than hanging it.
 func startAttempt(t *testing.T, credential natsauth.Credential, attempts *int, limit int, stop context.CancelFunc, dial func() (*nats.Conn, error)) func(context.Context) bootprobe.Outcome {
 	return func(context.Context) bootprobe.Outcome {
 		*attempts++

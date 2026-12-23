@@ -13,25 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// statusWriteIDsVersion is the version of 20261207052802_status_write_ids, the migration this file
-// tests, so the test can migrate through everything before it whatever lands beside it. Its header
-// carries the way back of the release that keeps the identities of a next change's writes.
 const statusWriteIDsVersion = 20261207052802
 
-// statusWriteIDsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const statusWriteIDsRelease = "the release that keeps the identities of a next change's writes"
 
-// statusRowKindsBeforeTheIdentities is record.StatusRowKinds as the release before this one lists
-// it: every kind of status row but the next change's todo, next-change-todo. It is a copy because
-// that release's list is not in the tree. That release refuses a status row whose kind is not
-// among them (record.validateOutboxPayload), at every attempt.
 var statusRowKindsBeforeTheIdentities = []record.StatusRowKind{"ordinary", "person-handover", "reassert", "hand-over", "close"}
 
-// decodedBeforeTheIdentities is the status write the release before this one reads from row, or
-// the error with which it refuses the row: the strict decode of a status row's payload
-// (record.DecodeOutboxPayload, DisallowUnknownFields), and a kind among the ones that release
-// knows (statusRowKindsBeforeTheIdentities).
 func decodedBeforeTheIdentities(row record.OutboxRow) (record.StatusWrite, error) {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -133,12 +120,9 @@ func TestTheStatusWriteIDsMigrationAndItsWayBack(t *testing.T) {
 		name, kind, issue, payload string
 		attempts                   int
 		lastError                  string
-		// writeID and readSeq are the identity of the row's write, none for an empty writeID.
-		writeID string
-		readSeq int64
-		// rollsBack marks the row the way back for LEGION changes: every other row stays as it
-		// was queued.
-		rollsBack bool
+		writeID                    string
+		readSeq                    int64
+		rollsBack                  bool
 	}{
 		{name: "LEGION's next change's todo", kind: "dispatch_status", issue: "LEGION-208", payload: nextChangeTodo, attempts: 2,
 			lastError: "set Dispatch issue LEGION-208 to todo: Dispatch answered 503", writeID: "3d6f0b7e-2c41-4a95-b8e3-5f1a9c0d7e26", readSeq: 12,
@@ -165,8 +149,6 @@ func TestTheStatusWriteIDsMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("the release before decoding %s = nil; the control wants its refusal, or this test cannot see the rows the way back exists for", q.name)
 		}
 	}
-	// standing is each row as the way back must leave it but its payload, each payload as it was
-	// queued, and each identity.
 	const standing = `select concat_ws(' ', id, kind, issue, attempts, next_at, last_error, lease_token) from outbox order by id`
 	const payloads = `select payload::text from outbox order by id`
 	const identities = `select concat_ws(' ', write_id, issue, outbox_row, read_seq, coalesce(matched_seq::text, 'unmatched'), key_round) from status_write_ids order by write_id`

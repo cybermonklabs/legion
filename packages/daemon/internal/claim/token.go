@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// roleGrammar is the name of a role a deployment defines, at most 32 bytes: the role grammar of
-// Dispatch's step record (packages/envoy/internal/dispatch/workflowstore/write.go), which each of
-// Legion's six matches. An agent's name, the last part of its token, takes the same grammar, since
-// an agent is named for a role.
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // ProjectKeyPattern is a Dispatch project key, the contract's PROJECT_KEY_PATTERN
@@ -23,22 +19,11 @@ const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 const ProjectKeyPattern = `^[A-Z][A-Z0-9]{1,9}$`
 
 var (
-	// issueKey is a Dispatch issue key, the one shape an issue has (DISPATCH_KEY_PATTERN in
-	// packages/contracts/src/legion-roles.ts).
-	issueKey = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-([0-9]+)$`)
-	// projectKey is ProjectKeyPattern compiled.
-	projectKey = regexp.MustCompile(ProjectKeyPattern)
-	// projectToken is a project as a token spells it (PROJECT_TOKEN in
-	// packages/contracts/src/legion-roles.ts).
+	issueKey     = regexp.MustCompile(`^([A-Z][A-Z0-9]*)-([0-9]+)$`)
+	projectKey   = regexp.MustCompile(ProjectKeyPattern)
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
-	// roleName is the role grammar (IsRoleName), and an agent's name (AgentToken).
-	roleName = regexp.MustCompile(`^` + roleGrammar + `$`)
-	// agentToken is the token of a claim of an issue, the shape AgentToken builds and the split of
-	// Envoy's legionclaim (CutClaimToken): the issue's part, `legion-<project>-<issue project,
-	// lowercased>-<number>`, then "-" and the agent's name. Neither a project token nor an issue
-	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
-	// agent's name is the rest, which can hold dashes of its own (`code-checker`, `implementer-2`).
-	agentToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
+	roleName     = regexp.MustCompile(`^` + roleGrammar + `$`)
+	agentToken   = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(` + roleGrammar + `)$`)
 )
 
 // Roles are Legion's six roles, in the order of the default steps (each task names its own). A
@@ -269,8 +254,6 @@ func (t Token) IssueKey() (string, bool) {
 	return strings.ToUpper(key), true
 }
 
-// isAgentName reports whether name can name an agent of an issue. It uses the role grammar
-// and excludes the same reserved names as IsRole.
 func isAgentName(name Agent) bool {
 	return IsRole(Role(name))
 }
@@ -288,11 +271,6 @@ func (t Token) Project() (project string, ok bool) {
 	return project, true
 }
 
-// splitClaimPrefix cuts prefix, the issue's part of a claim's token (Cut),
-// `legion-<project>-<issue project, lowercased>-<number>`, into the project token it was built
-// from, its part after `legion-` up to the next "-", and the issue's key as AgentToken lowercased
-// it, everything after that "-". It is the one split of that part: Project, IssueKey and
-// ResolveSlot read it.
 func splitClaimPrefix(prefix string) (project, key string) {
 	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
 	return project, key

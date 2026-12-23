@@ -26,7 +26,6 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	pool := migratedPool(t)
 	counted := testpg.ForProject(pool)
 	ctx := context.Background()
-	// ACME-1 stands done, as its close leaves it.
 	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",
 		Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
 	var seen []DispatchIssue

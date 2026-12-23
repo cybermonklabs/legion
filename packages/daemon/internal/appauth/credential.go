@@ -46,10 +46,8 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 	}
 }
 
-// appMint builds a role's bundle as the App selected for its issue.
 type appMint func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
-// mintAs reads the App's installations and builds the role's bundle.
 func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) appMint {
 	return func(ctx context.Context, app AppRole, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -73,12 +71,6 @@ func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames g
 	}
 }
 
-// walkInstallations is one walk's source (GitHubBundles): source itself, with the owners an App
-// whose leases tell their role (names) is installed on read once for the walk. Such an App's roles
-// each have a bundle of their own, and each build opens with that read (installedLayout), which in
-// token mode is a run of the App's token_command releasing every installation; so the walk asks it
-// once per App. A read that fails is not kept, so the walk's next bundle of that App reads again,
-// as a failed build is not kept either. A walk is one goroutine, so it needs no lock.
 type walkInstallations struct {
 	Source
 	names func(AppRole) bool
@@ -114,7 +106,6 @@ func BundlesOver(credential RoleCredential, apps RoleApps) func() *Bundles {
 	}, apps)
 }
 
-// memosOver memoizes the mint by its App, role and repository.
 func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 	return func() *Bundles {
 		return &Bundles{mint: mint, apps: apps, built: map[bundleKey]ghconfig.Bundle{}}
@@ -123,14 +114,12 @@ func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 
 // Bundles holds the role credentials built during one runtime walk.
 type Bundles struct {
-	mint appMint
-	apps RoleApps
-	// names says which Apps' leases tell their role (leaseRoleNames); nil tells none.
+	mint  appMint
+	apps  RoleApps
 	names func(AppRole) bool
 	built map[bundleKey]ghconfig.Bundle
 }
 
-// bundleKey identifies a bundle in a walk.
 type bundleKey struct {
 	app       AppRole
 	leaseRole string
@@ -167,11 +156,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
 		}
-		// A bundle asked for with no default, as a launch's and an empty-default controller's
-		// refresh ask, records the owners it read only once its mint succeeds, or where there is
-		// no owner to mint: a refused mint would record an owner no replacement pod could be
-		// handed, and the drift read would replace the pod for it at every launch. A named default
-		// records the read before its mint, as every role bundle does (installedLayout).
 		if defaultOwner != "" {
 			installed.record(appRole, owners)
 		}
@@ -194,7 +178,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 	}
 }
 
-// installedLayout reads the App's installed owners and describes their bundle.
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,
 	served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, repo ghrepo.Repository) (bundleLayout, error) {
 	owners, err := installations.InstalledOwners(ctx, appRole)
@@ -240,9 +223,6 @@ type LeftOut struct {
 // NewLeftOut is a record of nothing: every directory is served until a mint of it fails.
 func NewLeftOut() *LeftOut { return &LeftOut{dirs: map[AppRole]map[string]bool{}} }
 
-// record holds what role's mint of the directory dir found: left, that the directory's lease
-// could not be minted, or, false, that the mint answered for it, which clears what an earlier
-// mint recorded.
 func (l *LeftOut) record(role AppRole, dir string, left bool) {
 	if l == nil {
 		return
@@ -262,10 +242,6 @@ func (l *LeftOut) record(role AppRole, dir string, left bool) {
 	l.dirs[role][dir] = true
 }
 
-// left reports that the last mint of dir as one of roles — the App roles of the pod the answer
-// is for — left it out of that role's bundle, so no pod of those Apps created now projects it
-// (GitHubDirs). A pod running one of them is told nothing by what the mints of an App it does
-// not run found.
 func (l *LeftOut) left(dir string, roles []AppRole) bool {
 	if l == nil {
 		return false
@@ -307,12 +283,8 @@ func (l *LeftOut) left(dir string, roles []AppRole) bool {
 // controller route builds a bundle of its own per request (internal/api's
 // controllerGitHubCredential), and no pod's projection is ever compared against that one.
 type Installed struct {
-	mu sync.Mutex
-	// owners holds, per App role, the owner accounts that App's last bundle build read,
-	// lowercased and sorted (record).
+	mu     sync.Mutex
 	owners map[AppRole][]string
-	// proved holds, per App role, the owner accounts the boot's proof of that App's key read, in
-	// the same form (RecordProof).
 	proved map[AppRole][]string
 }
 
@@ -322,9 +294,6 @@ func NewInstalled() *Installed {
 	return &Installed{owners: map[AppRole][]string{}, proved: map[AppRole][]string{}}
 }
 
-// record holds the owners role's App was read installed on by a bundle's build
-// (installedLayout or ControllerCredential), replacing an earlier read. It is the one read
-// a pod is compared against (GitHubDirs); the boot's read is RecordProof's.
 func (i *Installed) record(role AppRole, owners []string) {
 	if i == nil {
 		return
@@ -371,9 +340,6 @@ func (i *Installed) Owners(role AppRole) ([]string, bool) {
 	return slices.Clone(owners), read
 }
 
-// lastRead is the owners role's App was last read installed on, and whether it has been read: by
-// its last bundle build, or, where proofs and no bundle of it has been built yet, by the boot's
-// proof of its key. The caller holds mu.
 func (i *Installed) lastRead(role AppRole, proofs bool) ([]string, bool) {
 	if owners, built := i.owners[role]; built || !proofs {
 		return owners, built
@@ -382,14 +348,6 @@ func (i *Installed) lastRead(role AppRole, proofs bool) ([]string, bool) {
 	return owners, proved
 }
 
-// shared is the owners every one of roles' Apps was last read installed on — their
-// intersection — and whether every one of them has been read at all, by a bundle build or,
-// where proofs, by the boot's proof of its key (lastRead). The set every role of a pod is read
-// against is the one all of its roles' Apps hold, though each role projects its own bundle
-// (sandbox's gitHubBundles), so an owner one of its Apps is not installed on is never asked of
-// such a pod however readily the other App mints it. A role nothing has been read for leaves the
-// answer unknown: a set built without it would name a pod lacking for a directory an App that has
-// never been read may well not hold.
 func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 	if i == nil {
 		return nil, false
@@ -422,8 +380,6 @@ func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	return gitHubDirs(served, renames, installed, left, roles, repo, true)
 }
 
-// gitHubDirs is GitHubDirs and AddressingDirs, which differ only in proofs: whether the boot's
-// proof of an App's key stands in for a bundle of it not built yet (Installed.shared).
 func gitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository, proofs bool) []string {
 	owners, read := installed.shared(roles, proofs)
 	if !read {
@@ -443,16 +399,13 @@ func gitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 	return names
 }
 
-// dirLease names the owner and permission set of a directory's installation-wide token.
 type dirLease struct {
 	read  bool
 	owner string
 }
 
-// scope is the lease cache key for a directory.
 func (d dirLease) scope(role AppRole) scope { return leaseScope(d.read, role, d.owner) }
 
-// mint asks tokens for the lease, as the App role.
 func (d dirLease) mint(ctx context.Context, tokens Tokens, role AppRole) (Lease, error) {
 	if d.read {
 		return tokens.ReadToken(ctx, role, d.owner)
@@ -460,30 +413,18 @@ func (d dirLease) mint(ctx context.Context, tokens Tokens, role AppRole) (Lease,
 	return tokens.Token(ctx, role, d.owner)
 }
 
-// mintBundle renders the installation-wide leases described by layout. A definitive refusal
-// leaves a non-default directory out; a default refusal or transient failure fails the bundle.
 func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.Role, read bool, dflt string, layout bundleLayout, left *LeftOut, log *slog.Logger) (ghconfig.Bundle, error) {
 	if len(layout.owners) == 0 {
 		return ghconfig.Bundle{}, fmt.Errorf("the %s App for %s: %w", appRole, role, runtime.ErrNoGitHubOwner)
 	}
-	// The pairs are the layout's, whatever the mints answer: a pair whose `to` owner is left out
-	// of the bundle stays in the file and is refused where a request routes to that missing
-	// directory, which is the one answer that cannot send a request the wrong owner's token
-	// (ghconfig.Bundle.Pairs).
 	bundle := ghconfig.Bundle{Dirs: make(map[string]ghconfig.Rendered, len(layout.dirs)), Pairs: layout.pairs}
 	how := ""
 	if read {
 		how = "read-only "
 	}
-	// own is the lease the default directory holds, which every directory sharing it holds too:
-	// a configured rename's alias directory shares the lease of the owner the repository moved
-	// to, so the scope is what says whether a failure is the default's, never the name.
 	own := layout.lease(dflt, read).scope(appRole)
 	minted := make(map[scope]ghconfig.Rendered, len(layout.dirs))
 	failed := map[scope]error{}
-	// failures is why each owner left out was, naming it, for a bundle every one of whose
-	// owners was left out (bundleDefault): the names that are no directory's first, then each
-	// left-out scope's error in the layout's order.
 	var failures []error
 	for _, name := range layout.refused {
 		failures = append(failures, noDirectoryName(name))
@@ -527,16 +468,6 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 	return bundle, nil
 }
 
-// bundleDefault is the directory the bundle's GH_CONFIG_DIR names: dflt, the directory the caller
-// asked for, which mintBundle has already failed the bundle for where its lease could not be
-// minted, or, where it asked for none, the first directory the mint answered for, sorted
-// (layout.dirs comes sorted by name).
-//
-// A caller that named none and whose every owner failed has no directory to be served from, and
-// is refused with every owner's failure (failures): a bundle without a default would be refused
-// later as one whose default holds no gh files (ghconfig.Bundle.Validate), long after the asks
-// that could say why. Where every one of those was GitHub refusing the lease, the refusal is
-// ErrNarrowingRefused, as each of them is.
 func bundleDefault(bundle ghconfig.Bundle, appRole AppRole, role claim.Role, dflt string, layout bundleLayout, failures []error) (string, error) {
 	if dflt != "" {
 		return dflt, nil
@@ -550,8 +481,6 @@ func bundleDefault(bundle ghconfig.Bundle, appRole AppRole, role claim.Role, dfl
 		appRole, role, strings.Join(slices.Sorted(maps.Keys(layout.owners)), ", "), errors.Join(failures...))
 }
 
-// dirEntry is the directory's lease, rendered as gh's two files: a mint that fails is the whole
-// directory, which mintBundle leaves out or fails the bundle for.
 func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease) (ghconfig.Rendered, error) {
 	lease, err := hold.mint(ctx, tokens, appRole)
 	if err != nil {

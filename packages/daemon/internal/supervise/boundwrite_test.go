@@ -7,12 +7,8 @@ import (
 	"time"
 )
 
-// boundWriteKey marks a context Deps.BoundWrite made, so a store can tell it from one the
-// machine bounded itself.
 type boundWriteKey struct{}
 
-// boundSeeingStore records, for each claim write a decision makes, whether its context came from
-// Deps.BoundWrite and how long its deadline had left when the write began.
 type boundSeeingStore struct {
 	Store
 	mu   sync.Mutex

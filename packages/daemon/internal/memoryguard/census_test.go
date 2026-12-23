@@ -14,24 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests of the process census (Census, dispatch://INFRA-9324): beside the guard, it lists the
-// pod's processes 2 seconds after each census ends and writes a line for each role at the role's
-// first census of each UTC hour, at each census where the role's process count or its largest
-// command tree passes the hour's high, and at a census that took longer than its rest, through a
-// writer of its own that its loop never waits for, and it ends nothing.
-
-// newCensusOf is a census of pod by classify, at clock's time, writing its lines to log.
 func newCensusOf(pod *fakePod, classify Classifier, clock *fakeClock, log *lineLog) *Census {
 	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
 }
 
-// takeCensus takes one census of c and then writes every line it queued, as Run's writer does.
 func takeCensus(c *Census) {
 	c.take()
 	writeQueued(c)
 }
 
-// writeQueued writes every line c has queued and its writer has not, as Run's writer does.
 func writeQueued(c *Census) {
 	for {
 		select {
@@ -43,7 +34,6 @@ func writeQueued(c *Census) {
 	}
 }
 
-// censusWant is one census line as a test expects it: role "" for the processes of no role.
 type censusWant struct {
 	at                          time.Time
 	role                        string
@@ -55,7 +45,6 @@ type censusWant struct {
 	name                        string
 }
 
-// line is w as the census writes it.
 func (w censusWant) line() string {
 	role, noRole := w.role, "no"
 	if role == "" {
@@ -65,9 +54,6 @@ func (w censusWant) line() string {
 		w.elapsed, w.hourMax, w.dropped, w.root, w.name)
 }
 
-// censusAt is the census line of role at at, of a census that took no time on its clock and
-// dropped no line: its count, its largest tree's count, root pid and root name, and the hour's
-// highs before it, `-` at the role's first census of the hour.
 func censusAt(at time.Time, role string, count, tree int, previousCount, previousTree string, root int, name string) string {
 	return censusWant{at: at, role: role, count: count, tree: tree, previousCount: previousCount, previousTree: previousTree, root: root, name: name}.line()
 }
@@ -217,8 +203,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		firstGit                                  = base + 10000
 	)
 	start := time.Date(2026, 12, 19, 23, 13, 0, 0, time.UTC)
-	// countAt is the implementer's count s seconds after 23:13:00Z: 471 then, 1,066 at 23:16:04Z,
-	// 184 s later, and 1,686 at 23:18:55Z, 355 s later, each second's on the line between.
 	countAt := func(s int) int {
 		if s <= 184 {
 			return 471 + 595*s/184
@@ -278,8 +262,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		count++
 	}
 	nextGit, nextTree := firstGit, 0
-	// addGit starts one git in the next prepare's tree in turn, under one of that tree's own, so a
-	// tree grows as a fan of fetches and index-packs.
 	addGit := func() {
 		members := trees[nextTree]
 		args := fetch
@@ -305,7 +287,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	h.clock.mu.Unlock()
 	h.run()
 	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf})
-	// largest is the largest prepare's count and root, of equal counts the one with the lower pid.
 	largest := func() (int, int) {
 		size, root := 0, 0
 		for _, members := range trees {
@@ -342,8 +323,6 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 		t.Fatalf("the replay ended at %s with %d of the implementer's processes, want 23:18:55Z and 1686", h.clock.Now(), count)
 	}
 
-	// The guard holds its own process once at its start, to learn whether pidfd_open is there
-	// (begin); that is the one process the fake kill may have opened.
 	var opened []int
 	h.signal.mu.Lock()
 	for _, handle := range h.signal.handles {

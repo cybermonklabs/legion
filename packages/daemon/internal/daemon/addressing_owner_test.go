@@ -81,7 +81,6 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	architect(root, supervise.StateWorking)
 	architect(child, supervise.StateWorking)
 	architect(grandchild, supervise.StateWorking)
-	// The whole sentence a child's planner is told, so nothing but the architect it names moved.
 	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
 		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
 		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
@@ -94,11 +93,9 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	told(root, claim.RolePlanner, owns(root))
 	told(root, claim.RoleArchitect, owns(root))
 
-	// The grandchild's architect has failed: a worker on the grandchild is the child's architect's.
 	architect(grandchild, supervise.StateFailed)
 	told(grandchild, claim.RoleTester, owns(child))
 
-	// The child's architect has failed: its planner's next launch is told the architect above it.
 	architect(child, supervise.StateFailed)
 	told(child, claim.RolePlanner, owns(root))
 	told(grandchild, claim.RoleTester, owns(root))

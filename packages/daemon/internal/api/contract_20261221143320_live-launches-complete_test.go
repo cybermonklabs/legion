@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// The live-launches-complete entry's rows of this package's test tables (entryTestRows): a state
-// body whose Dispatch credential carries `liveLaunchesComplete`. narrowingState needs no carry:
-// the state golden it starts from already carries the key, so the entry's band writes its line.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  liveLaunchesCompleteContract,
@@ -15,8 +12,6 @@ func init() {
 	})
 }
 
-// liveLaunchesCompleteState is a state whose Dispatch credential counts one live launch carrying a
-// Dispatch token and says the count is not complete yet.
 func liveLaunchesCompleteState() State {
 	at := time.Date(2026, 12, 21, 14, 33, 20, 0, time.UTC)
 	complete := false

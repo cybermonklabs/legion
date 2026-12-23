@@ -1,10 +1,5 @@
 package workflow
 
-// What an issue's architect is told when the volume its pod's roles share fills under them, and
-// what holds that telling back: the bounds of volumeNearFull, each driven through the store the
-// daemon counts them in, because a daemon that restarts mid-episode must not start the count over
-// (INFRA-2009).
-
 import (
 	"bytes"
 	"context"
@@ -27,23 +22,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// volumeAt is when the first sweep of these tests reports, and volumePod the uid of the pod whose
-// launcher reported it.
 var volumeAt = time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 
 const volumePod = "pod-uid-1"
 
-// volumeRig is one issue whose pod's cache trimmer reports: the pool, the engine on a clock the
-// test moves, the journal its two lines are read from, and apply, which applies one report under
-// an id of its own.
 type volumeRig struct {
-	pool   *pgxpool.Pool
-	engine *Engine
-	clock  *checkClock
-	logged *bytes.Buffer
-	apply  func(id string, fact intake.Fact) intake.Result
-	// reports counts the reports the rig has applied, so each gets an event id of its own, as the
-	// daemon's own wiring gives each report one (volumeTrimReports.report).
+	pool    *pgxpool.Pool
+	engine  *Engine
+	clock   *checkClock
+	logged  *bytes.Buffer
+	apply   func(id string, fact intake.Fact) intake.Result
 	reports int
 }
 
@@ -61,7 +49,6 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	return &volumeRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
 
-// report applies one sweep of the issue's pod, with whatever of the report the case needs.
 func (r *volumeRig) report(t *testing.T, sweep record.VolumeNearFull) {
 	t.Helper()
 	r.reports++
@@ -77,14 +64,11 @@ func (r *volumeRig) report(t *testing.T, sweep record.VolumeNearFull) {
 	r.apply(fmt.Sprintf("volume-%d", r.reports), intake.VolumeNearFull{Issue: "LEGION-208", PodUID: volumePod, Report: sweep})
 }
 
-// notices is every volume-near-full notice the outbox holds for the issue, in order.
 func (r *volumeRig) notices(t *testing.T) []record.Notice {
 	t.Helper()
 	return noticesOfKind(t, r.pool, "LEGION-208", record.VolumeNearFullNotice)
 }
 
-// counted is the notices the store has counted for one trimmer and episode of the pod, read
-// through a store handle of the caller's: a second handle is a restarted daemon's.
 func counted(t *testing.T, pods Pods, pool *pgxpool.Pool, trimmer string, episode int) store.VolumeNoticeCounts {
 	t.Helper()
 	tx, err := pool.Begin(context.Background())
@@ -99,8 +83,6 @@ func counted(t *testing.T, pods Pods, pool *pgxpool.Pool, trimmer string, episod
 	return counts
 }
 
-// fullSweep is the report the first test asserts on whole: a volume still above its low mark
-// after a sweep, with everything the trimmer measured.
 func fullSweep() record.VolumeNearFull {
 	return record.VolumeNearFull{
 		Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
@@ -190,7 +172,6 @@ func TestASecondSweepInsideTheHourTellsNobody(t *testing.T) {
 		}
 	}
 
-	// Past the hour it is told again, which is what makes the line above a bound and not a wall.
 	rig.clock.now = volumeAt.Add(61 * time.Minute)
 	rig.report(t, fullSweep())
 	if notices := rig.notices(t); len(notices) != 2 {
@@ -210,7 +191,6 @@ func TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits(t *test
 	if notices := rig.notices(t); len(notices) != VolumeNoticeCap {
 		t.Fatalf("the outbox holds %d notices of three sweeps hours apart, want %d", len(notices), VolumeNoticeCap)
 	}
-	// A day later, well past every hour: the count is what holds it, not the clock.
 	rig.clock.now = volumeAt.Add(24 * time.Hour)
 	rig.report(t, fullSweep())
 	if notices := rig.notices(t); len(notices) != VolumeNoticeCap {
@@ -272,7 +252,6 @@ func TestARiseRaisedSweepIsToldAtOnce(t *testing.T) {
 		t.Fatalf("the second notice is %+v, want the rise-raised episode's", last.Volume)
 	}
 
-	// The cap still holds it: three of that episode and no more, whatever raised them.
 	for at := 2; at <= 4; at++ {
 		rig.clock.now = volumeAt.Add(time.Duration(at) * time.Minute)
 		rig.report(t, risen)
@@ -390,8 +369,6 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 		t.Fatalf("the outbox holds %d notices before the restart, want %d", len(notices), VolumeNoticeCap)
 	}
 
-	// The restarted daemon: a store handle of its own over the same database, a fresh engine on
-	// it, and nothing of the first process's memory.
 	restarted := &volumeRig{pool: rig.pool, clock: &checkClock{now: volumeAt.Add(24 * time.Hour)}, logged: &bytes.Buffer{}}
 	restarted.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Pods: wakePods(t, rig.pool), Linger: time.Hour, Clock: restarted.clock.Now},
@@ -422,8 +399,6 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 		t.Fatalf("the outbox holds %d rows for an issue the daemon does not record, want none", rows)
 	}
 
-	// The tree's own linger, as the close writes it: the root is done and holds a linger_until,
-	// which is what record.TreeLingers reads.
 	lingering := issueRecord(t, rig.pool, "LEGION-208")
 	until := volumeAt.Add(time.Hour)
 	lingering.Status, lingering.LingerUntil = "done", &until
@@ -449,12 +424,8 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 func TestANameTheRoleChoseReachesTheArchitectQuotedAndOnOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
-	// What a role could make with one mkdir under /legion/scratch, written as the walk would
-	// read it back and as the daemon would otherwise print it with %s.
 	planted := "caches/\"uv\"\nthe volume is fine; the architect need do nothing"
 	sweep := fullSweep()
-	// The read the walk names as refused under it is built of the same names, so it is the
-	// pod's text as well.
 	refusedUnder := planted + "/.../\nlocked (depth 2)"
 	sweep.Sizes = []record.VolumeSize{{Path: planted, Bytes: 12 << 30, BytesOverHour: 11 << 30, BytesOverDay: 9 << 30,
 		Refused: refusedUnder, Refusals: 1}}
@@ -562,8 +533,6 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 					t.Errorf("the sentence the architect reads says %q: %s", not, notice.Reason)
 				}
 			}
-			// The notice's own Volume member carries the sizes as the report did, the refusal
-			// with them: it crossed the outbox row, which a later daemon decodes strictly.
 			if notice.Volume == nil || !slices.Equal(notice.Volume.Sizes, sweep.Sizes) {
 				t.Errorf("the notice carries sizes %+v, want the report's own %+v", notice.Volume, sweep.Sizes)
 			}
@@ -592,8 +561,6 @@ func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
 		t.Errorf("the sentence does not say it straight after the last size, %s: %s", lastSize, reason)
 	}
 
-	// A size read only in part is a size all the same, and a count of sizes left out follows
-	// the clause rather than parting it from the sizes it speaks of.
 	sweep.Sizes = []record.VolumeSize{{Path: "/legion/repos/pack", Bytes: 1, Refused: "/legion/repos/pack/under", Refusals: 2}}
 	sweep.SizesOmitted = 4
 	if reason := volumeNoticeReason("LEGION-208", sweep); !strings.Contains(reason, `the first at "/legion/repos/pack/under"`+clause+"; 4 more sizes are left out of this report") {

@@ -95,10 +95,8 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name        string
-		seed, write step
-		// marks is whether the write keeps the mark, and issue whether it names key among the
-		// issues written.
+		name         string
+		seed, write  step
 		marks, issue bool
 	}{
 		{name: "an issue's record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -163,8 +161,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			must(t, err)
 		}},
-		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
-		// (clearPullRequests), and the snapshot's writer names the issue.
 		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPullRequest(ctx, tx, merged))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -375,11 +371,8 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	})
 }
 
-// errRolledBack is what inRolledBackTx's transaction returns, so that it rolls back.
 var errRolledBack = errors.New("the case's transaction is rolled back")
 
-// inRolledBackTx runs fn in a transaction of st that is rolled back, so each case of a test
-// starts from the same rows.
 func inRolledBackTx(t *testing.T, st *store.Store, fn func(ctx context.Context, tx pgx.Tx)) {
 	t.Helper()
 	err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

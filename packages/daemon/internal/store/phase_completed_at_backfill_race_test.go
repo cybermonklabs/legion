@@ -40,9 +40,6 @@ func TestTheBackfillLeavesARowACompletionTakenBeforeWrote(t *testing.T) {
 	backfillBeside(t, "completion", false)
 }
 
-// backfillBeside runs the backfill on a store of the release before whose implementer's row holds a
-// commit at the zero time, while a writer on another connection takes that row's completion again
-// or clears it: committed while the backfill waits on the row where during is true, else before it.
 func backfillBeside(t *testing.T, write string, during bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -104,8 +101,6 @@ func backfillBeside(t *testing.T, write string, during bool) {
 		done <- err
 	}()
 	if during {
-		// Wait, at testwait's pace, until the migration's backend waits on the writer's row lock. An
-		// apply that ends first stops the wait with no backend read as waiting.
 		waiting := testwait.Until(t, "the migration to wait on the writer's row", func() (int, bool) {
 			if len(done) > 0 {
 				return 0, true

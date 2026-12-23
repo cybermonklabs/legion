@@ -19,37 +19,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// scopedRankBoard starts the step's Dispatch from binary with env, as stampedBoard does (an empty
-// binary is the branch's build), on the package's broker (sharedScratchBroker), where each daemon
-// trades at its boot for a token of its own project alone, as a daemon on dispatch_token_broker
-// does, and where the credentials the test presents itself are minted (rankCredentials). Dispatch
-// still verifies each proof and reads the caller's scope back at the broker. A daemon behind one of
-// the test's proxies signs its proofs for the proxy's URL, which the board's Dispatch takes once the
-// step names the proxy (scratchDispatch.acceptProofsAt).
 func (p *deliveryRankProof) scopedRankBoard(binary string, env []string) (*rankBoardRig, *rankCredentials) {
 	return p.stampedBoard(binary, env...), &rankCredentials{t: p.t}
 }
 
-// rankCredentials are the DPoP-bound credentials the test presents itself, minted on the package's
-// broker.
 type rankCredentials struct {
 	t *testing.T
 }
 
-// scoped is the credential a Legion daemon's own broker entry trades for: it names project alone
-// and acts for the person smoke@example.test.
 func (c *rankCredentials) scoped(project string) (string, func(*http.Request)) {
 	return c.mint(ciphertest.Introspection{Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, Scope: "legion-status"})
 }
 
-// person is the credential a person's own session trades for (personScopedTokenAnswer in
-// Dispatch's API tests): it acts for login under the project scope person and lists no project.
 func (c *rankCredentials) person(login string) (string, func(*http.Request)) {
 	return c.mint(ciphertest.Introspection{Session: "rank-scope-session:" + login, Person: login, ProjectScope: "person"})
 }
 
-// mint has the broker answer a new token with answer, live for an hour and bound to a key of its
-// own, and returns the token and the function that presents it with that key's proof.
 func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*http.Request)) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -61,8 +46,6 @@ func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*h
 	signer := cipherclient.NewDPoPTransport(key, rankCaptureRequest{})
 	present := func(req *http.Request) {
 		toSign := req.Clone(req.Context())
-		// dispatchAnswerWith already sends to the upstream. ReverseProxy's rewrite does the
-		// same before signing. Both proofs therefore name Dispatch's advertised origin.
 		toSign.Header.Set("Authorization", "DPoP "+token)
 		signed, err := signer.RoundTrip(toSign)
 		if err != nil {
@@ -95,10 +78,6 @@ func (p *deliveryRankProof) scopeRefused() {
 	}
 }
 
-// scopeHidden is c-scope's hidden step: a private issue that stands above D and E of A is blocked
-// by D, and A's decision, read with a credential that names A alone, takes no rank from it, as if
-// it did not exist: E stays above D, hidden_inputs is false, and no answer names the private issue
-// or its project.
 func (p *deliveryRankProof) scopeHidden() {
 	board, credentials := p.scopedRankBoard("", nil)
 	a := board.project("A", 1)
@@ -108,12 +87,9 @@ func (p *deliveryRankProof) scopeHidden() {
 	e := a.file("Independent start", 2, nil)
 	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(hidden, e, d)
-	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// initial visibility in the isolated database, as the rank API fixture does.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
 		p.t.Fatal(err)
@@ -124,13 +100,10 @@ func (p *deliveryRankProof) scopeHidden() {
 			sign(req)
 		}
 	})
-	// A's daemon trades for its own project's token and signs each proof for the proxy's URL; the
-	// proxy signs only the test's own requests, which carry token.
 	board.server.acceptProofsAt(proxy.url)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	q.boot()
-	// D and E were both still in triage at boot, so this holder can take the only slot.
 	a.putHolder("Occupied before ranking")
 	a.todo(d, e)
 	state := a.line(e, d)

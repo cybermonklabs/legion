@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// putLine writes version 1 of the plan of issue at its generation: one task, task, waiting at no
-// act, whose steps are the roles of line in order, so each run of a step of it stores the role the
-// line names there (Run.Role, which the run's start reads from the plan rows in force).
 func putLine(t *testing.T, tx pgx.Tx, issue Issue, task string, line ...claim.Role) {
 	t.Helper()
 	steps := make([]PlanStep, len(line))
@@ -34,17 +31,10 @@ func putLine(t *testing.T, tx pgx.Tx, issue Issue, task string, line ...claim.Ro
 		steps)
 }
 
-// stepOf is the place of the step at position, from 1, of task.
 func stepOf(task string, position int) StepPlace {
 	return StepPlace{Task: task, Kind: PlaceStep, Place: position}
 }
 
-// startEntryRun starts the run of place on issue at its generation under token at at, raising entry
-// on it as the start of the role's step raises it on the run it opens (RunStart.Entry, workflow's
-// enter), and answers it as the store reads it back. It ends each open run of the issue first, as
-// that start's settle ends the run the issue stood in. recordtest.SeedEntry seeds one entry where
-// the issue's one task stands; this starts one at the step a test names, so a test can hand a role
-// runs of several steps whose entries order them.
 func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token claim.Token, entry int64, at time.Time) Run {
 	t.Helper()
 	ctx := context.Background()
@@ -378,8 +368,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 			}
 			if one.ChildrenWait != nil {
-				// The wait of a plan of several tasks holds the start of the one task the test
-				// names, read from the store: b, whose step's completion the guard must leave out.
 				owned := *one.ChildrenWait
 				owned.Owner = taskOf(t, tx, one.Key, one.Generation, "b").ID
 				one.SetChildrenWait(&owned)
@@ -390,8 +378,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head", CompletedAt: planGivenAt.Add(2 * time.Minute)}))
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token + "-2",
 				StepTask: "a", StepPlace: 1}))
-			// b's step started first and a's since, each raising the implementer's entry on its run.
-			// A later move ended the other runs; b stays open until it names its pull request.
 			for _, started := range []struct {
 				task  string
 				entry int64
@@ -403,7 +389,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				if started.task == "b" {
 					run = startEntryRun(t, tx, seeded, place, started.claim, started.entry, startedAt)
 				} else {
-					// Starting another task must not end b before its pull request is recorded.
 					var err error
 					run, err = startTestRun(ctx, tx, taskOf(t, tx, one.Key, one.Generation, started.task).ID,
 						place.TaskPlace(), started.claim, "", RunEntry{Entry: started.entry}, startedAt)

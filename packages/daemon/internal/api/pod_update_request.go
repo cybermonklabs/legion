@@ -102,7 +102,6 @@ type PodUpdateRefused struct {
 
 func (r *PodUpdateRefused) Error() string { return r.Message }
 
-// podUpdateRefusal is the status and code each refusal is answered with.
 func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 	switch refusal {
 	case PodUpdateNoClaim:
@@ -124,26 +123,6 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 	}
 }
 
-// issuePodUpdate is the controller's request for the replacement of one issue's pod
-// (PodUpdateRequest). It takes the controller's grant alone, as issues/status does: an
-// architect's or a phase worker's grant is refused `403 CONTROLLER_REQUIRED`. An issue of another
-// project is refused `404 NO_CLAIM` before the daemon is asked anything, since this daemon runs no
-// claim of it. While the daemon's project release holds every start it is refused
-// `409 PROJECT_RELEASED` (releaseRefused), before the pause's refusal: a round asks each role of
-// the pod for a turn and ends in a new pod, which the release holds at every door until the
-// daemon's next boot. While the project is paused it is refused `409 PROJECT_PAUSED`, with the
-// pause that stands, before the daemon is asked anything (refusedForPause): a round would ask
-// each role of the pod for a turn, which a paused project starts for no role but the controller,
-// and could then replace the pod the pause keeps for its stopped roles. Every other answer is the
-// daemon's (Options.RequestPodUpdate): 200 with the round, opened by this request or already open,
-// which a claim of the issue records in the store by then, or a PodUpdateRefused, with a
-// Retry-After header where the refusal names a wait.
-//
-// The round's ask, its bound and its end are the sweep's, as for a round a drift opened: the ask
-// reaches each role at the first sweep that reads the round recorded on its claim, and a round
-// once open is carried to its end whatever the pod's drift says: the replacement of its pod, or
-// its keep where the read of the workspace before the replacement finds work that no branch or
-// tag on origin holds, or fails.
 func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 	var req PodUpdateRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,

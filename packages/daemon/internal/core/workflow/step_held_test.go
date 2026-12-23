@@ -258,8 +258,6 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
 				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
 		}
-		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
-		// record among it, to the step it moves the task to.
 		carried := false
 		for _, e := range effects {
 			carried = carried || e.Kind == EffectOweTask && e.Owe.Place == 3 && e.Owe.Report.Record == "rec-impl" && e.Owe.Report.Body == implBody
@@ -270,21 +268,15 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	}
 }
 
-// heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
-// working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
 	return PullRequest{State: PullRequestOpen, Head: head, Repo: "acme/widgets", Number: 42, Branch: "legion/LEG-7",
 		WorkingCopy: `"$LEGION_WORKSPACE"`}
 }
 
-// heldAt is task a at its implementing step, its pull request open at head, its implementer's step
-// worked under the implementer's own claim.
 func heldAt(head string) State {
 	return with(atImplementing(heldPullRequest(head)), func(s *State) { s.Implementer = cImplementer })
 }
 
-// held is heldAt h1 once the implementer's completion at h2, which the route applied with GitHub
-// unread, was taken at 200 and held.
 func held() State {
 	return with(heldAt("h1"), func(s *State) {
 		s.Applied = []Applied{{Key: "implementer", Report: implBody}}
@@ -294,8 +286,6 @@ func held() State {
 	})
 }
 
-// toldAt is the notice to the owner that the completion at h2 waits on the pull request, which stands
-// open at head.
 func toldAt(id core.EffectID, head string) Effect {
 	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: "pull-request-missing", Task: "a", Place: 2, Why: "LEG-7's implementer completed at h2, and its pull request #42 on acme/widgets legion/LEG-7 is open at " + head +
 		" as the daemon records it, so LEG-7 stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " +
@@ -305,8 +295,6 @@ func toldAt(id core.EffectID, head string) Effect {
 		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}
 }
 
-// pullRequestAt is a pull request event of task a's pr. Whether pr is the task's own pull request is
-// the core's judgement, from the State it applies to (State.OwnsPullRequest).
 func pullRequestAt(at core.Time, pr PullRequest, tells bool) Event {
 	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Tells: tells})
 }
@@ -330,8 +318,6 @@ func heldSequences() []sequence {
 		s.Implementer = cImplementer
 		s.PullRequest = heldPullRequest("h1")
 	})
-	// checkerCompleted is task a at implementing on a step the keyed agent checker started and
-	// completed at h2, its implementer's step now worked under the implementer's own claim.
 	checkerCompleted := with(heldAt("h1"), func(s *State) {
 		s.Tasks[0].Line[1].Claim = cChecker
 		s.Runs[1].Claim = cChecker
@@ -432,9 +418,6 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// A pull request closed without merging ends the hold, at the completion's commit too, as
-			// the close's refusal (TestACloseEndsAHeldCompletion, closed at h2); while the tree lingers
-			// it ends nothing, and the close at the completion's commit moves nothing either.
 			name:    "a pull request closed at the completion's commit moves nothing and ends nothing while the tree lingers",
 			control: "the end of a hold does not read Lingers; or the move on a pull request event does not ask whether the pull request lets an implementation move",
 			start:   lingering,
@@ -443,8 +426,6 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// A pull request merged, into any branch, holds no completion; at its merged head the
-			// completion applies.
 			name:    "the implementer's completion at the head of a pull request merged into another issue's branch moves on to testing",
 			control: "a merge into another issue's branch holds the completion forever; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), stacked),

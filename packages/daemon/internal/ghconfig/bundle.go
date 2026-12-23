@@ -48,13 +48,6 @@ type Bundle struct {
 	Pairs   []ghrepo.Rename
 }
 
-// ownerLogin is a lowercased GitHub login, ghrepo's ownerName lowercased: a letter or digit and
-// then up to 38 letters, digits, hyphens and underscores. An underscore is admitted because a
-// managed user's login ends in `_<shortcode>` (`mona-cat_octo`), and a repository of such an
-// account is one ghrepo parses and the daemon admits an issue on: a rule here narrower than
-// ghrepo's left that issue with no directory for its own repository, so no role of it launched.
-// The 39 characters are GitHub's own bound, which no login exceeds. A login is a path segment
-// under a bundle's root, so nothing else is one.
 var ownerLogin = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
 
 // IsOwner says whether owner is a lowercased GitHub login, and so a directory a bundle may hold.
@@ -305,7 +298,6 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 	if err := modes.MakeDir(root, modes.Dir()); err != nil {
 		return nil, err
 	}
-	// Sorted, so the directories a log line names come in one order.
 	for _, name := range bundle.DirNames() {
 		dirChanged, err := Write(Dir(root, name), bundle.Dirs[name], modes)
 		if err != nil {
@@ -315,10 +307,6 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 			changed = append(changed, name)
 		}
 	}
-	// The pairs file is the root's own, written whether or not the bundle has a pair to route
-	// by: the two wrappers read what a configured rename moved from here and from nowhere else,
-	// and an empty file says that nothing is routed, where a missing one says only that nothing
-	// wrote it.
 	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs), modes); err != nil {
 		return nil, fmt.Errorf("write the gh bundle's %s: %w", PairsFile, err)
 	}
@@ -340,8 +328,6 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 			}
 			continue
 		}
-		// Nothing under an owner's directory but its own two files is the bundle's: a
-		// subdirectory there was cut by a run of before INFRA-2543 for one repository, and goes.
 		ownerDir := Dir(resolved, entry.Name())
 		under, err := os.ReadDir(ownerDir)
 		if err != nil {

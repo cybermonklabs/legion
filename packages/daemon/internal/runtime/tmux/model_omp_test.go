@@ -68,8 +68,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		return out.String(), errOut.String(), err
 	}
 
-	// A session of the profile's own, saved on operator/saved: print mode answers one short turn
-	// through the test's provider and writes the file the pane resumes below.
 	if stdout, stderr, err := run(shellprefix.Word(omp)+" -p 'Reply ok.'", ""); err != nil {
 		t.Fatalf("saving a session: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
 	}
@@ -86,7 +84,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Fatalf("the saved session names no model_change on operator/saved:\n%s", before)
 	}
 
-	// The operator moves the role, as apply.sh does for a running deployment's next pods.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/configured\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -98,11 +95,8 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 	if want := []string{"-e", runtime.SessionExclusiveVariable + "=1"}; err != nil || !slices.Equal(pairs, want) {
 		t.Fatalf("Launch = %q, %v; want the resumed pane's one pair %q", pairs, err, want)
 	}
-	// Every resume below runs in the resumed pane's environment, its one pair included.
 	environ = append(environ, pairs[1])
 
-	// The control, and it runs first: the same command with the flag taken out reads the session's
-	// own pin, which at this point is the one the saving turn wrote and nothing else.
 	without := strings.Replace(inner, " --model @default", "", 1)
 	if without == inner {
 		t.Fatalf("the pane's command carries no --model @default: %s", inner)
@@ -118,8 +112,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the plain control, recorded model changes = %q, want %q", got, want)
 	}
 
-	// The pane's own command, which carries the flag: it answers on the profile's role whatever
-	// the session was pinned to.
 	stdout, stderr, err := run(inner, `{"type":"get_state","id":"1"}`+"\n")
 	if err != nil {
 		t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", inner, err, stdout, stderr)
@@ -131,8 +123,6 @@ func TestTheResumedPaneRunsTheConfiguredModel(t *testing.T) {
 		t.Errorf("after the role-alias resume, recorded model changes = %q, want %q", got, want)
 	}
 
-	// Moving the role back cannot recover the old pin: a later plain resume reads the role-alias
-	// resume's durable replacement.
 	if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("modelRoles:\n  default: operator/saved\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

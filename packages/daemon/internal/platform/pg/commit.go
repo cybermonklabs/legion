@@ -21,7 +21,6 @@ type BeginPool interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// logOf uses a guarded pool's logger, or the default for another BeginPool.
 func logOf(pool BeginPool) *slog.Logger {
 	if layer := layerOf(pool); layer != nil {
 		return layer.logger()
@@ -53,15 +52,9 @@ var ErrJoinOfOtherOptions = errors.New("store: a transaction asked for other opt
 var ErrSavepointNotEnded = errors.New("store: a joined write's savepoint was neither rolled back nor released, so its transaction does not commit")
 
 const (
-	// commitReplyBound is how long a commit waits for its reply after its caller's context ends.
-	commitReplyBound = 1 * time.Second
-	// outcomeReadBound is how long one read of a transaction's outcome may take.
-	outcomeReadBound = 1 * time.Second
-	// outcomePollStep is how often a read asks again while the store says the transaction is in
-	// progress.
-	outcomePollStep = 50 * time.Millisecond
-	// outcomeRetryFirst is how long the watcher waits before its first read; each wait after it
-	// doubles, up to outcomeRetryMax.
+	commitReplyBound  = 1 * time.Second
+	outcomeReadBound  = 1 * time.Second
+	outcomePollStep   = 50 * time.Millisecond
 	outcomeRetryFirst = 1 * time.Second
 	outcomeRetryMax   = 30 * time.Second
 )
@@ -73,8 +66,6 @@ const (
 // reply.
 const CommitSettleBound = commitReplyBound + outcomeReadBound
 
-// afterAcquireKey is the context key a write bound counted from its connection (BoundAfterAcquire)
-// lives under, and afterAcquire is the bound; a nil *afterAcquire is no bound.
 type afterAcquireKey struct{}
 
 type afterAcquire struct{ acquire, write time.Duration }
@@ -105,7 +96,6 @@ func BoundAfterAcquire(ctx context.Context, acquire, write time.Duration) (conte
 	return context.WithValue(bounded, afterAcquireKey{}, &afterAcquire{acquire: acquire, write: write}), cancel
 }
 
-// afterAcquireOf is the bound BoundAfterAcquire put on ctx, nil for none.
 func afterAcquireOf(ctx context.Context) *afterAcquire {
 	bound, _ := ctx.Value(afterAcquireKey{}).(*afterAcquire)
 	return bound
@@ -119,7 +109,6 @@ func WithoutWriteBound(ctx context.Context) context.Context {
 	return context.WithValue(ctx, afterAcquireKey{}, (*afterAcquire)(nil))
 }
 
-// writing is ctx under b's write bound, counted from now, or ctx itself for no bound.
 func (b *afterAcquire) writing(ctx context.Context) (context.Context, context.CancelFunc) {
 	if b == nil {
 		return ctx, func() {}
@@ -127,8 +116,6 @@ func (b *afterAcquire) writing(ctx context.Context) (context.Context, context.Ca
 	return context.WithTimeout(ctx, b.write)
 }
 
-// writingFrom is ctx under b's write bound counted from handedOut, the moment the pool first
-// handed the transaction a connection, or ctx itself for no bound.
 func (b *afterAcquire) writingFrom(ctx context.Context, handedOut time.Time) (context.Context, context.CancelFunc) {
 	if b == nil {
 		return ctx, func() {}
@@ -136,8 +123,6 @@ func (b *afterAcquire) writingFrom(ctx context.Context, handedOut time.Time) (co
 	return context.WithDeadline(ctx, handedOut.Add(b.write))
 }
 
-// acquiring is ctx under b's acquire bound, the wait in the pool's queue, or ctx itself for no
-// bound.
 func (b *afterAcquire) acquiring(ctx context.Context) (context.Context, context.CancelFunc) {
 	if b == nil {
 		return ctx, func() {}
@@ -145,9 +130,6 @@ func (b *afterAcquire) acquiring(ctx context.Context) (context.Context, context.
 	return context.WithTimeout(ctx, b.acquire)
 }
 
-// running is the context a begun transaction runs on: ctx under b's write bound, counted from the
-// moment the daemon's pool handed tx its first connection (storeTx.handedOut), or from now for a
-// transaction of another pool, which records none; ctx itself for no bound.
 func (b *afterAcquire) running(ctx context.Context, tx pgx.Tx) (context.Context, context.CancelFunc) {
 	if own, ok := tx.(*storeTx); ok && !own.handedOut.IsZero() {
 		return b.writingFrom(ctx, own.handedOut)
@@ -155,9 +137,6 @@ func (b *afterAcquire) running(ctx context.Context, tx pgx.Tx) (context.Context,
 	return b.writing(ctx)
 }
 
-// notBegun is the error of a begin under b that the pool's queue ended (Pool.BeginRaw):
-// ErrAcquireBound when acquiring, the wait under b's acquire bound, ended while ctx still ran,
-// err itself otherwise.
 func (b *afterAcquire) notBegun(ctx, acquiring context.Context, err error) error {
 	if b != nil && ctx.Err() == nil && acquiring.Err() != nil {
 		return fmt.Errorf("%w (%s): %w", ErrAcquireBound, b.acquire, err)
@@ -175,7 +154,6 @@ type BegunWriteError interface {
 	WriteBegun() bool
 }
 
-// writeBegun marks an error after the database answered BEGIN.
 func writeBegun(err error) error {
 	if err == nil {
 		return nil
@@ -183,8 +161,6 @@ func writeBegun(err error) error {
 	return begunError{err}
 }
 
-// begunError is writeBegun's mark around the error it carries, which errors.Is and errors.As still
-// read through it.
 type begunError struct{ err error }
 
 var _ BegunWriteError = begunError{}
@@ -196,18 +172,8 @@ func (e begunError) Unwrap() error { return e.err }
 // WriteBegun reports that the transaction the error ended had begun.
 func (begunError) WriteBegun() bool { return true }
 
-// commitHooksKey is the context key a TransactRaw scope lives under. It is named only where a
-// scope is stored or read: TransactRaw stores the one scope that holds hooks, scopeOf reads it,
-// and readOutcome and ForConcurrentWorker store none (TestOnlyTransactOpensACommitScope). Its type
-// is this package's own, so a scope stored anywhere else names it there.
 type commitHooksKey struct{}
 
-// commitScope is one open transaction of TransactRaw: the hooks its body registers, those it
-// registers for a commit whose outcome the store cannot say (unknown, OnCommitOutcomeUnknown), the
-// transaction, its pool and its options, whether its body still runs, and the error of each joined
-// write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
-// transaction from committing. A TransactRaw called on a context whose scope's body still runs
-// joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
 	unknown           []func()
@@ -220,8 +186,6 @@ type commitScope struct {
 	savepointNotEnded error
 }
 
-// scopeOf is ctx's commit scope, or nil for a context no TransactRaw scopes or one an outcome
-// read cleared (readOutcome).
 func scopeOf(ctx context.Context) *commitScope {
 	scope, _ := ctx.Value(commitHooksKey{}).(*commitScope)
 	return scope
@@ -304,8 +268,6 @@ func OnCommitBeforeRelease(ctx context.Context, fn func()) {
 	scope.beforeRelease = append(scope.beforeRelease, fn)
 }
 
-// writingScope is ctx's commit scope for caller to register a hook on: it panics on a context no
-// TransactRaw scopes and on a scope whose write has returned (OnCommit).
 func writingScope(ctx context.Context, caller string) *commitScope {
 	scope := scopeOf(ctx)
 	if scope == nil {
@@ -405,13 +367,10 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	defer stopBound()
 	committing, stop := commitContext(ctx)
 	defer stop()
-	// Once a commit has been tried, the transaction is closed and this does nothing.
 	defer func() { _ = tx.Rollback(committing) }()
 
 	scope := &commitScope{tx: tx, pool: pool, options: options}
 	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
-	// The transaction's held barrier and keys (treelock): a new transaction starts with none, its
-	// savepoints rewind what they took (inSavepoint), and its end forgets them.
 	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
 	defer treelock.HeldOf(scoped).End()
 	if err := runWrite(scoped, scope, write); err != nil {
@@ -447,28 +406,12 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	}
 }
 
-// runWrite runs write on the scoped context with the scope marked open, and closes the scope once
-// write returns, a panic included: a TransactRaw on the scoped context after that opens a
-// transaction of its own.
 func runWrite(scoped context.Context, scope *commitScope, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope.writing.Store(true)
 	defer scope.writing.Store(false)
 	return write(scoped, scope.tx)
 }
 
-// join runs write inside the scope's open transaction, on ctx, the scope's own context, under a
-// savepoint of that transaction, and answers nil only for a write whose rows and hooks commit or
-// roll back with the open transaction's. A write that fails is rolled back to the savepoint, and
-// the hooks it registered are cut from the scope's list, so an outer body that swallows its error
-// commits neither. A write that succeeds releases the savepoint and keeps its hooks on the scope.
-// The rollback and the release run on the commit's context (commitContext), as TransactRaw's
-// rollback and commit do: on ctx alone, a ctx that has ended sends neither, and a join whose write
-// succeeded would answer an error for rows and hooks that commit. A rollback or a release that
-// fails all the same is returned with the write's error, and kept on the scope
-// (savepointNotEnded): the write's rows may still be in the transaction, so TransactRaw then
-// commits nothing, whatever the outer body returns. So a join that answers an error leaves
-// nothing of its write to commit. A join on another pool, or with another isolation level or
-// access mode than the open transaction's, runs nothing.
 func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOptions, write func(ctx context.Context, tx pgx.Tx) error) error {
 	if !samePool(s.pool, pool) {
 		return ErrTransactionOnAnotherPool
@@ -493,12 +436,6 @@ func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, t
 	return inSavepoint(ctx, scope, tx, write)
 }
 
-// inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
-// savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
-// each on the commit's context (commitContext), as join says. scope, where not nil, is the open
-// transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
-// the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
-// transaction commits nothing. join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
@@ -508,8 +445,6 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if scope != nil {
 		registered, uncertain, before = len(scope.hooks), len(scope.unknown), len(scope.beforeRelease)
 	}
-	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
-	// them too.
 	held := treelock.HeldOf(ctx)
 	mark := false
 	if held != nil {
@@ -537,7 +472,6 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	return errors.Join(written, ended)
 }
 
-// isolation is options' isolation level, the server's default (read committed) when it names none.
 func isolation(options pgx.TxOptions) pgx.TxIsoLevel {
 	if options.IsoLevel == "" {
 		return pgx.ReadCommitted
@@ -545,7 +479,6 @@ func isolation(options pgx.TxOptions) pgx.TxIsoLevel {
 	return options.IsoLevel
 }
 
-// access is options' access mode, read-write when it names none.
 func access(options pgx.TxOptions) pgx.TxAccessMode {
 	if options.AccessMode == "" {
 		return pgx.ReadWrite
@@ -553,10 +486,6 @@ func access(options pgx.TxOptions) pgx.TxAccessMode {
 	return options.AccessMode
 }
 
-// samePool reports whether a and b are one pool. Two openers over one layer pool (PG) are that
-// pool: the store's doors and the typed transaction (Pool.Write, Pool.Read) join each other's open
-// transaction. Any other pool is the same comparable value. A pool whose dynamic type cannot be
-// compared is no pool the join can prove the same.
 func samePool(a, b BeginPool) bool {
 	if layerA, layerB := layerOf(a), layerOf(b); layerA != nil || layerB != nil {
 		return layerA == layerB
@@ -565,7 +494,6 @@ func samePool(a, b BeginPool) bool {
 	return kind == reflect.TypeOf(b) && kind != nil && kind.Comparable() && a == b
 }
 
-// layerOf is the layer pool under pool, or nil for a pool that has none: a test's pgx pool.
 func layerOf(pool BeginPool) *Pool {
 	if guarded, ok := pool.(interface{ PG() *Pool }); ok {
 		return guarded.PG()
@@ -586,12 +514,6 @@ func ProjectOf(pool BeginPool) string {
 	return ""
 }
 
-// settleLostReply is TransactRaw's answer for a commit whose reply was lost with lost, for the
-// transaction xid, "" when it wrote nothing, the hooks its write registered, and its uncertainty
-// hooks (unknown, OnCommitOutcomeUnknown). The read of the outcome takes a fresh connection under a
-// mark of its own: pgx has already given the transaction's connection back, and the caller's mark
-// is clear. The uncertainty hooks run before the watcher starts, so none of the hooks it runs later
-// runs before them.
 func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks, unknown []func(), lost error) error {
 	if xid == "" {
 		runHooks(hooks)
@@ -617,8 +539,6 @@ func settleLostReply(ctx context.Context, pool BeginPool, xid string, hooks, unk
 	}
 }
 
-// outcomeUnknownError is the error TransactRaw returns when the store cannot say whether a sent
-// commit landed: the transaction it names, the commit's error and the status read's.
 type outcomeUnknownError struct {
 	xid          string
 	lost, status error
@@ -634,8 +554,6 @@ func (e *outcomeUnknownError) Is(target error) bool { return target == ErrCommit
 // Unwrap is the commit's error and the status read's.
 func (e *outcomeUnknownError) Unwrap() []error { return []error{e.lost, e.status} }
 
-// notCommittedError is TransactRaw's answer for a lost commit reply the store says did not commit.
-// Nothing landed, so UntilCommitted may run the write again.
 type notCommittedError struct {
 	xid  string
 	lost error
@@ -648,17 +566,8 @@ func (e *notCommittedError) Error() string {
 // Unwrap is the commit's error.
 func (e *notCommittedError) Unwrap() error { return e.lost }
 
-// noCommitGrace marks the context of an outcome read: commitContext gives its COMMIT and its
-// rollback no grace, so the read's deadline is its hard end. readOutcome is the one place that
-// sets it (TestOnlyTheOutcomeReadWaivesTheCommitGrace).
 type noCommitGrace struct{}
 
-// commitContext is ctx without its cancel, ended commitReplyBound after ctx ends, for the
-// statements that end a transaction or a joined write's savepoint alone: the commit, the rollback,
-// and a savepoint's release and rollback (join). A ctx that never ends never ends it. stop ends it
-// at once and releases what it holds. An outcome read's ctx (readOutcome) is its own commit
-// context, with a stop that does nothing: its deadline cuts its COMMIT and its rollback as it cuts
-// its query.
 func commitContext(ctx context.Context) (committing context.Context, stop func()) {
 	if ctx.Value(noCommitGrace{}) != nil {
 		return ctx, func() {}
@@ -685,7 +594,6 @@ func runHooks(hooks []func()) {
 	}
 }
 
-// outcome is what the store says of a transaction whose commit's reply was lost.
 type outcome int
 
 const (
@@ -694,16 +602,7 @@ const (
 	outcomeAborted
 )
 
-// readOutcome asks `select pg_xact_status($1::xid8)` on a fresh connection, in a read-only
-// TransactRaw, again every outcomePollStep while it answers `in progress`, until ctx ends. Its
-// context is ctx marked noCommitGrace and holding no commit scope, so a read never joins a
-// transaction, and ctx's deadline is the hard end of every try: its BEGIN, its query, its COMMIT
-// and its rollback. A COMMIT the deadline cuts is a read-only transaction's lost reply, so the
-// status the query read stands. A failed read, a status the server does not keep (NULL), and a
-// transaction still in progress when ctx ends are unknown, with the error that says which.
 func readOutcome(ctx context.Context, pool BeginPool, xid string) (outcome, error) {
-	// The read is no transaction of its caller's: it holds no commit scope of theirs and no write
-	// bound of theirs, whose deadline would cut it short of its own (BoundAfterAcquire).
 	reading := WithoutWriteBound(context.WithValue(context.WithValue(ctx, noCommitGrace{}, true),
 		commitHooksKey{}, (*commitScope)(nil)))
 	for {
@@ -731,13 +630,6 @@ func readOutcome(ctx context.Context, pool BeginPool, xid string) (outcome, erro
 	}
 }
 
-// watchOutcome runs hooks once the store says xid committed, and drops them once it says it
-// aborted (pollOutcome, from outcomeRetryFirst). ctx has no cancel and a hold mark of its own,
-// since the transaction's owner may hold its next transaction's connection on its old mark, and
-// the watcher holds no connection between reads. It ends at the first answer, or once the pool
-// has closed, which says that the hooks did not run; so it runs its hooks at most once. It has no
-// other time limit and is not joined at stop: a status the server does not keep leaves it reading
-// every outcomeRetryMax until the pool closes.
 func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func()) {
 	log := logOf(pool)
 	switch result, _ := pollOutcome(ctx, pool, xid, outcomeRetryFirst); result {
@@ -754,12 +646,6 @@ func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func(
 	}
 }
 
-// pollOutcome is the one loop that waits for the store to say whether xid committed: it waits
-// first (none reads at once), then reads, each read bounded by outcomeReadBound, and waits
-// outcomeRetryFirst before the next, twice as long each time up to outcomeRetryMax. It answers
-// committed or aborted at the store's first answer, and unknown with the error once the pool has
-// closed (puddle.ErrClosedPool) or ctx has ended. Each read takes ctx's hold mark, so a caller
-// that may still hold a connection on its own mark gives it a mark of its own.
 func pollOutcome(ctx context.Context, pool BeginPool, xid string, first time.Duration) (outcome, error) {
 	for wait := first; ; wait = min(max(2*wait, outcomeRetryFirst), outcomeRetryMax) {
 		if wait > 0 {
@@ -783,9 +669,6 @@ func pollOutcome(ctx context.Context, pool BeginPool, xid string, first time.Dur
 	}
 }
 
-// runWatchedHooks runs hooks in order on the watcher's goroutine, each under a recover. Nothing
-// above the watcher recovers a panic, as net/http does for a route's goroutine, so a hook that
-// panics there is logged to log with its transaction and its stack, and the next hook still runs.
 func runWatchedHooks(log *slog.Logger, xid string, hooks []func()) {
 	for _, hook := range hooks {
 		func() {

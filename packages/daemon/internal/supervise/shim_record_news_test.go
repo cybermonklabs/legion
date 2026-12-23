@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The news a turn's confirmation credits is the news every prompt of the task's id written to its
-// process carried, and none where two of them carried different news (Machine.shimCopy): the shim
-// answers a prompt of an id from the record of some prompt of that id (shimwire's Dedupe), and an
-// answer of Oh My Pi names its prompt by the task's one id alone, so the daemon cannot tell which
-// prompt's record the shim holds. These tests hold the daemon to that rule in the orderings that
-// broke the rules before it: answers that end the shim's record read before, between and after
-// the task's later prompts.
-
 // A prompt Oh My Pi finished locally completes on its acknowledgement, and the shim drops its
 // record of the id there and writes that prompt's result, with no turn run. The task's next send,
 // which renders the moved news, reaches Oh My Pi as a real prompt. Two prompts of the id went to
@@ -36,7 +28,6 @@ func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.
 	h.wantPrompts(1)
 	task := h.pending().ID
 	for _, r := range c.results() {
-		// The stream reads a prompt_result that ran no turn as the prompt that ran none.
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: r.AgentInvoked,
 			Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()})
 	}
@@ -44,7 +35,7 @@ func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.
 	c.setLocal(false)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
-	h.wantPrompts(2) // the fake took it, so the shim forwarded it: its first record was dropped
+	h.wantPrompts(2)
 	c.agent(shimwire.AgentStart{})
 	h.must(StreamTurnStart{Claim: testToken})
 	stored, ok := h.store.delivery(testToken)
@@ -119,8 +110,6 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	h.must(tc.start)
 	task := h.pending().ID
 	h.advance(testRPC)
-	// Oh My Pi refuses the first prompt; the shim drops its record and keeps the refusal for the
-	// next connection, and its reader still hands it the resend the daemon wrote meanwhile.
 	c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
@@ -140,8 +129,6 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	}
 }
 
-// gatedShimmedConn is a shimmedConn whose second send, once through the shim, waits for the test
-// before its outcome reaches the machine.
 type gatedShimmedConn struct {
 	*shimmedConn
 	entered chan string
@@ -193,7 +180,6 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
-	// The first prompt's no-turn result, read only now.
 	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: false,
 		Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()}); err != nil {
 		t.Fatal(err)

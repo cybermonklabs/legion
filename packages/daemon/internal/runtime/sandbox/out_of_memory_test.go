@@ -1,9 +1,5 @@
 package sandbox
 
-// What the kubelet's OOMKilled end becomes on the observation the supervisor reads
-// (runtime.Observation.OutOfMemory), which is what sends a role its task behind the note saying
-// its pod ran out of memory. The mark is the issue pod's one container's end and no other's.
-
 import (
 	"reflect"
 	"testing"
@@ -16,15 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// outOfMemoryEnd and erroredEnd are the two ends that tell the reason from the exit code: the
-// kubelet's OOMKilled, and an ordinary error carrying the same code.
 var (
 	outOfMemoryEnd = corev1.ContainerStateTerminated{ExitCode: 128, Reason: "OOMKilled"}
 	erroredEnd     = corev1.ContainerStateTerminated{ExitCode: 128, Reason: "Error"}
 )
 
-// endedContainer is a container as the kubelet reports it the moment it ends, and
-// restartedContainer once the kubelet has started it again over that same end.
 func endedContainer(name string, end corev1.ContainerStateTerminated) corev1.ContainerStatus {
 	return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Terminated: &end}}
 }
@@ -115,8 +107,6 @@ func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {
 	t.Run("an init container", func(t *testing.T) {
 		g := newRig(t, nil)
 		loc := g.spawn(workerSpec(t))
-		// Past its restart grace (initRestartGrace), so the end is the pod's death (failedInit), not
-		// one more start the kubelet makes in a pod still provisioning (startingAgain).
 		ended := endedContainer(initContainer, outOfMemoryEnd)
 		ended.RestartCount = initRestartGrace + 1
 		g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) {
@@ -160,9 +150,6 @@ func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {
 				status := containerStatus(p, runtime.ControllerPodContainer)
 				return status != nil && reflect.DeepEqual(*status, tc.container)
 			})
-			// Its launcher reports no child, as one the kubelet started with the container does:
-			// the ended case is then read off the container's own terminated state, and the
-			// restarted case off the LastTerminationState, the branch a real restart lands in.
 			g.reportLauncher(controllerToken, shimwire.LauncherState{})
 			obs, err := g.r.Probe(g.ctx, loc)
 			if err != nil {

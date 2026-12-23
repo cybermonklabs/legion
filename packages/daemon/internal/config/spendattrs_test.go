@@ -8,30 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// liveSpendAttributes is what the live deployment writes into the operator's
-// OTEL_RESOURCE_ATTRIBUTES for a lane: legion/Pulumi.prod.yaml of example-org/deployment at main
-// on 2026-11-11, under each project's pod env. No line is cited, because that file moves under
-// every edit of it; search it for the variable's name. The lanes' values differ only in the
-// project and lane strings, so one is written out as the deployment writes it, with a placeholder
-// in place of the person's address.
 var liveSpendAttributes = []struct{ lane, value string }{
 	{"legion-smoke", "acme.project=legion,acme.lane=legion-smoke,acme.credential=gateway,acme.person=sami@example.com"},
 }
 
-// spendAttributesReaders are the two readers of an operator's own OTEL_RESOURCE_ATTRIBUTES:
-// `runtime.kubernetes.pod.env` (readPodEnv) and `runtime.tmux.pane_env` (readPaneEnv). Both read
-// the same file at boot and under `legion config check`, so one table drives both and
-// holds them to one verdict: a value either runtime would hand the agent's OpenTelemetry detector
-// is refused by whichever reader carries it, in that key's own sentence.
 var spendAttributesReaders = []struct {
-	// key is the configuration key whose sentence the refusal reads as.
-	key string
-	// file is the whole configuration file setting the variable to value.
-	file func(value string) string
-	// env is the variables the loader settled for that reader.
-	env func(cfg Config) map[string]string
-	// refusal is the whole error the reader answers, built around one SpendAttributesRefusal
-	// reason, written out here rather than taken from the reader's own format string.
+	key     string
+	file    func(value string) string
+	env     func(cfg Config) map[string]string
 	refusal func(reason string) string
 }{
 	{
@@ -88,9 +72,7 @@ func TestBothReadersRefuseWhatTheDetectorWouldThrowOn(t *testing.T) {
 	long := strings.Repeat("a", 256)
 	for _, tc := range []struct {
 		name, value, reason string
-		// absent is what the refusal may not hold: the members of the value, the one refused
-		// among them.
-		absent []string
+		absent              []string
 	}{
 		{
 			name:   "a member with two =",

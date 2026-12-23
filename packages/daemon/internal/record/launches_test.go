@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// agentClaim is one claim a launch test records: its token, issue, tree and role, the generation
-// its row holds, and whether the row records a process (a locator) at that generation.
 type agentClaim struct {
 	token      claim.Token
 	issue      string
@@ -29,7 +27,6 @@ type agentClaim struct {
 	state      supervise.ClaimState
 }
 
-// putAgentClaim writes c's row as the claim write leaves it, with a locator where c is live.
 func putAgentClaim(t *testing.T, tx pgx.Tx, c agentClaim) {
 	t.Helper()
 	var locator []byte
@@ -51,8 +48,6 @@ func putAgentClaim(t *testing.T, tx pgx.Tx, c agentClaim) {
 	}
 }
 
-// putLaunch writes the launch row the claim write leaves when it records the process of agent at
-// generation (store's upsertClaim).
 func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `insert into claim_launches (claim, generation) values ($1, $2)`, string(agent), int64(generation)); err != nil {
@@ -60,8 +55,6 @@ func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 	}
 }
 
-// launchRead is the read numbered read that the daemon received at at, of a launch whose harness
-// is set to Claude Opus 5 and in which each of counts answered.
 func launchRead(read uint64, at time.Time, counts ...shimwire.ModelCount) LaunchRead {
 	if counts == nil {
 		counts = []shimwire.ModelCount{}
@@ -69,12 +62,10 @@ func launchRead(read uint64, at time.Time, counts ...shimwire.ModelCount) Launch
 	return LaunchRead{Totals: shimwire.Totals{Read: read, SetModel: "anthropic/claude-opus-5", Counts: counts}, At: at}
 }
 
-// opus is a count of calls Claude Opus 5 answered.
 func opus(calls uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: "anthropic/claude-opus-5", Calls: calls}
 }
 
-// readText is a read as a failure prints it: its number, its counts and its moment, or <none>.
 func readText(read *LaunchRead) string {
 	if read == nil {
 		return "<none>"
@@ -82,7 +73,6 @@ func readText(read *LaunchRead) string {
 	return fmt.Sprintf("{read %d counts %v at %s}", read.Totals.Read, read.Totals.Counts, read.At.UTC().Format(time.RFC3339Nano))
 }
 
-// launchesText is each launch of launches as a failure prints it, in their order.
 func launchesText(launches []Launch) string {
 	parts := make([]string, len(launches))
 	for i, launch := range launches {
@@ -91,7 +81,6 @@ func launchesText(launches []Launch) string {
 	return "[" + strings.Join(parts, "; ") + "]"
 }
 
-// sameRead is whether got is want: the same totals, received at the same instant.
 func sameRead(got *LaunchRead, want *LaunchRead) bool {
 	if got == nil || want == nil {
 		return got == want
@@ -99,8 +88,6 @@ func sameRead(got *LaunchRead, want *LaunchRead) bool {
 	return reflect.DeepEqual(got.Totals, want.Totals) && got.At.Equal(want.At)
 }
 
-// launchesOf is each launch of agent the store holds, from generation 0, read in its own
-// transaction.
 func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
 	t.Helper()
 	launches, err := NewStore().AgentLaunches(t.Context(), tx, agent, 0)
@@ -108,8 +95,6 @@ func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
 	return launches.Launches
 }
 
-// assertLaunches fails unless launches are want, launch by launch: each generation, with its newest
-// read and its final totals.
 func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch) {
 	t.Helper()
 	same := len(launches) == len(want)
@@ -133,7 +118,6 @@ func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 	const agent claim.Token = "legion-legion-legion-209-implementer"
 	at := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
 	second := launchRead(2, at, opus(4))
-	// The older read was received later: the number decides, not the moment.
 	first := launchRead(1, at.Add(time.Minute), opus(3))
 	againSecond := launchRead(2, at.Add(2*time.Minute), opus(5))
 	fifth := launchRead(5, at.Add(3*time.Minute), opus(9))

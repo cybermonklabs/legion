@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launchesSince is every launch the runtime was asked for of token's process, in order, among the
-// calls rt recorded after its first after: each a Spawn, which starts a fresh session, or a
-// Resume, which continues the session its spec names (launchesOf reads the two apart).
 func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	var launches []fake.Call
 	for _, call := range rt.Calls()[after:] {
@@ -46,8 +43,6 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 		t.Fatalf("the child's architect before the backlog = %+v, want it ready on the session it registered", before)
 	}
 
-	// The root's architect, whose claim the rig seeds on session ses-root-architect, writes backlog
-	// on the child in Dispatch, and the consumer delivers that write's event.
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})

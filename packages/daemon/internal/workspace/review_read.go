@@ -90,9 +90,6 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	return result.stdoutBytes, nil
 }
 
-// importTree verifies, into the read's own object store, the tree root and every tree under it, a
-// level at a time, each tree once wherever it repeats; their entries count against the bound a
-// diff's do (parseTree).
 func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
 	level, walked := []string{root}, map[string]bool{root: true}
 	for len(level) != 0 {
@@ -131,11 +128,8 @@ type reviewEntry struct {
 	mode, oid string
 }
 
-// reviewTreeMode is the Git tree entry mode of a directory.
 const reviewTreeMode = "40000"
 
-// isReviewFileMode is whether a Git tree entry of mode is a file the reader reads as a blob: a
-// regular or executable file, or a symbolic link.
 func isReviewFileMode(mode string) bool {
 	switch mode {
 	case "100644", "100755", "120000":

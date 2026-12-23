@@ -220,18 +220,10 @@ func TestTheTokenIsInNoArgvAndNoFile(t *testing.T) {
 	}
 }
 
-// gitCache is the git cache as its design admits readers: a real git http-backend over TLS, under
-// a certificate caFile trusts, serving acme/widgets and acme/gadgets, which hold one commit on
-// main. A request with no Authorization gets 401 and WWW-Authenticate: Basic, unless the cache is
-// open (open), as a host a redirect names may be; one with Basic auth of x-access-token and token
-// is served; every other, a Bearer token among them, gets 403. It records each request's
-// Authorization by repository.
 type gitCache struct {
 	url, caFile, token string
-	// env is the environment every git of a test runs in: no system or global configuration, a
-	// home of its own, and no prompt.
-	env  []string
-	open atomic.Bool
+	env                []string
+	open               atomic.Bool
 
 	mu   sync.Mutex
 	seen map[string][]string
@@ -291,7 +283,6 @@ func serveGitCache(t *testing.T) *gitCache {
 	return c
 }
 
-// remote is repo on the cache, read with the cache's token and trusting its CA.
 func (c *gitCache) remote(repo string) Remote {
 	return Remote{URL: c.url + "/" + repo, Token: c.token, CAFile: c.caFile}
 }
@@ -302,7 +293,6 @@ func (c *gitCache) authorizations(repo string) []string {
 	return slices.Clone(c.seen[repo])
 }
 
-// newRepository is an empty repository of the test's own to fetch into.
 func (c *gitCache) newRepository(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo")
@@ -316,7 +306,6 @@ func basic(token string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
 }
 
-// gitIn runs git args in dir under env and answers its combined output.
 func gitIn(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir, cmd.Env = dir, env
@@ -324,9 +313,6 @@ func gitIn(dir string, env []string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fileHolding is the first file under dir whose contents leaked reports, "" for none. A file gone
-// before the walk reads it is passed over: a fetch starts git's auto-maintenance in the
-// background, whose lock files come and go under objects/ while the walk runs.
 func fileHolding(t *testing.T, dir string, leaked func(string) bool) string {
 	t.Helper()
 	found := ""
@@ -352,7 +338,6 @@ func fileHolding(t *testing.T, dir string, leaked func(string) bool) string {
 	return found
 }
 
-// lastValues is env's value of each name, the last entry winning, as os/exec takes it.
 func lastValues(env []string) map[string]string {
 	values := map[string]string{}
 	for _, entry := range env {

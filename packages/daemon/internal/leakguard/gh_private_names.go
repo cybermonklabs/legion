@@ -38,7 +38,6 @@ func privateNamesRules(env []string) (*RuleSet, error) {
 	}
 	rules, err := LoadRules(content)
 	if err != nil {
-		// A parser error can quote a rule's pattern, which may contain a private name.
 		return failure("is invalid")
 	}
 	return rules, nil
@@ -83,7 +82,6 @@ func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, sent *Gh
 	if !proved || (rules == nil && len(targets.repos) != 0) {
 		return problem
 	}
-	// Do not put a matched ID or repository name in the verification request.
 	if rules != nil && (rules.checkPrivateNames(ctx, nil, targets.ids) != nil ||
 		rules.checkPrivateNames(ctx, nil, targets.repos) != nil) {
 		return problem
@@ -101,7 +99,6 @@ func (r *RuleSet) checkPrivateNames(ctx context.Context, records []Record, attac
 			return &SetupFailure{What: WhatGhCall, Why: "the Legion private-name scan did not finish", Err: err}
 		}
 		if len(findings) != 0 {
-			// Neither the record label nor the rule description is safe to print.
 			return &Refusal{What: WhatGhCall, By: "the Legion private-name rules match the text (redacted). Remove private names before retrying"}
 		}
 		return nil

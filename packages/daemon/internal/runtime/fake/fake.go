@@ -36,36 +36,22 @@ var (
 // Call is one method the caller called, with the arguments it called it with. A method that does
 // not take a given argument leaves it zero.
 type Call struct {
-	Method  string
-	Spec    runtime.SpawnSpec
-	Locator runtime.Locator
-	// Previous is Resume's previous incarnation; nil when the caller recorded none.
-	Previous *runtime.Locator
-	// Released is Release's claim; its Locator is nil for a claim released with no process.
-	Released runtime.Known
-	// Pod is the claim PodDrift and ReplacePod were called about; its Locator is nil for a claim
-	// with no process.
-	Pod   runtime.Known
-	Known []runtime.Known
-	Grace time.Duration
-	// Tree is CleanupTree's tree.
-	Tree string
-	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
-	Issue string
-	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
-	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
-	PodUID string
-	// Token is WorkspaceWork's claim.
-	Token claim.Token
-	// AllHeads is the scope requested of the pod's launcher.
-	AllHeads bool
-	// MergedHeads are the merged heads WorkspaceWork's and PodWorkspaceWork's read was sent, which
-	// the read leaves out with their ancestors: what the daemon read from the issue's record.
-	MergedHeads []string
-	// GatewayClass is WriteGatewayClass's target.
+	Method       string
+	Spec         runtime.SpawnSpec
+	Locator      runtime.Locator
+	Previous     *runtime.Locator
+	Released     runtime.Known
+	Pod          runtime.Known
+	Known        []runtime.Known
+	Grace        time.Duration
+	Tree         string
+	Issue        string
+	PodUID       string
+	Token        claim.Token
+	AllHeads     bool
+	MergedHeads  []string
 	GatewayClass runtime.GatewayClassTarget
-	// BootID is SetGatewayClassBoot's boot id.
-	BootID int64
+	BootID       int64
 }
 
 // SpawnResult is one scripted answer to Spawn or Resume.
@@ -87,123 +73,54 @@ type ProbeResult struct {
 
 // Runtime is the fake. The zero value is not usable; call NewRuntime.
 type Runtime struct {
-	// InPod is what ProvisionsWorkspaces answers: false, the tmux answer, unless a test sets it.
-	InPod bool
-	// ProvisionGrace is what ProvisionBound answers: zero, the tmux answer, unless a test sets it.
-	ProvisionGrace time.Duration
-	// TryBound is what LaunchBound answers: zero, no bound stated, the tmux answer, unless a test
-	// sets it. The fake itself never ends a Spawn or Resume at it: a test that wants a try to run
-	// out scripts the error.
-	TryBound time.Duration
-	// Now stamps the observations the fake mints. NewRuntime sets it to time.Now; a test with a
-	// clock of its own replaces it before use.
-	Now func() time.Time
-	// OnResume, when set, runs at the start of every Resume, after the call is recorded, with that
-	// call's own context: a test that must act while a launch is still in the runtime blocks here
-	// and watches that context for the caller's cancellation. A non-nil answer is the Resume's,
-	// and nothing is started.
-	OnResume func(ctx context.Context) error
-	// OnSpawn, when set, runs at the start of every Spawn, after the call is recorded, with that
-	// call's own context: a test that must act while a launch is still in the runtime blocks here
-	// and watches that context for the caller's cancellation. A non-nil answer is the Spawn's,
-	// nothing is started and no scripted answer is spent.
-	OnSpawn func(ctx context.Context) error
-	// RefuseLookupByID, when set, stands for a pod whose launcher has not said it can look a
-	// session up by its id, on every try: Resume records its call and then answers an error that
-	// wraps runtime.ErrSessionLookupUnavailable to a spec that has ResumeSession and no
-	// ResumeByAgent, before OnResume and the scripted answers. Neither of those can stand for it,
-	// since OnResume does not see the spec and a scripted answer is spent by one call whatever it
-	// asked. A test clears it to stand for a pod replaced by one with a newer launcher.
-	RefuseLookupByID bool
-	// RefuseRunningPrevious, when set, stands for a runtime whose Resume waits out a previous
-	// incarnation nobody stopped and refuses it once its stop grace is spent, as the tmux
-	// runtime's does (awaitGone): Resume records its call and then refuses a prev that no Suspend
-	// or Release of this fake stopped, before OnResume and the scripted answers. The fake sees no
-	// process die, so a test that sets it stands for a previous process that runs until it is
-	// stopped.
+	InPod                 bool
+	ProvisionGrace        time.Duration
+	TryBound              time.Duration
+	Now                   func() time.Time
+	OnResume              func(ctx context.Context) error
+	OnSpawn               func(ctx context.Context) error
+	RefuseLookupByID      bool
 	RefuseRunningPrevious bool
-	// RoundPodEnds, when set, is what Spawn and Resume ask of the live pod a scripted Sandbox
-	// locator puts the launch in, as the Sandbox runtime's relaunch asks the daemon's reading of
-	// the update round over a live pod it would keep (sandbox.Options.RoundPodEnds). A yes is the
-	// round's own replacement, made by the launch: the call is recorded as
-	// ReplaceRoundPodAtLaunch, the pod is replaced, and the launch answers a locator in a new pod
-	// (launchInto). An error is the launch's. A test binds it to the daemon's own reading, as the
-	// daemon binds the Sandbox runtime's. nil keeps every pod.
-	RoundPodEnds runtime.RoundPodEnds
+	RoundPodEnds          runtime.RoundPodEnds
 
-	mu           sync.Mutex
-	pending      *sync.Cond
-	calls        []Call
-	spawns       []SpawnResult
-	resumes      []SpawnResult
-	probes       []ProbeResult
-	failures     map[string]error
-	drift        map[claim.Token]runtime.DriftReasons
-	issueDrift   map[string]runtime.DriftReasons
-	repository   map[claim.Token]string
-	gone         map[claim.Token]bool
-	issuePods    map[string]string
-	keptVolumes  map[string]time.Time
-	sessions     map[claim.Token]string
-	work         map[string]runtime.WorkspaceWork
-	holdReplace  func()
-	replaceNoPod bool
-	holdIssue    func()
-	// stopped is every process a Suspend or a Release of this fake stopped, which a Resume over it
-	// waits out at once (RefuseRunningPrevious).
-	stopped     map[stoppedProcess]bool
-	holdSuspend func(runtime.Locator)
-	// suspendedOver is every pod whose Sandbox a replacement's suspension landed on, as the
-	// Sandbox runtime leaves it whether or not the pod is still there to see: a ReplacePod or a
-	// ReplaceIssuePod of such a pod replaces nothing and answers nil, as that runtime answers a
-	// suspended Sandbox (FailReplacePodAfterItsSuspension, ScriptSuspendedOver).
-	suspendedOver map[string]bool
-	// onRead runs at the start of every WorkspaceWork and PodWorkspaceWork, with no lock of the
-	// fake held (OnWorkspaceWork).
-	onRead func()
-	// took is every pod a ReplacePod replaced, which ReadAct answers taken from then on, as the
-	// Sandbox runtime answers a pod its replacement's suspension took. ReplacePod and
-	// ReplaceIssuePod read nothing of it, so a test that replaces the same pod again is answered as
-	// before.
-	took map[string]bool
-	// roundTook is every pod a round's own replacement suspended: a ReplacePod that replaced it or
-	// whose suspension landed before its error, a ReplaceIssuePod that replaced it, and a launch
-	// whose RoundPodEnds answered yes (launchInto). PodDrift answers every claim recorded in such a
-	// pod drifted from nothing, whichever claim or issue the replacement was made through, as the
-	// Sandbox runtime reads the drift of every claim of a pod off its one Sandbox, which the round's
-	// replacement marked as its own (drift.go, PodDrift; relaunch.go, roundReplacement).
-	roundTook map[string]bool
-	// replaced is every pod a replacement by issue (ReplaceIssuePod) or a launch (RoundPodEnds)
-	// replaced, by uid, with the uid of the pod a launch built in its place, "" while none has:
-	// the issue's Sandbox no longer holds it, as IssuePod then answers, and a launch scripted into
-	// it comes up in the pod in its place, as the Sandbox runtime starts a launch into a suspended
-	// Sandbox in a new pod (podNow, launchInto).
-	replaced map[string]string
-	// built counts the pods launches built in the place of replaced ones (buildIn).
-	built int
-	// sandboxGone is every Sandbox uid whose delete the API server has confirmed
-	// (ScriptSandboxGone): an act that takes the volume such a Sandbox owned is made.
-	sandboxGone map[string]bool
-	// turn is the pods' launch turn, which the Sandbox runtime takes per pod (lockPod): a launch
-	// reads and replaces the pod it goes into under it (launchInto), and a replacement by issue
-	// asks its last word and replaces under it (ReplaceIssuePod), so no two of them interleave.
-	// The fake takes one turn for every pod, and never while it holds mu.
-	turn       sync.Mutex
-	holdResume func()
-	holdProbe  func(runtime.Locator)
-	queue      []runtime.Observation
-	minted     int
-	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
-	probesOf map[claim.Token][]ProbeResult
-	// gatewayWrites are the answers set for WriteGatewayClass, by target with its uid cleared
-	// (ScriptGatewayClassWrite). gatewayDifferences and gatewayDifferencesErr are the answer of
-	// GatewayClassDifferences (ScriptGatewayClassDifferences).
+	mu                    sync.Mutex
+	pending               *sync.Cond
+	calls                 []Call
+	spawns                []SpawnResult
+	resumes               []SpawnResult
+	probes                []ProbeResult
+	failures              map[string]error
+	drift                 map[claim.Token]runtime.DriftReasons
+	issueDrift            map[string]runtime.DriftReasons
+	repository            map[claim.Token]string
+	gone                  map[claim.Token]bool
+	issuePods             map[string]string
+	keptVolumes           map[string]time.Time
+	sessions              map[claim.Token]string
+	work                  map[string]runtime.WorkspaceWork
+	holdReplace           func()
+	replaceNoPod          bool
+	holdIssue             func()
+	stopped               map[stoppedProcess]bool
+	holdSuspend           func(runtime.Locator)
+	suspendedOver         map[string]bool
+	onRead                func()
+	took                  map[string]bool
+	roundTook             map[string]bool
+	replaced              map[string]string
+	built                 int
+	sandboxGone           map[string]bool
+	turn                  sync.Mutex
+	holdResume            func()
+	holdProbe             func(runtime.Locator)
+	queue                 []runtime.Observation
+	minted                int
+	probesOf              map[claim.Token][]ProbeResult
 	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
 	gatewayDifferences    []runtime.GatewayClassTarget
 	gatewayDifferencesErr error
 }
 
-// gatewayWrite is one scripted answer to WriteGatewayClass.
 type gatewayWrite struct {
 	write runtime.GatewayClassWrite
 	err   error
@@ -212,19 +129,18 @@ type gatewayWrite struct {
 // NewRuntime is a fake ready to record: no script, controller launched by the daemon, real time.
 func NewRuntime() *Runtime {
 	fake := &Runtime{
-		Now:         time.Now,
-		failures:    map[string]error{},
-		drift:       map[claim.Token]runtime.DriftReasons{},
-		issueDrift:  map[string]runtime.DriftReasons{},
-		repository:  map[claim.Token]string{},
-		gone:        map[claim.Token]bool{},
-		probesOf:    map[claim.Token][]ProbeResult{},
-		issuePods:   map[string]string{},
-		keptVolumes: map[string]time.Time{},
-		sessions:    map[claim.Token]string{},
-		work:        map[string]runtime.WorkspaceWork{},
-		replaced:    map[string]string{},
-		// suspendedOver, took and roundTook start empty: no replacement has landed on any pod.
+		Now:           time.Now,
+		failures:      map[string]error{},
+		drift:         map[claim.Token]runtime.DriftReasons{},
+		issueDrift:    map[string]runtime.DriftReasons{},
+		repository:    map[claim.Token]string{},
+		gone:          map[claim.Token]bool{},
+		probesOf:      map[claim.Token][]ProbeResult{},
+		issuePods:     map[string]string{},
+		keptVolumes:   map[string]time.Time{},
+		sessions:      map[claim.Token]string{},
+		work:          map[string]runtime.WorkspaceWork{},
+		replaced:      map[string]string{},
 		suspendedOver: map[string]bool{},
 		took:          map[string]bool{},
 		roundTook:     map[string]bool{},
@@ -446,7 +362,6 @@ func (r *Runtime) OnWorkspaceWork(during func()) {
 	r.onRead = during
 }
 
-// reading runs what OnWorkspaceWork set, if anything, with no lock of the fake held.
 func (r *Runtime) reading() {
 	r.mu.Lock()
 	during := r.onRead
@@ -477,7 +392,6 @@ func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads boo
 	return work, err
 }
 
-// workspaceWork is what a read of issue answers, the caller holding mu.
 func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
 	if err := r.failures["WorkspaceWork:"+issue]; err != nil {
 		return runtime.WorkspaceWork{}, err
@@ -591,8 +505,6 @@ func (r *Runtime) HoldSuspend(hold func(runtime.Locator)) {
 	r.holdSuspend = hold
 }
 
-// stoppedProcess names one process a Suspend or a Release stopped: its claim's token and its
-// incarnation, since a test's locators can share an incarnation across claims.
 type stoppedProcess struct {
 	claim       claim.Token
 	incarnation string
@@ -714,9 +626,6 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	return r.launched(ctx, spec, next)
 }
 
-// launched is what a launch the script answered with next comes to: next's error as scripted, a
-// locator of no pod as it stands, and a Sandbox locator moved to the pod the launch comes up in
-// (launchInto).
 func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {
 	if next.Err != nil || next.Locator.Sandbox == nil {
 		return next.Locator, next.Err
@@ -724,17 +633,6 @@ func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next Spa
 	return r.launchInto(ctx, spec, next.Locator)
 }
 
-// launchInto is loc moved to the pod a launch into loc's pod comes up in, as the Sandbox runtime's
-// relaunch decides it under the pod's launch turn (turn). A pod that was replaced with nothing
-// built in its place is a suspended Sandbox, and the launch builds a new pod without asking
-// anything. A live pod — the one scripted, or the one a launch built in its place — is asked of
-// RoundPodEnds, as the Sandbox runtime asks of a live pod it would keep: a yes records a
-// ReplaceRoundPodAtLaunch call and replaces the pod with a new one, as the round's own replacement
-// (roundTook: every claim recorded in the old pod reads drifted from nothing), and an error is
-// the launch's. A launch that comes up in another pod than the scripted one forgets its claim's
-// drift, as ReplacePod does: every pod the fake builds is built from the configuration the
-// runtime has now.
-// RoundPodEnds runs with mu free, so it may drive the fake again.
 func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) (runtime.Locator, error) {
 	r.turn.Lock()
 	defer r.turn.Unlock()
@@ -771,11 +669,6 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	return loc, nil
 }
 
-// podNow follows pod through the replacements the fake made to the pod the issue's Sandbox holds
-// in its place: pod itself where nothing replaced it, else the pod a launch built in its place,
-// and so on. live is false where the last pod of that walk was replaced with nothing built in its
-// place yet, which is a Sandbox that holds no pod; that last pod is answered then. Called with mu
-// held.
 func (r *Runtime) podNow(pod string) (string, bool) {
 	for {
 		next, gone := r.replaced[pod]
@@ -789,8 +682,6 @@ func (r *Runtime) podNow(pod string) (string, bool) {
 	}
 }
 
-// buildIn is a new pod a launch builds in the place of replaced, a pod the fake replaced: its uid,
-// which podNow answers for replaced from then on. Called with mu held.
 func (r *Runtime) buildIn(replaced string) string {
 	r.built++
 	pod := fmt.Sprintf("fake-pod-%d", r.built)
@@ -872,8 +763,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	r.mu.Unlock()
 
 	sweep := make(chan runtime.Observation)
-	// The pump waits on the condition; the context ending has to wake it, or a sweep with
-	// nothing queued would never notice that it is over.
 	go func() {
 		<-ctx.Done()
 		r.mu.Lock()
@@ -922,8 +811,6 @@ func (r *Runtime) ReconcileOrphans(_ context.Context, known []runtime.Known, gra
 	return r.failures["ReconcileOrphans"]
 }
 
-// copyKnown is k with a locator of its own, so a caller that reuses its locator later does not
-// rewrite what was recorded.
 func copyKnown(k runtime.Known) runtime.Known {
 	if k.Locator != nil {
 		loc := *k.Locator
@@ -958,9 +845,6 @@ func (r *Runtime) CleanupTree(_ context.Context, tree string) error {
 	return r.failures["CleanupTree"]
 }
 
-// mint is the locator an unscripted spawn or resume hands back: tmux-shaped, because that is a
-// shape the store round-trips and `Validate` accepts, and a fresh incarnation every time,
-// because that is what starting a process gives you. Called with the lock held.
 func (r *Runtime) mint(token claim.Token) runtime.Locator {
 	r.minted++
 	return runtime.Locator{

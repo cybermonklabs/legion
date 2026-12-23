@@ -88,8 +88,6 @@ func GitLocksOf(workspace Workspace) (locks []string, unswept error, err error) 
 			return nil, nil, err
 		}
 	}
-	// The packed-refs.new a git killed mid-write left: that one path, and no directory, so a ref
-	// named refs/heads/packed-refs.new, which the walk above never answers either, stays a ref.
 	left, err := leftAtTop(gitDir, "packed-refs.new")
 	if err != nil {
 		return nil, nil, err
@@ -244,8 +242,6 @@ func KeepPackDirectories(workspace Workspace) error {
 	if err != nil {
 		return err
 	}
-	// rolefile words a refusal of what stands at a name (a link, a kind) as an error of its own and
-	// a call that failed as an *fs.PathError; each is said as what it is.
 	failed := func(err error) error {
 		if errors.As(err, new(*fs.PathError)) {
 			return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
@@ -281,24 +277,6 @@ func KeepPackDirectories(workspace Workspace) error {
 	return file.Close()
 }
 
-// guardPackClone is the clone's git directory once no path git resolves for a write or a removal
-// of the pack leads outside it, or a refusal naming the first that does. Each check reads without
-// following a link, at what it reads or at any directory under the git directory above it, and
-// without an open that can wait. HEAD, config, packed-refs, commondir and refs are entries of the
-// git directory itself; objects/info/alternates is read under a descriptor of objects/info, opened
-// from the git directory down one name at a time (refusePackAlternates), so a link at objects or
-// objects/info is refused before anything is read through it; and refs/jj and each entry under it
-// are read only once every directory between it and the git directory has been read as no link
-// (refusePackLinks). The checks run in this order: the layout guard holds the workspace and its
-// clone to the directories Location names (guardWorkspace); the git directory is a directory that
-// is no symlink, since git follows --git-dir wherever it points; packed-refs is missing or a
-// regular file, since git writes packed-refs through a link there, and so are HEAD and
-// objects/info/alternates, which every git command opens (alternates read through an objects and
-// an objects/info that are no symlink), and config, which the next check must read; there is no
-// commondir, through which git would take the refs of another directory (refusePackFiles); the
-// configuration names no ref storage but files, since git would rewrite a reftable store's tables
-// wherever reftable/ points (refusePackRefStorage); and no symlink stands at refs, refs/jj or under
-// refs/jj, through which git's prune would delete files outside the clone (refusePackLinks).
 func guardPackClone(workspace Workspace) (string, error) {
 	if workspace.Dir == "" || workspace.Clone == "" {
 		return "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
@@ -328,21 +306,6 @@ func guardPackClone(workspace Workspace) (string, error) {
 	return gitDir, nil
 }
 
-// refusePackFiles is a refusal naming the first of gitDir's HEAD, config, packed-refs and
-// objects/info/alternates that is there and no regular file, or the symlink or other non-directory
-// at objects or objects/info that alternates would be read through (refusePackAlternates), or
-// gitDir's commondir, whatever it is, or nil where there is none of them. Through a symlinked
-// packed-refs git writes the new packed-refs where the link points (measured with git 2.47.3);
-// every git command opens HEAD and alternates; and refusePackRefStorage must read config through
-// an open that follows no link and cannot wait, so a config that is no regular file is one it
-// cannot clear. A clone git made holds each of them as a regular file, so the pack takes nothing
-// else there: a symlink, a fifo, a directory, a socket or a device. git writes a commondir only in
-// a worktree's git directory, and with one it takes refs and packed-refs from the directory the
-// commondir names, prunes the loose refs there and writes its packed-refs there, so one in a
-// clone's own git directory is refused whatever it is. HEAD, config, packed-refs and commondir are
-// entries of gitDir itself, each read with os.Lstat, which follows no link at the name and opens
-// nothing, so a fifo is named rather than waited on. A missing one is no refusal; any other read
-// that fails is one, naming what it read.
 func refusePackFiles(clone, gitDir string) error {
 	for _, name := range []string{"HEAD", "config", "packed-refs"} {
 		path := filepath.Join(gitDir, name)
@@ -368,18 +331,6 @@ func refusePackFiles(clone, gitDir string) error {
 	return nil
 }
 
-// refusePackAlternates is a refusal naming gitDir's objects/info/alternates where it is there and
-// no regular file, or naming objects or objects/info where it is a symlink or no directory, or nil
-// where alternates is a regular file or missing, as objects and objects/info may be too. A read of
-// alternates by its path would follow a link a role put at objects or objects/info, in the
-// launcher's own view, and what it answered (nothing there through a link to a missing path, no
-// directory through a link to a file) would reach the pack's line and tell what the link names.
-// So each directory is opened from gitDir down, one name at a time under the descriptor of the one
-// above it, as KeepPackDirectories opens refs/jj/keep (rolefile.OpenDirectory, which follows no
-// link, cannot wait, and refuses a link and what is no directory in words naming it), and
-// alternates is read under objects/info's descriptor with fstatat, which follows no link at the
-// name and opens nothing. Every descriptor is closed before it answers; any other read that fails
-// is a refusal naming what it read.
 func refusePackAlternates(clone, gitDir string) error {
 	refused := func(err error) error {
 		return fmt.Errorf("refusing to pack the refs of %s: %w", clone, err)
@@ -416,31 +367,10 @@ func refusePackAlternates(clone, gitDir string) error {
 	return nil
 }
 
-// packConfigLimit bounds how much of the clone's .git/config refusePackRefStorage reads: git
-// writes a clone's configuration in a few hundred bytes, and one past a MiB is no configuration
-// anyone keeps, so it is refused rather than read whole into the memory of the container's PID 1.
 const packConfigLimit = 1 << 20
 
-// filesRefStorageLine is the one line of a configuration naming refstorage that the pack runs
-// beside (refusePackRefStorage).
 const filesRefStorageLine = "\trefstorage = files"
 
-// refusePackRefStorage is a refusal naming the first line of gitDir's config that can set a ref
-// storage other than files, or nil where no line can. With extensions.refStorage = reftable git
-// keeps the refs in tables under reftable/ rather than under refs and in packed-refs, and a pack
-// rewrites those tables, wherever a link at reftable/ points. git reads extensions from this one
-// file, with no include followed.
-//
-// git can set that key only on a line that holds the key's own letters, in any case: a key never
-// spans lines and has no escape. So a line that, in lower case, does not hold "refstorage" sets no
-// ref storage. A line exactly "\trefstorage = files" holds no quote, comment or continuation, so
-// at most it sets the value files, whatever its section; every other line that names refstorage
-// is refused, and git's own files repositories carry no such line (`git init
-// --ref-format=reftable` writes "\trefstorage = reftable" under [extensions], and a files
-// repository gets no line naming it). A missing config is no refusal: git then keeps the files
-// store. The file is opened as rolefile.OpenRegular opens one, which follows no link, cannot wait
-// and refuses anything but a regular file, and read to at most packConfigLimit bytes, a larger one
-// refused in words.
 func refusePackRefStorage(clone, gitDir string) error {
 	path := filepath.Join(gitDir, "config")
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
@@ -466,11 +396,6 @@ func refusePackRefStorage(clone, gitDir string) error {
 	return nil
 }
 
-// refusePackLinks is a refusal naming the first symlink among gitDir/refs, gitDir/refs/jj and
-// every entry under gitDir/refs/jj, none of which git creates, or nil where there is none. The
-// walk of refs/jj follows no link (filepath.WalkDir reads each entry's type without following
-// it), so it stops at a link rather than reading through it. A missing refs or refs/jj holds no
-// loose ref and is no refusal; any other read that fails is one, naming what it read.
 func refusePackLinks(clone, gitDir string) error {
 	refs := filepath.Join(gitDir, "refs")
 	jjRefs := filepath.Join(refs, "jj")
@@ -576,10 +501,6 @@ func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error
 	if err := removeLocksUnder(gitDir, now, log, why); err != nil {
 		return err
 	}
-	// The partial packs are looked for only where git writes them, and only when none of gitDir,
-	// objects and objects/pack is a link: listing a linked directory would reach files outside the
-	// cache. Fetch removes a cache with a linked directory before this runs (OwnCacheRepository's
-	// foreignCache), and the check stands so that this sweep alone never follows one either.
 	pack := filepath.Join(gitDir, "objects", "pack")
 	for _, dir := range []string{gitDir, filepath.Dir(pack), pack} {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
@@ -608,12 +529,6 @@ func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error
 	return nil
 }
 
-// walkLocks visits every `*.lock` file under dir but those under skip, one subtree it walks over,
-// or none when skip is empty. A directory that does not exist holds no locks and is no error, and
-// every other error of the walk is answered naming dir.
-//
-// visit decides what becomes of each lock, and runs inside the walk: a caller that removes there
-// keeps what it removed when a later entry's error ends the walk.
 func walkLocks(dir, skip string, visit func(path string, entry fs.DirEntry) error) error {
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		switch {
@@ -630,15 +545,6 @@ func walkLocks(dir, skip string, visit func(path string, entry fs.DirEntry) erro
 	})
 }
 
-// removeLocksUnder removes every `*.lock` file under dir, and then dir's own packed-refs.new, which
-// a git killed while it wrote packed-refs leaves and which blocks every later write of packed-refs,
-// a fetch's prune of a packed ref among them, as a lock does. It logs each removal with its age and
-// why no process can hold the file. Only dir's top-level packed-refs.new counts, when it is there
-// and no directory: a ref named refs/heads/packed-refs.new is a ref, and stays. A dir that is a
-// symlink, or no directory at all, has nothing removed under it: the walk descends into no link,
-// and the read of packed-refs.new through dir follows the walk's rule, so neither removes a file
-// of the directory a link names. It removes inside the walk, so a walk that ends on a later error
-// leaves removed what it had already removed.
 func removeLocksUnder(dir string, now time.Time, log func(string), why string) error {
 	err := walkLocks(dir, "", func(path string, _ fs.DirEntry) error {
 		return removeStaleLock(path, now, log, why)
@@ -659,10 +565,6 @@ func removeLocksUnder(dir string, now time.Time, log func(string), why string) e
 	return removeStaleLock(left, now, log, why)
 }
 
-// leftAtTop is the file name at the top of gitDir where it is there and no directory, and ""
-// where it is not: the packed-refs.lock or packed-refs.new a git that a signal ended can leave
-// there. Only that one path counts, so a ref of the same name under refs is never answered. A read
-// that fails for another reason than a missing file is an error naming name and gitDir.
 func leftAtTop(gitDir, name string) (string, error) {
 	path := filepath.Join(gitDir, name)
 	switch info, err := os.Lstat(path); {
@@ -674,17 +576,6 @@ func leftAtTop(gitDir, name string) (string, error) {
 	return "", nil
 }
 
-// removeStaleLock removes one stale lock file and writes its line: the path, how long before now
-// it was last written, rounded to the second as the rest of this tree prints a duration, and why
-// no process can be holding it, which is the caller's to say. A read or a removal that fails is
-// an error naming the file, and it fails the work that asked for the removal: the issue pod's
-// provisioning or the cache's fetch.
-//
-// Both of its callers remove stale locks under repositories of their own: removeLocksUnder under
-// the repository cache's (RemoveStaleCacheLocks), and RemoveStaleGitLocks under the issue clone's
-// (the list GitLocksOf answers).
-// It is written once: a second copy would take a change to one of the three texts here — the line
-// an operator greps for and the two failures — and leave the other copy as it was.
 func removeStaleLock(path string, now time.Time, log func(string), why string) error {
 	info, err := os.Lstat(path)
 	if err != nil {

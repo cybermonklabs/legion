@@ -14,21 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// stepSeen is the line a stand-in of TestLegionGhWritesTheStepItStarts appends to the record
-// steps as it runs: who ran, the line the step file at file held then (none where there was no
-// file), and whether that run's environment held LEGION_GH_STEP_FILE at all.
 func stepSeen(who, file, steps string) string {
 	return "printf '%s: %s%s\\n' " + who + " \"$(cat " + shellWord(file) + " 2>/dev/null || echo none)\" " +
 		"\"${" + ghStepFileVar + "+, given " + ghStepFileVar + "}\" >>" + shellWord(steps) + "\n"
 }
 
-// ghStepLine is a line the step file holds: a step `legion gh` started and the milliseconds since
-// the command started, as the stand-ins of TestLegionGhWritesTheStepItStarts record it after who
-// ran.
 var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)$`)
 
-// lastStep is what the step file of a call that ran its real gh holds at the end: that step's
-// line alone.
 var lastStep = regexp.MustCompile(`^gh (0|[1-9][0-9]*)\n$`)
 
 // `legion gh` writes the step a call is in to the file LEGION_GH_STEP_FILE names, at the start of
@@ -47,9 +39,7 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		// file is the value LEGION_GH_STEP_FILE is given for a call in the working directory cwd,
-		// the path a write of it would make, and the directory that path is in.
+		name    string
 		file    func(t *testing.T, cwd string) (value, path, dir string)
 		written bool
 	}{
@@ -126,8 +116,6 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 				}
 				return
 			}
-			// Each run's step, the help reads counted once, and each step's milliseconds no fewer
-			// than the one's before it.
 			var got []string
 			last := int64(-1)
 			for _, line := range recorded {
@@ -147,7 +135,6 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 			if want := []string{"help-read: help", "check: check", "visibility-read: visibility", "call: gh"}; !slices.Equal(got, want) {
 				t.Errorf("the runs read the steps %q, want %q", got, want)
 			}
-			// The last step is the real gh's, and the file is all that is left in its directory.
 			if content, err := os.ReadFile(path); err != nil || !lastStep.Match(content) {
 				t.Errorf("the step file holds %q, %v; want the one line `gh <ms>`", content, err)
 			}
@@ -158,7 +145,6 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 	}
 }
 
-// privateDir is a directory of the test's own of mode perm.
 func privateDir(t *testing.T, perm os.FileMode) string {
 	t.Helper()
 	dir := t.TempDir()

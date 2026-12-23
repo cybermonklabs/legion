@@ -171,56 +171,37 @@ func TestMemoryGuardKeepsTheRulesOfR1WhereGrowersStepAtRandomInstants(t *testing
 }
 
 const (
-	// simSeeds is how many seeds the simulation runs from 1 with the six growers of the model
-	// above, and simBurstSeeds how many it runs after them with a burst (planBurst).
-	simSeeds      = 200
-	simBurstSeeds = 100
-	// simReadings is the most readings of one seed's run.
-	simReadings = 40
-	// simFailuresShown is how many failures of one seed the test prints.
+	simSeeds         = 200
+	simBurstSeeds    = 100
+	simReadings      = 40
 	simFailuresShown = 3
 	simAgent         = gib
 	simGrowerBase    = 9 * mib
 )
 
-// The model's time each of the guard's operations takes but a smaps read (simRun.op).
 const (
 	simIdentityCost = time.Millisecond
 	simKillCost     = time.Millisecond
 	simCounterCost  = 3 * time.Millisecond
 )
 
-// simProcess is one process of the model: its files as the fake pod writes them, and its state.
-// Its smaps reads fp.anon: the block for the parent, a sleeping fork and a grower before its exec,
-// and its own memory for a grower after it; and it cannot be read while a step is under way
-// (fp.unreadableSmaps).
 type simProcess struct {
-	fp     fakeProcess
-	grower bool
-	// born is a sleeping fork of a burst seed, which forks from the parent during the run, as a
-	// grower does, rather than living from its start (planBurst).
-	born bool
-	// forkAt is when a grower forked, forked whether it has and execd whether it runs the grow
-	// program.
+	fp                   fakeProcess
+	grower               bool
+	born                 bool
 	forkAt               time.Duration
 	forked, execd, alive bool
 }
 
-// The kinds of a simEvent.
 const (
 	simFork = iota
 	simExec
 	simStepStart
 	simStepEnd
-	// simStart is a late grower's start: a child of the parent that runs the grow program from its
-	// start (startLate).
 	simStart
-	// simRise is the agent's own rise by: what it holds grows, and the guard may not end it
-	// (planRise).
 	simRise
 )
 
-// simEvent is one change of a grower at an instant of the model's time.
 type simEvent struct {
 	at   time.Duration
 	pid  int
@@ -228,9 +209,6 @@ type simEvent struct {
 	by   uint64
 }
 
-// simReading is one reading of the run: when the guard's clock took it, the reading, each living
-// process's smaps size when it was taken, the model's time at the end of the reading's work, and
-// whether the guard gave the rise up there.
 type simReading struct {
 	now, end time.Duration
 	reading  uint64
@@ -238,9 +216,6 @@ type simReading struct {
 	stopped  bool
 }
 
-// simRead is one read of a process's smaps by the guard's loop: the reading it was at, its instant
-// in the model's time, whether it read, the size it read and whether the process ran its own
-// program then.
 type simRead struct {
 	pid, reading int
 	at           time.Duration
@@ -248,15 +223,12 @@ type simRead struct {
 	size         uint64
 }
 
-// simKill is one kill the guard sent: the reading, the instant in the model's time, and the rule
-// its report carries.
 type simKill struct {
 	pid, reading int
 	at           time.Duration
 	rule         string
 }
 
-// simFailure is one break of a rule of R1 in a seed's run.
 type simFailure struct {
 	rule, cause, what string
 }
@@ -265,42 +237,32 @@ func (f simFailure) String() string {
 	return fmt.Sprintf("rule %s, case %s: %s", f.rule, f.cause, f.what)
 }
 
-// simRun is one seed's run of the model.
 type simRun struct {
-	t      *testing.T
-	seed   uint64
-	rng    *rand.Rand
-	pod    *fakePod
-	h      *harness
-	procs  map[int]*simProcess
-	events []simEvent
-	next   int
-	// deferred are the changes due within a reading that wait for its end (apply).
-	deferred []simEvent
-	lastFork time.Duration
-	// rest is what the pod holds that no process the guard reads does, and readCost the model's
-	// time a smaps read takes, both by the seed.
-	rest     uint64
-	readCost time.Duration
-	vt       time.Duration
-	readings []simReading
-	reads    []simRead
-	kills    []simKill
-	// late are the late growers' changes, each at its time from their start (planLate), until
-	// startLate puts them on the model's time.
-	late []simEvent
-	// parentFull is when the probe's parent's block was last filled, during the band of a burst
-	// seed (planBurst), and 0 in every other seed, whose parent holds its block from the start.
+	t          *testing.T
+	seed       uint64
+	rng        *rand.Rand
+	pod        *fakePod
+	h          *harness
+	procs      map[int]*simProcess
+	events     []simEvent
+	next       int
+	deferred   []simEvent
+	lastFork   time.Duration
+	rest       uint64
+	readCost   time.Duration
+	vt         time.Duration
+	readings   []simReading
+	reads      []simRead
+	kills      []simKill
+	late       []simEvent
 	parentFull time.Duration
-	// byPID are the reads by pid, in order, indexed once the run is done (readsOf).
-	byPID map[int][]simRead
+	byPID      map[int][]simRead
 }
 
 var (
 	simBlockHolders = []int{700, 701, 702, 703}
 	simGrowers      = []int{800, 801, 802, 803, 804, 805}
-	// simEndable are the processes the guard may end.
-	simEndable = slices.Concat(simBlockHolders, simGrowers)
+	simEndable      = slices.Concat(simBlockHolders, simGrowers)
 )
 
 func newSimRun(t *testing.T, seed uint64) *simRun {
@@ -355,8 +317,6 @@ func newSimRun(t *testing.T, seed uint64) *simRun {
 	return s
 }
 
-// schedule draws the growers' forks, execs and steps. The growers take their pids and start times
-// in the order they fork, as gVisor and Linux allocate them.
 func (s *simRun) schedule() {
 	forks := make([]time.Duration, len(simGrowers))
 	for i := range forks {
@@ -377,15 +337,6 @@ func (s *simRun) schedule() {
 	slices.SortStableFunc(s.events, func(x, y simEvent) int { return cmp.Compare(x.at, y.at) })
 }
 
-// planLate makes the run's late growers (INFRA-3368's architect's decision of 2026-11-20T08:13Z,
-// item 2, on `8g-latepool-r2` at 28732f65, where five of six growers were first read after the
-// stay's first kill), by a stream of draws of the seed's own, so that a seed without them runs as
-// it did: in half the seeds, the last two to five of the six by their forks do not fork in the band
-// but start at the later of the stay's first kill and the last fork in the band, or 1 to 150 ms
-// after it (startLate). Each is a child of the parent that runs the grow program from its start, at
-// 9 MiB, as r2's growers, subprocesses started after the band's last reading, did, so its first
-// read is not a fork's read. The program sleeps 250 ms after its first block, so its first step
-// lands 250 to 500 ms after its start, as r2's did, and it then steps as the others do.
 func (s *simRun) planLate(seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0x6c617465))
 	if rng.IntN(2) == 0 {
@@ -414,11 +365,6 @@ func (s *simRun) planLate(seed uint64) {
 	}
 }
 
-// startLate puts the late growers' changes and the agent's rise (planRise) on the model's time from
-// the later of at, the instant of the stay's first kill, and the last fork of the growers that fork
-// in the band, so that every grower takes its pid and start time in the order it starts; the guard
-// has read none of them before that kill. A start due at once lands before the guard's next read,
-// so the reads after the kill at its reading can list it, as they listed r2's 7177 to 7181.
 func (s *simRun) startLate(at time.Duration) {
 	from := max(at, s.lastFork)
 	for _, e := range s.late {
@@ -433,14 +379,6 @@ func (s *simRun) startLate(at time.Duration) {
 	s.apply(s.vt, false)
 }
 
-// planRise makes the run's protected rise (INFRA-3368's architect's answer of 2026-11-20T09:24Z:
-// a process read as a fork stays one, its parent gone or not, until its executable or arguments
-// differ from what that read found), by a stream of draws of the seed's own, so that it draws
-// nothing from the run's other draws: in a quarter of the seeds, the agent, which the guard may not
-// end, grows 0 to 300 ms after the later of the stay's first kill and the last fork in the band
-// (startLate) by what keeps the reading 1 to 30 MiB at or above the mark once every grower has
-// ended. The guard then ends the probe's parent while its sleeping forks live, and they live on as
-// orphans that still run the parent's program.
 func (s *simRun) planRise(seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0x6f727068))
 	if rng.IntN(4) != 0 {
@@ -451,21 +389,6 @@ func (s *simRun) planRise(seed uint64) {
 	s.late = append(s.late, simEvent{at: at, pid: 100, kind: simRise, by: below + (1+rng.Uint64N(30))*mib})
 }
 
-// planBurst makes a burst seed's run, the shape of `4g-r15latepool-r206` at 00405eb3 (INFRA-3368's
-// architect's ruling of 2026-11-20T13:55Z: "a simulation case of a burst of growers that start
-// together inside the band and step together after an urgent reading"), by a stream of draws of
-// the seed's own. At the guard's first reading, in the band, the parent holds 60 MiB or more less
-// than its block, and it fills the block in three equal steps 30 to 400 ms into the run, as r206's
-// parent filled its 2.4 GB block over the band's first readings; the pod then reads 40 to 260 MiB
-// below the mark. Its three sleeping forks fork from it 50 to 400 ms after that, during the stay,
-// each with its program and its block, as r206's 7151 to 7153 did at 1773 ms. 200 to 700 ms after
-// the last of them the six growers start together, within 20 ms, each a child of the parent that
-// runs the grow program from its start, at 9 MiB: in half the seeds the first 64 MiB block of each
-// lands 5 to 40 ms after its start, so that the band's last reading came before them and the
-// reading at the mark is the first to read them at their block, as in r206; in the other half it
-// lands 150 to 350 ms after it, so that the band reads them first. Each then steps 64 MiB every 270
-// to 450 ms, the grow program's sleep of 250 ms and its allocation, so that the growers step
-// together, as r206's four did within one 131 ms gap after the urgent reading at 4109 ms.
 func (s *simRun) planBurst(seed uint64) {
 	rng := rand.New(rand.NewPCG(seed, 0x6275727374))
 	below := 40 + rng.Uint64N(221)
@@ -516,9 +439,6 @@ func (s *simRun) planBurst(seed uint64) {
 	slices.SortStableFunc(s.events, func(x, y simEvent) int { return cmp.Compare(x.at, y.at) })
 }
 
-// appendBurstSteps appends to events the 64 MiB steps of the burst grower pid that started at from
-// until 8 s of the model's time: the first lands at first, and each next 270 to 450 ms after the
-// one before; each is under way 1 to 30 ms before it lands, never before from (planBurst).
 func appendBurstSteps(events []simEvent, rng *rand.Rand, pid int, from, first time.Duration) []simEvent {
 	for at := first; at < 8*time.Second; at += 250*time.Millisecond + uniformIn(rng, 20*time.Millisecond, 200*time.Millisecond) {
 		start := max(from, at-uniformIn(rng, time.Millisecond, 30*time.Millisecond))
@@ -527,18 +447,12 @@ func appendBurstSteps(events []simEvent, rng *rand.Rand, pid int, from, first ti
 	return events
 }
 
-// uniform is a duration drawn evenly from [lo, hi) by the run's draws.
 func (s *simRun) uniform(lo, hi time.Duration) time.Duration { return uniformIn(s.rng, lo, hi) }
 
-// uniformIn is a duration drawn evenly from [lo, hi) by rng.
 func uniformIn(rng *rand.Rand, lo, hi time.Duration) time.Duration {
 	return lo + time.Duration(rng.Int64N(int64(hi-lo)))
 }
 
-// appendSteps appends to events the steps of the grower pid until 8 s of the model's time: the
-// first lands firstGap after from, and each next 60 to 500 ms after the one before; each is under
-// way 1 to 30 ms before it lands, never before from, and grows 8 to 12 MiB. It draws them from rng
-// in that order, for schedule from the run's draws and for planLate from the late growers' own.
 func appendSteps(events []simEvent, rng *rand.Rand, pid int, from, firstGap time.Duration) []simEvent {
 	for at := from + firstGap; at < 8*time.Second; at += uniformIn(rng, 60*time.Millisecond, 500*time.Millisecond) {
 		start := max(from, at-uniformIn(rng, time.Millisecond, 30*time.Millisecond))
@@ -548,17 +462,11 @@ func appendSteps(events []simEvent, rng *rand.Rand, pid int, from, firstGap time
 	return events
 }
 
-// op is one of the guard's operations, which takes d of the model's time: every change of a grower
-// due by its end lands before it, but an exec (apply).
 func (s *simRun) op(d time.Duration) {
 	s.vt += d
 	s.apply(s.vt, false)
 }
 
-// apply makes each change due at or before upTo. Within a reading, between, false, an exec waits
-// for the reading's end, and so does every later change of its grower: a reading reads each
-// process's program once, at its listing or its read of a new process's identity, and the smaps the
-// guard reads after it are of that program.
 func (s *simRun) apply(upTo time.Duration, between bool) {
 	if between {
 		for _, e := range s.deferred {
@@ -576,7 +484,6 @@ func (s *simRun) apply(upTo time.Duration, between bool) {
 	}
 }
 
-// change makes e.
 func (s *simRun) change(e simEvent) {
 	p := s.procs[e.pid]
 	switch {
@@ -594,9 +501,6 @@ func (s *simRun) change(e simEvent) {
 		p.fp.args, p.fp.anon = growArgs, simGrowerBase
 		s.pod.add(p.fp)
 	case e.kind == simStepStart:
-		// A read of the smaps fails while the step is under way, as a directory's does. A step
-		// rewrites the smaps alone: fakePod.add rewrites every file of the process, and costs the
-		// simulation about 30% of its time.
 		p.fp.unreadableSmaps = true
 		smaps := s.h.g.smapsPath(p.fp.pid)
 		if err := os.Remove(smaps); err != nil {
@@ -616,10 +520,6 @@ func (s *simRun) change(e simEvent) {
 	}
 }
 
-// total is the pod's reading: the agent, at what it holds after any rise of its own, what no
-// process holds, the block once while a process that holds it lives, at what its largest holder
-// holds, short of the block while a burst seed's parent fills it (planBurst), and each grower's own
-// memory once it runs its program.
 func (s *simRun) total() uint64 {
 	total := s.procs[100].fp.anon + s.rest
 	var block uint64
@@ -637,7 +537,6 @@ func (s *simRun) total() uint64 {
 	return total
 }
 
-// lateBy is how late the next reading comes after the interval.
 func (s *simRun) lateBy() time.Duration {
 	switch f := s.rng.Float64(); {
 	case f < 0.7:
@@ -648,7 +547,6 @@ func (s *simRun) lateBy() time.Duration {
 	return s.uniform(60*time.Millisecond, 220*time.Millisecond)
 }
 
-// snapshot starts the reading the guard's clock takes at now: every change due before it lands.
 func (s *simRun) snapshot(now time.Duration) {
 	s.apply(now-1, true)
 	s.vt = max(s.vt, now)
@@ -662,9 +560,6 @@ func (s *simRun) snapshot(now time.Duration) {
 	s.readings = append(s.readings, r)
 }
 
-// run takes the readings until every grower has forked and ended and three readings have passed
-// since then and since the guard's last kill, or simReadings have passed, and gives each kill the
-// rule of its report.
 func (s *simRun) run() *simRun {
 	stopped := 0
 	finish := func() {
@@ -707,7 +602,6 @@ func (s *simRun) run() *simRun {
 	return s
 }
 
-// killsAt are the kills sent at reading i, in order.
 func (s *simRun) killsAt(i int) []simKill {
 	var out []simKill
 	for _, k := range s.kills {
@@ -718,11 +612,8 @@ func (s *simRun) killsAt(i int) []simKill {
 	return out
 }
 
-// readsOf are the guard's reads of pid's smaps, in order.
 func (s *simRun) readsOf(pid int) []simRead { return s.byPID[pid] }
 
-// readAt is pid's read the guard decided on at reading i before the instant before: its last read
-// at reading i before it, false where it has none or that read failed.
 func (s *simRun) readAt(pid, i int, before time.Duration) (simRead, bool) {
 	var last simRead
 	found := false
@@ -734,8 +625,6 @@ func (s *simRun) readAt(pid, i int, before time.Duration) (simRead, bool) {
 	return last, found && last.ok
 }
 
-// kept is pid's read at reading i that the guard keeps in its window, its last read there that
-// read.
 func (s *simRun) kept(pid, i int) (simRead, bool) {
 	var last simRead
 	found := false
@@ -747,8 +636,6 @@ func (s *simRun) kept(pid, i int) (simRead, bool) {
 	return last, found
 }
 
-// aliveAt is whether pid lives at the model's instant at: it has forked by then, where it is a
-// grower or a burst seed's sleeping fork, and no kill before it ended it.
 func (s *simRun) aliveAt(pid int, at time.Duration) bool {
 	if p := s.procs[pid]; (p.grower || p.born) && (!p.forked || p.forkAt > at) {
 		return false
@@ -756,15 +643,6 @@ func (s *simRun) aliveAt(pid int, at time.Duration) bool {
 	return !slices.ContainsFunc(s.kills, func(k simKill) bool { return k.pid == pid && k.at <= at })
 }
 
-// asOfKill is pid's size as of the kills of reading k, from which the rules measure growth since
-// them, and the case of a guard that measured from a read made after the kill: false where pid is
-// left out, never read before the kill or, at the guard's last read of it by the end of reading k,
-// still running another program, the program it runs as far as the guard knows. Where fromNothing
-// is set, a process never read before the kill whose first read after it ran its own program has 0
-// (case d): an exec lands at the end of the reading it falls in, so none of its reads at that
-// reading is a fork's read, its parent read there before or after it, and the order's third tier
-// counts it from 0 from the stay's first kill (firstReadSince; INFRA-3368's architect's decision of
-// 2026-11-20T08:13Z, item 2).
 func (s *simRun) asOfKill(pid, k int, fromNothing bool) (size uint64, cause string, ok bool) {
 	first := s.killsAt(k)[0].at
 	var last, latest, after *simRead
@@ -808,10 +686,6 @@ func (s *simRun) asOfKill(pid, k int, fromNothing bool) (size uint64, cause stri
 	}
 }
 
-// grownSince is the process the guard may end that has grown the most since the kills of reading
-// k, as the guard read it at reading i before the instant before, with how much, the size it read,
-// its size as of those kills and the case, a process never read before those kills counted from 0
-// where fromNothing is set (asOfKill).
 func (s *simRun) grownSince(k, i int, before time.Duration, fromNothing bool) (pid int, grown, read, from uint64, cause string) {
 	for _, q := range simEndable {
 		if !s.aliveAt(q, before) {
@@ -826,8 +700,6 @@ func (s *simRun) grownSince(k, i int, before time.Duration, fromNothing bool) (p
 			continue
 		}
 		pid, grown, read, from, cause = q, r.size-base, r.size, base, why
-		// Case c is where the read the decision kept as the size as of the kill already held the
-		// step; where it shows growth since that read, the guard missed something else.
 		if d, kept := s.readAt(q, k, s.killsAt(k)[0].at); why == "c" && kept && r.size >= d.size+growthNoise {
 			cause = "other"
 		}
@@ -835,14 +707,11 @@ func (s *simRun) grownSince(k, i int, before time.Duration, fromNothing bool) (p
 	return pid, grown, read, from, cause
 }
 
-// check judges the run by the five rules, following the guard's phase in each rise and its stays
-// in the band from the readings, the kills and the stopped lines.
 func (s *simRun) check() []simFailure {
 	d := harnessStart
 	mark, band, floor := share(podLimit, d.ActPercent), bandStart(podLimit, d.ActPercent), share(podLimit, d.FloorPercent)
 	urgent := urgentShare(podLimit, d.ActPercent)
 	var out []simFailure
-	// stay is the stay's first reading, -1 outside a stay.
 	phase, stayFirst, rise, stay := armed, -1, -1, -1
 	for i, r := range s.readings {
 		kills := s.killsAt(i)
@@ -854,9 +723,6 @@ func (s *simRun) check() []simFailure {
 		} else if stay < 0 && phase != stopped && r.reading >= band {
 			stay = i
 		}
-		// acting is whether the guard decides at the reading, which it does not once it has given
-		// the rise up, and held whether it decides there on the band's held reads, as the first
-		// reading at the mark does.
 		acting, held := phase != stopped, phase == armed
 		switch {
 		case phase == armed && r.reading < band:
@@ -896,8 +762,6 @@ func (s *simRun) check() []simFailure {
 				}
 				pid, grown, read, from, cause := s.grownSince(stayFirst, i, k.at, false)
 				if pid == 0 && !s.procs[k.pid].grower {
-					// The parent and its forks never grow. Where no other case explains a kill of
-					// one of them, case d, r2's, may.
 					pid, grown, read, from, cause = s.grownSince(stayFirst, i, k.at, true)
 				}
 				if pid != 0 {
@@ -922,32 +786,6 @@ func (s *simRun) check() []simFailure {
 	return out
 }
 
-// checkUrgent judges reading i, at or above the urgent share and one the guard decides at, by R1's
-// urgent clause of spec version 45 (INFRA-3368's architect's ruling of 2026-11-20T13:55Z on r206
-// and decisions of 14:00Z and 14:06Z), in the stay whose first reading is stay and whose first kill
-// was at reading stayFirst, -1 before it; held is whether the guard decides at i on the band's held
-// reads. Where the decision holds a process the guard may end that is not new to the stay, the
-// guard ends at that reading, by any rule, each process it may end that started during the stay and
-// holds memory of its own (case started) and each that grew since the stay's first kill by more
-// than growthNoise (case since); at a reading of the wait after a kill each is a reason to act, as
-// a process new to the stay is. By the urgent rule it ends neither a sleeping fork that ranks at
-// nothing beside its living parent (case fork) nor the parent where it has been flat since before
-// the stay's first kill and over the window and is not new to the stay (case parent).
-//
-// It judges by what the guard can know at i, so that it asks nothing the guard may not know:
-//   - the decision holds a process that is not new where a block holder, whose reads never fail
-//     and which the processes it may end then hold the floor by, was read at the two readings before
-//     i and at i;
-//   - a process counts only where it lives at the reading, every read of it at i read and, where
-//     held, a read of it at the reading before read, so that the decision did not leave it out; its
-//     size is the least of those reads, and it runs its own program where all of them did;
-//   - it started during the stay where it forked after the end of the stay's first reading, whose
-//     table so cannot list it, and it holds memory of its own where it is a grower that runs the
-//     grow program, which is no fork of its parent: a process that forked during that first
-//     reading, which its table may list, is not judged by case started;
-//   - its growth since the stay's first kill is from its size as of that kill (asOfKill), 0 where
-//     the guard never read it before that kill and its first read after it ran its own program, as
-//     the order's third tier counts it; that size is never below the guard's own.
 func (s *simRun) checkUrgent(i, stay, stayFirst int, held bool) []simFailure {
 	if stay < 0 || i < stay+2 {
 		return nil
@@ -1012,10 +850,6 @@ func (s *simRun) checkUrgent(i, stay, stayFirst int, held bool) []simFailure {
 	return out
 }
 
-// decided is pid's size as the decision at reading i may have taken it, the least of its reads at
-// i and, where held, at the reading before, and whether each of those ran its own program; false
-// where it has no read at i, where a read of it at i failed, or where held and every read of it at
-// the reading before failed, so that the decision may have left it out (checkUrgent).
 func (s *simRun) decided(pid, i int, held bool) (size uint64, own, ok bool) {
 	atI, before, beforeOK := false, false, false
 	size, own = math.MaxUint64, true
@@ -1042,12 +876,6 @@ func (s *simRun) decided(pid, i int, held bool) (size uint64, own, ok bool) {
 	return size, own, true
 }
 
-// parentSpared is whether the urgent rule may not end the probe's parent at reading i of the stay
-// whose first reading is stay and whose first kill was at reading stayFirst, -1 before it: the two
-// readings before i read it, so it is not new to the stay, and its block was last filled
-// (parentFull) more than growthWindow before i, so it did not grow over the window, and before the
-// reading before the stay's first kill, so it has not grown since that kill (checkUrgent). The
-// stay's first table lists it, since it lives from the run's start.
 func (s *simRun) parentSpared(i, stay, stayFirst int) bool {
 	if i < stay+2 {
 		return false
@@ -1064,8 +892,6 @@ func (s *simRun) parentSpared(i, stay, stayFirst int) bool {
 	return s.parentFull < flat
 }
 
-// orphaned is whether the guard ended the probe's parent while one of its sleeping forks lived, so
-// that rule orphan judged the run.
 func (s *simRun) orphaned() bool {
 	for _, k := range s.kills {
 		if k.pid == simBlockHolders[0] {
@@ -1075,12 +901,7 @@ func (s *simRun) orphaned() bool {
 	return false
 }
 
-// checkFirst judges the first kill of a rise, at reading i: where a process the guard read at that
-// reading before the kill grew over the window by its reads, the process the kill ended grew over
-// the window too, by its reads at that reading or over the band's last window.
 func (s *simRun) checkFirst(i int, first simKill) []simFailure {
-	// grownBy is how much pid grew over the window to last, its read the decision took: last less
-	// its oldest read kept within growthWindow of the reading at the mark, or of last's reading.
 	grownBy := func(pid int, last simRead) uint64 {
 		var most uint64
 		for _, end := range []time.Duration{s.readings[i].now, s.readings[last.reading].now} {
@@ -1121,5 +942,4 @@ func (s *simRun) checkFirst(i int, first simKill) []simFailure {
 		simMS(s.readings[i].now), s.readings[i].reading/mib, first.pid, first.rule, grower, grown/mib)}}
 }
 
-// simMS is d as the trace writes a reading's time: whole milliseconds after the guard's start.
 func simMS(d time.Duration) string { return fmt.Sprintf("+%d ms", d.Milliseconds()) }

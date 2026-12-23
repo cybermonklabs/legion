@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// inInit is the tester's issue pod while workspace-init has the status init.
 func inInit(init corev1.ContainerStatus) *corev1.Pod {
 	pod := runningPod(workerToken, recorded, claim.RoleTester)
 	pod.Spec.InitContainers = []corev1.Container{{Name: initContainer}}
@@ -25,9 +24,6 @@ func inInit(init corev1.ContainerStatus) *corev1.Pod {
 	return pod
 }
 
-// failedInitStatuses are the two shapes workspace-init has after it ended with an error: its own
-// termination, and the kubelet restarting it under the pod's restartPolicy Always, which waits out
-// its backoff carrying that termination as its last.
 var failedInitStatuses = map[string]corev1.ContainerStatus{
 	"workspace-init terminated with an error": terminated(initContainer, 1, "Error"),
 	"workspace-init restarting after an error": {Name: initContainer,
@@ -47,10 +43,6 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 	t.Parallel()
 	for name, status := range failedInitStatuses {
 		t.Run(name, func(t *testing.T) {
-			// BootTimeout is this row's measured bound: Suspend's init-container branch makes no
-			// wait at all, while the former wrong path waited a boot timeout. A minute leaves room
-			// a loaded runner cannot eat, and Bounded keeps this test's failure before its binary
-			// deadline on an explicitly short invocation.
 			g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), inInit(status)}, withoutController(),
 				withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
 			loc := sandboxLocator(workerToken, recorded)
@@ -106,8 +98,6 @@ func TestReleaseOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T
 	wantMovedStreamRefusal(t, g, loc, "Release", err, time.Since(began))
 }
 
-// movedStreamRig is a rig over the tester's running pod, whose launcher dials movedStreamURL, with
-// the tester re-adopted into the watch at the locator it answers.
 func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 	t.Helper()
 	labels := claimLabels(claim.RoleTester)
@@ -116,7 +106,6 @@ func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}})
 	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
-	// BootTimeout is these rows' measured bound, as in the init-container row above.
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
 		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
 	loc := rolesLocator(workerToken, recorded)
@@ -129,9 +118,6 @@ func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 	return g, loc
 }
 
-// wantMovedStreamRefusal holds err, what call answered for the stop of loc in movedStreamRig's pod
-// after took, to the refusal: an error that names the moved stream, before the boot timeout, with
-// nothing sent and loc still in the watch.
 func wantMovedStreamRefusal(t *testing.T, g *rig, loc runtime.Locator, call string, err error, took time.Duration) {
 	t.Helper()
 	moved := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()
@@ -174,7 +160,6 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 					}
 				}
 			})
-			// editPod waits for the pod's status, which this edit of its spec leaves as it was.
 			g.eventually("the pod store to see the pod's launcher dial the moved stream", func() bool {
 				p := g.r.storedPod(loc.Sandbox.Name)
 				if p == nil {
@@ -197,7 +182,6 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 			answered := make(chan error, 1)
 			go func() { answered <- g.r.Suspend(context.WithoutCancel(g.ctx), loc) }()
 			g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
-			// The launcher holds its answer; Suspend must hold too, for as long as it does.
 			if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(answered) > 0 }) {
 				t.Fatalf("Suspend returned %v before the launcher answered its stop", <-answered)
 			}
@@ -212,7 +196,6 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 	}
 }
 
-// stopsSent is how many stops token's fake launcher received.
 func stopsSent(g *rig, token claim.Token) int {
 	n := 0
 	for _, frame := range g.sent(token) {

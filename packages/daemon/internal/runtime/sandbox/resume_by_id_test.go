@@ -1,11 +1,5 @@
 package sandbox
 
-// A claim can record the session its agent registered and no file of it (dispatch://INFRA-4108).
-// Its launch resumes the session by its id: through a pod launcher that has said in its hello that
-// it can look a session up by its id, the start names the session to that launcher, which finds
-// its file in the session table; through any other, the runtime names no session and no file to
-// the launcher, and Oh My Pi's own `--resume=<id>` resolves it.
-
 import (
 	"errors"
 	"slices"
@@ -17,12 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// resumeSessionID is the id of the session a pod's PI_SESSION_FILE named, captured in the
-// planner's pod on 2026-11-19: what a claim that records its session and no file holds.
 const resumeSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 
-// startsSent are the start commands token's fake launcher received after the first from commands
-// it was sent.
 func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	var starts []shimwire.LauncherStart
 	for _, frame := range g.sent(token)[from:] {
@@ -33,8 +23,6 @@ func startsSent(g *rig, token claim.Token, from int) []shimwire.LauncherStart {
 	return starts
 }
 
-// resumesIn are the elements of argv that name a session to resume: `--resume` and each
-// `--resume=<…>`, and not `--resume-in-cwd`, which names the directory a resume runs in.
 func resumesIn(argv []string) []string {
 	var resumes []string
 	for _, arg := range argv {
@@ -45,8 +33,6 @@ func resumesIn(argv []string) []string {
 	return resumes
 }
 
-// byIDSpec is the tester's claim resumed at generation 2 on the session it recorded by its id
-// alone, with no file of it.
 func byIDSpec(t *testing.T) runtime.SpawnSpec {
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSession = 2, "boot-tester-g2", resumeSessionID
@@ -150,9 +136,6 @@ func TestAResumeByIDThroughALauncherWithoutTheLookupStartsOhMyPiWithTheSessionID
 	wantHeldToItsSession(t, start)
 }
 
-// wantHeldToItsSession is what holds a resumed Oh My Pi to the session it resumes
-// (runtime.SessionExclusiveVariable): a start that resumes a session by its id resumes a recorded
-// session, as one naming its file does, and is told the variable in its command's environment.
 func wantHeldToItsSession(t *testing.T, start shimwire.LauncherStart) {
 	t.Helper()
 	if held := runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue; !slices.Contains(start.Env, held) {

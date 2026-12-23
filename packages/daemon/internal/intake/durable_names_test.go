@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's durables on fresh names (ConsumerSpec.Names, durable_names.go): the compatibility
-// rows of the fixed names, the refusals of the fresh ones, and the readers, the checkpoints and
-// the operator's cleanup on the selection record. The race regressions are in
-// durable_names_race_test.go and, on the hooked server, durable_names_forced_order_test.go.
-
 // On fixed names, the default and "fixed" alike, OpenConsumers is main's: it creates the three
 // fixed names, updates them at the next boot, and writes nothing to intake_consumers, whose
 // sentinel is all it reads (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone
@@ -127,8 +122,6 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
 			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
 		}
-		// The auth service's grant (natsgrant's DaemonGenerationConnection and its held scope)
-		// tests this very pair, so a change to either side's rule fails its own test.
 		if got, want := GenerationConnection("legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"), "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"; got != want {
 			t.Fatalf("GenerationConnection = %s, want %s, the name the grant reads a generation from", got, want)
 		}
@@ -217,7 +210,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	go func() { ran <- consumers.Run(running, factMarks()) }()
 	github := githubConsumerName(spec.Project)
 
-	// The operator's convert: the marker done, the fixed names deleted.
 	cutover(t, pool, consumernames.CutoverDone)
 	for _, name := range fixedNames(spec.Project) {
 		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
@@ -231,8 +223,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	testwait.Eventually(t, "the daemon's connection reconnected", func() bool {
 		return js.Conn().Stats().Reconnects > before && js.Conn().IsConnected()
 	})
-	// The repositories change that comes right after the reconnect: the start-only build creates
-	// the fixed GitHub name again here.
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
 	if err := consumers.SetRepositories(context.Background(), widgets); err == nil || !strings.Contains(err.Error(), "consumer_names") {
 		t.Errorf("SetRepositories after the reconnect = %v, want the refusal naming consumer_names", err)
@@ -240,8 +230,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	if heldInfo(t, stream, github) != nil {
 		t.Errorf("the stream holds %s again after the cutover", github)
 	}
-	// Run ends: on the refusal, or on its consumers the convert deleted, whichever it meets first;
-	// either way the daemon restarts, and its boot refuses the converted store.
 	select {
 	case err := <-ran:
 		if err == nil {
@@ -783,9 +771,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// record is the wake consumer's record with gone as its current, on the stream id, over
-		// messages 1 to 5.
+		name   string
 		record func(gone, id string) consumernames.Record
 		start  uint64
 	}{
@@ -837,8 +823,7 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 //nolint:paralleltest // its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// lands is when the candidate reaches the server: before the boot, during it, or never.
+		name    string
 		lands   string
 		adopted bool
 	}{
@@ -854,8 +839,6 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 			wake := WakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 3)
 			candidate := consumernames.FreshName(wake)
-			// The settle age is the reservation's on the boot's clock, so the never-lands row measures
-			// from here, not from the boot's start.
 			reserved := time.Now()
 			putRecord(t, pool, wake, consumernames.Record{Start: seqs[1], Op: &consumernames.Op{
 				Kind: consumernames.OpCreate, Owner: "another daemon", Candidate: candidate, ReservedAt: reserved,
@@ -929,8 +912,6 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	calls := watchConsumerCalls(t, js.Conn())
 	openIntake(t, js, pool, spec)
 	current := currentName(t, pool, wake)
-	// The unanswered create lands after the boot retired it, as the daemon sent it: with the
-	// logical name in its metadata, which the operator's cleanup checks before it deletes.
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: unanswered, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 		Metadata: map[string]string{consumernames.LogicalMetadataKey: wake}}); err != nil {
 		t.Fatalf("land the unanswered create: %v", err)

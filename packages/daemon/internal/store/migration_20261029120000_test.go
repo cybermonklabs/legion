@@ -24,7 +24,6 @@ func TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass(t *testing.T)
 		values ('LEGION-208', 'implementer', 'legion-legion-legion-208-implementer', '', 3, '', '', 'handoff-3')`); err != nil {
 		t.Fatal(err)
 	}
-	// Through this migration alone: the round counts leave the record at 20261217084908.
 	migrateThrough(t, store, 20261029120000)
 	var pass, rounds int
 	if err := store.Pool().QueryRow(ctx, `select pass, rounds from phases where issue = 'LEGION-208' and role = 'implementer'`).

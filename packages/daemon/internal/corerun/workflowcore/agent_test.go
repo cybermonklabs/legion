@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// awaitAgent is the await_agent the workflow core emits for wait (agent_wait.go): it holds the
-// start from the project's time, here the rig's clock, which the engine's start keeps the step's
-// wait from.
 func awaitAgent(r *rig, wait workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectAwaitAgent, Owe: wait,
 		AgentWait: workflow.AgentWaitIdentity{Since: core.Time(r.clock.Now().UnixMilli())}}

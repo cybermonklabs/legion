@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// originTipsToken is the token the origin of these tests takes, as the implement App's lease of
-// acme/widgets would be.
 const originTipsToken = "ghs_origin_tips"
 
 // The read of origin's tips names every commit a branch or a tag of the repository names at origin
@@ -34,8 +32,6 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 		t.Helper()
 		return strings.TrimSpace(runSetup(t, bare, append([]string{"git", "--git-dir=" + bare}, argv...)...))
 	}
-	// Every commit holds git's empty tree, which git holds without an object, so the origin needs
-	// no work tree: main is a root commit, and each other commit a child of it.
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	main := git("commit-tree", emptyTree, "-m", "main")
 	git("update-ref", "refs/heads/main", main)
@@ -89,8 +85,6 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	token := func(value string) func(context.Context, ghrepo.Repository) (string, error) {
 		return func(context.Context, ghrepo.Repository) (string, error) { return value, nil }
 	}
-	// answered is an origin that answers every request with status and body, its certificate the
-	// one every httptest TLS server presents, trusted.
 	answered := func(status int, body string) (GitOrigin, []byte) {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)

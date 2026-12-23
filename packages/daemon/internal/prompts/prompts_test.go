@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// composition names a prompt and calls the composer the daemon uses to launch its role.
 type composition struct {
 	name    string
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {

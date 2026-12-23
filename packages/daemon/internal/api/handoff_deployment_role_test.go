@@ -22,16 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkerDeployment is Legion's own roles of a step and checker, a role of the deployment of the
-// type testing.
 func checkerDeployment() plan.Deployment {
 	roles := plan.BuiltinRoles()
 	roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
 	return plan.Deployment{Roles: roles}
 }
 
-// seedCheckerStep writes the plan before the issue is seeded at step, because today's default
-// line has no custom role and cannot stand in that phase.
 func seedCheckerStep(t *testing.T, h *harness, key string) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -50,7 +46,6 @@ func seedCheckerStep(t *testing.T, h *harness, key string) {
 	}
 }
 
-// assertFailureText holds recorder to one refusal of status, code and sentence.
 func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, text string) {
 	t.Helper()
 	if recorder.Code != status {

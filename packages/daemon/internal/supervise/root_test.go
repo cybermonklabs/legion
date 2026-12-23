@@ -1,9 +1,5 @@
 package supervise
 
-// The tree's root claim — the architect of the issue its tree is named for — ends only when its
-// tree closes: its exit and its registration deadline suspend it, and only the tree's close
-// releases it.
-
 import (
 	"context"
 	"errors"
@@ -108,8 +104,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			// A phase's task, which is what the exit retires: a task of no phase is nobody's to
-			// end here (TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume).
 			h.must(RequestDeliver{Claim: rootToken, Task: "the task", Phase: phase.Implementing})
 			h.wantPrompts(1)
 			if stored, ok := h.store.delivery(rootToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
@@ -270,8 +264,6 @@ func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
 		h.reach(StateReady)
 		wantRefused(t, h, StateReady, refused+"suspend it to stop its process")
 	})
-	// The read that picks the refusal's last clause can fail. That failure is the stop's, the
-	// request the operator made, and it changes nothing; no close was asked for.
 	t.Run("an unreadable tree", func(t *testing.T) {
 		h := newBareHarness(t)
 		h.deps.TreeClosable = func(context.Context, Claim) (bool, error) { return false, errors.New("store down") }

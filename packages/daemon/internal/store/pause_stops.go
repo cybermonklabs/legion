@@ -88,9 +88,6 @@ func OpenPauseStopTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopC
 	return true, nil
 }
 
-// validPauseStopClaim refuses a stop that does not name its claim, a claim's issue and a role. It
-// is the store's own refusal of a pause stop's records (supervise.RulePauseStop), which the claim
-// write a pause's stop makes reads as refused (supervise.Deps.PauseStopped).
 func validPauseStopClaim(stop PauseStopClaim) error {
 	if stop.Claim == "" || !claim.IsIssueKey(stop.Issue) || !claim.IsRole(stop.Role) {
 		return refusedRow(supervise.RulePauseStop, "a pause's stop names a claim, its issue and its role; it names %q, %q and %q",
@@ -208,11 +205,7 @@ type PauseStopRecord struct {
 	LaunchOwed bool
 	HoldPod    bool
 	Backstop   *PodWakeBackstop
-	// PodUID is the uid of the pod in which the stop stopped the role, as the claim's machine
-	// named it (supervise.PauseStop.PodUID, which the stop transaction passes), and "" where the
-	// caller knows none, which writes NULL (RecordPauseStoppedTx): a paused cancel of a release
-	// (stopReleasedForPause) reads no pod of the roles the release had stopped.
-	PodUID string
+	PodUID     string
 }
 
 // RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
@@ -245,17 +238,9 @@ func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (boo
 	return true, nil
 }
 
-// pauseStopPodsSelect reads each issue and pod a row of project_pause_stops `s` that ended
-// `stopped` names, each pair once, for the predicate the caller appends after its "and":
-// what collectPauseStopPods reads. The state is written in the statement, not bound, so the
-// partial index over the stopped rows (project_pause_stops_stopped_pods) serves a generic plan
-// too, whose predicate a bound state could not be proved to imply.
 const pauseStopPodsSelect = `select distinct s.issue, s.pod_uid from project_pause_stops s
 	where s.ended_as = '` + string(PauseStopStopped) + `' and `
 
-// collectPauseStopPods is what rows of pauseStopPodsSelect say of each issue's pods
-// (pods.PauseStopPods): the pods they name, sorted, a row bound while the issue had no pod ("")
-// naming none, and Unbound where a row names no pod yet (NULL). An issue no row names is absent.
 func collectPauseStopPods(rows pgx.Rows) (map[string]pods.PauseStopPods, error) {
 	defer rows.Close()
 	of := map[string]pods.PauseStopPods{}
@@ -306,10 +291,6 @@ func (s *Store) PauseStopPodsOf(ctx context.Context, project string, issues []st
 	return of, nil
 }
 
-// issuePauseStopPodsTx is what the stops of project's pauses that stopped a role of issue say of its
-// pods (pods.PauseStopPods), read through tx: the rows PauseStopPodsOf reads, by the project token,
-// which lowercases the pause's Dispatch key each stop row carries, as the idle view reads them
-// (readIdleView). It takes no lock.
 func issuePauseStopPodsTx(ctx context.Context, tx pgx.Tx, project, issue string) (pods.PauseStopPods, error) {
 	rows, err := tx.Query(ctx, pauseStopPodsSelect+`lower(s.project) = $1 and s.issue = $2`, project, issue)
 	if err != nil {
@@ -347,13 +328,6 @@ type PauseStopFence struct {
 	Owed          pods.PauseStopPods
 }
 
-// refusesTx is whether f refuses its act, read through tx: it takes issue's pause lock
-// (LockIssueForPause) and then answers whether a stop f.Owed holds covers f.Pod, else whether a
-// stop of project's pauses that stopped a role of issue covers it (issuePauseStopPodsTx). It takes
-// no lock and reads nothing where f has nothing to read: no pod, or a clean read of every head.
-// project is the project token, as the act's write holds it. A write that also holds the issue's
-// release mark takes the mark first, in the order a pause's stop takes the two (internal/daemon's
-// projectPause.stopTx).
 func (f PauseStopFence) refusesTx(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	if f.Pod == "" || f.AllHeadsClean {
 		return false, nil
@@ -450,16 +424,6 @@ func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) (
 	return owed, nil
 }
 
-// podReleaseEnded is the moment issue's pod last went away, as the two reads of a pause's stop
-// compare a stop's end against it, $1 being the project token and $2 the issue: the later of the
-// issue's newest recorded release (pod_releases.at) and its newest release whose teardown gave up
-// on the record (pod_release_give_ups.at, the moment SettleUnrecordedRelease gave up), and
-// -infinity where it has neither. A release that gave up took the pod as a recorded one did, and
-// writes no pod_releases row, so a read of pod_releases alone would take a pause's stop before it
-// as what stopped the role last. The close of a resume whose pod went away reads the give-ups too,
-// each against the resume's own time (ClosePodGoneResume). StoppingPauseTx also compares a stop's
-// end with the last deletion of a pod a pause held (heldPodDeleted). Every other read of the
-// issue's newest release reads pod_releases alone (LatestPodRelease, the release measurements).
 const podReleaseEnded = `coalesce(greatest(
 	(select max(r.at) from pod_releases r where r.project = $1 and r.issue = $2),
 	(select max(g.at) from pod_release_give_ups g where g.project = $1 and g.issue = $2)), '-infinity'::timestamptz)`
@@ -493,14 +457,6 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 	return pause, nil
 }
 
-// heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
-// deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
-// token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
-// the pod is gone: an issue's suspension for a close, a park, a linger or its last production
-// check's close, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
-// (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
-// (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the
-// pause's Dispatch key, which the token lowercases.
 const heldPodDeleted = `coalesce((select max(h.ended_at) from project_pause_pod_holds h
 	where lower(h.project) = $1 and h.issue = $2 and h.ended_why = 'deleted'), '-infinity'::timestamptz)`
 
@@ -556,9 +512,6 @@ func IssueHasLiveRoleTx(ctx context.Context, tx pgx.Tx, project, issue string) (
 	return live, nil
 }
 
-// pauseStopRows is the predicate of the outbox's `pause_stop` rows (a `supervise` row whose op is
-// `pause_stop`, record.SuperviseRequest), written once for every statement that reads or writes
-// them; pauseStopRowsOfPause narrows it to the rows of the pause its statement binds as $1.
 const (
 	pauseStopRows        = `kind = 'supervise' and payload->>'op' = 'pause_stop'`
 	pauseStopRowsOfPause = pauseStopRows + ` and payload->>'pause' = $1::bigint::text`

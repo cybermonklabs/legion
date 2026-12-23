@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// mergedIntoIssueBaseVersion is the version that adds the persisted stacked merge decision.
 const mergedIntoIssueBaseVersion = 20261203030000
 
 func runTheMergedIntoIssueBaseWayBack(t *testing.T, conn *wayBackConn) {

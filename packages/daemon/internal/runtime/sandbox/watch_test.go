@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// next is the next observation, failing the test when none arrives before its testwait.Context
-// ends: Observe evaluates on a goroutine of its own, which a loaded machine may take longer than a
-// short fixed span to run.
 func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	select {
@@ -35,18 +32,8 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 	return runtime.Observation{}
 }
 
-// sameReport is whether b is a repeat of a: the same verdict about the same incarnation. Observe
-// evaluates a claim again whenever anything about its Sandbox, its pod or its launcher's state
-// reaches the runtime (Observe's doc), and only Gone and NotRecordedProcess take a claim out of the
-// watch, so an Alive, an
-// Uncertain or a StaleAddress may come again at its recorded locator: before a change a test makes
-// reaches the runtime, or, since the runtime evaluates the smallest marked claim first
-// (nextDirty), before another claim's first report. A loaded machine makes a repeat more likely,
-// never wrong. nextChange, firstOfEach and the wait of TestAVerdictEvaluatedAcrossSuspendIsNotDelivered
-// skip a repeat by this rule.
 func sameReport(a, b runtime.Observation) bool { return a.Kind == b.Kind && a.Locator == b.Locator }
 
-// nextChange is the next observation that is not a repeat of seen (sameReport).
 func nextChange(t *testing.T, observations <-chan runtime.Observation, seen runtime.Observation) runtime.Observation {
 	t.Helper()
 	for {
@@ -56,10 +43,6 @@ func nextChange(t *testing.T, observations <-chan runtime.Observation, seen runt
 	}
 }
 
-// firstOfEach is the first observation of each of claims, in the order the runtime emitted them,
-// read until every claim has one. A repeat of a claim's first observation (sameReport) is skipped,
-// and any other second observation of a claim fails the test, since a second verdict about a claim
-// is not what a first observation reads.
 func firstOfEach(t *testing.T, observations <-chan runtime.Observation, claims ...claim.Token) []runtime.Observation {
 	t.Helper()
 	var seen []runtime.Observation
@@ -77,7 +60,6 @@ func firstOfEach(t *testing.T, observations <-chan runtime.Observation, claims .
 	return seen
 }
 
-// quiet fails the test when an observation arrives within the window.
 func quiet(t *testing.T, observations <-chan runtime.Observation, window time.Duration) {
 	t.Helper()
 	select {
@@ -138,8 +120,6 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 			t.Fatal(err)
 		}
 		first := next(t, observations)
-		// One write that swaps the pod under the name, as a store sees a delete and a create it
-		// caught up on at once.
 		if err := g.kube.Tracker().Update(podsGVR, runningPod(workerToken, "uid-pod-recreated", claim.RoleTester), testNamespace); err != nil {
 			t.Fatal(err)
 		}
@@ -162,8 +142,6 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
 	launcher, _ := serveLauncherPipe(t, session)
 	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}
-	// A write returns once the frame loop has read it, after it handled every frame before it, so
-	// the second write returns with the first state held.
 	sendFrame(t, launcher, running)
 	sendFrame(t, launcher, running)
 	observations, err := g.r.Observe(g.ctx)
@@ -287,7 +265,6 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	returnedAt := g.r.now()
-	// The rig's clock stands still; moved on, anything Observe evaluates from here is stamped later.
 	g.advance(time.Second)
 	if recorded, ok := g.r.recorded(workerToken); ok {
 		t.Fatalf("Suspend returned with the claim still in the watch, at %s", recorded.Incarnation)
@@ -353,9 +330,6 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) {
 		p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 143, "Error")}}
 	})
-	// Observe sends on an unbuffered channel and evaluates one claim at a time, so a repeat of the
-	// first Alive (sameReport) waits on this test to be read before the ended pod is evaluated:
-	// the wait reads it, and fails on anything else.
 	ended := testwait.Context(t)
 	for evaluating := false; !evaluating; {
 		select {
@@ -442,7 +416,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	spec := workerSpec(t)
 	issue, controller := g.spawn(spec), g.spawn(controllerSpec(t))
 	child := g.spawn(childSpec(t))
-	// The child's pod already runs the release the restarted daemon pins.
 	g.update(g.pod(child.Sandbox.Name), func(pod *corev1.Pod) {
 		for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 			for i := range containers {
@@ -480,7 +453,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if recorded, ok := r2.recorded(workerToken); !ok || recorded != issue {
 		t.Errorf("the watch holds %+v for the drifted pod's claim, want it adopted at %s", recorded, issue.Incarnation)
 	}
-	// This comparison covers the issue and controller pods, not repository cache maintenance.
 	cache := CacheSandboxName(testProject, spec.Repository)
 	var writes []action
 	for _, w := range g.writes() {
@@ -505,7 +477,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if kept.Sandbox.PodUID != issue.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s running the older image, which its update round replaces", issue.Sandbox.PodUID)
 	}
-	// The round over, the pod is replaced and the next launch makes one on the configured image.
 	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

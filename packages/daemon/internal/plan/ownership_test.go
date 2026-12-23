@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// ownedPlan is the plan the tests of who changes a task hold: f names a sub-owner, f1 and f2 are
-// its parts, and h needs the whole of f. The parts come before their task, and f2 before f1, so
-// an answer in the order of the ids is not the document's order.
 func ownedPlan() Plan {
 	implementer := []Step{{Role: "implementer"}}
 	return Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{
@@ -19,14 +16,11 @@ func ownedPlan() Plan {
 	}}
 }
 
-// twoLevelPlan is ownedPlan with a sub-owner of its own on the part f1, whose part is f1a.
 func twoLevelPlan() Plan {
 	return edited(ownedPlan(), map[string]func(*Task){"f1": func(task *Task) { task.Owner, task.Steps = "architect", nil }}, nil,
 		Task{ID: "f1a", PartOf: "f1", Steps: []Step{{Role: "implementer"}}, Text: "A part of the first part."})
 }
 
-// edited is p with each task id names changed by edit, each id gone names taken away, and each
-// task of added put at the end.
 func edited(p Plan, edit map[string]func(*Task), gone []string, added ...Task) Plan {
 	next := Plan{ArtifactID: p.ArtifactID, Version: p.Version + 1}
 	for _, task := range p.Tasks {
@@ -87,7 +81,6 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 	text := func(text string) func(*Task) { return func(task *Task) { task.Text = text } }
 	held := ownedPlan()
 	twoLevels := twoLevelPlan()
-	// twoOwned is ownedPlan with a second task with a sub-owner, g, which has no part yet.
 	twoOwned := edited(held, nil, nil, Task{ID: "g", Owner: "architect", Text: "Another whole task, in parts."})
 	implementer := []Step{{Role: "implementer"}}
 	for _, tc := range []struct {

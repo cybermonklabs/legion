@@ -61,8 +61,6 @@ func (t *meteredTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	return t.Tx.SendBatch(ctx, batch)
 }
 
-// meteredRows tells the Meter a forwarded query ended once its rows close, so the HOT count of a
-// write that returns rows is read after the write.
 type meteredRows struct {
 	pgx.Rows
 	done   func(error)
@@ -85,7 +83,6 @@ func (r *meteredRows) Next() bool {
 	return false
 }
 
-// meteredRow is QueryRow's answer over meteredRows, as pgx's own row is over its rows.
 type meteredRow struct {
 	rows pgx.Rows
 	err  error

@@ -12,17 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// besideWorkingCopies says, for each suffix constant of this package (a constant named ...Suffix),
-// whether the package puts it on the directory of a working copy, whose siblings are the working
-// copies of the other tasks of its issue.
 var besideWorkingCopies = map[string]bool{
-	// Remove renames a working copy aside to its directory and this suffix (removingPath).
-	"removingSuffix": true,
-	// The file whose flock is a task's working copy's lock, beside it (lockTaskCopy).
+	"removingSuffix":     true,
 	"taskCopyLockSuffix": true,
-	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
-	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.
-	"cloneSuffix": false,
+	"cloneSuffix":        false,
 }
 
 // The working copy of each task of an issue is a directory beside the issue's own, named for the
@@ -65,8 +58,6 @@ func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 	}
 }
 
-// suffixConstants is each string constant of this package, outside its tests, whose name ends in
-// Suffix, by name.
 func suffixConstants(t *testing.T) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob("*.go")

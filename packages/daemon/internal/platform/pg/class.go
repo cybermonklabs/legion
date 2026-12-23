@@ -52,7 +52,6 @@ var ClassTable = [...]ClassSpec{
 	{Name: ClassUnmarked, Pooled: true},
 }
 
-// classKey is the context key a context's class lives under.
 type classKey struct{}
 
 // Track marks a sequential caller for the nested-acquire guard, keeping a mark ctx already

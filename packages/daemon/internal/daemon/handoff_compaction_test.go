@@ -17,47 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rows of this file are dispatch://INFRA-5798's: a compaction Legion asks for is a `handoff`
-// request to Oh My Pi, never a `compact` one, through `legion claims compact` (the operator's
-// route, which that command posts) and through the controller's `compact`. Each row boots the
-// whole daemon and puts a peer of its own on the worker stream in place of the claim's shim and
-// the Oh My Pi behind it (handoffPeer), which records the type of every line the daemon writes.
-//
-// The peer reads the wire's own words, never shimwire's names for them, so the same rows run
-// against a daemon of any release: at a daemon that writes `compact` they fail on what the peer
-// recorded, which is how each row's control is run.
-
-// handoffType and compactType are the two request types that shorten an Oh My Pi session, as the
-// worker stream spells them.
 const (
 	handoffType = "handoff"
 	compactType = "compact"
 )
 
-// handoffPeerRefusal is what the peer answers every request that names an id and is no
-// negotiation, prompt or handoff, a `compact` among them: the request ends at once, refused,
-// rather than holding the row for the compaction's ten-minute bound.
 const handoffPeerRefusal = "this peer answers a handoff and no other request that shortens a session"
 
-// handoffRefusedInATurn is what the pinned Oh My Pi answers a handoff asked for while a turn
-// runs (`case "handoff"` in packages/coding-agent/src/modes/rpc/rpc-mode.ts of
-// cybermonklabs/oh-my-pi at the pinned tag): a turn counts as running there from the prompt's
-// admission, which its acknowledgement follows.
 const handoffRefusedInATurn = "Cannot hand off while a response is in progress"
 
-// unreadHandoffReason is the daemon's answer to a successful handoff whose data is no object
-// (internal/stream's handoffResult), in those words.
 const unreadHandoffReason = "Oh My Pi gave a handoff result that is not an object. The daemon cannot say if the session changed."
 
-// handoffRowTask is the task each row's claim is spawned with and owes.
 const handoffRowTask = "Work the issue."
 
-// handoffPeer is one claim's shim on the daemon's worker stream. It records the type of every line
-// the daemon writes, read from the line's own `type` member, and keeps each prompt and each line
-// of a request that shortens a session. It answers the protocol negotiation, acknowledges every
-// prompt as Oh My Pi does at its admission, and answers a handoff with what the row scripts.
-// Every other request that names an id is refused (handoffPeerRefusal). The turn frames are the
-// row's to send (send).
 type handoffPeer struct {
 	t      *testing.T
 	sh     *shim
@@ -69,8 +41,6 @@ type handoffPeer struct {
 	shortens []string
 }
 
-// serve reads every line the daemon d writes until the connection closes or the row ends it
-// (shim.serve). An answer that fails to write fails the row, unless the row had begun stopping d.
 func (p *handoffPeer) serve(d *daemon) {
 	reply := func(frame shimwire.Frame) {
 		if err := p.sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() {
@@ -123,8 +93,6 @@ func (p *handoffPeer) serve(d *daemon) {
 	}
 }
 
-// send writes one frame of the claim's agent to the daemon: a turn's start or end, or a prompt's
-// result.
 func (p *handoffPeer) send(frame shimwire.Frame) {
 	p.t.Helper()
 	if err := p.sh.writer.WriteFrame(frame); err != nil {
@@ -132,17 +100,12 @@ func (p *handoffPeer) send(frame shimwire.Frame) {
 	}
 }
 
-// seen is what the peer has recorded so far: the type of every line, each prompt, and each line
-// of a request that shortens a session.
 func (p *handoffPeer) seen() (types []string, prompts []shimwire.Prompt, shortens []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.types), slices.Clone(p.prompts), slices.Clone(p.shortens)
 }
 
-// handoffRow is one row's daemon and the claim it compacts: the project's root architect, spawned
-// owing handoffRowTask, connected through a handoffPeer, registered as session and ready, and
-// prompted with that task once (first).
 type handoffRow struct {
 	t       *testing.T
 	d       *daemon
@@ -153,8 +116,6 @@ type handoffRow struct {
 	first   shimwire.Prompt
 }
 
-// newHandoffRow boots the row's daemon and brings its claim to the first prompt of the task it
-// owes. answer is what the peer answers a handoff with.
 func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *handoffRow {
 	t.Helper()
 	cfg := testConfig(t)
@@ -198,7 +159,6 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	return r
 }
 
-// awaitPrompts waits until the peer has been prompted count times and answers every prompt it was.
 func (r *handoffRow) awaitPrompts(what string, count int) []shimwire.Prompt {
 	r.t.Helper()
 	var prompts []shimwire.Prompt
@@ -209,10 +169,6 @@ func (r *handoffRow) awaitPrompts(what string, count int) []shimwire.Prompt {
 	return prompts
 }
 
-// owesItsTaskOnTheLadder ends the first prompt's turn in a provider error, which keeps the task
-// on the claim under its id, unconfirmed, and arms the ladder's first wait (supervise's
-// providerErrored): the claim is idle and owes its task, as a claim whose provider keeps refusing
-// its session is when a compaction is asked for.
 func (r *handoffRow) owesItsTaskOnTheLadder() {
 	r.t.Helper()
 	r.peer.send(shimwire.AgentStart{})
@@ -229,11 +185,6 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	})
 }
 
-// handoffDoor is one of the two doors onto the compaction: the operator's route, which names the
-// claim by its token and is what `legion claims compact` posts (cmd/legion's
-// TestClaimsCompactPostsToTheClaimsCompactRoute; the live proof drives the built command itself,
-// claim_compaction_live_test.go), and the controller's `compact`, which names it by its issue and
-// role under a controller grant.
 type handoffDoor struct {
 	name string
 	ask  func(r *handoffRow) (int, []byte)
@@ -251,9 +202,6 @@ func handoffDoors() []handoffDoor {
 	}
 }
 
-// controllerGrant registers the project's controller as the operator starts one (`legion
-// controller start`: the operator's bearer buys the capability, the controller's Oh My Pi
-// registers with it) and mints one grant of it, as its plugin does per operation.
 func (r *handoffRow) controllerGrant() string {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/controller/secret",
@@ -289,7 +237,6 @@ func (r *handoffRow) controllerGrant() string {
 	return granted.GrantID
 }
 
-// compact asks for the compaction through door and answers what the daemon said of it.
 func (r *handoffRow) compact(door handoffDoor) api.CompactResponse {
 	r.t.Helper()
 	status, body := door.ask(r)
@@ -303,8 +250,6 @@ func (r *handoffRow) compact(door handoffDoor) api.CompactResponse {
 	return answer
 }
 
-// wantOneHandoff holds that the daemon wrote exactly one request that shortens a session, a
-// handoff carrying the compaction's instructions, and no `compact` line at all.
 func (r *handoffRow) wantOneHandoff() {
 	r.t.Helper()
 	types, _, shortens := r.peer.seen()
@@ -327,9 +272,6 @@ func (r *handoffRow) wantOneHandoff() {
 	}
 }
 
-// wantTheOwedTaskSentOnceAfter holds that the claim kept its session and was prompted with the
-// task it owes exactly once after the compaction: the second prompt the peer saw, under the
-// delivery the claim holds now.
 func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
@@ -346,10 +288,6 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	}
 }
 
-// handoffQuiet is how long a row listens for a prompt that must not come. The daemon sends the
-// owed task as the compaction ends, before its answer reaches the caller (supervise's
-// compactEnded), so a second send arrives within milliseconds of the answer: a second is ample,
-// and the control at a daemon that sends it twice shows it caught.
 const handoffQuiet = time.Second
 
 // Each door shortens the claim's session with a handoff carrying the compaction's instructions
@@ -463,7 +401,6 @@ func TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened(t *testing.T) {
 			want: api.CompactResponse{Compacted: true},
 		},
 		{
-			// Any object is a result: the daemon reads none of its members.
 			name: "success with an object whose savedPath is no string",
 			answer: func(id string) shimwire.Response {
 				return shimwire.Response{ID: id, Command: handoffType, Success: true, Data: json.RawMessage(`{"savedPath":3}`)}

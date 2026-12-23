@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The settings overlays of the tests below, as a deployment mounts them: each a file under
-// /etc/legion-operator, mounted by subPath from a ConfigMap volume of its own whose items list the
-// key the mount reaches (mountOverlay), so a kept pod's template shows that the pod holds it.
-// imageOverlay is a file no mount holds, in a pod or in a configuration: a file of the image.
 const (
 	sharedOverlay   = "/etc/legion-operator/overlay.yml"
 	projectOverlay  = "/etc/legion-operator/project.yml"
@@ -29,22 +25,14 @@ const (
 	imageOverlay    = "/opt/legion-test/image.yml"
 )
 
-// The reason a role started in a kept pod with a record is not told an entry the configuration
-// names and the record does not.
 const notRecordedReason = "not in the pod's record"
 
-// leavesOutMessage is the line a launch that keeps a pod writes once it has sent its role's start,
-// where it leaves out an entry a launch building the pod now would tell that role (relaunch).
 const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced"
 
-// leftOutLines are the lines of logs a launch that kept its pod wrote for the entries it left out
-// (leavesOutMessage).
 func leftOutLines(logs *lockedLog) []string {
 	return linesHolding(logs.String(), leavesOutMessage)
 }
 
-// operatorTells sets the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod env) to entries,
-// in order.
 func operatorTells(o *Options, entries ...string) {
 	if o.Pod.Env == nil {
 		o.Pod.Env = map[string]string{}
@@ -52,9 +40,6 @@ func operatorTells(o *Options, entries ...string) {
 	o.Pod.Env["PI_CONFIG_FILES"] = strings.Join(entries, ":")
 }
 
-// mountOverlay adds to the operator's pod the settings overlay file as a deployment mounts one: a
-// mount at file, by subPath, of a ConfigMap volume of its own named volume, whose items list the
-// key at subPath and each key of more at its own name.
 func mountOverlay(o *Options, volume, file, subPath string, more ...string) {
 	items := []corev1.KeyToPath{item(path.Base(subPath), subPath)}
 	for _, key := range more {
@@ -64,8 +49,6 @@ func mountOverlay(o *Options, volume, file, subPath string, more ...string) {
 	o.Pod.VolumeMounts = append(o.Pod.VolumeMounts, fileMount(volume, file, subPath))
 }
 
-// alphaArms are the two arms of the one experiment these tests declare: `on`, which names
-// armOverlay under the key an operator wrote it, and `off`, the control, which names nothing.
 func alphaArms() []runtime.Variant {
 	return []runtime.Variant{
 		{Experiment: "alpha", Name: "on", ConfigFiles: []string{armOverlay}, ConfigFilesField: "projects.LEGION.experiments.alpha.variants.on.config_files"},
@@ -73,8 +56,6 @@ func alphaArms() []runtime.Variant {
 	}
 }
 
-// drawnIntoAlpha is the tester's launch for a tree drawn into alpha's `on` arm, as the draw hands
-// the arm to a launch: the declared arm itself, its names, its files and the key they stand under.
 func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
@@ -82,8 +63,6 @@ func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// toldKeptTester resumes the tester at generation 2 under r, fails the test unless that launch
-// kept loc's pod, and answers the PI_CONFIG_FILES its start command carries.
 func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) string {
 	t.Helper()
 	kept := resumeTester(t, g, r, loc)
@@ -93,9 +72,6 @@ func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) strin
 	return startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
 }
 
-// keptOf is what r reads of loc's stored Sandbox for a launch of spec that keeps its pod (keptBy).
-// The rig hands a test no launch of its own, so a test reads the pod as its launch did, beside the
-// start command that launch sent.
 func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.SpawnSpec) keptPod {
 	t.Helper()
 	s := g.sandbox(loc.Sandbox.Name)
@@ -109,10 +85,6 @@ func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.
 	return kept
 }
 
-// holdOverlayRecord sets the settings overlays record of the stored Sandbox's pod template to
-// record, as the daemon that built its pod wrote it, or drops it where record is empty, leaving
-// the template of a pod made before the record existed, and waits for the store the runtime reads
-// to hold it.
 func holdOverlayRecord(t *testing.T, g *rig, r *Runtime, name, record string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -142,9 +114,6 @@ func holdOverlayRecord(t *testing.T, g *rig, r *Runtime, name, record string) {
 	})
 }
 
-// storedOverlayRecord is the settings overlays record a stored pod template carries, decoded as
-// any reader of the annotation decodes it and not through the daemon's own type: each list is a
-// pointer, so a list written as null, or not written, reads apart from one written empty.
 type storedOverlayRecord struct {
 	Roles map[string]struct {
 		Operator *[]string `json:"operator"`
@@ -153,8 +122,6 @@ type storedOverlayRecord struct {
 	Arms *[]string `json:"arms"`
 }
 
-// overlayRecordOf decodes the settings overlays record of the stored Sandbox's pod template, and
-// fails the test where the template carries none.
 func overlayRecordOf(t *testing.T, g *rig, name string) storedOverlayRecord {
 	t.Helper()
 	s := g.sandbox(name)
@@ -220,9 +187,7 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, added string
-		// shown is what the kept pod's template shows of the added entry, which the case rests
-		// on: a file the pod holds, or a file no mount of the pod or of the configuration holds.
-		shown overlayAnswer
+		shown       overlayAnswer
 	}{
 		{"added-entry-the-pod-holds", heldEntry, overlayAnswer{hold: overlayHeld, volume: "dir"}},
 		{"added-image-entry", imageOverlay, overlayAnswer{hold: overlayImageFile}},
@@ -259,9 +224,6 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 		})
 	}
 
-	// A recorded entry that the kept pod's own template shows it does not hold, an item its
-	// directory's volume never listed, is left out with the held test's reason, under the key that
-	// names it now, or as `recorded` where the configuration has dropped it since.
 	t.Run("recorded-entry-the-pod-lacks", func(t *testing.T) {
 		const lackedEntry = dirMountPath + "/z.yml"
 		before := configuredRuntime(t, directory(builtEntry, lackedEntry))
@@ -558,8 +520,6 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 		g := newRig(t, nil, withOptions(configured))
 		spec := drawnIntoAlpha(t)
 		spec.Env["PI_CONFIG_FILES"] = imageOverlay
-		// The claim's launcher is wanted, as g.spawn has it, so a launch the runtime does not refuse
-		// starts its role rather than waiting out its launcher's bound.
 		g.launcher(spec.Claim)
 		const refusal = "Env sets PI_CONFIG_FILES"
 		if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), refusal) {

@@ -16,7 +16,6 @@ import (
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
 	ServerDSN(t)
-	// An unrelated test run's database can still exist on the same server.
 	PlainDatabase(t, "legion_testdb_template")
 	prefix, err := RandomName("legion_testdb_tpl")
 	if err != nil {
@@ -52,8 +51,6 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 			close(slotsHeld)
 			t.Run("independent clones", func(t *testing.T) {
 				ctx := context.Background()
-				// The first clone is made when it is asked for; the second, of Main's prefix, is
-				// one the spare makers made ahead of it.
 				for _, clonePrefix := range []string{prefix + "_clone", prefix} {
 					pool, err := pgxpool.New(ctx, fixture.Clone(t, clonePrefix))
 					if err != nil {
@@ -130,8 +127,6 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	// Every database named after Main's prefix: the template, the clones and the spares the spare
-	// makers held when the run ended.
 	var remaining []string
 	rows, err := pool.Query(context.Background(), "select datname::text from pg_database where datname = any($1) or starts_with(datname, $2)",
 		databases, prefix+"_")

@@ -21,7 +21,6 @@ var advisoryCall = regexp.MustCompile(`pg_(try_)?advisory`)
 
 var productionPaths = []string{"--", "*.go", ":!*_test.go", ":!internal/platform/pg/**", ":!internal/testpg/**", ":!**/testdata/**"}
 
-// scanOutside reads tracked production Go files and checks string literals, not comments.
 func scanOutside(module string) ([]string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, productionPaths...)...)
 	list.Dir = module

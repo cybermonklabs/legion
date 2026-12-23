@@ -94,17 +94,11 @@ import (
 // Available says whether this build links Lean.
 const Available = true
 
-// Lean's runtime runs on one OS thread that only Lean calls use, so its initializer, its
-// thread-local heap and every object a handle holds stay on the thread that made them.
 var (
-	startOnce sync.Once
-	calls     chan func()
-	// leanThread is the Lean thread's ll_self, set once that thread starts. The goroutine locked to
-	// it is the only one that runs there, so a call that finds itself on it is inside a Batch.
+	startOnce  sync.Once
+	calls      chan func()
 	leanThread atomic.Uintptr
-	// inited holds each initialized module's answer (an error, or nil), keyed by its InitFn. It is
-	// written only on the Lean thread, so two first calls of one module initialize it once.
-	inited sync.Map
+	inited     sync.Map
 )
 
 func onLeanThread() bool {
@@ -112,9 +106,6 @@ func onLeanThread() bool {
 	return t != 0 && uintptr(C.ll_self()) == t
 }
 
-// run runs f on the Lean thread and waits for it. Each call there costs a hand-off between two OS
-// threads, which under CPU contention waits for the scheduler twice; inside a Batch, f runs in
-// place instead.
 func run(name string, f func()) {
 	if onLeanThread() {
 		f()

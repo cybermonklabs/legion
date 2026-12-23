@@ -16,7 +16,7 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	below := []RankHolder{
 		{Issue: "ACME-4", BelowFirst: true},
 		{Issue: "ACME-5"},
-		{Issue: "ACME-7", BelowFirst: true}, // No longer holds a slot.
+		{Issue: "ACME-7", BelowFirst: true},
 	}
 	for _, tc := range []struct {
 		name string

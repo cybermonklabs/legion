@@ -24,43 +24,12 @@ import (
 )
 
 const (
-	// legacyReviewerRunsVersion is the version of the migration this file tests, so the test
-	// migrates through everything before it whatever lands beside it.
 	legacyReviewerRunsVersion = 20261210084214
-	// legacyStepRunsVersion is the version of 20261207052831_step_runs, the migration that gives an
-	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
-	// the store is seeded as the release before that one left it, and that migration converts it.
-	legacyStepRunsVersion = 20261207052831
+	legacyStepRunsVersion     = 20261207052831
 )
 
-// legacyReviewNow is the instant the state is read at and a start is made at.
 var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
-// legacyReviewBefore is plain SQL, not a write of the daemon: issues with no plan rows as the
-// release before 20261207052831_step_runs left them, each but the done root with the open
-// pull request of its branch.
-// Each reviewer's phases row is of no step, as that release kept it, with its entry and the moment
-// it was raised.
-//   - The unrecorded issue, in merging, its merger's run open: its reviewer's step ran and ended before the
-//     daemon recorded the runs of steps, so no row of step_starts stands for it, and its row keeps
-//     the decision of its round, approved, at entry 3.
-//   - The standing issue, in reviewing, its implementer's run ended: its reviewer stands in its step, which
-//     a release before the daemon recorded the runs of steps started, so no row stands for it, and
-//     its row keeps the decision it posted, changes requested. That run is the daemon's boot's to
-//     open (record.Store.OpenUncountedStep).
-//   - The recorded issue, in merging, its merger's run open: its reviewer's run, recorded and ended, stands
-//     at count 1, and its row keeps the decision of that run, approved, at entry 2.
-//   - The undecided issue, in merging, its merger's run open: its reviewer's step ran before the daemon
-//     recorded runs, and its row keeps entry 1 and no decision.
-//   - The uncounted issue, in merging at generation 2, its merger's run of generation 2 open: its reviewer's
-//     place holds the run of generation 1 a recording release counted at 2, which the roll forward
-//     of a rollback below that release marked uncounted (20261117064152_step_starts_roll_forward),
-//     since the release rolled back to re-admitted the issue and ran its reviewer again, counting no
-//     start; its row keeps the decision of that later round, approved, at entry 5.
-//   - The lingering member, in reviewing, of the done root's tree: its reviewer stands in its step with
-//     no row, as the standing issue's does, and its row keeps the decision of its round, approved, at entry
-//     2; but the done root lingers (issues.linger_until), so the boot's end rule holds that
-//     step over and opens no run of it (workflow's runOverByStanding).
 var legacyReviewBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-301', 'LEGION-301', 'LEGION', 'merging', 'merging', 1, 'in_progress', 'A', 1),
@@ -115,9 +84,6 @@ var legacyReviewBefore = []string{
 		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`,
 }
 
-// legacyRuns is every run of step_starts: its key, its claim, its role, its mark, its entry facts,
-// its plan, its branch, its pull request, its moment, and whether it keeps the record its start
-// built.
 const legacyRuns = `select concat_ws(' ', issue, generation, task, kind, place, starts, claim, role, run, entry, quote_literal(entry_task),
 	quote_literal(given_task), quote_literal(entry_from), entry_moved_back, quote_literal(plan_artifact), plan_version, branch,
 	coalesce(pr_repo || '#' || pr_number, 'no-pull-request'),
@@ -125,21 +91,15 @@ const legacyRuns = `select concat_ws(' ', issue, generation, task, kind, place, 
 	case when record is null then 'unrecorded' else 'recorded' end)
 	from step_starts order by issue, task, kind, place, starts`
 
-// legacyStanding is where each issue and each task stands, and each row the outbox holds: what a
-// migration that started a step, moved an issue or queued work would change.
 const legacyStanding = `select concat_ws(' ', 'issue', key, generation, phase, coalesce(held_from, '-'), quote_literal(issue_state)) from issues
 	union all select concat_ws(' ', 'task', issue, generation, task, state, running_kind, position, quote_literal(hold_reason)) from plan_tasks
 	union all select concat_ws(' ', 'queued', kind, issue) from outbox
 	order by 1`
 
-// legacyVersionRows is how many rows of schema_version record the migration.
 const legacyVersionRows = `select count(*)::text from schema_version where version = 20261210084214`
 
-// errStartRolledBack is what nextReviewerStart's transaction returns, so the start it makes is
-// rolled back.
 var errStartRolledBack = errors.New("roll the reviewer's start back")
 
-// legacyRows is each row query answers on st, as text, in the query's order.
 func legacyRows(t *testing.T, st *store.Store, query string) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), query)
@@ -153,10 +113,6 @@ func legacyRows(t *testing.T, st *store.Store, query string) []string {
 	return all
 }
 
-// ended is runs, rows of legacyRuns, with the one that opens on run, the key, claim and role of an
-// uncounted run, read as that run marked ended and nothing else of it changed: what the boot's open
-// of the run such a row stands for, and this file's migration, leave of it. A run that no line
-// opens so as uncounted fails the test.
 func ended(t *testing.T, runs []string, run string) []string {
 	t.Helper()
 	at := slices.IndexFunc(runs, func(line string) bool { return strings.HasPrefix(line, run+" uncounted ") })
@@ -168,8 +124,6 @@ func ended(t *testing.T, runs []string, run string) []string {
 	return marked
 }
 
-// runsAStep says whether token, a claim, works a step of issue as the record reads it
-// (record.RunsAStepOn): whether a run of issue that names it is not ended.
 func runsAStep(t *testing.T, st *store.Store, token, issue string) bool {
 	t.Helper()
 	var runs bool
@@ -183,9 +137,6 @@ func runsAStep(t *testing.T, st *store.Store, token, issue string) bool {
 	return runs
 }
 
-// openUncountedRuns runs the daemon's boot pass that opens each run no start of this release
-// counted (workflow.Engine.OpenUncountedRuns) over st, in a transaction of its own, and answers how
-// many runs it opened.
 func openUncountedRuns(t *testing.T, st *store.Store) int {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
@@ -200,11 +151,6 @@ func openUncountedRuns(t *testing.T, st *store.Store) int {
 	return opened
 }
 
-// nextReviewerStart is the count of starts that the next start of key's reviewing step, step 4 of
-// its task default at generation, takes: the start the workflow's entry into reviewing makes
-// (record.Store.StartRun), on the task the store holds, under the reviewer's claim, at
-// legacyReviewNow, raising entry from testing, with the record such a start builds. It runs in a
-// transaction that is rolled back, so the store keeps nothing of it.
 func nextReviewerStart(t *testing.T, st *store.Store, key string, generation uint64, entry int64) int64 {
 	t.Helper()
 	var starts int64
@@ -238,12 +184,6 @@ func nextReviewerStart(t *testing.T, st *store.Store, key string, generation uin
 	return starts
 }
 
-// reviewDecisions is the review decision the daemon's state serves for each of keys, read through
-// projection.Project over st: on the issue's pull request, by key, and on each pull request of the
-// issue's set, which the state serves with the task whose branch it is on
-// (api.SetPullRequestView.Task), by key and "task" and that task, "task default" here; "-" where the
-// state serves the issue no pull request of its own. A task the set names twice fails the read, so
-// each key stands for one pull request.
 func reviewDecisions(t *testing.T, st *store.Store, keys ...string) map[string]string {
 	t.Helper()
 	decisions := map[string]string{}
@@ -273,12 +213,6 @@ func reviewDecisions(t *testing.T, st *store.Store, keys ...string) map[string]s
 	return decisions
 }
 
-// reviewerEntryRuns is, for each of keys, the reviewer's run of the reviewing step, step 4 of task
-// default, whose start raised the highest entry there, as the readers of a role's entry take it
-// (record.Store.EntryRuns: an entry above 0, whatever the run's mark and generation), as its
-// generation, its count of starts and its entry; "-" where no reviewer's run of that step raised
-// one. A reader of the review decision that takes it from the reviewer's run alone, with no fallback
-// to the phases rows, finds the decision only through such a run.
 func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string]string {
 	t.Helper()
 	found := make(map[string]string, len(keys))
@@ -496,13 +430,6 @@ func TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerE
 	}
 }
 
-// standingReviewerBefore is plain SQL, not a write of the daemon: one issue as the release before
-// 20261207052831_step_runs left it after the roll forward of a rollback below the release that
-// records each step, with no plan rows and the open pull request of its branch. The issue stands in
-// reviewing at generation 2: the release rolled back to re-admitted it and started its reviewer
-// again, counting no start, and the reviewer posted its decision, changes requested, at entry 4.
-// Its reviewer's place holds only the run of generation 1 a recording release counted at 2, which
-// the roll forward marked uncounted (20261117064152_step_starts_roll_forward).
 var standingReviewerBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-306', 'LEGION-306', 'LEGION', 'reviewing', 'reviewing', 2, 'in_progress', 'F', 1)`,

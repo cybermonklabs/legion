@@ -18,7 +18,6 @@ import (
 // daemon holds.
 func TestWorkspaceCommandsGetNoNATSSeed(t *testing.T) {
 	// Not parallel: plants NATS seeds in the process environment with t.Setenv.
-	// Unique values, so that only a variable a seed reached can hold one (envlisting).
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)

@@ -14,9 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// lineNumber is yaml.v3's own position in its error, `line <n>`, which comes before any quoted
-// text in every error it returns: at the start of a parse error (`yaml: line 3: …`) and at the
-// start of each of a TypeError's lines (`line 1: cannot unmarshal …`).
 var lineNumber = regexp.MustCompile(`\bline ([0-9]+)\b`)
 
 // Reason is what a refusal says of err, a yaml.v3 decode error: "the YAML does not parse", or,

@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// fakeOmp answers the two Oh My Pi commands the checks run as this pod's omp answers them, by
-// the variables a test sets in the Image's Env: Python unavailable (exit 1, as omp exits) under
-// LEGION_TEST_NO_PYTHON, model fallback on under LEGION_TEST_FALLBACK_ON.
 const fakeOmp = `#!/bin/sh
 case "$*" in
 "setup python --check --json")
@@ -37,10 +34,6 @@ case "$*" in
 esac
 `
 
-// stubs is a worker image in miniature: a bin directory first on PATH with a stub for every
-// binary the image rows look for, a HOME whose legion profile's plugin lock enables the CodeGraph
-// plugin, the claude-envoy root and Claude Code pin the claude-code row reads, and an omp that
-// answers the checks' commands.
 type stubs struct {
 	t                           *testing.T
 	bin, home, omp, claude, pin string
@@ -58,7 +51,6 @@ func newStubs(t *testing.T) stubs {
 	return s
 }
 
-// install writes an executable script into bin.
 func (s stubs) install(name, script string) {
 	s.t.Helper()
 	if err := os.WriteFile(filepath.Join(s.bin, name), []byte(script), 0o755); err != nil {
@@ -73,12 +65,10 @@ func (s stubs) remove(name string) {
 	}
 }
 
-// lock is the legion profile's plugin lock.
 func (s stubs) lock() string {
 	return capabilitiestest.LockPath(s.home)
 }
 
-// onPATH is the detail a row that checks PATH alone renders for names, each under s.bin.
 func (s stubs) onPATH(names ...string) string {
 	paths := make([]string, len(names))
 	for i, name := range names {
@@ -91,8 +81,6 @@ func (s stubs) writeLock(content string) {
 	capabilitiestest.WriteLock(s.t, s.home, content)
 }
 
-// image is the Image the checks read: the stubs' PATH alone, never this process's, and the
-// variables extra adds.
 func (s stubs) image(extra ...string) Image {
 	return Image{
 		Launch:        shellprefix.Literal(s.omp),
@@ -103,7 +91,6 @@ func (s stubs) image(extra ...string) Image {
 	}
 }
 
-// byName is the states by capability.
 func byName(states []State) map[Name]State {
 	m := map[Name]State{}
 	for _, state := range states {
@@ -501,8 +488,6 @@ func TestBothClaudeCodePinsNameOneVersion(t *testing.T) {
 	}
 }
 
-// claudeCodePinWith writes the test pin (capabilitiestest.ClaudeCodePin's files) under a fresh
-// directory, with change applied to its lockfile's packages first, and returns the directory.
 func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]any)) string {
 	t.Helper()
 	var lock map[string]any
@@ -724,8 +709,6 @@ func TestCheckImageKeepsARowItsOwnTimeoutEndedMissingThoughItsStopOutlastsTheDea
 	s.install("chromium", "#!/bin/sh\n: >"+shellprefix.Literal(marker)+"\ntrap '/bin/sleep 0.9; exit 1' TERM\n/bin/sleep 30 & wait\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// seen says whether the marker appeared; once it has, the context ends 0.4 s after the timeout
-	// fires and 0.5 s before Chromium's exit.
 	seen := make(chan bool, 1)
 	go func() {
 		for bound := time.Now().Add(10 * time.Second); time.Now().Before(bound); time.Sleep(10 * time.Millisecond) {
@@ -869,8 +852,6 @@ func TestRunKeepsWhatACommandASignalEndedPrinted(t *testing.T) {
 	}
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for a command's own lingering child).
 func killPIDFile(t *testing.T, pidFile string) {
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)
@@ -935,10 +916,6 @@ func TestReadModelFallback(t *testing.T) {
 	})
 }
 
-// scriptedOmp is an omp that answers `--version` and `--help` by printing version and help, and
-// exits code on either; any other argv is refused as the fake omp refuses one. It prints with the
-// shell's own printf, since the stubs' PATH holds no cat. Its path comes back as one shell word,
-// since every caller makes it an Image's Launch, which a check runs through sh.
 func scriptedOmp(t *testing.T, version, help string, code int) string {
 	t.Helper()
 	omp := filepath.Join(t.TempDir(), "omp")
@@ -952,9 +929,6 @@ func scriptedOmp(t *testing.T, version, help string, code int) string {
 	return shellprefix.Literal(omp)
 }
 
-// withoutSessionID is the flags table of a fork release before the flag
-// (v18.18.6-sami.20261117-013345, as its `omp --help` prints it): flags that begin with the words
-// and mention sessions, and none that is --session-id.
 const withoutSessionID = `omp v18.18.6
 
 FLAGS

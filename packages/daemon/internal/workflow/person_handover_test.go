@@ -22,26 +22,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// parkedRootView is Dispatch's view of LEGION-208 as the daemon's prepare stage reads it for a
-// person's approval: a labelled root with no parent, in status, whose primary document is
-// artifact-208, the document the approvals here are of.
 func parkedRootView(status string) *dispatch.Issue {
 	return &dispatch.Issue{Key: "LEGION-208", Project: "LEGION", Title: "root", Status: status, Labels: []string{dispatch.LegionLabel},
 		HandedOver: true, PrimaryArtifactID: "artifact-208"}
 }
 
-// approvalOf is an approval of version 2 of LEGION-208's document artifact-208 by actor, with view
-// as what the prepare stage read of the issue (nil for a fact nothing prepared).
 func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Mark: askSeq(9), Actor: actor, Issue: view}
 }
 
-// personHandoverWrite is the row the daemon queues for a person's handover found at status.
 func personHandoverWrite(status string) record.StatusWrite {
 	return record.PersonHandoverStatusWrite("todo", status)
 }
 
-// statusWrites decodes the queued dispatch_status rows of issue, oldest first.
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload from outbox where kind = 'dispatch_status' and issue = $1 order by id", issue)
@@ -67,8 +60,6 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.Statu
 	return writes
 }
 
-// personHandoverLines counts the lines of the engine's JSON log that say it queued a person's
-// handover of issue from source, the one message admission logs its own under.
 func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
 	t.Helper()
 	lines := 0
@@ -121,8 +112,6 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 // TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon.
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
-	// Dispatch's carry of the person's approval of version 1 onto version 2, told by its
-	// carries_version; its reason holds the words Dispatch writes on a carry.
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
 	carried.Reason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 	carried.ReviewKind, carried.CarriesVersion, carried.CarryKnown = new("person"), new(1), true
@@ -197,8 +186,6 @@ func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testin
 	}
 }
 
-// lingeringRoot is LEGION-208 recorded where a root's leaving the workflow leaves it: its phase
-// done, its tree lingering, in status.
 func lingeringRoot(status string) record.Issue {
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -408,30 +395,19 @@ func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testi
 	})
 }
 
-// rootLogEvent is one event of LEGION-208's Dispatch event log as dispatch.Client.EventsAfter
-// serves it: type typ at seq, by askPerson, with payload as its payload.
 func rootLogEvent(seq int64, typ, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-208","seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
 		seq, seq, typ, askPerson.Kind, askPerson.ID, payload))
 }
 
-// rootIssueEvent is an issue event of LEGION-208's log, type typ at seq, that leaves the labelled
-// root in status under title.
 func rootIssueEvent(seq int64, typ, status, title string) json.RawMessage {
 	return rootLogEvent(seq, typ, fmt.Sprintf(`{"key":"LEGION-208","status":%q,"title":%q,"labels":[%q]}`, status, title, dispatch.LegionLabel))
 }
 
-// rootApprovalEvent is the approval approvalOf builds, askPerson's approval of version 2 of
-// artifact-208 at 9, as LEGION-208's log carries it.
 func rootApprovalEvent() json.RawMessage {
 	return rootLogEvent(9, "artifact.approved", `{"artifact_id":"artifact-208","version":2}`)
 }
 
-// preparedApprovalOf is askPerson's approval at 9 as the daemon's preparation builds it: view is
-// what it read of the issue, and for an approval that needs the issue's event log
-// (intake.DispatchArtifact.NeedsEventLog) it sets the first change of the root's status after the
-// approval that log, LEGION-208's Dispatch event log, shows
-// (intake.DispatchArtifact.WithStatusChange).
 func preparedApprovalOf(t *testing.T, view *dispatch.Issue, log []json.RawMessage) intake.DispatchArtifact {
 	t.Helper()
 	fact := approvalOf(askPerson, view)
@@ -445,9 +421,6 @@ func preparedApprovalOf(t *testing.T, view *dispatch.Issue, log []json.RawMessag
 	return fact
 }
 
-// LEGION-208's Dispatch event logs the approval at 9 is prepared from: the root created in todo
-// and parked after the approval, at 10; and the root parked before the approval, at 8, and
-// renamed after it, at 11, still in icebox.
 var (
 	parkedAfterTheApproval = []json.RawMessage{rootIssueEvent(1, "issue.created", "todo", "root"), rootApprovalEvent(),
 		rootIssueEvent(10, "issue.updated", "icebox", "root")}
@@ -474,15 +447,11 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 			Title: title, Rank: "U", HandedOver: true}
 	}
 	for _, tc := range []struct {
-		name string
-		// recorded seeds the root's record, nil for a root the daemon has no record of.
+		name     string
 		recorded *record.Issue
-		// events are the root's issue events the daemon applied before the approval, which is at 9.
-		events []intake.DispatchIssue
-		// log is the root's Dispatch event log the approval is prepared from.
-		log []json.RawMessage
-		// queued is whether the approval queues the root as the person's handover.
-		queued bool
+		events   []intake.DispatchIssue
+		log      []json.RawMessage
+		queued   bool
 	}{
 		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
 			log: parkedAfterTheApproval},
@@ -531,16 +500,11 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 	for _, tc := range []struct {
 		name     string
 		recorded bool
-		// events are the root's issue events the daemon applied before the approval, which is at 9.
-		events []intake.DispatchIssue
-		// log is the root's Dispatch event log the approval is prepared from.
-		log    []json.RawMessage
-		queued bool
-		// warned is the sequence of the status change the warning names, 0 for no warning.
-		warned float64
-		// told is every notice and controller notice the approval leaves, a relayed
-		// parked-decision's reason aside.
-		told []record.OutboxPayload
+		events   []intake.DispatchIssue
+		log      []json.RawMessage
+		queued   bool
+		warned   float64
+		told     []record.OutboxPayload
 	}{
 		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval,
 			warned: 10, told: []record.OutboxPayload{relayed}},
@@ -552,8 +516,6 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			pool := migratedPool(t)
 			if tc.recorded {
 				seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
-				// Closed at the version approved, so applyArtifact would open it and write the
-				// design-approved notice.
 				seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 			}
 			var logged bytes.Buffer

@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sweepStall is a fake runtime whose periodic orphan sweep (grace orphanGrace) answers to no
-// context, as a Sandbox sweep whose cluster API takes the request and never answers it does. The
-// boot's own reconciliation (grace zero) passes through, so the daemon still starts. The sweep
-// runs in one of the goroutines supervision.stop waits for (supervision.start), and that wait is
-// the one this test needs to outlast the stop's budget; the stall ends when the test does, so the
-// daemon this test leaves behind closes what it holds before the next test takes the shared NATS
-// server.
-//
-// The stop's other unbounded waits — a launch or a suspension in flight, which inflight_test's
-// stallingRuntime holds — are no use here: under a Stage 3 configuration a worker's launch first
-// provisions the issue's workspace, so it never reaches the runtime on a machine that cannot clone
-// the issue's repository.
 type sweepStall struct {
 	*fake.Runtime
 	sweeping chan struct{}
@@ -49,21 +37,10 @@ func (r *sweepStall) ReconcileOrphans(ctx context.Context, known []runtime.Known
 	return nil
 }
 
-// sweepStallTick is how often the daemon sweeps for orphans here: the first tick is what the test
-// waits for, so it is short enough that the wait costs nothing and long enough not to sweep a
-// loaded machine's store in a tight loop.
 const sweepStallTick = 100 * time.Millisecond
 
-// natsConnectionCloseBound is how long the server is given, once run has returned, to report the
-// daemon's connection gone. Closing the connection is the last thing a stopping daemon does with
-// it, and the server drops a client the moment its socket closes, so this bounds the report rather
-// than any work of the daemon's.
 const natsConnectionCloseBound = 5 * time.Second
 
-// natsConnectionClosePoll is how often the server is asked within that bound. Each question is an
-// HTTP request to the NATS monitoring endpoint, and a question that costs something must not be
-// asked a hundred times a second (internal/testwait, Holds); internal/testnats reads the same
-// endpoint at 50 ms (leakcheck.go, leakPoll).
 const natsConnectionClosePoll = 50 * time.Millisecond
 
 // run closes the workflow's Envoy NATS connection when its stop runs out of budget, so the
@@ -89,8 +66,6 @@ func TestRunClosesTheWorkflowsNATSConnectionWhenItsStopBudgetRunsOut(t *testing.
 	o.githubAPI = repositoriesGitHub(t)
 	o.orphanSweep = sweepStallTick
 	o.stopBudget = time.Second
-	// Every connection the server holds before the daemon dials is the fixture's own, and those
-	// outlast the stop: what this test reads afterwards is what the daemon added.
 	before := testnats.Connections(t)
 
 	cancel, done, logs := runLogging(t, cfg, o)

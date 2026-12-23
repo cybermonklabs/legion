@@ -13,29 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Under dispatch_token_broker (DispatchCredential.Broker) a launch into a pod that carries an
-// exchange identity carries no Dispatch token: not in its start command's Files, which the
-// launcher writes into the generation's private directory, and so no DISPATCH_TOKEN_FILE in its
-// role's environment, which is told DISPATCH_TOKEN_BROKER=1 instead. A launch that keeps a pod
-// built before that identity carries the transition token as a launch carried the bearer before,
-// or, with none named, waits for the pod's update round (dispatch://INFRA-4425 R3, R4).
-
-// testTransitionToken is the shared Dispatch token dispatch_token_transition_file holds.
 const testTransitionToken = "shared-transition-token-3a9f"
 
-// builtBeforeTheBroker is a deployment whose pods a daemon of a release before dispatch_token_broker
-// built: enrolled with the secrets broker and carrying no exchange identity. Such a daemon handed
-// each launch the shared bearer, which no daemon of this release holds, so the runtime that builds
-// them here configures no Dispatch at all; what its launches were told is not what the tests of a
-// kept pod read, which is what a launch of the daemon restarted over the pod carries.
 func builtBeforeTheBroker(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour}
 	o.DispatchURL, o.Dispatch = "", DispatchCredential{}
 }
 
-// brokerDispatchFor is the Dispatch a daemon under agentSecrets configures: dispatch_token_broker
-// where the block names an exchange audience, as every daemon that writes Dispatch is, and no
-// Dispatch at all where it names none, since the broker needs the audience.
 func brokerDispatchFor(agentSecrets *AgentSecrets) (string, DispatchCredential) {
 	if agentSecrets == nil || agentSecrets.ExchangeAudience == "" {
 		return "", DispatchCredential{}
@@ -43,9 +27,6 @@ func brokerDispatchFor(agentSecrets *AgentSecrets) (string, DispatchCredential) 
 	return testDispatchURL, DispatchCredential{Broker: true}
 }
 
-// dispatchBroker is the same deployment with dispatch_token_broker on, beside the exchange
-// audience the setting needs, and transition as dispatch_token_transition_file's token ("" for no
-// such file).
 func dispatchBroker(transition string) func(*Options) {
 	return func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
@@ -53,8 +34,6 @@ func dispatchBroker(transition string) func(*Options) {
 	}
 }
 
-// wantNoDispatchToken fails the test unless start, what's start command, carries no Dispatch token
-// and tells its role DISPATCH_TOKEN_BROKER=1, and no word of it holds the transition token.
 func wantNoDispatchToken(t *testing.T, what string, start shimwire.LauncherStart) {
 	t.Helper()
 	env := startEnv(start)
@@ -74,9 +53,6 @@ func wantNoDispatchToken(t *testing.T, what string, start shimwire.LauncherStart
 	}
 }
 
-// brokerLaunch is what the broker golden records of one launch: the environment its role's
-// process starts with — its pod's container's, then its start command's (workerOf) — and the names
-// of the files its start command carries, never their values, which are credentials and a prompt.
 type brokerLaunch struct {
 	Env   map[string]string `json:"env"`
 	Files []string          `json:"files"`

@@ -29,8 +29,6 @@ func TestAnOlderDaemonsAdoptAndStartFramesChangeNoWorkingCopy(t *testing.T) {
 	f := newWorkFixture(t)
 	const edit = "testers-edit.txt"
 	f.write(edit)
-	// The other role's own jj records its edit in the working-copy commit, as any command it runs
-	// does.
 	f.jj(f.ws, "status", "-R", f.ws)
 	before := readCopy(f, edit)
 	if before.description != "" || before.author != "tester <tester@example.test>" {
@@ -90,9 +88,6 @@ func TestAnOlderDaemonsAdoptAndStartFramesChangeNoWorkingCopy(t *testing.T) {
 	}
 }
 
-// copyState is what the test compares of the fixture's working copy: jj's operation head, the
-// working-copy commit, its author and description, each read without a snapshot, and the bytes of
-// one file.
 type copyState struct {
 	op, commit, author, description, file string
 }

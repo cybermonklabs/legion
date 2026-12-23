@@ -109,12 +109,6 @@ func PlainDatabase(t testing.TB, prefix string) string {
 	return database
 }
 
-// create makes an empty database named <prefix>_<random> on the server dsn names, and answers its
-// URL and a function that drops it with the context its caller supplies, which also closes the
-// admin connection create opened. Both URLs it connects or points a caller at — the admin
-// database's and the new database's — come from DatabaseURL, and it makes them before it connects,
-// so a DSN whose rewrite names another server ends the call with no connection and no database.
-// Database is its caller: one database per test.
 func create(dsn, prefix string) (string, func(context.Context) error, error) {
 	admin, err := DatabaseURL(dsn, "postgres")
 	if err != nil {
@@ -133,8 +127,6 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("connect to the admin database: %w", err)
 	}
-	// A copy of template1's files. Created the default way, from PostgreSQL 15, every page of
-	// template1 goes into the write-ahead log: 4.4 MB of log for each empty database.
 	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		_ = conn.Close(ctx)
 		return "", nil, fmt.Errorf("create %s: %w", name, err)
@@ -182,12 +174,8 @@ func GenericPlans(name string) string {
 	return "alter database " + name + " set plan_cache_mode = force_generic_plan"
 }
 
-// insufficientPrivilege is PostgreSQL's 42501, which a forced drop answers when a session of the
-// database belongs to another role.
 const insufficientPrivilege = "42501"
 
-// objectInUse is PostgreSQL's 55006, which a forced drop answers while a backend it terminated
-// has not exited yet: PostgreSQL waits only a few seconds for one before it gives up.
 const objectInUse = "55006"
 
 // Execer is the admin handle Drop needs: a forced drop and the read that identifies the database's
@@ -266,10 +254,6 @@ func Drop(ctx context.Context, admin Execer, name string) error {
 	}
 }
 
-// holdingBackends names the backends still attached to the database. It returns "" when the read
-// fails, so the caller keeps the last list a live context read rather than a cut read's error. It
-// prints usename, state, the wait event and the backend type, never the statement text, which can
-// hold a role's password.
 func holdingBackends(ctx context.Context, admin Execer, name string) string {
 	var backends string
 	if err := admin.QueryRow(ctx, `select coalesce(string_agg(
@@ -283,9 +267,6 @@ func holdingBackends(ctx context.Context, admin Execer, name string) string {
 	return backends
 }
 
-// dropDeadlineError keeps the PostgreSQL error that explains why the drop was retried, and names
-// the backends the last live pg_stat_activity read saw. reason says what the context's end
-// interrupted, so it reads right whether or not any attempt was refused.
 func dropDeadlineError(cause, err error, attempts int, reason, name, backends string) error {
 	return fmt.Errorf("%w (gave up dropping %s after %d attempt(s) before its context bound: %s; backends still holding %s: %s): %w",
 		err, name, attempts, reason, name, backends, cause)
@@ -337,25 +318,16 @@ func DatabaseURL(dsn, database string) (string, error) {
 	return rewriteDSN(dsnName, dsn, rewrite{database: database, pools: true})
 }
 
-// dsnName is the variable every DSN this package rewrites was read from, and it starts a refusal.
 const dsnName = "LEGION_TEST_PG_DSN"
 
-// poolMaxConns is the key of a DSN's query that pgxpool reads as its size.
 const poolMaxConns = "pool_max_conns"
 
-// poolKeys are the keys of a DSN's query that pgxpool reads and takes out before it connects
-// (pgxpool.ParseConfig, pgx v5.13.0). Every other reader of a URL fails on one: pgx.Connect sends
-// it to the server as a setting the server does not know, libpq and psql refuse a URL that holds
-// one, and Dispatch's store.Open refuses one that sets pool_max_conns.
 var poolKeys = map[string]bool{
 	poolMaxConns: true, "pool_min_conns": true, "pool_min_idle_conns": true, "pool_max_conn_lifetime": true,
 	"pool_max_conn_lifetime_jitter": true, "pool_max_conn_idle_time": true, "pool_health_check_period": true,
 	"pool_ping_timeout": true,
 }
 
-// splitPoolPairs is a URL's raw query split as pgx splits it, on `&`, into the pairs whose key is
-// one of poolKeys and the rest, each pair kept byte for byte. A key is read as pgx reads it, with
-// its %XX decoded and a `+` kept.
 func splitPoolPairs(rawQuery string) (pool, rest []string) {
 	for _, pair := range strings.Split(rawQuery, "&") {
 		if pair == "" {
@@ -403,14 +375,6 @@ func PoolBounded(server, dsn string) (string, error) {
 	return rewriteDSN(dsnName, dsn, rewrite{pools: true, pool: pool, poolRead: read})
 }
 
-// rewrite is what a caller of rewriteDSN changes about the DSN it was given: the database the
-// rewrite must name (DatabaseURL), the address it must send the connection to (CommitFaults,
-// Outage), the pool keys of its query, and whether TLS is off. With pools set, the
-// poolRead: none for DatabaseURL, the server's own or pool_max_conns=testpool.PoolConns for
-// PoolBounded.
-// With plain set, it appends sslmode=disable, which pgx reads over an sslmode the query already
-// holds since it keeps the last of a repeated key (pgconn's parse_url.go), so an attempt makes no
-// TLS connection and falls back to none (Outage). A field left empty is one the rewrite keeps.
 type rewrite struct {
 	database string
 	host     string
@@ -421,7 +385,6 @@ type rewrite struct {
 	plain    bool
 }
 
-// applied is read with this rewrite in it, which is what pgx must read from the rewritten DSN.
 func (r rewrite) applied(read reading) reading {
 	if r.database != "" {
 		read.database = r.database
@@ -445,10 +408,6 @@ func (r rewrite) applied(read reading) reading {
 	return read
 }
 
-// reading is what pgconn.ParseConfig read from a DSN: the host, port, user and database a rewrite
-// keeps or sets, the password, every run-time parameter (each key pgx does not take itself,
-// pool_max_conns among them, which pgxpool takes out after), and the rest of what pgx reads from a
-// DSN's settings (settings). A refusal names the fields that differ and prints no value of one.
 type reading struct {
 	host     string
 	port     uint16
@@ -459,11 +418,6 @@ type reading struct {
 	settings settings
 }
 
-// settings is what pgx reads from a DSN's settings beside the fields reading names on its own:
-// the connect timeout, the TLS each attempt makes (sslmode and the files and checks it names), the
-// attempts it falls back to, and the authentication and protocol options. The server name a TLS
-// attempt verifies, and the host and port of each fallback, follow the host, which reading compares
-// on its own and the proxies move.
 type settings struct {
 	connectTimeout           time.Duration
 	tls                      tlsReading
@@ -477,9 +431,6 @@ type settings struct {
 	requireAuth              string
 }
 
-// tlsReading is what a TLS configuration pgx built from a DSN says of the check it makes: none
-// (off), or whether it skips the server's name, verifies the chain itself, trusts named roots, and
-// sends a certificate of its own.
 type tlsReading struct {
 	on, skipsName, verifiesChain, namesRoots, sendsCertificate bool
 }
@@ -492,9 +443,6 @@ func tlsReadingOf(config *tls.Config) tlsReading {
 		namesRoots: config.RootCAs != nil, sendsCertificate: len(config.Certificates) != 0 || config.GetClientCertificate != nil}
 }
 
-// moved names the fields of this reading that are not asked's, in the order the fields are
-// written above, and nothing where the two readings are the same. It is what a refusal says of a
-// rewrite: which fields moved, and no value of one.
 func (r reading) moved(asked reading) string {
 	var fields []string
 	for _, field := range []struct {
@@ -505,8 +453,6 @@ func (r reading) moved(asked reading) string {
 		{"port", r.port != asked.port},
 		{"user", r.user != asked.user},
 		{"database", r.database != asked.database},
-		// The password is named "credential": a refusal prints no part of a password, and the
-		// word "password" holds the letters of short ones ("ss", "word").
 		{"credential", r.password != asked.password},
 		{"parameters", !maps.Equal(r.params, asked.params)},
 		{"connection settings", r.settings != asked.settings},
@@ -525,7 +471,6 @@ func (r reading) moved(asked reading) string {
 	}
 }
 
-// readingOf is what pgx read from a DSN it took.
 func readingOf(cfg *pgconn.Config) reading {
 	fallbacks := make([]string, 0, len(cfg.Fallbacks))
 	for _, fallback := range cfg.Fallbacks {
@@ -540,21 +485,6 @@ func readingOf(cfg *pgconn.Config) reading {
 		}}
 }
 
-// rewriteDSN is dsn rewritten as want says: one rewrite of dsn's URL, read back with
-// pgconn.ParseConfig, which is the parser pgx connects through. It answers that rewrite where pgx
-// reads it as the reading of dsn with want in it, every value pgx reads compared (reading), and a
-// refusal and no DSN at all otherwise. name is what the caller read dsn from, and it starts the
-// refusal. The query is never rebuilt: a key the rewrite adds is appended to it as it stands.
-//
-// Three strings go through a parser here: dsn through net/url, dsn through pgx, and the rewrite
-// through pgx. A parser that refuses one of them earns the fixed line that names which string it
-// was. Where pgx reads both strings, this function compares the rewrite's reading with dsn's
-// reading with want in it, and the refusal names the fields that differ. DatabaseURL's comment
-// says why no line holds a value.
-//
-// The answer stays a URL, which is the form the DSN came in. A reader downstream takes that form
-// and no keyword/value connection string (host=… dbname=…): packages/pi-legion's rig scenarios
-// read a run's database out of a DSN with new URL(), and Bun.SQL takes a URL.
 func rewriteDSN(name, dsn string, want rewrite) (string, error) {
 	parsed, err := url.Parse(dsn)
 	if err != nil {

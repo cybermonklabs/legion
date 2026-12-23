@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// epochStore is the in-memory store over one tree lifecycle: AdmitClaim binds the open epoch or
-// refuses a reserved cleanup, and CheckLaunch refuses a reserved or stale epoch, as the Postgres
-// store does through the shared serializer. It fails the next unanswered launch checks first, as a
-// store that does not answer fails them.
 type epochStore struct {
 	*memStore
 	epoch      uint64
@@ -27,7 +23,6 @@ type epochStore struct {
 	unanswered int
 }
 
-// errUnanswered is a launch check the store did not answer: no lifecycle refused it.
 var errUnanswered = errors.New("the store did not answer the launch check")
 
 func (s *epochStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
@@ -124,8 +119,6 @@ func TestADeathDuringAReservedCleanupRelaunchesNothingAndChargesNoBudget(t *test
 	h.wantBudgets(Budgets{})
 }
 
-// reservingSuspend reserves its tree's cleanup while a stop waits out its grace: after a
-// retirement's own lifecycle check, and before its relaunch's.
 type reservingSuspend struct {
 	*fake.Runtime
 	store *epochStore
@@ -136,8 +129,6 @@ func (r *reservingSuspend) Suspend(ctx context.Context, loc runtime.Locator) err
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// unansweredSuspend has its store fail the next checks launch checks once a stop lands: after a
-// retirement's own lifecycle check, and before its relaunch's.
 type unansweredSuspend struct {
 	*fake.Runtime
 	store  *epochStore
@@ -149,8 +140,6 @@ func (r *unansweredSuspend) Suspend(ctx context.Context, loc runtime.Locator) er
 	return r.Runtime.Suspend(ctx, loc)
 }
 
-// refuseLate is the agent answering its acknowledged prompt a failure with no turn of its own
-// running, which charges the prompt (lateRefused).
 func refuseLate(h *harness) error {
 	h.t.Helper()
 	return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "No API key found for anthropic."})
@@ -167,11 +156,8 @@ func refuseLate(h *harness) error {
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
 	t.Parallel()
 	retirements := []struct {
-		name string
-		// reach brings the claim to the moment its retirement is decided, and retire decides it.
+		name          string
 		reach, retire func(h *harness)
-		// state and kept are the claim a refusal before the retirement leaves, its process kept;
-		// retired is the budgets of one whose relaunch was refused after the stop.
 		state         ClaimState
 		kept, retired Budgets
 	}{
@@ -226,9 +212,8 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		},
 	}
 	refusals := []struct {
-		name   string
-		refuse func(h *harness, store *epochStore)
-		// stopped is whether the retirement stopped the process before its relaunch was refused.
+		name    string
+		refuse  func(h *harness, store *epochStore)
 		stopped bool
 	}{
 		{name: "its tree's cleanup already reserved", refuse: func(_ *harness, store *epochStore) { store.reserved = true }},
@@ -325,9 +310,8 @@ func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInter
 func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		reach, retire func(h *harness)
-		// left is the budgets the unchecked relaunch leaves, relaunched the budgets once it runs.
+		name             string
+		reach, retire    func(h *harness)
 		left, relaunched Budgets
 	}{
 		{
@@ -358,7 +342,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			h := lifecycleHarness(t, store, queuedClaim())
 			tc.reach(h)
 			generation := h.generation()
-			// The store answers neither the relaunch's own check nor its first retry.
 			h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 2}
 
 			tc.retire(h)
@@ -384,8 +367,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 				t.Fatalf("after a retry the store did not answer the claim is %s with locator %+v and budgets %+v; want launching with none and %+v",
 					c.State, c.Locator, c.Budgets, tc.left)
 			}
-			// The retired process's connection closes meanwhile: there is nothing to probe, and the
-			// relaunch still waits for its timer.
 			h.must(StreamClosed{Claim: h.token})
 			if lines := h.logs.lines("probed with no process to probe"); len(lines) != 1 {
 				t.Errorf("logged %v, want the close's probe to find no process once", lines)
@@ -472,10 +453,6 @@ func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *t
 	h.wantCalls("Resume", 0)
 }
 
-// heldCheckStore is the in-memory store whose launch check lets the next passes checks through
-// and answers refusal to every one after them, nil for none: a routine wait, as the daemon's
-// launch check answers while the project release holds every start (errReleaseHolds), a wait that
-// is not routine, or a store that did not answer (errUnanswered).
 type heldCheckStore struct {
 	*memStore
 	passes  int
@@ -490,9 +467,6 @@ func (s *heldCheckStore) CheckLaunch(context.Context, Claim) error {
 	return s.refusal
 }
 
-// errReleaseHolds is the launch check's refusal while the project release holds every start, as
-// the daemon's launch check answers it (internal/daemon's launchGatedStore, errProjectReleased):
-// a routine wait (wait.Routine), wrapped with the launch it refused.
 var errReleaseHolds = fmt.Errorf("launch %s: %w", testToken, wait.Routine(wait.New("the project release holds every start until the daemon's next boot")))
 
 // A relaunch the launch check refuses with a routine wait, as it refuses every relaunch while the
@@ -524,9 +498,6 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo(t *testing
 			t.Fatalf("%s, the refusal's lines are at %v; want %v", when, got, refusals)
 		}
 	}
-	// quiet fails where a record from the from'th on is at Warn or above, or is the timer's line
-	// (timerLine), which fire writes only for a decision that answered an error, at Debug where
-	// that error holds nothing but routine waits (DecisionErrorLevel).
 	quiet := func(when string, from int) {
 		t.Helper()
 		for _, r := range h.records.since(from) {
@@ -552,8 +523,6 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo(t *testing
 	}
 	info, debug, warn := slog.LevelInfo, slog.LevelDebug, slog.LevelWarn
 
-	// The registration deadline's own check passes, and the release holds every start by the time
-	// its stop has landed, so the relaunch's check is refused.
 	store.passes, store.refusal = 1, errReleaseHolds
 	h.advance(deadline)
 	if c := h.claim(); c.State != StateLaunching || c.Locator != nil {
@@ -673,8 +642,6 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn(t
 	refusal := fmt.Errorf("launch %s: %w", testToken, wait.New("the launch waits for something nobody marked routine"))
 	h.m.deps.Store = &heldCheckStore{memStore: h.store, passes: 1, refusal: refusal}
 
-	// The registration deadline's own check passes, and its relaunch's check is refused, as is
-	// the retry at the probe interval.
 	h.advance(deadline)
 	h.advance(testProbe)
 
@@ -708,8 +675,6 @@ func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLogged
 	h.reach(StateRegistered)
 	h.m.deps.Store = &heldCheckStore{memStore: h.store, passes: 1, refusal: errors.Join(errReleaseHolds, errUnanswered)}
 
-	// The registration deadline's own check passes, and its relaunch's check is refused, as is
-	// the retry at the probe interval.
 	h.advance(deadline)
 	h.advance(testProbe)
 
@@ -747,7 +712,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	h.reach(StateRegistered)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
 	retired := h.locator()
-	// The stop lands, and from then on the store takes no claim write.
 	h.m.deps.Runtime = &failingWritesSuspend{Runtime: h.rt, store: h.store}
 
 	h.advance(deadline)
@@ -787,7 +751,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	}
 }
 
-// failingWritesSuspend is a stop that lands, after which the store refuses every claim write.
 type failingWritesSuspend struct {
 	*fake.Runtime
 	store *memStore
@@ -839,8 +802,8 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	h.wantBudgets(Budgets{PromptFailures: testLimits().PromptFailures - 1})
 
 	store.reserved = false
-	h.observe(runtime.Alive) // the sweep sends the task again
-	h.advance(testRPC)       // and its prompt starts no turn either
+	h.observe(runtime.Alive)
+	h.advance(testRPC)
 
 	h.wantCalls("Suspend", 1)
 	h.wantCalls("Resume", 1)

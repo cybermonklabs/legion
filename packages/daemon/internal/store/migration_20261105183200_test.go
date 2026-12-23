@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// oneOpenResumeVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const oneOpenResumeVersion = 20261105183200
 
 // 20261105183200 makes one open resume per role the whole of the wake's dedupe: it adds the
@@ -41,8 +39,6 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 	at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	stamped := at.Add(-time.Hour)
 	releasedAt := at.Add(30 * time.Minute)
-	// LEGION-209's pod was released after its one open resume, and LEGION-208's newest release is
-	// the one its open resumes are of, so only the first is stale.
 	var staleRelease, currentRelease int64
 	if err := store.Pool().QueryRow(ctx, `insert into pod_releases (project, issue, generation, at)
 		values ('legion', 'LEGION-209', 1, $1) returning id`, releasedAt).Scan(&staleRelease); err != nil {
@@ -59,16 +55,10 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		at          time.Time
 		firstTurn   *time.Time
 	}{
-		// Two open resumes of one role, which the layers before this migration allowed: the
-		// newer stays open and the older is closed at the newer's time.
 		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at.Add(-2 * time.Minute)},
 		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at},
-		// A resume with its first turn stamped is left as it is.
 		{issue: "LEGION-208", role: "implementer", release: currentRelease, at: at.Add(-time.Hour), firstTurn: &stamped},
-		// Another role of the same pod keeps its one open resume: its release is the newest.
 		{issue: "LEGION-208", role: "architect", release: currentRelease, at: at},
-		// The stale shape, and the one this round found: one open resume, no duplicate, and the
-		// pod released again since.
 		{issue: "LEGION-209", role: "implementer", release: staleRelease - 1, at: at},
 	} {
 		if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, first_turn_at)
@@ -104,8 +94,6 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		}
 	}
 
-	// Nothing closed here reports a first turn: that column is the turn the daemon observed, and
-	// none of these rows had one.
 	var invented int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from pod_resumes
 		where closed_at is not null and first_turn_at is not null`).Scan(&invented); err != nil {
@@ -122,8 +110,6 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		t.Errorf("%d resumes carry the seeded first turn, want the one that was stamped", stamps)
 	}
 
-	// Each closed row says when its pod went: the duplicate at the newer resume's own time, the
-	// stale one at the release that stopped its pod.
 	var duplicateClosed, staleClosed time.Time
 	if err := store.Pool().QueryRow(ctx, `select closed_at from pod_resumes
 		where issue = 'LEGION-208' and role = 'implementer' and at = $1`, at.Add(-2*time.Minute)).Scan(&duplicateClosed); err != nil {
@@ -140,8 +126,6 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		t.Errorf("the stale resume was closed at %s, want the release that stopped its pod, %s", staleClosed, releasedAt)
 	}
 
-	// What closing is for: the role of the stale resume can be woken again, and the one whose
-	// resume is still open cannot.
 	taken, err := store.TakePodWake(ctx, "legion", "LEGION-209", "legion-legion-legion-209-implementer", claim.RoleImplementer,
 		pods.WakeBackstop, at.Add(time.Hour), 0)
 	if err != nil {
@@ -157,7 +141,6 @@ func TestTheOpenResumesTheIndexRefusesAreClosedBy20261105183200(t *testing.T) {
 		t.Error("LEGION-208's implementer took a second wake while its own resume is open, want the index to refuse it")
 	}
 
-	// The marks table has no reader left.
 	var marks bool
 	if err := store.Pool().QueryRow(ctx, `select exists (select 1 from information_schema.tables
 		where table_name = 'pod_wake_marks')`).Scan(&marks); err != nil {

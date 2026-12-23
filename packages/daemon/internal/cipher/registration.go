@@ -18,10 +18,6 @@ import (
 // or registrar outage shorter than that costs the session nothing.
 const RegistrationRenewal = 6 * time.Hour
 
-// registrationWritesPerMinute is the refill rate of the broker's per-address account bucket in
-// one broker process (DefaultAccountLimit in packages/envoy/internal/cipher/api/limits.go). The
-// daemon is one address, so this rate cannot empty its bucket. A burst of 1 spends none of the
-// bucket's burst of 200, which enrollments and releases share.
 const registrationWritesPerMinute = 3000
 
 func (c *Client) registrationLimiter() *wakepace.Limiter {
@@ -31,10 +27,6 @@ func (c *Client) registrationLimiter() *wakepace.Limiter {
 	return c.registrations
 }
 
-// registrationRetryInitial and registrationRetryMax bound the wait after a write that failed or
-// that the broker refused for a reason a retry can change: the first wait is
-// registrationRetryInitial, each one after it doubles, up to registrationRetryMax. A write the
-// broker takes resets it. Package-level so tests can shrink them.
 var (
 	registrationRetryInitial = 15 * time.Second
 	registrationRetryMax     = 5 * time.Minute
@@ -43,40 +35,17 @@ var (
 // PodSessionRenewal is one pod's registration to trade under a session, as KeepPodSession keeps it
 // written.
 type PodSessionRenewal struct {
-	// PodUID names the pod in the log lines. The broker reads the pod from the token each write
-	// presents, never from this.
-	PodUID string
-	// Session is the session name the pod may trade under.
-	Session string
-	// Thumbprint is the RFC 7638 thumbprint of the role's own key, which the role's shim hello
-	// named: every write sends it, so the registration stays bound to that key alone.
+	PodUID     string
+	Session    string
 	Thumbprint string
-	// Generation is the launch generation of the process the registration is for, which every
-	// write sends: the broker writes a registration only at a generation at least the one it holds.
 	Generation int64
-	// Binding writes without waiting for its reserved turn until the broker first takes this
-	// registration. A new key must be bound before the role can trade with it.
-	Binding bool
-	// Taken reports the first write the broker takes, once, whether it ran in KeepPodSession's
-	// call or later on the clock. It runs without the keeper's lock and must not block.
-	Taken func()
-	// Latest answers the claim's current generation, read when an answer comes back at a later
-	// generation than r.Generation: an answered generation above it is one no process of this claim
-	// reached, so the registration is one this daemon never made (SupersededError.Foreign). Nil
-	// reads every later generation as a later process of this claim's.
-	Latest func() int64
-	// Token answers the pod token a write presents: the pod's own projected ServiceAccount token
-	// for the broker's audience. It is asked once per write, so a write hours after the pod
-	// started presents the token the pod holds then.
-	Token func(ctx context.Context) (string, error)
-	// After runs f once d has passed and answers a stop, which reports whether it kept f from
-	// running: the daemon's clock.
-	After func(d time.Duration, f func()) (stop func() bool)
-	// Now reads the clock After arms its timers on; nil reads the client's own clock.
-	Now func() time.Time
-	// Bound is the longest one write may take, its token's read included; zero leaves it to ctx
-	// and the client's own HTTP timeout.
-	Bound time.Duration
+	Binding    bool
+	Taken      func()
+	Latest     func() int64
+	Token      func(ctx context.Context) (string, error)
+	After      func(d time.Duration, f func()) (stop func() bool)
+	Now        func() time.Time
+	Bound      time.Duration
 }
 
 // KeepPodSession asks for r's registration and keeps it written until stop is called or ctx
@@ -126,8 +95,6 @@ func (c *Client) KeepPodSession(ctx context.Context, r PodSessionRenewal) (stop 
 	return stop, err
 }
 
-// podSessionKeeper owns one registration's timer and writes. mu orders a stop against taking a
-// queued write and against scheduling its successor; no write overlaps its predecessor.
 type podSessionKeeper struct {
 	client *Client
 	r      PodSessionRenewal
@@ -142,17 +109,13 @@ type podSessionKeeper struct {
 	failed  int
 	writes  int
 	taken   bool
-	// A write joins flying under mu before it starts, and none joins after halt. stop therefore
-	// waits only for a write already in flight, never for a turn held by a timer.
-	flying sync.WaitGroup
+	flying  sync.WaitGroup
 }
 
 func (k *podSessionKeeper) log() *slog.Logger {
 	return k.client.log().With("pod", k.r.PodUID, "session", k.r.Session, "generation", k.r.Generation)
 }
 
-// requestLocked spends exactly one turn for this write. A queued write holds that turn until
-// fire takes it, without a second reservation.
 func (k *podSessionKeeper) requestLocked() bool {
 	k.writes++
 	if k.cancellationLocked() != "" {
@@ -176,8 +139,6 @@ func (k *podSessionKeeper) requestLocked() bool {
 	return true
 }
 
-// write reads the token only after its turn is taken. Its own bound never includes queue time.
-// A stop does not cancel it: the outcome belongs to the write that was already in flight.
 func (k *podSessionKeeper) write() error {
 	defer k.flying.Done()
 	writing, cancel := k.ctx, context.CancelFunc(func() {})
@@ -234,7 +195,6 @@ func (k *podSessionKeeper) write() error {
 	return err
 }
 
-// attempt reports the last stage reached, including whether the broker supplied an answer.
 func (k *podSessionKeeper) attempt(ctx context.Context) (time.Time, string, error) {
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, "pod token", err
@@ -259,8 +219,6 @@ func (k *podSessionKeeper) armLocked(wait time.Duration, waiting string) {
 	k.pending = k.r.After(wait, k.fire)
 }
 
-// fire either takes an already reserved write or asks for the next retry or renewal. halt and
-// fire both hold mu while ending a wait, so even a timer firing after its stop logs nothing twice.
 func (k *podSessionKeeper) fire() {
 	k.mu.Lock()
 	if k.ended {
@@ -287,8 +245,6 @@ func (k *podSessionKeeper) fire() {
 	}
 }
 
-// cancellationLocked records whichever cause reached the keeper first. Reading ctx here also
-// covers a timer or stop that got ahead of the context's AfterFunc.
 func (k *podSessionKeeper) cancellationLocked() string {
 	if k.reason == "" && k.ctx.Err() != nil {
 		k.reason = "context ended"
@@ -319,8 +275,6 @@ func (k *podSessionKeeper) cancelWaitLocked(waiting string) {
 	}
 }
 
-// halt drops a timer, but leaves a write already in flight to log its outcome and the
-// registration's cancellation when it is answered.
 func (k *podSessionKeeper) halt(reason string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()

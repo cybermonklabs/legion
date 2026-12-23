@@ -16,8 +16,7 @@ import (
 func TestLoadReadsTheDaemonServiceTokenFileUnderTheConfigDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
-		// want is the path, where the configuration file's directory stands for {dir}.
-		want string
+		want       string
 	}{
 		{name: "none"},
 		{name: "a relative path, under the file's directory", line: "nats_daemon_service_token_file: secrets/nats-token", want: "{dir}/secrets/nats-token"},

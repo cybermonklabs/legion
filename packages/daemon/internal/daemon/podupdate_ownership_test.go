@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownershipRow is one issue's claims and the hold of its pod, and how walkOwnsPod answers that the
-// walk owns the pod: the ownership, and the pod the claims record.
 type ownershipRow struct {
 	name  string
 	group []supervise.Claim

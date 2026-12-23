@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// unpushedRevset adds issue-attributed commits that the ordinary workspace read may not count.
-// Once the issue's pull request merges, a trailer is no longer evidence of unpublished work.
-// Local tags, clone-made side heads and their ancestors still count through workspace.ReadReleaseWork.
 func unpushedRevset(read shimwire.ReadUnpushed) string {
 	if read.Merged {
 		return ""
@@ -26,20 +23,10 @@ func unpushedRevset(read shimwire.ReadUnpushed) string {
 	return strings.Join(issueWork, " | ")
 }
 
-// trailerRevset is the commits whose description has the line `<key>: <value>`. The value is
-// matched as written, each regular-expression metacharacter of it quoted, so the `.` a session id
-// can hold matches a `.` alone; the pattern then goes into a jj string literal, where each `\` of
-// it is written `\\`. Measured with jj 0.45.1, `description(regex:"(?m)^Omp-Session: ab\\.c-1$")`
-// matches a commit whose description has the line `Omp-Session: ab.c-1` and not one with
-// `Omp-Session: abXc-1`, and `(?m)` lets `^` and `$` match at each line of the description, its
-// first included.
 func trailerRevset(key, value string) string {
 	return `description(regex:` + jjStringLiteral(`(?m)^`+key+`: `+regexp.QuoteMeta(value)+`$`) + `)`
 }
 
-// jjStringEscapes escapes the two characters a double-quoted jj string literal cannot hold as
-// they are. A name and an issue key the frame lets through hold neither
-// (shimwire.ReadUnpushed.Validate), but the quoted `.` of a session id is a `\`.
 var jjStringEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 func jjStringLiteral(s string) string {
@@ -72,9 +59,6 @@ func ReadUnpushed(ctx context.Context, start procgroup.Starter, dir string, env 
 	return readUnpushedWith(ctx, realClock{}, start, dir, env, request)
 }
 
-// readUnpushedWith is ReadUnpushed with the budget set by clock (openWorkspaceAt): the shim's
-// own clock for the shim's read, so a test's fake clock moves its deadline as it moves every
-// other request's.
 func readUnpushedWith(ctx context.Context, clock Clock, start procgroup.Starter, dir string, env []string, request shimwire.ReadUnpushed) (Unpushed, error) {
 	if err := request.Validate(); err != nil {
 		return Unpushed{}, err
@@ -97,13 +81,6 @@ func readUnpushedWith(ctx context.Context, clock Clock, start procgroup.Starter,
 	return Unpushed{Commits: count, WorkingCopyChanged: changed}, nil
 }
 
-// readUnpushed answers `read-unpushed` on the workspace the shim's environment names in
-// LEGION_WORKSPACE, which the runtime sets on every role. A request the shim cannot act on is
-// answered with the reason when it names an id to answer, and a shim with no workspace refuses by
-// name rather than answering that nothing is unpushed. The budget bounds the shim's command
-// context (s.commands), set by the shim's clock (s.clock), so the shim's own end ends the read's jj at once. The answer goes out as
-// one line, so a refusal carries at most shimwire.MaxAnswerErrorBytes of its reason
-// (shimwire.CutAnswerError): jj's standard error has no bound of its own.
 func (s *shim) readUnpushed(request shimwire.ReadUnpushed) {
 	result := shimwire.ReadUnpushedResult{ID: request.ID, OK: true}
 	if err := request.Validate(); err != nil {

@@ -120,15 +120,6 @@ type BucketObject struct {
 	SHA256 string
 }
 
-// The short reasons a fill gives for filling a fresh clone from the cache's /tar rather than its
-// bucket (StreamReport.TarReason), each the start of the reason's text: /packs not served at all
-// (a cache with no bucket, or of a release that has no /packs, which answers the mux's plain 404
-// naming no repository); an answer that is no manifest to use (unavailable: not 200, or not read,
-// a 503 of a cache whose set is not listed or not narrowed yet among them); a manifest that does
-// not hold (invalid: a member the fill refuses, before any object is asked for);
-// a download that failed or stalled; an object of another size or SHA-256 than the manifest's; a
-// write of what the bucket gave to the volume that failed; and a git verification of the result
-// that failed, or that the attempt's bound ended.
 const (
 	reasonNotServed   = "/packs is not served"
 	reasonUnavailable = "unavailable manifest"
@@ -140,9 +131,6 @@ const (
 	reasonGit         = "failed git verification"
 )
 
-// bucketFailure is why an attempt to fill the clone from the repository cache's bucket ended and
-// the cache's /tar fills it instead: one of the short reasons above, and what failed. Its text never
-// holds a signed address or its query (downloadCause), nor a ref's contents.
 type bucketFailure struct {
 	reason string
 	err    error
@@ -155,42 +143,19 @@ func (f *bucketFailure) Error() string {
 	return f.reason + ": " + f.err.Error()
 }
 
-// packsAsk bounds the ask of a repository cache's GET /packs and the read of its answer, within
-// BucketFetchTimeout: the cache signs one address per object on the request, so an answer takes
-// moments, and one that takes a minute leaves the downloads too little of the addresses' life.
 const packsAsk = time.Minute
 
-// packManifestLimit is the most bytes of a /packs answer a fill reads: the refs of a clone, whose
-// packed-refs is a few megabytes for a repository of hundreds of thousands of refs, in base64, and
-// one line per pack and index. An answer past it is refused as an invalid manifest rather than
-// read whole into the pod's memory.
 const packManifestLimit = 64 << 20
 
-// bucketDownloads is how many objects a fill downloads from the bucket at once: a clone holds a
-// few large packs, each with a small index, so four keep the pod's link busy without opening a
-// connection per object.
 const bucketDownloads = 4
 
-// downloadChunk and downloadChunks are the buffers each download reads its body into
-// (downloadObject): 1 MiB each, so the file is written and hashed in large steps rather than a TLS
-// record, at most 16 KiB, at a time, and at most 8 of them at once, so the body's reader can run 7
-// MiB ahead of a write or a hash that pauses. A download makes a buffer only when it first needs
-// one, so an index of a few kilobytes takes one, and none holds more than 8 MiB: a fill's
-// bucketDownloads at once hold at most 32 MiB, however large their packs.
 const (
 	downloadChunk  = 1 << 20
 	downloadChunks = 8
 )
 
-// downloadWindow is the window each download's low-speed watch waits on (countingReader.window):
-// time.After, or a test's own.
 var downloadWindow = time.After
 
-// bucketClient downloads each pack and index from its signed address, which is the whole of its
-// access: it is a client of its own, so no request it sends carries the cache's bearer token or any
-// Google credential, and it reads no proxy from the container's environment. It follows no redirect,
-// since a signed address names its object at the one host StreamCache checked (PackManifest.check).
-// A fill downloads through a copy of it that records each TLS handshake timeout (bucketFillClient).
 var bucketClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -201,14 +166,6 @@ var bucketClient = func() *http.Client {
 	}
 }()
 
-// bucketFillClient is bucketClient for one fill of stream: a copy whose transport is bucketClient's
-// with a record of each TLS handshake timeout it meets (tlstimeout.Transport), which hands the
-// download the transport's own error. The copy shares bucketClient's transport, so its connection
-// pool, and keeps its redirect refusal. The record writes to the process's standard error, as
-// legion: the host, the phases of a fresh Go handshake and a curl handshake to it, this process's
-// CPU and the cgroup's, at most once a minute; its curl starts through stream.Start, which the
-// caller names (ForIssuePod), so no start of this package's own reaches a process, such as the
-// launcher's, whose walk of its starts tells no record from another.
 func bucketFillClient(stream CacheStream) *http.Client {
 	record := stream.tlsTimeouts
 	record.Client, record.Start = "legion", stream.Start
@@ -220,30 +177,10 @@ func bucketFillClient(stream CacheStream) *http.Client {
 	return &fill
 }
 
-// errBucketRedirect is a download's failure where the bucket answered a redirect.
 var errBucketRedirect = errors.New("the bucket answered a redirect, which a download from a signed address never follows")
 
-// errDownloadStalled is what a download the low-speed bound ended says of itself, naming the
-// bound, which is the repository cache's stream's (CacheStreamLowSpeedBytes).
 var errDownloadStalled = fmt.Errorf("the bucket delivered less than %d bytes in %s, the low-speed bound below which a download is ended", CacheStreamLowSpeedBytes, CacheStreamLowSpeedTime)
 
-// fromBucket tries to fill gitDir, the git directory of the clone being made, from the repository
-// cache's bucket, all within BucketFetchTimeout of its start, by the stream's clock: it asks the
-// cache's GET /packs with its token (askPacks), holds the whole answer to check before it asks for
-// any object (PackManifest.check), downloads every pack and index from its signed address into
-// gitDir's objects/pack (downloadObjects), writes each ref's exact bytes, and verifies the result
-// as verifyCache does a tar that carried every pack's index: each pack and its index to the
-// checksums git wrote into them, and every object the refs reach with `git fsck
-// --connectivity-only`. So it leaves gitDir as unpackCacheInto does, the cache's refs in place. No
-// pack is indexed here: each index comes from the bucket, vouched for by the SHA-256 the cache
-// sent, and a pack without one is an error. On success it records the bucket as the clone's source,
-// the objects it verified, their bytes and the times. Its step, bucket-attempt, covers the ask, the
-// downloads and the refs, and ends at once where the cache serves no /packs; its verification is
-// verifyCache's two steps.
-//
-// It answers a *bucketFailure when the cache's /tar must fill the clone instead (fromCache removes
-// what it wrote first), and any other error for a failure that ends the fill: an answer that
-// refuses the pod's token or names another repository (askCache), which /tar would meet too.
 func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheStream, gitDir string) error {
 	stream.Steps.Begin("bucket-attempt")
 	started := stream.Clock.Now()
@@ -270,11 +207,8 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 	verifying := stream.Clock.Now()
 	if _, _, err := verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, deadline, "bucket attempt's", BucketFetchTimeout, false, ""); err != nil {
 		switch {
-		// git's own words for a history that is not whole name the objects the refs reach, which
-		// are the refs' contents: the reason names the check alone.
 		case errors.Is(err, errHistoryNotWhole):
 			err = fmt.Errorf("%w: git fsck --connectivity-only failed", errHistoryNotWhole)
-		// A check the attempt's bound ended has shown nothing missing: the reason names the bound.
 		case errors.Is(err, errHistoryCheckRanOut):
 			err = fmt.Errorf("the bucket attempt's %s bound ran out while checking the history is whole", BucketFetchTimeout)
 		}
@@ -285,11 +219,6 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 	return nil
 }
 
-// askPacks is the repository cache's GET /packs, with its token (askCache), within packsAsk, read
-// whole up to packManifestLimit: the manifest of a 200 answer. A 404 naming no repository is a cache
-// that does not serve /packs at all; an answer askCache refuses (a 401, or one naming another
-// repository) is that refusal, outside the issue's volume, as it is for /tar; any other answer, an
-// ask the cache did not answer, and a body that is no manifest are bucket failures.
 func askPacks(ctx context.Context, request CacheStream) (PackManifest, error) {
 	asking, cancel := context.WithTimeout(ctx, packsAsk)
 	defer cancel()
@@ -322,8 +251,6 @@ func askPacks(ctx context.Context, request CacheStream) (PackManifest, error) {
 	return manifest, nil
 }
 
-// bucketName is the characters and ends of a Cloud Storage bucket's name, which ValidBucketName
-// holds with its lengths.
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*[a-z0-9]$`)
 
 // ValidBucketName reports whether name has a Cloud Storage bucket's shape: 3 to 222 lower-case
@@ -348,28 +275,8 @@ func ValidBucketName(name string) bool {
 	return true
 }
 
-// sha256Hex is a SHA-256 as the manifest states one: 64 lower-case hex digits.
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// check is why the manifest may not fill request's clone, or nil when every member of it is one the
-// fill takes. It holds the whole answer before the fill asks for any object:
-//   - the bucket is a bucket's name;
-//   - it lists at least one ref and at least one object: a whole set of the cache's clone lists at
-//     least one ref and one pack with its index, so an answer that lists no ref or no object is no
-//     whole set, and taken, it would leave the whole of the clone's history to the fetch from
-//     GitHub that follows while the report named the bucket as its source;
-//   - each ref is a file a clone takes from its cache (CacheEntry), outside objects/pack/, its path
-//     slash-separated, clean and inside the repository, named once, and no other ref's directory;
-//   - each object is a pack or an index of request's repository, its PackPrefix,
-//     <owner>/<repo>/objects/pack/ (the two lower-cased), then one file name a clone takes there
-//     (PackFileName), named once, of a size of 0 or more and a SHA-256 of 64 lower-case hex digits,
-//     each pack listed with its index and each index with its pack;
-//   - each object's address is a GET of that object in that bucket with a query, at Cloud Storage
-//     over HTTPS, or, only where the cache itself is on a loopback address (a test, or the burst
-//     Job, which run the cache and a double of Cloud Storage beside each other), over HTTP at a
-//     loopback address.
-//
-// The refusal names the member, and never the address: that is a credential for its object.
 func (m PackManifest) check(request CacheStream) error {
 	if !ValidBucketName(m.Bucket) {
 		return fmt.Errorf("it names the bucket %q, which is no Cloud Storage bucket's name", m.Bucket)
@@ -432,9 +339,6 @@ func (m PackManifest) check(request CacheStream) error {
 	return nil
 }
 
-// refPathRefusal is why name, a ref path of a manifest, is no ref file a clone takes, or "" when it
-// is one: a clean path inside the repository that CacheEntry takes as a file (HEAD, packed-refs,
-// refs/...), and nothing under objects/pack/, which the bucket's objects alone fill.
 func refPathRefusal(name string) string {
 	switch {
 	case !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name:
@@ -445,8 +349,6 @@ func refPathRefusal(name string) string {
 	return ""
 }
 
-// addressRefusal is why address is not a signed download of bucket/name that a fill may ask, or
-// "" when it is one (PackManifest.check). It never quotes the address.
 func addressRefusal(address, bucket, name string, loopback bool) string {
 	u, err := url.Parse(address)
 	if err != nil {
@@ -467,19 +369,16 @@ func addressRefusal(address, bucket, name string, loopback bool) string {
 	return "is not at https://" + CloudStorageHost
 }
 
-// onLoopback reports whether the repository cache's address names a loopback host.
 func onLoopback(cacheURL string) bool {
 	u, err := url.Parse(cacheURL)
 	return err == nil && loopbackHost(u.Hostname())
 }
 
-// loopbackHostPort reports whether hostport is a loopback host with a port.
 func loopbackHostPort(hostport string) bool {
 	host, port, err := net.SplitHostPort(hostport)
 	return err == nil && port != "" && loopbackHost(host)
 }
 
-// loopbackHost reports whether host is localhost or a loopback address.
 func loopbackHost(host string) bool {
 	if host == "localhost" {
 		return true
@@ -488,12 +387,6 @@ func loopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// downloadObjects downloads every object of manifest into gitDir's objects/pack with client, the
-// fill's bucketClient (bucketFillClient), at most bucketDownloads at once (downloadObject), and
-// answers each as it verified it, in the manifest's order, with their bytes together. The packs
-// start first, largest first, then the indexes, largest first, so a large pack is never left
-// waiting behind many small indexes until its address expires. The first failure ends the rest,
-// and is the answer.
 func downloadObjects(ctx context.Context, client *http.Client, manifest PackManifest, gitDir string) ([]BucketObject, int64, error) {
 	order := make([]int, len(manifest.Objects))
 	for i := range order {
@@ -530,25 +423,6 @@ func downloadObjects(ctx context.Context, client *http.Client, manifest PackMani
 	return verified, size, nil
 }
 
-// downloadObject downloads object from its signed address with client, the fill's bucketClient
-// (bucketFillClient), into the new file target, checking its size and SHA-256 as it streams: a
-// body longer than the manifest's size is stopped at its first byte past it, a shorter one, or one
-// of another SHA-256, fails, and so does an answer other than 200 or one that states another
-// length. It holds the repository cache's low-speed bound (countingReader.watchStall,
-// downloadWindow): a bucket that answers nothing, or whose body falls below the bound, is ended,
-// naming it. No failure names the address or its query.
-//
-// Three goroutines pass downloadChunks buffers of downloadChunk bytes round, each in order: one
-// does nothing but read the body into them (readChunks), this one writes each to the file, and one
-// hashes each the file took and hands it back to the reader. So the socket keeps draining while the
-// disk and the hash work, and the hash, the slowest of the three on a CPU without SHA instructions
-// (200 to 240 MB/s on an issue pod's), never waits on a write. Where one goroutine read, hashed and
-// wrote in turn, nothing read the socket while it hashed and wrote, its receive window filled and
-// the sender stalled: a 1 GiB pack arrived at 55 MB/s where a plain read of its address into a file
-// ran at 310 to 380 MB/s, and each of 20 fetches at once in one pod ran out of its
-// BucketFetchTimeout. The first failure, a write's, a read's or a byte past the size, is the answer:
-// no buffer after it reaches the file, the request's context is cancelled so the reader ends, and
-// both other goroutines have ended before this returns.
 func downloadObject(ctx context.Context, client *http.Client, object PackObject, target string) (BucketObject, error) {
 	fetching, stop := context.WithCancel(ctx)
 	defer stop()
@@ -600,8 +474,6 @@ func downloadObject(ctx context.Context, client *http.Client, object PackObject,
 		reason  string
 		failure error
 	)
-	// Each buffer the file took goes on to the hash, and every other straight back to free, until
-	// the reader has ended and closed full: after a failure, nothing more reaches the file.
 	for chunk := range full {
 		switch {
 		case failure != nil:
@@ -640,11 +512,6 @@ func downloadObject(ctx context.Context, client *http.Client, object PackObject,
 	return BucketObject{Name: object.Name, Size: n, SHA256: sum}, nil
 }
 
-// readChunks is downloadObject's reader: it takes a buffer from free, fills it from body, and hands
-// it to full, each buffer whole but the body's last, until body ends: nil at its end, and otherwise
-// the read's failure, or ctx's where ctx ended while it waited for a buffer. A nil from free is a
-// buffer not made yet, which it makes. It never waits on full, which has room for every buffer
-// there is, so it waits only on a read and on free, and a cancelled ctx ends both.
 func readChunks(ctx context.Context, body io.Reader, free <-chan []byte, full chan<- []byte) error {
 	for {
 		var buffer []byte
@@ -675,10 +542,6 @@ func readChunks(ctx context.Context, body io.Reader, free <-chan []byte, full ch
 	}
 }
 
-// downloadCause is what err, a failure of the download from address, says, without the address:
-// errDownloadStalled once the low-speed watch ended it, and otherwise err's own cause. A *url.Error
-// carries the whole address, query and signature included, so only the error it wraps is kept, and
-// any text of the address still in that is cut out.
 func downloadCause(err error, address string, stream *countingReader) error {
 	if stream.stalled.Load() {
 		return errDownloadStalled
@@ -698,10 +561,6 @@ func downloadCause(err error, address string, stream *countingReader) error {
 	return errors.New(text)
 }
 
-// refusalCode is the code Cloud Storage's XML error answer names, " (Code)", read from at most 64
-// KiB of body, or "" where the answer holds none: AccessDenied, SignatureDoesNotMatch or
-// ExpiredToken tell an address refused from an object missing (NoSuchKey). Nothing else of the
-// answer is kept: a refusal of a signature carries the request it signed, query included.
 func refusalCode(body io.Reader) string {
 	text, err := io.ReadAll(io.LimitReader(body, 64<<10))
 	if err != nil {
@@ -716,12 +575,8 @@ func refusalCode(body io.Reader) string {
 	return " (" + answer.Code + ")"
 }
 
-// errorCode is the shape of a Cloud Storage XML error's code: a word of letters.
 var errorCode = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
 
-// writeRefs writes each ref of a manifest at its path in gitDir, its exact bytes, making its
-// directory; a ref git init wrote already (HEAD) is written over. Each path is one check took
-// (refPathRefusal).
 func writeRefs(gitDir string, refs []PackRef) error {
 	for _, ref := range refs {
 		target := filepath.Join(gitDir, filepath.FromSlash(ref.Path))

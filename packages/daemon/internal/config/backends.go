@@ -37,17 +37,6 @@ func (c Config) Backends() []runtime.Backend {
 	return backends
 }
 
-// readWorkerBackends is `worker_backends`: a mapping of an issue role to the backend it runs on
-// (runtime.Backends). A name that fits neither the key grammar nor the role grammar (nameShape),
-// which a token's run (tokenShaped) fails, is refused by its line, and so is a backend of no key's
-// shape (shapelessWord), which no backend's name lacks; a role named twice, a backend there is no
-// entry for, and a backend that does not run a role a claim can be on (claim.IsRole) are each
-// refused naming the entry. Whether a name is an issue role, Legion's or one of `roles`, is
-// checkDeploymentRoleKeys', once both keys are read. It is the one refusal of a name no claim can
-// be on (claim.IsRole): the controller, the sub-owner and a key's name outside the role grammar
-// (`foo_bar`), so this reader asks no backend about such a name. A name a claim can be on that the
-// deployment does not define (`ghost`) is put to the backend first (runtime.BackendInfo.Runs): one
-// that runs it passes it to that check, and one that does not refuses it with its own reason.
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil

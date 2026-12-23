@@ -40,27 +40,13 @@ func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
 }
 
-// refusalSites records stacks already logged by one diagnostic. Its fixed-size key avoids
-// allocating or formatting a stack again when the same path is observed.
 type refusalSites struct {
 	sync.Mutex
 	seen map[[refusalDepth]uintptr]struct{}
 }
 
-// refusalDepth is how many frames of a diagnostic's calling stack make up its key. The frames
-// nearest the diagnostic — the guarded method, pgx's wrapper, a forwarder the compiler keeps whole
-// — are the same program counters on every path through them; the frames beyond them
-// are the ones that tell the paths into the pool apart, so two stacks that differ only beyond this
-// depth share one line.
 const refusalDepth = 32
 
-// logRefusal logs a refusal once per distinct calling stack, with that stack, which is what names
-// the path to repair. The stack, read into a fixed array, is itself the key (refusalSites): a
-// function that only passes a call on to the pool — TransactRaw, a Store method, intake's
-// ApplyFact or any function of the daemon's own — stands in the stacks of all its callers without
-// making them one, so no caller's refusal silences another's. The stack is formatted only on a
-// stack's first refusal; a refusal of a stack already seen costs the read of its program counters
-// and a map lookup.
 func (p *Pool) logRefusal() {
 	var stack [refusalDepth]uintptr
 	runtime.Callers(2, stack[:])
@@ -81,15 +67,11 @@ func (p *Pool) logRefusal() {
 // while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private so no caller
 // can reach past the refusal: Store.Pool hands out this type and nothing else.
 type Pool struct {
-	pool *pgxpool.Pool
-	// maxConns is the pgx pool's size, read once when it is wrapped, which bounds BeginTx's retries.
+	pool     *pgxpool.Pool
 	maxConns int
-	// log receives the pool's refusals and commit warnings, or the process default when nil.
-	log *slog.Logger
-	// refused records stacks that logged a nested-acquire refusal on this pool.
-	refused refusalSites
-	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
-	counts classCounters
+	log      *slog.Logger
+	refused  refusalSites
+	counts   classCounters
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.
@@ -106,7 +88,6 @@ func wrap(pool *pgxpool.Pool, o options) *Pool {
 		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
-// logger is the pool's log (Pool.log), the process's default logger where it has none.
 func (p *Pool) logger() *slog.Logger {
 	if p.log != nil {
 		return p.log
@@ -119,15 +100,6 @@ func (p *Pool) logger() *slog.Logger {
 // writes its own lines about the pool's work there too.
 func (p *Pool) Logger() *slog.Logger { return p.logger() }
 
-// storableArgs is the argument rule: args, with each string argument that the store's text rule
-// changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
-// plain string in text format as it is, without asking the codec of its parameter's type, and a
-// *string reaches that codec (the codec rule, registerStorableCodecs), which knows whether the
-// parameter is text or jsonb and applies that type's rule. A pgx.NamedArgs or pgx.StrictNamedArgs
-// gets the same rule on its values, in a copy of the map, since pgx binds those values as it binds
-// positional ones. Every other argument stays as it is, and so does a leading pgx option such as
-// pgx.QueryExecModeSimpleProtocol. A call whose strings the rule keeps gets args itself back, with
-// no allocation.
 func storableArgs(args []any) []any {
 	var storable []any
 	for i, arg := range args {
@@ -157,8 +129,6 @@ func storableArgs(args []any) []any {
 	return storable
 }
 
-// storableNamed is named with the argument rule on its string values, in a copy, and whether the
-// rule changed any.
 func storableNamed[M ~map[string]any](named M) (M, bool) {
 	var storable M
 	for name, value := range named {
@@ -174,9 +144,6 @@ func storableNamed[M ~map[string]any](named M) (M, bool) {
 	return storable, storable != nil
 }
 
-// guard refuses a connection to a caller that already holds one, and logs the stack that asked
-// (logRefusal). Every exported method that hands out a connection runs it before it asks pgx for
-// anything, so a refusal touches neither the pool nor the database.
 func (p *Pool) guard(ctx context.Context) error {
 	if err := poolguard.Check(ctx); err != nil {
 		p.logRefusal()
@@ -200,7 +167,6 @@ func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows
 	return &trackedRows{Rows: rows, conn: conn, unmark: unmark}, nil
 }
 
-// trackedRows returns its connection and clears its mark when the rows close.
 type trackedRows struct {
 	pgx.Rows
 	conn   *pgxpool.Conn
@@ -293,7 +259,6 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, func(), error) {
 	return conn, handed.release, nil
 }
 
-// acquire is the one pooled hand-out, shared by Acquire and BeginRaw.
 func (p *Pool) acquire(ctx context.Context) (*pgxpool.Conn, *handout, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, nil, err
@@ -309,7 +274,6 @@ func (p *Pool) acquire(ctx context.Context) (*pgxpool.Conn, *handout, error) {
 	return conn, &handout{counter: counter, class: class, unmark: poolguard.Hold(ctx)}, nil
 }
 
-// handout is one connection Acquire handed out, until its release.
 type handout struct {
 	counter  *classCounter
 	class    Class
@@ -317,7 +281,6 @@ type handout struct {
 	released atomic.Bool
 }
 
-// release counts the connection out of its class and clears the caller's guard mark, once.
 func (h *handout) release() {
 	if h.released.CompareAndSwap(false, true) {
 		h.counter.inUse.Add(-1)
@@ -380,8 +343,6 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
 		}
 		closed := conn.Conn().IsClosed()
-		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
-		// error left open.
 		conn.Release()
 		handed.release()
 		if !closed || writing.Err() != nil {
@@ -397,23 +358,6 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 	return nil, fmt.Errorf("store: every connection the pool handed out failed its BEGIN: %w", failed)
 }
 
-// storeTx is every transaction the pool hands out, and every savepoint opened inside one. Its
-// Exec, Query and QueryRow, and each query a SendBatch sends, pass their arguments through the
-// argument rule (storableArgs). A savepoint its Begin opens is a storeTx too. CopyFrom needs no
-// rule of its own: COPY sends every value in binary format, through the codec rule
-// (registerStorableCodecs). Prepare takes no arguments. Conn gives pgx's own connection: a
-// statement run on it reaches the codecs but not the argument rule, and no code of the daemon
-// calls it.
-//
-// release returns an outer transaction's connection and clears its guard mark. A savepoint
-// holds no connection of its own, and repeated calls after an end do nothing.
-//
-// handedOut is the moment the pool handed the transaction its first connection (BeginTx), which a
-// bounded transaction's write bound counts from (BoundAfterAcquire), so a BEGIN tried again on
-// another connection does not extend it; zero for a savepoint.
-//
-// readOnly is whether the transaction began READ ONLY, which its savepoints keep, so that a typed
-// transaction over it (FromRaw) refuses a write before it sends it.
 type storeTx struct {
 	pgx.Tx
 	conn      *pgxpool.Conn
@@ -474,8 +418,6 @@ func (t *storeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults 
 	return t.Tx.SendBatch(ctx, b)
 }
 
-// errRow carries a refusal through the single-row surface, which has no error return of its own:
-// the caller reads it where it would read a query's failure, out of Scan.
 type errRow struct {
 	err error
 }
@@ -509,9 +451,6 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 // Stat returns the underlying pool's connection statistics.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
-// pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
-// is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
-// for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginRaw).
 const pingAfterIdle = time.Second
 
 // PoolConfig is dsn as pgxpool parses it, with the store's codec rule on every connection the pool

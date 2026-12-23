@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// stillClock is time that never moves: the machine's timers are armed and never fire, so the test
-// sees only what its own events did.
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
@@ -35,7 +33,6 @@ type stopped struct{}
 
 func (stopped) Stop() bool { return true }
 
-// fixedSpecs is a launch the fake runtime accepts: the machine fills in who it is for.
 type fixedSpecs struct{}
 
 func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
@@ -52,8 +49,6 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	// supervise_test gives this test a Postgres of its own (services), so under Bazel a missing one
-	// fails here rather than skip in CloneStore, which would cache a pass with nothing run.
 	testdb.RequireUnderBazel(t)
 	st := testpg.CloneStore(t, "legion_supervise_test")
 	const project, tree, issue = "legion", "LEGION-208", "LEGION-209"
@@ -126,7 +121,6 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	}
 }
 
-// readBack is token's claim as the store reads it back, as a daemon's boot reads every claim.
 func readBack(t *testing.T, ctx context.Context, st *store.Store, token claim.Token) supervise.Claim {
 	t.Helper()
 	claims, err := testpg.ClaimSnapshot(ctx, st, "legion")

@@ -113,11 +113,6 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	}
 }
 
-// gitCacheBases are git_cache bases against the one character rule (GitCacheAddress): the scheme
-// https in lowercase, a host of letters, digits, '.' and '-' with an optional :port, and a path of
-// '/'-separated segments of unreserved characters alone. ok is whether the rule takes the base.
-// workspace-init's table (cmd/legion) holds the same bases with the repository appended, but for
-// the trailing '/', which the runtime trims before it appends the repository.
 var gitCacheBases = []struct {
 	base string
 	ok   bool

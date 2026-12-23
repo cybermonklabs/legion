@@ -33,20 +33,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
-// (dispatch.Client.EventsAfter): its sequence as the daemon's catch-up reads it (decodeEventLog),
-// its type, and the fact the Dispatch consumer decodes it to (intake.DecodeDispatchEvent), nil for
-// an event the consumer applies nothing of. An issue event's fact is the issue fact the catch-up
-// reads. The catch-up keeps neither the type of an event nor the payload of any other event, so
-// both are read here, for a test that names an event by its type or delivers it as the consumer
-// does.
 type loggedEvent struct {
 	seq  int64
 	kind string
 	fact intake.Fact
 }
 
-// loggedEventsAfter is every event of key's Dispatch event log after seq, oldest first.
 func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, after int64) []loggedEvent {
 	t.Helper()
 	raw, err := client.EventsAfter(context.Background(), key, after)
@@ -80,7 +72,6 @@ func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, af
 	return events
 }
 
-// applyOwnWriteFact applies fact through intake.ApplyFact under id, to handlers.
 func applyOwnWriteFact(t *testing.T, pool *store.Pool, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, handlers...); err != nil {
@@ -88,8 +79,6 @@ func applyOwnWriteFact(t *testing.T, pool *store.Pool, id string, fact intake.Fa
 	}
 }
 
-// recordOwnWriteIn records write as its writer records it before its Dispatch write
-// (record.Store.RecordOwnWriteAsker), and fails the test unless it was recorded.
 func recordOwnWriteIn(t *testing.T, pool *store.Pool, write record.OwnWriteAsker) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -103,8 +92,6 @@ func recordOwnWriteIn(t *testing.T, pool *store.Pool, write record.OwnWriteAsker
 	}
 }
 
-// ownWriteRowsIn is each row of the daemon's fenced status writes of issue the store holds, by its
-// reading, as its reading, status, requester and person.
 func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select row(reading_seq, status, requester, person)::text from own_write_askers where issue = $1 order by reading_seq`, issue)
@@ -118,8 +105,6 @@ func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
 	return held
 }
 
-// appliedSeqIn is the sequence of the newest issue fact of issue the daemon applied
-// (record.Store.DispatchIssueApplied).
 func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
 	t.Helper()
 	var applied int64
@@ -133,7 +118,6 @@ func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
 	return applied
 }
 
-// issueFactsOf is each issue fact among events, with its sequence.
 func issueFactsOf(events []loggedEvent) []intake.DispatchIssue {
 	var issues []intake.DispatchIssue
 	for _, event := range events {
@@ -175,8 +159,6 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	if dispatch.VerdictOf(err) != dispatch.Landed || written.Status != "todo" {
 		t.Fatalf("the route's keyed write = %+v, %v; want it landed at todo", written, err)
 	}
-	// The route keeps the sequence Dispatch answered on its row (api's landOwnWrite): the bound of
-	// the write's events, which the decoded status event must lie within.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().LandOwnWriteAsker(ctx, tx, record.OwnWriteAsker{Issue: issue, ReadingSeq: closed.LastSeq, Operation: key}, written.LastSeq)
 	}); err != nil {
@@ -341,15 +323,11 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 }
 
-// waitsForAnEarlierWrite says whether err is the Waiting RetryLater of a fact that would pass over
-// the event of an earlier status write a caller asked for (intake.OwnWritePending.Wait).
 func waitsForAnEarlierWrite(err error) bool {
 	var later *intake.RetryLater
 	return errors.As(err, &later) && later.Waiting
 }
 
-// seedClosedTreeOf records issue's closed tree, as the record holds it once its root's linger ended
-// with the root done, and the hand-over fence of issue, as handover_scratch_dispatch_test.go does.
 func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	const root = "LEGION-900"
@@ -370,8 +348,6 @@ func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issu
 	}
 }
 
-// fencingDispatch is the outbox's stand-in Dispatch, whose message post is an event of the issue,
-// so it moves the issue's sequence as Dispatch does.
 type fencingDispatch struct{ *outboxDispatch }
 
 func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
@@ -485,8 +461,6 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 		t.Fatalf("the committed write's real event = %+v, want one daemon todo naming no asker", events)
 	}
 
-	// Rebuild every workflow handler as at a restart. The route has answered, so no writer in
-	// r.pool's registry remains in flight.
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
@@ -582,7 +556,6 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 			if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(before, want) {
 				t.Fatalf("the pending write's rows = %q, want only the controller's, %q", before, want)
 			}
-			// Nothing unrelated moves the sequence while the first writer is no longer in flight.
 			for range 2 {
 				shown, err := client.IssueRow(r.ctx, mnwChild)
 				if err != nil || shown.LastSeq != reading.LastSeq || shown.Status != reading.Status {

@@ -46,18 +46,10 @@ func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	return s.putMergeSnapshot(ctx, tx, issue, merge, time.Time{})
 }
 
-// putMergeSnapshot is PutMergeSnapshot, its one case held, where made is not zero, to a stored
-// snapshot whose merged_at is unknown or no later than made: a clear's save (clearPullRequests),
-// made being the moment GitHub made the merge it keeps (MergeMadeAt). Zero holds nothing more, as
-// every other writer's merge, whose report may name no time, replaces a snapshot of another pull
-// request whatever its time.
 func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge, made time.Time) (bool, error) {
 	if !merge.Merged() {
 		return false, fmt.Errorf("record the merge of %s: a merge names the pull request that merged", issue)
 	}
-	// A merge is positive evidence, and positive evidence wins over a person's confirmation that
-	// the work never merged: the confirmation goes, whether or not this merge replaces the stored
-	// one.
 	if _, err := s.ConsumeNeverMergedConfirmation(ctx, tx, issue); err != nil {
 		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
 	}

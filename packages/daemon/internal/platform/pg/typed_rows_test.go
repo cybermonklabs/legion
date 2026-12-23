@@ -143,9 +143,6 @@ func TestReflectionOverTypedRowsReachesNoConnection(t *testing.T) {
 	}
 }
 
-// reachableExec is the Exec of a connection that reflection reaches through a field of v, and
-// whether it found one: reflect can read and call an exported field, so a driver value embedded
-// by name hands out its connection around the wrapper's own Conn.
 func reachableExec(v any) (reflect.Value, bool) {
 	value := reflect.ValueOf(v)
 	if value.Kind() != reflect.Struct {
@@ -206,7 +203,6 @@ func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 	if named["body"] != "named\x00nul" || strict["body"] != "strict\x00nul" {
 		t.Errorf("the caller's maps after the send hold %v and %v, want their own strings: the rule cleans a copy", named["body"], strict["body"])
 	}
-	// PostgreSQL holds no NUL in text, so a stored row is one the rule cleaned.
 	var stored int
 	if err := pool.QueryRowText(context.Background(), "select count(*) from statement_text").Scan(&stored); err != nil {
 		t.Fatal(err)

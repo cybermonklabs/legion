@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// openChild writes key as a Dispatch child of the issue that Dispatch shows open, in status.
 func (r *rig) openChild(key, status string) {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

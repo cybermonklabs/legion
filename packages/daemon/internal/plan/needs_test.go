@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// needWord is a need written as Dispatch writes a reference to the block id of the plan document.
 func needWord(id string) string { return "dispatch://ACME-1/artifact/plan-md#b-" + id }
 
-// taskNeeding is a `plan_task` block id, with the steps `implementer reviewer`, whose `needs`
-// writes the words needs, and no `needs` when there are none.
 func taskNeeding(id string, needs ...string) Block {
 	attributes := map[string]string{"steps": "implementer reviewer"}
 	if len(needs) > 0 {
@@ -21,8 +18,6 @@ func taskNeeding(id string, needs ...string) Block {
 	return Block{ID: id, Type: TaskBlockType, Attributes: attributes, Text: "What task " + id + " does."}
 }
 
-// planOfTasksAToE is the plan of five tasks a to e, each need written as a reference to a block:
-// c needs b, d needs a and c, and e needs d.
 func planOfTasksAToE(t *testing.T) Plan {
 	t.Helper()
 	return planOf(t, 1, taskNeeding("a"), taskNeeding("b"), taskNeeding("c", needWord("b")),
@@ -43,7 +38,6 @@ func TestFromBlocksReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	if got := read.Tasks[2]; !reflect.DeepEqual(got.Needs, []string{"c", "a-b"}) || !reflect.DeepEqual(got.Unresolved, []string{"x"}) {
 		t.Fatalf("d needs %q and leaves %q unresolved, want [c a-b] and [x]", got.Needs, got.Unresolved)
 	}
-	// A pin that is no `@v<N>` makes the reference name no block, as Dispatch reads it.
 	if got := read.Tasks[3]; !reflect.DeepEqual(got.Needs, []string{"d"}) || !reflect.DeepEqual(got.Unresolved, []string{needWord("d") + "@vx"}) {
 		t.Fatalf("e needs %q and leaves %q unresolved, want [d] and the reference with the bad pin", got.Needs, got.Unresolved)
 	}

@@ -34,17 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The lanes (outbox_lanes.go) as the daemon runs them: woken by the commit that writes a row, by
-// the timer armed for a row due later, and by the sweep; one issue's lifecycle rows one at a time
-// and its board rows beside them; a running row's lease renewed under it; and a stop that joins
-// every lane. Every test here drives Run on a held clock (heldClock) and waits on what it can
-// observe — Dispatch writes, publishes, Spawn calls, the rows left, the log — never on time.
-
-// runLanes starts runner.Run on clock and waits for its boot sweep to arm the first sweep timer,
-// for the runner's own interval (sweepInterval), so every row a test writes after it is one the
-// boot sweep never saw. It returns the stop that
-// cancels Run and waits for it to return, run at cleanup too; the stop first runs every release
-// given, since a lane blocked in a gated call would hold Run's join forever.
 func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()) func() {
 	t.Helper()
 	runner.now, runner.clock = clock.Now, clock
@@ -72,8 +61,6 @@ func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()
 	return stop
 }
 
-// fireSweep fires the one sweep timer Run armed and waits for Run to arm the next, which it does
-// once the sweep has woken every lane with a row.
 func fireSweep(t *testing.T, clock *heldClock) {
 	t.Helper()
 	_, before := clock.armed(outboxLease)
@@ -86,15 +73,12 @@ func fireSweep(t *testing.T, clock *heldClock) {
 	})
 }
 
-// liveLanes is how many lanes the registry runs: the one internal reading these tests make, for a
-// lane's exit.
 func liveLanes(runner *outbox) int {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	return len(runner.lanes)
 }
 
-// gate holds a fake's call until the test opens it, counting the calls that reached it.
 type gate struct {
 	mu      sync.Mutex
 	entered int
@@ -104,7 +88,6 @@ type gate struct {
 
 func newGate() *gate { return &gate{release: make(chan struct{})} }
 
-// enter counts the call and holds it until the gate is open.
 func (g *gate) enter() {
 	g.mu.Lock()
 	g.entered++
@@ -112,19 +95,14 @@ func (g *gate) enter() {
 	<-g.release
 }
 
-// entries is how many calls reached the gate, held or let through.
 func (g *gate) entries() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.entered
 }
 
-// open lets every call through, the held ones and every later one; opening twice is once.
 func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 
-// gatedSpawn is the fake runtime with its Spawn behind a gate: a start blocked in it is a lane
-// blocked on the runtime, as a Sandbox launch waits on the cluster for its pod. The fake records
-// the call only once it is let through, so its Spawn calls are the launches that completed.
 type gatedSpawn struct {
 	*fake.Runtime
 	gate *gate
@@ -135,8 +113,6 @@ func (g *gatedSpawn) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime
 	return g.Runtime.Spawn(ctx, spec)
 }
 
-// gatedPublisher is holderPublisher with every publish behind a gate, kept or not: a notice
-// blocked in it is a lane blocked on the listener.
 type gatedPublisher struct {
 	*holderPublisher
 	gate *gate
@@ -152,15 +128,11 @@ func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string,
 	return g.holderPublisher.PublishKept(ctx, topic, message, payload, key)
 }
 
-// postingDispatch is Dispatch as a message post meets it: the bodies posted, by issue, and no
-// message read back, so each row posts once. It is read while a lane posts.
 type postingDispatch struct {
 	noArtifacts
 	mu     sync.Mutex
 	posted map[string][]string
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t      testing.TB
 }
 
 func (d *postingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -245,25 +217,19 @@ func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.Des
 	return nil
 }
 
-// postsTo is how many messages were posted on issue.
 func (d *postingDispatch) postsTo(issue string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return len(d.posted[issue])
 }
 
-// laneBoard is one issue's Dispatch board as a lane writes it: it refuses the first failures
-// writes, applies each after, and keeps the statuses that landed in order. It is read while the
-// lane writes, which boardDispatch is not made for.
 type laneBoard struct {
 	noArtifacts
 	mu       sync.Mutex
 	status   string
 	failures int
 	landed   []string
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t        testing.TB
 }
 
 func (d *laneBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -342,15 +308,12 @@ func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGat
 	return nil
 }
 
-// statuses is each status that landed, in order.
 func (d *laneBoard) statuses() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.landed...)
 }
 
-// enqueuing is an intake handler that writes rows inside the fact's transaction, as the workflow
-// does; through the wake-decorated projectRecords, the commit wakes each row's lane.
 type enqueuing struct {
 	records record.Store
 	rows    []record.OutboxRow
@@ -365,8 +328,6 @@ func (h enqueuing) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.
 	return intake.Result{}, nil
 }
 
-// commitRows writes rows through records in one fact's transaction (intake.ApplyFact), under
-// eventID, which must be new to the database.
 func commitRows(t *testing.T, pool *store.Pool, records record.Store, eventID string, rows ...record.OutboxRow) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), pool, "lanes-test", eventID, intake.DaemonBooted{Boot: 1}, enqueuing{records: records, rows: rows}); err != nil {
@@ -374,19 +335,14 @@ func commitRows(t *testing.T, pool *store.Pool, records record.Store, eventID st
 	}
 }
 
-// wakingRecords is the store the workflow writes through (projectRecords): every row it writes
-// wakes the row's lane once the write commits.
 func wakingRecords(runner *outbox) projectRecords {
 	return projectRecords{Store: record.NewStore(), project: "LEGION", wake: runner.wake, log: quietLogger()}
 }
 
-// microClock is a held clock at a microsecond, the precision the rows' next_at is stored at, so
-// the wait a lane arms for a later row is exactly the duration the test fires.
 func microClock() *heldClock {
 	return &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
 }
 
-// outboxIDs is every row's id, in id order.
 func outboxIDs(t *testing.T, pool *store.Pool) []int64 {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select id from outbox where "+notStateRows+" order by id")
@@ -405,7 +361,6 @@ func outboxIDs(t *testing.T, pool *store.Pool) []int64 {
 	return ids
 }
 
-// outboxRowsOf is how many rows issue has left.
 func outboxRowsOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var rows int
@@ -415,8 +370,6 @@ func outboxRowsOf(t *testing.T, pool *store.Pool, issue string) int {
 	return rows
 }
 
-// outboxRowsOfKind is how many rows of kind issue has left. A finished row is deleted
-// (record.Postgres.FinishOutbox).
 func outboxRowsOfKind(t *testing.T, pool *store.Pool, issue string, kind record.OutboxKind) int {
 	t.Helper()
 	var rows int
@@ -426,7 +379,6 @@ func outboxRowsOfKind(t *testing.T, pool *store.Pool, issue string, kind record.
 	return rows
 }
 
-// rowState is what a row's claim, renewal and settle left on it.
 type rowState struct {
 	leaseToken string
 	leaseUntil *time.Time
@@ -444,7 +396,6 @@ func rowStateOf(t *testing.T, pool *store.Pool, id int64) rowState {
 	return state
 }
 
-// spawnedRoles is the role of each launch the fake runtime recorded, in order.
 func spawnedRoles(rt *fake.Runtime) []claim.Role {
 	calls := rt.CallsOf("Spawn")
 	roles := make([]claim.Role, len(calls))
@@ -454,11 +405,6 @@ func spawnedRoles(rt *fake.Runtime) []claim.Role {
 	return roles
 }
 
-// laneTree is one root issue of its own tree whose lifecycle lane a test holds inside its
-// architect's start: the issue, the outbox running on a supervisor whose runtime gates every
-// Spawn, the clock, the store the test writes rows through as the workflow does, the Dispatch
-// client its board rows write and the publisher its notices reach, and how many workspaces its
-// starts provisioned.
 type laneTree struct {
 	pool       *store.Pool
 	root       record.Issue
@@ -472,8 +418,6 @@ type laneTree struct {
 	provisions atomic.Int32
 }
 
-// startLaneTree records the tree, builds the outbox on a gated runtime with the log given (quiet
-// when nil) and starts its lanes.
 func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	t.Helper()
 	tree := &laneTree{pool: isolatedOutboxPool(t), clock: microClock()}
@@ -505,28 +449,22 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	return tree
 }
 
-// start is a start of role on the root, due now.
 func (tree *laneTree) start(t *testing.T, role claim.Role) record.OutboxRow {
 	t.Helper()
 	return mustOutboxRow(t, tree.root.Key, record.SuperviseRequest{Op: "start", Tree: tree.root.Tree, Role: role, Generation: tree.root.Generation}, tree.clock.Now())
 }
 
-// commit writes rows as one committed fact, which wakes their lanes.
 func (tree *laneTree) commit(t *testing.T, eventID string, rows ...record.OutboxRow) {
 	t.Helper()
 	commitRows(t, tree.pool, tree.records, eventID, rows...)
 }
 
-// holdArchitectStart commits the architect's start and waits until its lane is inside the gated
-// Spawn: the lifecycle lane is blocked on the runtime from here until the gate opens.
 func (tree *laneTree) holdArchitectStart(t *testing.T) {
 	t.Helper()
 	tree.commit(t, "architect-start", tree.start(t, claim.RoleArchitect))
 	testwait.Eventually(t, "the architect's start reached Spawn", func() bool { return tree.spawn.gate.entries() == 1 })
 }
 
-// blocked fails the test unless the architect's start is still the one call held in Spawn and
-// no launch has gone through.
 func (tree *laneTree) blocked(t *testing.T, when string) {
 	t.Helper()
 	if entries, spawned := tree.spawn.gate.entries(), spawnedRoles(tree.rt); entries != 1 || len(spawned) != 0 {
@@ -547,7 +485,6 @@ func TestACommittedRowRunsOnItsLaneWithoutASweep(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 
-	// The unwoken row goes first, so the woken row's post is the lanes running while it waited.
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-209", record.MessagePost{Body: "written outside the workflow"}, clock.Now()))
 	commitRows(t, pool, wakingRecords(runner), "message", mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "committed by a fact"}, clock.Now()))
 	testwait.Eventually(t, "the committed row's message was posted", func() bool {
@@ -566,8 +503,6 @@ func TestACommittedRowRunsOnItsLaneWithoutASweep(t *testing.T) {
 	})
 }
 
-// enqueuingByID writes rows with their ids, as workflow.EnqueueNaming writes a start or catch-up
-// that claims kept decisions.
 type enqueuingByID struct {
 	records record.Store
 	rows    []record.OutboxRow
@@ -606,8 +541,6 @@ func TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep(t *testing.T) {
 	}
 }
 
-// startingWorker writes a phase worker's start inside the fact's transaction, as a transition
-// does (workflow.StartOrOwe, which writes it through record.Store.EnqueueStart).
 type startingWorker struct {
 	records record.Store
 	issue   record.Issue
@@ -633,9 +566,6 @@ func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {
 	tree := startLaneTree(t, nil)
 	tree.spawn.gate.open()
 	ctx := context.Background()
-	// A phase worker's start waits while its issue holds no admission slot (StartOrOwe's
-	// NeedsSlot), so the slot is granted first, and through the bare store: projectRecords.PutSlot
-	// wakes the issue's lifecycle lane itself, and that wake would stand in for the one under test.
 	if err := store.Transact(ctx, tree.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: tree.root.Key, Index: 0, AdmittedAt: tree.clock.Now()})
 	}); err != nil {
@@ -982,7 +912,6 @@ func TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane(t *testing.
 	tree.blocked(t, "after the other issue's status landed")
 
 	tree.commit(t, "own-implementer", tree.start(t, claim.RoleImplementer))
-	// Another write of the other issue lands meanwhile, so the lanes ran while the row waited.
 	tree.commit(t, "other-status-again", status(t))
 	testwait.Eventually(t, "the other issue's second status landed", func() bool {
 		return tree.client.count() == 2 && outboxRowsOf(t, tree.pool, "LEGION-209") == 0
@@ -1189,7 +1118,6 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 		}
 		lease = *renewed.leaseUntil
 		if tick == 2 {
-			// The sweep at the moment the first lease would have lapsed.
 			fireSweep(t, clock)
 		}
 		if state := rowStateOf(t, pool, id); client.count() != 1 || state.leaseToken != claimed.leaseToken {
@@ -1205,8 +1133,6 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one", got)
 	}
-	// The run ended 60 s after its claim, past the claim's own lease, but within the lease its last
-	// renewal committed: the lane logs no line of a run past its lease.
 	if lines := loggedMessages(t, logs.String(), ranPastItsLeaseLine); len(lines) != 0 {
 		t.Fatalf("the lane logged %d lines of a run past its lease for a row whose renewals kept its lease live: %v", len(lines), lines)
 	}
@@ -1322,8 +1248,6 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	}
 }
 
-// heldWarnings is each line in the JSON log saying a row is held behind its issue's running
-// lifecycle row, as (row, waitsOn).
 func heldWarnings(t *testing.T, logged string) [][2]int64 {
 	t.Helper()
 	var warnings [][2]int64
@@ -1355,8 +1279,7 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// due is how long before the running row began its run the held row fell due.
-		due time.Duration
+		due  time.Duration
 	}{
 		{name: "a row due as the running row began"},
 		{name: "a row a pause held, due an hour before the running row began", due: time.Hour},

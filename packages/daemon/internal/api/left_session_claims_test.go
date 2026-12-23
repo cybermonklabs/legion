@@ -25,21 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests of this file are this package's half of dispatch://INFRA-3144. The record of a claim
-// a release left on purpose (`claimLeft`) is served by the two routes a role reads its issue from,
-// at the contract entry that added it and above, and to no caller below it. And each route of this
-// package whose forget leaves a claim's session behind has the claim write that leaves it queue
-// the release of the Dispatch claim that session holds (store.Store.ReleaseLeftSessionClaims).
-
-// recordedIssues is the state source of a daemon over the harness's store, cut down to what a
-// role's read of `claimLeft` reads: each issue the store records, under its key, carrying the
-// entry of a claim left that its record holds, read in the route's own snapshot. The daemon's own
-// source projects the whole state (internal/projection), and that package imports this one, so no
-// test here can run it: the projection of the field is held by internal/projection's
-// TestEveryRecordFieldIsServedOrExcluded and by internal/daemon's
-// TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason, which reads it through the daemon's
-// own source. What this source leaves to the code under test is the record's own statement and
-// read of the entry, the two routes, and the shaping of each to the caller's contract.
 type recordedIssues struct{}
 
 func (recordedIssues) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
@@ -68,9 +53,6 @@ func (recordedIssues) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cla
 	return supervise.Claim{}, false, nil
 }
 
-// serveRecords replaces the harness's server with one over the same store, supervisor and boot
-// tokens whose state is recordedIssues, read in a snapshot of that store as the daemon's state
-// route reads it (Options.StateTransactions). The harness's own server serves no state.
 func (h *harness) serveRecords() {
 	h.t.Helper()
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -80,16 +62,12 @@ func (h *harness) serveRecords() {
 	}).Handler
 }
 
-// leftIssue is key recorded as a root a person moved out of the workflow to the backlog, the issue
-// a claim release runs for.
 func leftIssue(key string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 1,
 		Status: "backlog", DispatchStatus: "backlog", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
 		DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// recordClaimLeft writes left as key's entry with the record's own statement, the one statement a
-// claim release writes it with; nil clears it.
 func recordClaimLeft(t *testing.T, h *harness, key string, left *record.ClaimLeft) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -99,12 +77,8 @@ func recordClaimLeft(t *testing.T, h *harness, key string, left *record.ClaimLef
 	}
 }
 
-// leftAskedFrom is the address the reads of this file come from, one no pod of the project holds:
-// a caller that states no contract from it is served this daemon's own body (contractsFor).
 const leftAskedFrom = "192.0.2.1:41000"
 
-// servedIssues is each issue of the state GET /legion/v1/state serves a caller stating contract
-// (none where it is 0), decoded as plain JSON, as a plugin's reader of the state decodes it.
 func servedIssues(t *testing.T, h *harness, contract int) map[string]any {
 	t.Helper()
 	recorder := asked(t, h.handler, leftAskedFrom, "/legion/v1/state", contract)
@@ -122,8 +96,6 @@ func servedIssues(t *testing.T, h *harness, contract int) map[string]any {
 	return issues
 }
 
-// servedRecord is key's record as GET /legion/v1/issues/{key}/record serves a caller stating
-// contract, decoded as plain JSON, as read_record hands it on to the role.
 func servedRecord(t *testing.T, h *harness, key string, contract int) map[string]any {
 	t.Helper()
 	var record map[string]any
@@ -133,9 +105,6 @@ func servedRecord(t *testing.T, h *harness, key string, contract int) map[string
 	return record
 }
 
-// wantServedClaimLeft holds issue, a body served as where says, to want: a `claimLeft` that names
-// want's reason, its holder where it names one and no `holder` key where it names none, and its
-// time, and no other key; and no `claimLeft` key at all where want is nil.
 func wantServedClaimLeft(t *testing.T, where string, issue map[string]any, want *record.ClaimLeft) {
 	t.Helper()
 	served, carried := issue["claimLeft"]
@@ -170,10 +139,6 @@ func wantServedClaimLeft(t *testing.T, where string, issue map[string]any, want 
 	}
 }
 
-// claimLeftHolders is, for each reason a release leaves a claim for, each holder an entry of that
-// reason names, as Dispatch names a claim's holder (`<kind>:<id>`): none for a claim Dispatch names
-// no actor for, and for a refusal both a read Dispatch refused, which named none, and a release it
-// refused, which named the holder it was asked to release.
 var claimLeftHolders = map[record.ClaimLeftReason][]string{
 	record.ClaimLeftUnread:       {""},
 	record.ClaimLeftPerson:       {"user:alice"},
@@ -242,8 +207,6 @@ func TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReasonAtEveryContract(t 
 		{"the entry's contract", entry, true},
 		{"the contract just below the entry", entry - 1, false},
 	}
-	// wantEntries reads every issue through both routes at contract, each holding the entry its
-	// record holds where served, and none where not.
 	wantEntries := func(t *testing.T, contract int, served bool) {
 		t.Helper()
 		issues := servedIssues(t, h, contract)
@@ -278,14 +241,10 @@ func TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReasonAtEveryContract(t 
 	})
 }
 
-// leftRelease is one claim_release row the outbox holds: the issue it is keyed by and the session
-// its payload names.
 type leftRelease struct {
 	issue, session string
 }
 
-// queuedLeftReleases is each claim_release row the harness's store holds, in id order, each
-// payload decoded as the claim lane decodes it (record.DecodeOutboxPayload).
 func queuedLeftReleases(t *testing.T, h *harness) []leftRelease {
 	t.Helper()
 	rows, err := h.store.Pool().Query(h.ctx, `select id, kind, issue, payload from outbox where kind = $1 order by id`,
@@ -318,18 +277,11 @@ func queuedLeftReleases(t *testing.T, h *harness) []leftRelease {
 	return released
 }
 
-// releaseTold is one issue the harness's store told its wake, with the number of that issue's
-// claim_release rows another connection read at that moment.
 type releaseTold struct {
 	issue   string
 	visible int
 }
 
-// releasingLeftSessions turns the harness's store's switch on, as the daemon turns it on beside its
-// publication of role holders (internal/daemon's daemon.go): from here on, a claim write that
-// leaves a session behind queues that session's release. It answers each issue the store has told
-// its wake so far, with what another connection read of that issue's rows at each telling: a row
-// queued in the write's own transaction is there once that transaction has committed.
 func releasingLeftSessions(t *testing.T, h *harness) func() []releaseTold {
 	t.Helper()
 	var mu sync.Mutex
@@ -351,8 +303,6 @@ func releasingLeftSessions(t *testing.T, h *harness) func() []releaseTold {
 	}
 }
 
-// operatorOn is one `legion claims <action>` of token's claim (the route below
-// /legion/v1/operator/claims/<token>), which must answer one of want.
 func operatorOn(t *testing.T, h *harness, token claim.Token, action string, body any, want ...int) {
 	t.Helper()
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body)
@@ -361,9 +311,6 @@ func operatorOn(t *testing.T, h *harness, token claim.Token, action string, body
 	}
 }
 
-// controllerOn is one request of the controller's agent door at route on issue's role, under a
-// controller grant the operator's bearer minted (POST /legion/v1/grants, controllerGrant), as
-// `legion` mints the grant its controller's calls carry. It must answer one of want.
 func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role, want ...int) {
 	t.Helper()
 	recorder := h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
@@ -372,8 +319,6 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 	}
 }
 
-// failedController is the project's controller failed for a provider error that cannot clear,
-// recording its session. Its claim is on no issue.
 func failedController(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(testProject)
@@ -387,9 +332,6 @@ func failedController(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// wantLeftBehind holds token's stored claim, once its machine has settled what the route set
-// going, to have left session behind: it records another session or none, and session as the one
-// it abandoned. A route that left nothing behind would prove nothing of the release.
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {
 	t.Helper()
 	settled(h, token)
@@ -399,9 +341,6 @@ func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string)
 	}
 }
 
-// leftSessionRoute is one route of this package whose forget leaves the session of a claim on an
-// issue behind: leave sets the claim up on a session of its own, takes the route, and answers the
-// claim, its issue and the session the route left.
 type leftSessionRoute struct {
 	name  string
 	leave func(t *testing.T, h *harness) (token claim.Token, issue, session string)
@@ -438,9 +377,6 @@ var leftSessionRoutes = []leftSessionRoute{
 	}},
 }
 
-// leftControllerRoutes is each route of leftSessionRoutes that reaches the project controller's
-// claim, which is on no issue: take takes it on token, the failed controller. The operator's
-// retry, in either form, does not reach it: its keeper retries it (supervise's askedRetry).
 var leftControllerRoutes = []struct {
 	name string
 	take func(t *testing.T, h *harness, token claim.Token)

@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// annotatedTag writes the annotated tag name of target in repo with message, made by tagger's
-// identity, and answers the tag object. A tag of a tag is written with no advice of git's.
 func annotatedTag(t *testing.T, tagger fixturegit.Runner, repo, name, target, message string) string {
 	t.Helper()
 	tagger.Run(repo, "git", "-c", "advice.nestedTag=false", "tag", "--annotate", "--message", message, name, target)
 	return tagger.Run(repo, "git", "rev-parse", "refs/tags/"+name)
 }
 
-// tagPush is the push of pushed to refs/tags/pushed, a ref the destination does not hold, whose
-// name names nothing.
 func tagPush(repo, pushed, destination string) PushRequest {
 	return PushRequest{Dir: repo, Remote: "origin", URL: destination,
 		Updates: []Update{{LocalRef: "refs/tags/pushed", LocalSHA: pushed, RemoteRef: "refs/tags/pushed", RemoteSHA: noSHA}}}
@@ -43,9 +39,7 @@ func TestAnAnnotatedTagsTaggerAndMessageAreRead(t *testing.T) {
 	held := annotatedTag(t, fixture, repo, "held", base, "moved the run to "+leakguardtest.RulesHost+" this morning")
 	destination := destinationAt(t, fixture, repo, base+":refs/heads/main", "refs/tags/held:refs/tags/held")
 	for _, tc := range []struct {
-		name string
-		// build writes the case's tags and answers the one the push is of, and the report, nil
-		// where the push passes.
+		name  string
 		build func(t *testing.T) (pushed string, want []string)
 	}{
 		{
@@ -118,7 +112,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	big := strings.Repeat("a line of ordinary prose\n", 4)
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
-	// blob writes content as a blob, as written, and answers it.
 	blob := func(t *testing.T, content string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "blob")
@@ -127,8 +120,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 		}
 		return fixture.Run(repo, "git", "hash-object", "-w", "--no-filters", path)
 	}
-	// treeOf writes a tree of files, each path a file of mode 100644 holding its content, through
-	// an index of its own, and answers it.
 	treeOf := func(t *testing.T, files map[string]string) string {
 		t.Helper()
 		index := fixture.With("GIT_INDEX_FILE=" + filepath.Join(t.TempDir(), "index"))
@@ -137,7 +128,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 		}
 		return index.Run(repo, "git", "write-tree")
 	}
-	// tree writes a tree of README.md and docs/notes.md, the second holding notes, and answers it.
 	tree := func(t *testing.T, notes string) string {
 		t.Helper()
 		return treeOf(t, map[string]string{"README.md": "one\n", "docs/notes.md": notes})
@@ -145,15 +135,9 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 	held := blob(t, "held "+named)
 	destination := destinationAt(t, fixture, repo, base+":refs/heads/main", held+":refs/tags/held")
 	for _, tc := range []struct {
-		name string
-		// build writes the case's objects and answers the one the push is at, and the report, nil
-		// where the push passes.
-		build func(t *testing.T) (pushed string, want []string)
-		// whole is whether want is the whole report, each line whole, rather than each line's
-		// record and class (reports).
-		whole bool
-		// failure is the setup failure the push is refused with, as a function of the object it is
-		// at, and nil where there is none.
+		name    string
+		build   func(t *testing.T) (pushed string, want []string)
+		whole   bool
 		failure func(pushed string) string
 	}{
 		{
@@ -185,9 +169,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 		{
 			name: "a ref at a tree whose path alone names the invented word",
 			build: func(t *testing.T) (string, []string) {
-				// Its one file is empty, so the file's path is the one record the tree adds: a
-				// line of the file would be a record labelled by that path, which the path rule
-				// matches as well.
 				return treeOf(t, map[string]string{notes: ""}), []string{
 					notes + ": " + leakguardtest.WordPathClass + ": matched the path",
 					leakguardtest.ReportLine(notes, leakguardtest.WordClass, "/"+leakguardtest.Word+"-", 1, notes),
@@ -285,14 +266,11 @@ func TestAMergeOfASignedTagHasItsMergetagRead(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "key")
 	fixture.Run(root, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "a key of the test's own", "-f", key)
 	for _, tc := range []struct {
-		name string
-		// tag is the signed tag of the release the merge is of, made by tagger with message.
+		name         string
 		tag, message string
 		tagger       fixturegit.Runner
-		// merger makes the merge, as its author.
-		merger fixturegit.Runner
-		// record is the merge's record the push is refused for, "" where the push passes.
-		record string
+		merger       fixturegit.Runner
+		record       string
 	}{
 		{
 			name:    "the tagger of the tag a merge is of names a host",

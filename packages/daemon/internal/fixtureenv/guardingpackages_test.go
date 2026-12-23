@@ -15,20 +15,6 @@ import (
 	"testing"
 )
 
-// guardingPackages are the packages of this module whose tests must not inherit a Legion pod's
-// environment, so each one's TestMain calls fixtureenv.MustGuard before any test of it runs
-// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's environment"). A package joins
-// the list when a test of it starts git or jj — as child processes, in-process through the code
-// under test, or both: in a Legion issue pod an unguarded one inherits the pod's own
-// LEGION_WORKSPACE, GIT_CONFIG_* and GitHub credential, and the shim's rescue test pushed the
-// pod's own workspace to the real origin that way. Every package's tests run in a process of
-// their own, so each entry here is one process to guard, and a guard deleted from one of them is
-// invisible to every other package's tests.
-//
-// The check below reads these packages, and walks the module's own test files for a TestMain that
-// guards outside the list: a package that takes up the guard joins the list in the change that
-// gives it one, and the walk names it where it has not. The module's other TestMains guard nothing
-// today, and bringing one of them under the guard is a change of its own.
 var guardingPackages = []string{
 	"cmd/legion",
 	"internal/api",
@@ -46,7 +32,6 @@ var guardingPackages = []string{
 	"internal/workspace",
 }
 
-// fixtureenvPath is this package's import path, which a guarding TestMain's file imports.
 const fixtureenvPath = "github.com/sjawhar/legion/daemon/internal/fixtureenv"
 
 // Every package of guardingPackages guards its test process: its TestMain calls
@@ -95,9 +80,7 @@ func TestEveryGuardingPackagesTestMainGuardsItsProcess(t *testing.T) {
 // loop over the package's markers — pass it.
 func TestTheGuardCheckSeesTheShapesItRefuses(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// constraint is the build constraint the case's file carries, "" where it carries none;
-		// it stands above the package clause and moves every line of the body below it.
+		name       string
 		constraint string
 		body       string
 		want       string
@@ -172,10 +155,6 @@ func TestTheGuardCheckSeesTheShapesItRefuses(t *testing.T) {
 	}
 }
 
-// sourceGuardFault runs the check over a TestMain with body, in a file shaped like the guarding
-// packages' own: this package's import, os, testing, and TestMain's opening line on line 10, so a
-// case can name the line it expects the fault at. A case that passes a build constraint puts it
-// above the package clause, where it moves every line below it down by two.
 func sourceGuardFault(t *testing.T, constraint, body string) string {
 	t.Helper()
 	src := "package main_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"" + fixtureenvPath + "\"\n)\n\n" +
@@ -219,8 +198,6 @@ func TestTheWalkNamesAGuardingPackageTheListDoesNotHold(t *testing.T) {
 	}
 }
 
-// writeTestMain writes pkg/main_test.go under root, a test file whose TestMain has body, so a
-// case can give a package of a module of its own a TestMain that guards or one that does not.
 func writeTestMain(t *testing.T, root, pkg, body string) {
 	t.Helper()
 	dir := filepath.Join(root, filepath.FromSlash(pkg))
@@ -234,9 +211,6 @@ func writeTestMain(t *testing.T, root, pkg, body string) {
 	}
 }
 
-// moduleRoot is the daemon module's root directory, found by walking up from the directory the
-// tests run in, which is this package's own, to the one holding go.mod. Every path in
-// guardingPackages is read from there.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -255,12 +229,6 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// packageGuardFault is why the package at pkg, under the module root, does not guard its test
-// process, as a sentence that follows the package's name, and "" when it does. Every test file of
-// the package is read, the e2e-tagged ones included, since a TestMain guards every test of the
-// package and not the tests of its own file; a TestMain the file's own build constraint keeps out
-// of the default build is a fault of its own, since the build a plain go test makes then declares
-// no TestMain at all and guards nothing.
 func packageGuardFault(root, pkg string) string {
 	entries, err := os.ReadDir(filepath.Join(root, pkg))
 	if err != nil {
@@ -277,8 +245,6 @@ func packageGuardFault(root, pkg string) string {
 		if err != nil {
 			return fmt.Sprintf("%s cannot be read: %v", name, err)
 		}
-		// The file is parsed under its path from the module root, so every position a fault names
-		// is the path a reader opens.
 		file, err := parser.ParseFile(fset, filepath.Join(pkg, name), src, parser.ParseComments)
 		if err != nil {
 			return fmt.Sprintf("%s does not parse: %v", name, err)
@@ -300,13 +266,6 @@ func packageGuardFault(root, pkg string) string {
 	}
 }
 
-// packagesGuardingOutsideTheList are the packages under root whose TestMain calls
-// fixtureenv.MustGuard and which listed does not hold, as paths from root in the order the walk
-// reads them. Every directory under root is read but the ones that hold no package of the module
-// — testdata, whose sources are a test's material and no package, and a vendored tree, which
-// holds other modules' — and the ones the go command itself leaves out of a build, those whose
-// name begins with "." or "_". A TestMain that calls MustGuard under no import of this package is
-// this package's own, which the list holds.
 func packagesGuardingOutsideTheList(root string, listed []string) ([]string, error) {
 	fset := token.NewFileSet()
 	var outside []string
@@ -346,10 +305,6 @@ func packagesGuardingOutsideTheList(root string, listed []string) ([]string, err
 	return outside, err
 }
 
-// guardsItsTestProcess reports whether file declares a TestMain that calls fixtureenv.MustGuard,
-// anywhere in its body: a package that has taken up the guard, which guardingPackages is to hold
-// and the check above is to read. Why the guard sits where it does is that check's own answer;
-// this one asks only whether the package means to guard at all.
 func guardsItsTestProcess(file *ast.File) bool {
 	fn := testMainIn(file)
 	guard := importName(file, fixtureenvPath)
@@ -367,8 +322,6 @@ func guardsItsTestProcess(file *ast.File) bool {
 	return found
 }
 
-// testMainFault is why file's TestMain does not guard its test process, and "" when it guards.
-// found is whether file declares a TestMain at all.
 func testMainFault(fset *token.FileSet, file *ast.File) (fault string, found bool) {
 	fn := testMainIn(file)
 	if fn == nil {
@@ -388,10 +341,6 @@ func testMainFault(fset *token.FileSet, file *ast.File) (fault string, found boo
 	return main.fault(), true
 }
 
-// buildConstraint is the build constraint file carries, as the file writes it, and "" when it
-// carries none: a //go:build line (or the older // +build) in a comment group above the package
-// clause, which is where the go command reads one. A file under a constraint is left out of the
-// package's default build, so a TestMain of its own guards no test that build runs.
 func buildConstraint(file *ast.File) string {
 	for _, group := range file.Comments {
 		if group.Pos() > file.Package {
@@ -406,7 +355,6 @@ func buildConstraint(file *ast.File) string {
 	return ""
 }
 
-// testMainIn is file's func TestMain(m *testing.M), nil when it declares none.
 func testMainIn(file *ast.File) *ast.FuncDecl {
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -420,8 +368,6 @@ func testMainIn(file *ast.File) *ast.FuncDecl {
 	return nil
 }
 
-// testMain is one package's TestMain as the check reads it: the declaration, the names its file
-// imports this package and os under, and the name its *testing.M parameter carries.
 type testMain struct {
 	fset      *token.FileSet
 	fn        *ast.FuncDecl
@@ -429,9 +375,6 @@ type testMain struct {
 	tests     string
 }
 
-// fault is why this TestMain does not guard its test process, and "" when it does: it holds a
-// fixtureenv.MustGuard call in its own body, and nothing before that call runs the tests except a
-// branch that ends the process where it stands.
 func (m testMain) fault() string {
 	guard := -1
 	for i, stmt := range m.fn.Body.List {
@@ -465,8 +408,6 @@ func (m testMain) fault() string {
 	return ""
 }
 
-// guardCall reports whether stmt is a call of fixtureenv.MustGuard and nothing else: a statement
-// of TestMain's own body, which every run of it makes.
 func (m testMain) guardCall(stmt ast.Stmt) bool {
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
@@ -476,9 +417,6 @@ func (m testMain) guardCall(stmt ast.Stmt) bool {
 	return ok && isSelector(call.Fun, m.guard, "MustGuard")
 }
 
-// firstNestedGuard is where TestMain calls fixtureenv.MustGuard somewhere other than its own body
-// — inside a branch, a loop or a function literal — so a TestMain that moved its guard out of
-// reach is told apart from one that has none.
 func (m testMain) firstNestedGuard() token.Pos {
 	found := token.NoPos
 	ast.Inspect(m.fn.Body, func(node ast.Node) bool {
@@ -492,18 +430,6 @@ func (m testMain) firstNestedGuard() token.Pos {
 	return found
 }
 
-// escapes reports whether every run of stmt that reaches the tests ends the test process there,
-// instead of falling through to the rest of TestMain: the branch Guard's doc asks a guarding
-// TestMain to put its guard after, where the test binary runs as a helper child of a guarded test
-// process and keeps the variables that test hands it. A statement that runs the tests and goes on
-// — a bare call, a branch with no exit — does not escape, and the check refuses it before the
-// guard. So does a branch that ends the process on anything other than a helper-child marker
-// being set (marksAHelperChild), the condition that tells a child its parent started from one of
-// those runs the package's own tests; a branch's else runs where no such marker is set, so a run
-// of the tests there is refused as well. The condition of such a branch may not run the tests
-// itself, and a block that ends any other way than os.Exit or a return (a panic, a call that
-// exits for it) counts as falling through, since the check reads the statement rather than
-// guessing what it does.
 func (m testMain) escapes(stmt ast.Stmt) bool {
 	switch s := stmt.(type) {
 	case *ast.IfStmt:
@@ -527,15 +453,6 @@ func (m testMain) escapes(stmt ast.Stmt) bool {
 	return false
 }
 
-// marksAHelperChild reports whether branch runs under a helper-child marker being set, the one
-// condition a TestMain may run the tests before its guard under: a process that holds the marker
-// was re-executed by a test of a guarded process, which handed it that variable, so it holds
-// nothing of the pod's and the tests it runs are the one helper the marker names. The two shapes
-// the module's TestMains write it in, read as written: os.Getenv(NAME) != "" (internal/daemon,
-// internal/launcher) and _, ok := os.LookupEnv(NAME); ok. Any other condition — the inverted
-// os.Getenv(NAME) == "", one on something that is no environment marker, none of that shape at
-// all — leaves the ordinary run of the package's tests taking the branch, where no guard reaches
-// it.
 func (m testMain) marksAHelperChild(branch *ast.IfStmt) bool {
 	if compare, ok := branch.Cond.(*ast.BinaryExpr); ok {
 		call, isCall := compare.X.(*ast.CallExpr)
@@ -558,13 +475,6 @@ func (m testMain) marksAHelperChild(branch *ast.IfStmt) bool {
 	return ok && found.Name == set.Name
 }
 
-// unguardedTestCondition is where the first branch of stmt that runs the tests and ends the
-// process there reads its condition, when that condition does not say a helper-child marker is
-// set, and token.NoPos when stmt holds no such branch. This is the one shape that reads as an
-// escape and is none: the run it sends into the tests is the ordinary one, so the whole package
-// runs unguarded and the guard below it is never reached. The branch is looked for inside stmt as
-// well as at it, since a package re-executed as more than one helper writes the branch in a loop
-// over its markers (internal/launcher).
 func (m testMain) unguardedTestCondition(stmt ast.Stmt) token.Pos {
 	found := token.NoPos
 	ast.Inspect(stmt, func(node ast.Node) bool {
@@ -581,14 +491,11 @@ func (m testMain) unguardedTestCondition(stmt ast.Stmt) token.Pos {
 	return found
 }
 
-// isEmptyString reports whether expr is the empty string literal, as a helper-child branch's
-// condition compares its marker to.
 func isEmptyString(expr ast.Expr) bool {
 	literal, ok := expr.(*ast.BasicLit)
 	return ok && literal.Kind == token.STRING && literal.Value == `""`
 }
 
-// everyStatementEscapes reports whether every statement of block that reaches the tests escapes.
 func (m testMain) everyStatementEscapes(block *ast.BlockStmt) bool {
 	for _, stmt := range block.List {
 		if m.mentionsTests(stmt) && !m.escapes(stmt) {
@@ -598,8 +505,6 @@ func (m testMain) everyStatementEscapes(block *ast.BlockStmt) bool {
 	return true
 }
 
-// endsTheProcess reports whether a run of block ends TestMain where block ends — os.Exit, or a
-// return from TestMain itself — so nothing after it in the body runs.
 func (m testMain) endsTheProcess(block *ast.BlockStmt) bool {
 	if len(block.List) == 0 {
 		return false
@@ -614,9 +519,6 @@ func (m testMain) endsTheProcess(block *ast.BlockStmt) bool {
 	return false
 }
 
-// mentionsTests reports whether node names TestMain's *testing.M parameter, the one way anything
-// in the body can run the package's tests: m.Run, or m handed to a helper that runs it
-// (testpg.Main, testbuild.Main, testnats.Main).
 func (m testMain) mentionsTests(node ast.Node) bool {
 	if node == nil || m.tests == "" || m.tests == "_" {
 		return false
@@ -631,12 +533,10 @@ func (m testMain) mentionsTests(node ast.Node) bool {
 	return found
 }
 
-// at is where pos is, as the path from the module root and the line.
 func (m testMain) at(pos token.Pos) string {
 	return m.fset.Position(pos).String()
 }
 
-// testsParameter is the name TestMain's *testing.M parameter carries, "" when it has none.
 func testsParameter(fn *ast.FuncDecl) string {
 	params := fn.Type.Params.List
 	if len(params) != 1 || len(params[0].Names) != 1 {
@@ -645,8 +545,6 @@ func testsParameter(fn *ast.FuncDecl) string {
 	return params[0].Names[0].Name
 }
 
-// importName is the name file imports path under: its own name where it renames it, the path's
-// last element otherwise, and "" where it does not import it at all.
 func importName(file *ast.File, path string) string {
 	for _, spec := range file.Imports {
 		if spec.Path.Value != strconv.Quote(path) {
@@ -660,7 +558,6 @@ func importName(file *ast.File, path string) string {
 	return ""
 }
 
-// isSelector reports whether expr is pkg.name, or *pkg.name, read as written.
 func isSelector(expr ast.Expr, pkg, name string) bool {
 	if star, ok := expr.(*ast.StarExpr); ok {
 		expr = star.X

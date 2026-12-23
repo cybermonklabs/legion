@@ -59,9 +59,6 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	case strings.TrimSpace(assigned.AssignedBy) == "" || assigned.AssignedAt.IsZero():
 		return fmt.Errorf("record the review assignment of %s: it names the architect that assigned it and when", assigned.Issue)
 	}
-	// The issue's row and its tree root's are read for share, so a write that moves the issue's
-	// generation or the tree's run waits for this one or this one for it, and the insert writes a
-	// row only while the issue stands at the generation and its tree at the run.
 	tag, err := tx.Exec(ctx, `insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9 from issues i join issues r on r.key = i.tree
 		where i.key = $1 and i.generation = $2 and r.tree_generation = $3 for share of i, r

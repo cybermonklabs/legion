@@ -88,9 +88,6 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	}
 }
 
-// nestingTally is the tally core whose carrier of its first ask applies a second ask to the same
-// subject in the carrier's own transaction (ApplyIn), as the workflow engine's start, inside the
-// carrier of a start the workflow core owed, applies the settle before that start.
 type nestingTally struct {
 	tally
 	runner *corerun.Runner[tallyState, tallyEvent, tallyEffect]

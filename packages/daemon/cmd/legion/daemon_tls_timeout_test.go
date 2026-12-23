@@ -30,16 +30,13 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		name  string
 		args  []string
 		route string
-		// says is how the command's line names the read before the transport's error.
-		says string
+		says  string
 	}{
 		{name: "legion state", args: []string{"state"}, route: "/legion/v1/state", says: "legion state: read "},
 		{name: "legion claims list", args: []string{"claims", "list", "--operator-token-file", tokenFile}, route: claimsRoute, says: "legion claims list: GET "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The same read through http.DefaultClient, beside the command, so the two wait out
-			// their 10 s at once.
 			bare := make(chan error, 1)
 			go func() {
 				response, err := http.DefaultClient.Get(base + tc.route)

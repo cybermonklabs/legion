@@ -151,7 +151,6 @@ func TestForeignBlockerGenerationClearPreservesEarlierMergeWindow(t *testing.T) 
 		t.Error("a link before the historical merge must see its window before the clear")
 	}
 
-	// Without a reopen, only the observation clear can rule out the same merge at the boundary.
 	merge.Reopened = nil
 	if !merge.MergedAt(cleared.Add(-time.Nanosecond)) {
 		t.Error("the merge must still count immediately before the clear")

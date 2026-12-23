@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// projectReleaseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const projectReleaseVersion = 20261221094715
 
 // The project release's migration adds its record (project_releases) and the source its stops
@@ -39,8 +37,6 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 		{"LEGION-208", "tester", "suspended", "daemon"},
 		{"LEGION-208", "reviewer", "suspended", "exit"},
 		{"LEGION-208", "merger", "suspended", "released"},
-		// The controller's own suspension, which 20261115060739 took before this migration: a list
-		// here that left it out would refuse this row and the upgrade with it.
 		{"LEGION-210", "architect", "suspended", "controller"},
 	}
 	for _, c := range today {

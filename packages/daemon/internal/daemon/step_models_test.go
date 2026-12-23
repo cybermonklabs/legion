@@ -43,15 +43,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepRecordsModelB is the second model an agent of these walks answers with, beside
-// stepRecordsModel.
 const stepRecordsModelB = "stand-in/model-b"
 
-// plannedRound is the planner's completion, as plan completes it.
 var plannedRound = api.HandoffCompleteRequest{Summary: "planned"}
 
-// implementedRound is the implementer's completion of a round on the pull request's head, as
-// implement completes it.
 var implementedRound = api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}
 
 // A step's record counts the calls of its agent: its set model, and each model that answered with
@@ -59,8 +54,6 @@ var implementedRound = api.HandoffCompleteRequest{Summary: "implemented", Commit
 // and the read its end used.
 func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	t.Parallel()
-	// The planner answers stepRecordsModel three times and stepRecordsModelB once, and completes. On
-	// a held read clock, the completion's read arms its bound and stops it once the read returns.
 	t.Run("a completion counts the calls of two models", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		clock := holdReadClock(r)
@@ -76,16 +69,12 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		}
 		twoModelsCounted(r, planner, "passed", "agent")
 	})
-	// The planner makes the same calls, and the tree's architect stops the task while the planner is
-	// connected. The stop's own fact reads the planner's calls and ends planning stopped.
 	t.Run("a stop by the tree's architect counts the calls of the agent it stops", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		planner := twoModelsAnswer(r)
 		stopTheTask(r)
 		twoModelsCounted(r, planner, "stopped", "TaskStopped")
 	})
-	// The implementer's first run counts each call of its launch. Its second run counts from the
-	// read its start used, two calls past the five of the first run.
 	t.Run("a second run counts from the read its start used", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
@@ -97,22 +86,17 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
-	// The daemon restarts in the implementer's second run. The pane and the counts of its shim
-	// outlive the daemon, so the run counts the calls on both sides of the restart.
 	t.Run("a run counts across a restart of the daemon", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
 		implementer.answer()
 		r.restart()
-		// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 		implementer.ownTurn()
 		r.finish(implementer, "implement", implementedRound, phase.Testing)
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
 			answers: answerList(answerOf(stepRecordsModel, 3)), model: stepRecordsModel})
 	})
-	// The planner takes its task with no call of its model, and completes. The record knows its
-	// counts, so it names an empty list, and no model answered it.
 	t.Run("a run with no call names an empty list", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		planner := r.worker(claim.RolePlanner)
@@ -126,16 +110,11 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 // list of answers is null. It still names the set model and the model that answered it last.
 func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 	t.Parallel()
-	// The cases run one after another, each its own daemon over a project of its own, and all of
-	// them over one scratch Dispatch, which keeps each project's issues apart: a Dispatch per case
-	// would cost a server boot each and prove nothing more.
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	rig := func(t *testing.T) *stepRecordsRig {
 		t.Helper()
 		return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), dispatch, 1)
 	}
-	// The implementer's launch exits in its second run with no final totals, and its claim is
-	// launched again. The calls the first launch made after the start's read are lost.
 	t.Run("a launch that exited with no final totals", func(t *testing.T) {
 		r := rig(t)
 		implementer := implementAgain(r)
@@ -146,9 +125,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.finish(implementer, "implement", implementedRound, phase.Testing)
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
-	// The implementer's shim loses its connection in the second run while its process lives on.
-	// The architect's stop reads no totals of it, at once, with no bound fired. The stop answers
-	// although no bound ever fires on the held clock, and no bound stays armed after it.
 	t.Run("an agent with no connection when its step stops", func(t *testing.T) {
 		r := rig(t)
 		clock := holdReadClock(r)
@@ -164,8 +140,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}
 		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
-	// The implementer answers no read of its calls, and completes in its second run. The completion
-	// waits for its read until the walk fires the read's bound on the held clock.
 	t.Run("an agent that answers no read within the bound", func(t *testing.T) {
 		r := rig(t)
 		clock := holdReadClock(r)
@@ -173,8 +147,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		implementer.take()
 		implementer.holdReads.Store(true)
 		completeAtTheBound(r, clock, implementer, "implement", implementedRound, "the implementer answered no read")
-		// A later fact's read of the implementer is answered again, so no later fact waits for a
-		// bound the walk never fires.
 		implementer.holdReads.Store(false)
 		if read := r.waitEmptyRead(implementer.token, "no answer within the bound"); read.Waited != streamDrainBound {
 			t.Fatalf("the read of %s that met its bound waited %s on the held clock, want exactly the bound, %s", implementer.token, read.Waited, streamDrainBound)
@@ -183,8 +155,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.waitPhase(phase.Testing)
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
-	// The planner's model answers once under a name with a space, outside the form a model's name
-	// takes. The shim counts that call outside the form, so no list names it.
 	t.Run("a model whose name is outside the form", func(t *testing.T) {
 		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
@@ -196,7 +166,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
 	})
-	// Seventeen models answer the planner, one more than a record names (steprecord.AnswersMax).
 	t.Run("more models than a record names", func(t *testing.T) {
 		r := rig(t)
 		planner := r.worker(claim.RolePlanner)
@@ -208,9 +177,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, model: "stand-in/m-16"})
 	})
-	// The review that asks for changes reads the implementer's launch before its transaction. The
-	// launch then exits with no final totals and is made again. So the fact's only read of the
-	// implementer is of a launch gone by its transaction. The second run's start has no usable read.
 	t.Run("a launch that exited after the fact's read", func(t *testing.T) {
 		r := rig(t)
 		r.plan()
@@ -220,20 +186,14 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		reviewer.take()
 		reviewer.endTurn()
 		implementer := r.worker(claim.RoleImplementer)
-		// This launch exits with real background activity to tell its replacement about.
-		// A settled report on an idle claim would correctly produce no relaunch notice.
 		implementer.mu.Lock()
 		sh := implementer.sh
 		implementer.mu.Unlock()
 		implementer.reportActivity(r.d, sh, claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
-		// The hook holds the fact's goroutine while the walk's own goroutine ends the launch and
-		// connects the next one. The rig's steps may fail the test, which only its own goroutine may do.
 		reached, done := make(chan struct{}), make(chan struct{})
 		relaunchDone := sync.OnceFunc(func() { close(done) })
 		t.Cleanup(relaunchDone)
 		var acted atomic.Bool
-		// read is the generation of the held fact's read of the implementer, which the hook writes
-		// before it closes reached.
 		var read uint64
 		r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
 			key, _, ok := readOf(reads, implementer.token)
@@ -256,8 +216,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		}
 		implementer.exit(false)
 		implementer.relaunched()
-		// The claim held no task when its launch exited. So the daemon tells the next launch what the
-		// exit ended in a delivery of its own, before the held fact can send the task.
 		if told := implementer.takeQuietly(); !(supervise.Delivery{ID: told.DeliveryID}).Relaunch() {
 			t.Fatalf("the next launch of %s was first prompted with delivery %q, want the daemon's own delivery of what its relaunch ended", implementer.token, told.DeliveryID)
 		}
@@ -268,8 +226,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		implementer.take()
 		r.finish(implementer, "implement", implementedRound, phase.Testing)
 		again := r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel, model: stepRecordsModel})
-		// The control: the log names this step where it used a read, since its end used a read of the
-		// next launch. Its start used none, since a read of a launch no longer live is not used.
 		r.waitUsedRead("the read of "+string(implementer.token)+" that the end of "+again.ID+" used", func(line usedRead) bool {
 			return line.Side == "end" && line.Step == again.ID && line.Claim == string(implementer.token) && line.Generation > gone
 		})
@@ -279,8 +235,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 			}
 		}
 	})
-	// A person's done on the root lingers its tree, which stops a child's step. That fact reads the
-	// root's agents and never the child's implementer, so the child's step ends with no end read.
 	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
 		r := rig(t)
 		child, number := r.seedChildInReviewing()
@@ -299,8 +253,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		childImpl.take()
 		r.personMoves(record.DoneStatus, "issue.closed")
 		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
-		// The control: the step's start used a read of the child's implementer. So the log does name
-		// the record's id where the step used a read.
 		r.waitUsedRead("the read of "+string(own)+" that the start of "+stopped.ID+" used", func(line usedRead) bool {
 			return line.Side == "start" && line.Step == stopped.ID && line.Claim == string(own)
 		})
@@ -310,12 +262,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 			}
 		}
 	})
-	// GitHub's merge ends the merge step while the merger's launch is still starting. A try of the
-	// launch was written and its process may run, but no read of it can be made. So the merge's
-	// record names no set model and does not know its counts. The sign-off starts the merger, with
-	// the retro beside it, so the walk holds each Spawn from before it. The start of the retro's task
-	// runs on the issue's lane behind the merger's held start, and the merge waits for no retro, so
-	// the walk does no retro.
 	t.Run("a merge whose merger is still starting", func(t *testing.T) {
 		r := rig(t)
 		r.plan()
@@ -330,7 +276,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
 		r.waitPhase(phase.Done)
 		r.waitKindModels(r.key, "merge", 0, 1, stepModels{result: "passed"})
-		// The control: the merge's end was written while the merger's launch was still starting.
 		if state := r.d.claim(merger).State; state != string(supervise.StateLaunching) {
 			t.Fatalf("%s is %s once the merge's record ended, want %s: the walk holds its Spawn", merger, state, supervise.StateLaunching)
 		}
@@ -342,8 +287,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 // launch's final totals count from the start's read, and the second launch counts from zero.
 func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	t.Parallel()
-	// The first launch exits with its final totals, one call past the start's read, and the next
-	// launch answers once.
 	t.Run("the final totals of one launch and the reads of the next", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
@@ -355,14 +298,11 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: stepRecordsModel,
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
-	// The next launch starts on another set model, which it answers with. The two launches name two
-	// set models, so the record names none, and it counts one call of each model.
 	t.Run("two launches on two set models", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
 		implementer.take()
 		implementer.exit(true)
-		// serve reads the set model under the claimant's lock.
 		implementer.mu.Lock()
 		implementer.setModel = stepRecordsModelB
 		implementer.mu.Unlock()
@@ -373,10 +313,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		r.waitModels(r.key, 2, 2, stepModels{result: "passed", setModel: "",
 			answers: answerList(answerOf(stepRecordsModel, 1), answerOf(stepRecordsModelB, 1)), model: stepRecordsModelB})
 	})
-	// The first launch's final totals are kept on a goroutine of their own, and here that write is
-	// held until a fact begins to wait for it (overrides.beforeKeepFinal, overrides.finalsWaitBegan).
-	// The step still counts the first launch's call: no fact read the launch rows of the planner
-	// while that write was still to come.
 	t.Run("final totals kept after the next launch came up", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		planner, _ := r.plannerTakes()
@@ -388,7 +324,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 			o.finalsWaitBegan = func([]claim.Token) { keep() }
 		}
-		// The restart boots the daemon with those seams, and the planner's pane reconnects to it.
 		r.restart()
 		planner.exit(true)
 		r.relaunchTakes(planner)
@@ -399,10 +334,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			t.Fatalf("a fact went on at its bound while the final totals were held, so the write did not end the wait: %v", lines)
 		}
 	})
-	// The first launch's final totals are held past the bound of every fact that waits for them, the
-	// planner's completion among them, so planning ends not knowing its calls, nor its set model,
-	// which the start's read did not know yet either. Once the write lands, the daemon counts it into
-	// the record that ended, with the set model the final totals name (workflow's CountLateFinal).
 	t.Run("final totals kept after the step's end", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		planner, _ := r.plannerTakes()
@@ -412,7 +343,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		r.tune = func(o *overrides) {
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 		}
-		// The restart boots the daemon with that seam, and the planner's pane reconnects to it.
 		r.restart()
 		planner.exit(true)
 		r.relaunchTakes(planner)
@@ -425,10 +355,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel,
 			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
 	})
-	// The implementer's harness exits while a fact reads its calls: its shim refuses that read and
-	// every later one, and sends its final totals right after the first refusal. Their write is
-	// held until a fact begins to wait for it. The architect's stop then ends the run: the run counts
-	// the call the launch made, because a fact refused that way waited for the final totals.
 	t.Run("a harness that exits during a fact's read", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		implementer := implementAgain(r)
@@ -441,8 +367,6 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 			o.finalsWaitBegan = func([]claim.Token) { keep() }
 		}
-		// The restart boots the daemon with those seams, and each pane reconnects to it. A restarted
-		// daemon knows no model until the agent answers again, so the record names none.
 		r.restart()
 		implementer.harnessExits.Store(true)
 		stopTheTask(r)
@@ -479,7 +403,6 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {
 		proof := newLiveProofOn(t, workflowNATS(t))
-		// The prompt the held socket never takes must not end on the worker stream's own bound.
 		proof.cfg.WorkerRPCTimeout = time.Hour
 		r := newStepRecordsRigWith(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1)
 		clock := holdReadClock(r)
@@ -627,8 +550,6 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		}
 		waiting := walk.waits()
 		returned := walk.reads()
-		// The fact asked for the mark before the pump took the final totals the connection sent
-		// before its close, so the write is not yet under way when the fact read the writes first.
 		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
 		end := walk.sup.finals.begin(live)
 		close(passed)
@@ -651,8 +572,6 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		testwait.Receive(t, "the fact's read", returned)
 		walk.unbounded(t)
 	})
-	// The boot replays its terminal facts before the stream's pump runs, and only the pump answers
-	// a pass mark: a read of a launch with no connection then asks for none and goes on at once.
 	t.Run("a launch with no connection before the pump runs asks for no mark", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		walk.sup.pumping.Store(false)
@@ -682,11 +601,8 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 	})
 }
 
-// totalsPlanner is the claim of TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound's walks.
 const totalsPlanner = claim.Token("planner")
 
-// totalsWalk is a workflow runtime by hand over a supervisor of one claim, totalsPlanner, whose
-// machine records its process at generation 2, its reads on a held clock and its log in logs.
 type totalsWalk struct {
 	t     *testing.T
 	w     *workflowRuntime
@@ -696,8 +612,6 @@ type totalsWalk struct {
 	began chan struct{}
 }
 
-// newTotalsWalk is a totalsWalk whose planner's connection answers each read with read, or that
-// has no connection where read is nil.
 func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
 	t.Helper()
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
@@ -728,8 +642,6 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 	return walk
 }
 
-// reads runs the fact's read of the planner's totals on a goroutine of its own, and answers what
-// closes once it returns.
 func (walk *totalsWalk) reads() <-chan struct{} {
 	returned := make(chan struct{})
 	go func() {
@@ -739,11 +651,8 @@ func (walk *totalsWalk) reads() <-chan struct{} {
 	return returned
 }
 
-// waits is what receives once a fact begins to wait for a write of final totals (finalsWaitBegan).
 func (walk *totalsWalk) waits() <-chan struct{} { return walk.began }
 
-// unbounded fails the walk unless the fact went on with no bound of its left armed and no write
-// logged as left under way.
 func (walk *totalsWalk) unbounded(t *testing.T) {
 	t.Helper()
 	if live, _ := walk.clock.armed(streamDrainBound); live != 0 {
@@ -754,7 +663,6 @@ func (walk *totalsWalk) unbounded(t *testing.T) {
 	}
 }
 
-// noTotals is the one line of the planner's read that gave no totals.
 func (walk *totalsWalk) noTotals(t *testing.T) map[string]any {
 	t.Helper()
 	lines := linesOf(t, walk.logs, noTotalsLine)
@@ -764,7 +672,6 @@ func (walk *totalsWalk) noTotals(t *testing.T) map[string]any {
 	return lines[0]
 }
 
-// totalsConns is a connection directory of fixed connections (runtime.Conns).
 type totalsConns map[claim.Token]runtime.Conn
 
 func (c totalsConns) Conn(token claim.Token) (runtime.Conn, bool) {
@@ -772,8 +679,6 @@ func (c totalsConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	return conn, ok
 }
 
-// totalsConn is a connection whose reads of the totals read answers. It has no other method a
-// read of the totals calls.
 type totalsConn struct {
 	runtime.Conn
 	read func(context.Context) (runtime.LaunchTotals, error)
@@ -783,9 +688,6 @@ func (c totalsConn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, erro
 	return c.read(ctx)
 }
 
-// implementAgain walks the issue to its implementer's second run. The planner plans, the
-// implementer answers five times and completes, the tester passes and a review asks for changes.
-// It answers the implementer, whose second run's start used a read of its live launch.
 func implementAgain(r *stepRecordsRig) *stepClaimant {
 	r.t.Helper()
 	r.plan()
@@ -804,8 +706,6 @@ func implementAgain(r *stepRecordsRig) *stepClaimant {
 	return implementer
 }
 
-// twoModelsAnswer is the planner taking its task and answering stepRecordsModel three times in all,
-// then stepRecordsModelB once. It answers the planner.
 func twoModelsAnswer(r *stepRecordsRig) *stepClaimant {
 	r.t.Helper()
 	planner := r.worker(claim.RolePlanner)
@@ -817,9 +717,6 @@ func twoModelsAnswer(r *stepRecordsRig) *stepClaimant {
 	return planner
 }
 
-// twoModelsCounted checks planning once twoModelsAnswer's calls end it with result. It names set
-// model stepRecordsModel, three calls of it and one of stepRecordsModelB, which answered last. The
-// read its end used counts the same calls, and the fact that ended it is endedBy.
 func twoModelsCounted(r *stepRecordsRig, planner *stepClaimant, result, endedBy string) {
 	r.t.Helper()
 	planning := r.waitModels(r.key, 1, 1, stepModels{result: result, setModel: stepRecordsModel,
@@ -833,8 +730,6 @@ func twoModelsCounted(r *stepRecordsRig, planner *stepClaimant, result, endedBy 
 	}
 }
 
-// holdReadClock puts r's reads of its agents' calls on a held clock, whose time stands still from
-// now. A read's bound then fires only when the walk fires it.
 func holdReadClock(r *stepRecordsRig) *heldClock {
 	clock := &heldClock{}
 	r.readClock.use(clock)
@@ -842,8 +737,6 @@ func holdReadClock(r *stepRecordsRig) *heldClock {
 	return clock
 }
 
-// stopTheTask is the tree's architect stopping the walk's task default through its own route
-// (stop_task, as stopAtTesting does), which must answer 200.
 func stopTheTask(r *stepRecordsRig) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
@@ -853,10 +746,6 @@ func stopTheTask(r *stepRecordsRig) {
 	}
 }
 
-// completeAtTheBound sends c's completion req, written as finish writes it, while no read of c's
-// calls can be answered. The completion must wait until its read's bound is armed on clock. Then
-// the walk moves clock past the bound and fires it, and the completion must answer 200 within 30 s.
-// held says why the read cannot be answered, for the failure.
 func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, word string, req api.HandoffCompleteRequest, held string) {
 	t := r.t
 	t.Helper()
@@ -888,16 +777,12 @@ func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, wo
 	}
 }
 
-// asideAnswer is the answer to a request sent on a goroutine of its own (postAside): its status and
-// body, or the error the request met.
 type asideAnswer struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// postAside posts body to path on r's daemon from a goroutine of its own, and answers the channel
-// its answer arrives on. Its client waits up to stepRecordsWait.
 func postAside(r *stepRecordsRig, path string, body any) <-chan asideAnswer {
 	r.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -923,14 +808,11 @@ func postAside(r *stepRecordsRig, path string, body any) <-chan asideAnswer {
 	return answered
 }
 
-// readBoundsArmed is how many bounds of a read of an agent's calls stand armed on clock now.
 func readBoundsArmed(clock *heldClock) int {
 	live, _ := clock.armed(streamDrainBound)
 	return live
 }
 
-// readOf is the read reads hold of a launch of token's claim, and false where they hold none. A
-// fact reads one launch of each claim, the one its machine runs (readTotals).
 func readOf(reads workflow.FactReads, token claim.Token) (record.LaunchKey, record.LaunchRead, bool) {
 	for key, read := range reads {
 		if key.Claim == token {
@@ -940,23 +822,17 @@ func readOf(reads workflow.FactReads, token claim.Token) (record.LaunchKey, reco
 	return record.LaunchKey{}, record.LaunchRead{}, false
 }
 
-// stepModels is what a record of a step must say of its models. It holds the record's result, its
-// set model, the calls of each model and the model that answered last.
 type stepModels struct {
 	result, setModel string
-	// answers is the list the record must name, in order, and nil where it must not know the calls.
-	answers *[]stepAnswerRead
-	model   string
+	answers          *[]stepAnswerRead
+	model            string
 }
 
-// waitModels waits for issue's record of step place, attempt attempt, to end saying want, and
-// answers the record. The failure names the last difference the read showed.
 func (r *stepRecordsRig) waitModels(issue string, place, attempt int, want stepModels) stepRecordRead {
 	r.t.Helper()
 	return r.waitKindModels(issue, "step", place, attempt, want)
 }
 
-// waitKindModels is waitModels for issue's record of kind: a step, a retro or a merge.
 func (r *stepRecordsRig) waitKindModels(issue, kind string, place, attempt int, want stepModels) stepRecordRead {
 	r.t.Helper()
 	var found stepRecordRead
@@ -967,7 +843,6 @@ func (r *stepRecordsRig) waitKindModels(issue, kind string, place, attempt int, 
 	return found
 }
 
-// modelsHold says whether got ended saying want, and names the first difference.
 func modelsHold(got stepRecordRead, want stepModels) error {
 	switch {
 	case got.ID == "":
@@ -981,8 +856,6 @@ func modelsHold(got stepRecordRead, want stepModels) error {
 	return nil
 }
 
-// sameAnswers says whether two lists of answers are both null, or both lists of the same answers in
-// the same order.
 func sameAnswers(got, want *[]stepAnswerRead) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -990,7 +863,6 @@ func sameAnswers(got, want *[]stepAnswerRead) bool {
 	return slices.Equal(*got, *want)
 }
 
-// answersText is answers as the read carries them: null, or the list in its order.
 func answersText(answers *[]stepAnswerRead) string {
 	encoded, err := json.Marshal(answers)
 	if err != nil {
@@ -999,20 +871,15 @@ func answersText(answers *[]stepAnswerRead) string {
 	return string(encoded)
 }
 
-// answerList is the list of answers a record must name, in order. With no answer it is an empty
-// list, which a record that knows it had no call names, not null.
 func answerList(answers ...stepAnswerRead) *[]stepAnswerRead {
 	list := append([]stepAnswerRead{}, answers...)
 	return &list
 }
 
-// answerOf is one answer of a record: model and the calls it answered.
 func answerOf(model string, calls int64) stepAnswerRead {
 	return stepAnswerRead{Model: model, Calls: calls}
 }
 
-// waitUsedRead waits for the daemon's log to hold a line of a read a step used that satisfies
-// holds, and answers the first such line. The failure names what each of those lines says.
 func (r *stepRecordsRig) waitUsedRead(what string, holds func(usedRead) bool) usedRead {
 	r.t.Helper()
 	var found usedRead
@@ -1027,8 +894,6 @@ func (r *stepRecordsRig) waitUsedRead(what string, holds func(usedRead) bool) us
 	return found
 }
 
-// waitEmptyRead waits for the daemon's log to say that a read of token's calls gave no totals for
-// reason, and answers the first such line. The failure names each such line the log holds.
 func (r *stepRecordsRig) waitEmptyRead(token claim.Token, reason string) emptyRead {
 	r.t.Helper()
 	var found emptyRead

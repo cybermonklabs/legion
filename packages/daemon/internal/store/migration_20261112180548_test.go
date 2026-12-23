@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// leakCheckCauseVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const leakCheckCauseVersion = 20261112180548
 
 // A claim whose launch tries the runtime refused because the shared public leak check could not
@@ -40,8 +38,6 @@ func TestALeakCheckRefusedClaimCarriesItsCause(t *testing.T) {
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
-		// The retry that revives the claim clears the cause with the failure record
-		// (supervise's retry).
 		want.State = supervise.StateLaunching
 		want.Failure, want.FailureCause, want.FailedAt, want.LeakCheckCause = "", "", time.Time{}, ""
 		if err := store.PutClaim(ctx, want); err != nil {

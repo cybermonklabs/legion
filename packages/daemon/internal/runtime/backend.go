@@ -24,21 +24,11 @@ const (
 
 // BackendInfo is what the daemon knows of a harness before any runtime launches it.
 type BackendInfo struct {
-	// Name is the harness as an operator reads it in a refusal or a log line.
-	Name string
-	// Roles are Legion's roles it may run; nil is every role. `worker_backends` (config) and every
-	// launch (ValidateSpawnSpec) are held to it, and to StepRoles.
-	Roles []claim.Role
-	// StepRoles is whether it also runs each role a deployment defines: a role of a claim
-	// (claim.IsRole) that is none of Legion's six (claim.IsBuiltin), which leaves out the
-	// controller.
-	StepRoles bool
-	// Why is the reason it runs no other role, the rest of the refusal of one it does not run.
-	Why string
-	// Runtimes are the runtimes that launch it, by their configuration names (`runtime:`).
-	Runtimes []string
-	// PromptPart names a daemon prompt part (prompts.Composer.Part) a launch on it is told after its
-	// role's parts; "" is none.
+	Name       string
+	Roles      []claim.Role
+	StepRoles  bool
+	Why        string
+	Runtimes   []string
 	PromptPart string
 }
 

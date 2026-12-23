@@ -1,8 +1,5 @@
 package daemon
 
-// Every end of a pod update round reads whether an earlier pod mounted the same kept volume.
-// This file checks that the record survives a daemon restart and goes away at issue close.
-
 import (
 	"context"
 	"strings"
@@ -45,7 +42,6 @@ func TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles(t *tes
 
 	rig, refusals = rig.restarted()
 	rig.ownsKeptVolume(keptVolumeMadeAt)
-	// The restarted daemon's read answers true on a failed read too, so the store is read itself.
 	if holds, err := rig.st.PodHoldsEarlierWork(rig.ctx, podUpdateIssue, podUpdatePod); err != nil || !holds {
 		t.Fatalf("after restart the store says %s holds earlier work: %t (%v), want the kept-volume mark", podUpdatePod, holds, err)
 	}

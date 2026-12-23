@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// defectHeadSHA256Version is the version of the migration this file tests, which widens the check
-// 20261201223437_done_by_checks writes on defects (defects_check) to a head of 40 or 64 digits.
 const defectHeadSHA256Version = 20261221053340
 
-// defectsCheck is the definition Postgres holds for defects_check.
 func defectsCheck(t *testing.T, store *Store) string {
 	t.Helper()
 	got := rowsAsText(t, store, `select pg_get_constraintdef(oid) from pg_constraint

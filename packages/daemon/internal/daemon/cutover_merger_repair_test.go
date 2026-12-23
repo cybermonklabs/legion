@@ -42,73 +42,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// cutoverRelease is the directory of what this test keeps of legion-v19.57.3, the release the
-// deployments ran when the cutover began: migrations.txt, the name of every migration the tag
-// embeds (jj file list -r legion-v19.57.3 packages/daemon/internal/store/migrations), and the
-// tag's own text of the five migrations of that list whose text main has changed since
-// (cutoverReleaseText).
 const cutoverRelease = "testdata/legion-v19.57.3"
 
-// cutoverReleaseText names the five migrations legion-v19.57.3 shares with this head whose text
-// this head has changed, which the record is built from at the tag's own text (jj file show -r
-// legion-v19.57.3 <path>). Three of them changed only in their comments (0052_dispatch_issues,
-// 0067_phase_assignment and 20261109191929_outbox_write_mark), and they are kept at the tag's text
-// all the same, so the record is built from the tag's own text of every migration it embeds.
-// Every other migration of the tag is applied from the embedded set, whose text for those versions
-// is the tag's.
 var cutoverReleaseText = []string{"0052_dispatch_issues", "0067_phase_assignment",
 	"20261109191929_outbox_write_mark", "20261110225246_backward_moves_and_cap_told",
 	"20261110235320_design_gates_publish"}
 
-// The daemon's own lines this test reads: the repair's one record per boot (workflow's
-// cutoverMergerRepair, and the daemon's repairCutoverMergers for a boot that finds the repair
-// already ran), and its line for each merger it owed a start. cutoverTold is a phrase of the
-// Dispatch message the repair posts on each such issue (workflow's cutoverMergerTold), which no
-// other message of the daemon's says.
 const (
 	cutoverRepairLine = "cutover merger repair:"
 	cutoverOwedLine   = "workflow: the cutover owes a stopped merger its merging task"
 	cutoverTold       = "cutover owed the merger its merging task"
 )
 
-// cutoverOldContract is the plugin contract the claims legion-v19.57.3 left record: one this
-// daemon does not speak, so a live claim on it is relaunched at the boot (refreshStalePlugins).
 const cutoverOldContract = 68
 
-// cutoverStoredSeq is the Dispatch sequence each issue of the old record stores. liveDispatch's
-// listing answers every issue at sequence 1, which is below it, so admission's boot reconcile
-// neither applies a listed issue (applySummary passes over a summary older than the record) nor
-// holds one for the Dispatch consumer (it holds only a summary ahead of the record). A held key
-// would stop every admission pass until that consumer caught up, and the consumers start only
-// after the repair.
 const cutoverStoredSeq = 5
 
-// cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a
-// registration, an outbox row's tries, an idle pass, the record of a design's news. The longest of
-// those is a merger's start that a closed design gate held: once the gate opens the test makes the
-// row due, and the row's backoff timer or the outbox's sweep, every outboxLease (30 seconds), runs
-// it. A try of that row that read the gate closed just before the test opened it can still record
-// its retry after the test made the row due, which puts the row back on its backoff, up to the
-// outbox's 64 seconds (fault.Backoff), so the bound stays above that. It is the bound a
-// fault is reported at, so a slow machine is no failure, and a start that never comes fails here
-// rather than at the package's deadline. cutoverPoll is how often a wait asks: most questions are a
-// read of the daemon's claims over its API or of its database.
 const (
 	cutoverWait = 90 * time.Second
 	cutoverPoll = 100 * time.Millisecond
 )
 
-// cutoverIdleTick is how often this test's daemon decides every pod (overrides.idleTick, the
-// production minute): the idle release of the second half is read from the claim rows the test
-// back-dates (releaseAgain), so the tick buys nothing but the wait for it.
 const cutoverIdleTick = 250 * time.Millisecond
 
-// cutoverEntrySweep is how often this test's daemon runs its entry sweep (overrides.entrySweep,
-// the production minute). The test opens E's design gate by writing the gate's row, where a
-// person's approval arrives as a fact that queues the reconcile of the news it carries; with no
-// such fact the reconcile is queued by the sweep's backstop (queueOwedDesignNews), and E's merger
-// start waits for that news to be recorded (mergerWaitsForTheDesignGate). At the production minute
-// that wait was most of this test's time.
 const cutoverEntrySweep = time.Second
 
 // TestTheCutoverStartsTheMergersTheOldBuildLeftStopped holds that the first boot of this release on
@@ -263,25 +219,15 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Run("the merging task before the relaunch's result", cutoverRetiresTheRelaunchInDoubt)
 }
 
-// cutoverBootsTwice is the first row of TestTheCutoverStartsTheMergersTheOldBuildLeftStopped: the
-// two boots on the old record, with A's merging task handed over once the relaunch delivery's
-// prompt has had its result.
 func cutoverBootsTwice(t *testing.T) {
 	rig := newCutoverRig(t)
 	ctx := context.Background()
 
-	// The mark StartOrOwe writes for a start of merging, read before the daemon ever runs, on a
-	// control issue no daemon reads: the transaction that writes it is rolled back.
 	mark := rig.startOrOweMark(t)
 
 	rig.boot(t)
 	first := rig.logs
 
-	// O, B, N, C and T: the repair passes over a merger the operator suspended, a released merger
-	// whose backstop is open, a merger whose phase row holds no READY head, a merger whose pull
-	// request is closed unmerged, and a released merger whose READY head stands on the phase row
-	// of an issue in testing. The repair is a boot step before the API serves, so what it wrote is
-	// in the record by now.
 	passed := []struct {
 		issue cutoverIssue
 		by    supervise.SuspendSource
@@ -296,15 +242,9 @@ func cutoverBootsTwice(t *testing.T) {
 	for _, merger := range passed {
 		rig.passedOver(t, merger.issue, merger.by, merger.why)
 	}
-	// S: the start the old record queued for S's merger is the start it is owed, so the repair
-	// passes over it. It keeps its READY head, and S gets no cutover message.
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 
-	// A and G: each merger the boot starts is started, and gets one merging task, whatever else of
-	// the boot ran. Nothing but the repair starts G's merger, so a boot with no repair fails here.
 	rig.connect(t, rig.a)
-	// A's merging task reaches the claim once the relaunch delivery's prompt has had its result and
-	// the delivery is retired, so the claim holds nothing then and the merging task goes out alone.
 	rig.relaunchRetired(t, rig.a)
 	rig.merging.release()
 	rig.connect(t, rig.g)
@@ -318,13 +258,10 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.settled(t, rig.g)
 	rig.toldOnce(t, rig.a)
 	rig.toldOnce(t, rig.g)
-	// S: the start the old record queued starts S's merger, and its task is the one task the
-	// merger gets: no start of the boot gives it a second.
 	rig.connect(t, rig.s)
 	rig.settled(t, rig.s)
 	rig.toldTheQueuedTask(t, rig.s)
 
-	// The repair's own record of what it did: G and E, each start with StartOrOwe's mark.
 	repairs := cutoverLogged(t, first, cutoverRepairLine)
 	if len(repairs) != 1 {
 		t.Fatalf("the first boot wrote %d records starting %q, want one: %v", len(repairs), cutoverRepairLine, repairs)
@@ -345,8 +282,6 @@ func cutoverBootsTwice(t *testing.T) {
 		}
 	}
 
-	// E: the gate holds the start the repair owed, and the start goes on once the gate opens and
-	// what changed in the version it approved is recorded.
 	rig.await(t, "E's merger start held by its tree's closed design gate", func() bool {
 		return strings.Contains(rig.startWaits(t, rig.e.key), "design gate")
 	})
@@ -357,11 +292,6 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.board.approve("spec-"+rig.e.key, approved, 2)
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
-	// The held start waits on its row's backoff, up to the outbox's 64 seconds
-	// (fault.Backoff). Made due here, behind the daemon, it runs when its lane wakes: at the
-	// backoff timer the lane armed for the old due time, or at the outbox's next sweep. It then waits
-	// for the news of version 2 to be recorded, which the entry sweep's backstop queues
-	// (cutoverEntrySweep).
 	if _, err := rig.pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = 'supervise'", rig.e.key); err != nil {
 		t.Fatalf("let the backoff of E's merger start go: %v", err)
 	}
@@ -369,7 +299,6 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.settled(t, rig.e)
 	rig.toldOnceWithNews(t, rig.e, 2)
 
-	// D's merger, every role of G and E but the merger, and T's tester: nothing starts them.
 	rig.notStarted(t, rig.d.merger, "D's merger has nothing to do: its pull request merged")
 	claims := rig.daemon.claims()
 	if held := listedClaim(t, claims, rig.d.merger); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) {
@@ -382,15 +311,10 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 	rig.staysReleased(t, rig.te.key, claim.RoleTester, "T's tester is released level with its entry, and no boot step starts such a claim")
 
-	// G's merger ends its task without a merge: GitHub has not merged the pull request yet. Its
-	// completion records a READY head on its phase row again, which the repair had cleared.
 	applyCompletion(t, rig.pool, "handoff:"+rig.g.key+":cutover", intake.HandoffComplete{Issue: rig.g.key, Role: claim.RoleMerger,
 		Claim: rig.g.merger, Generation: 1, Commit: rig.g.head, Summary: "The pull request waits in the merge queue."}, startedAgainEngine(rig.cfg))
 	rig.releaseAgain(t, rig.g)
 	rig.matchesTheSelection(t, rig.g)
-	// The whole first boot gave each merger one task: the release that stopped G's merger, and
-	// everything this daemon did after the counts above, gave none. E's merger was told the news
-	// of the version its opening approved besides, once.
 	rig.toldOnce(t, rig.a)
 	rig.toldOnce(t, rig.g)
 	rig.toldOnceWithNews(t, rig.e, 2)
@@ -398,7 +322,6 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 	rig.daemon.stop()
 
-	// The second boot: the repair ran at the first, so it starts G's merger no more, and says so.
 	calls := len(rig.rt.Calls())
 	rebindHeldPorts(t, &rig.cfg)
 	rig.boot(t)
@@ -416,15 +339,11 @@ func cutoverBootsTwice(t *testing.T) {
 		!strings.Contains(fmt.Sprint(repairs[0]["msg"]), "0 mergers") {
 		t.Fatalf("the second boot wrote the records %v starting %q, want one naming 0 mergers", repairs, cutoverRepairLine)
 	}
-	// O, B, N, C and T over both boots: neither repair started any of their mergers, queued a
-	// start of one, posted a cutover message on its issue, changed its phase row or moved its
-	// claim. Neither boot started T's tester.
 	for _, merger := range passed {
 		rig.passedOver(t, merger.issue, merger.by, merger.why)
 	}
 	rig.staysReleased(t, rig.te.key, claim.RoleTester, "T's tester is released level with its entry, and no boot step starts such a claim")
 
-	// Dispatch: one cutover message on each issue whose merger the repair started, over both boots.
 	rig.await(t, "the outbox to hold no Dispatch message", func() bool {
 		var waiting int
 		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindDispatchMessage)).Scan(&waiting); err != nil {
@@ -442,35 +361,14 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 }
 
-// cutoverStalePluginEnd is the first statement of the sentence that tells A's merger what its
-// relaunch ended: the boot relaunched A's process onto this daemon's plugin while it was in no
-// turn, so the sentence names no turn of its own and opens with the cause that relaunch records
-// (supervise's relaunchSentence).
 const cutoverStalePluginEnd = "Your previous process ended because it ran an older plugin and was started again on the current one."
 
-// cutoverRetiresTheRelaunchInDoubt is the second row of
-// TestTheCutoverStartsTheMergersTheOldBuildLeftStopped: A's merging task reaches the claim after
-// the relaunch prompt's turn has started and ended and before that prompt's result. It boots the
-// daemon once on the old record and connects A's merger alone.
-//
-// The relaunch delivery is then confirmed with its prompt still waiting on its result, so its
-// confirmation is in doubt: the turn may have been another input's. This is R3, the rule
-// supervise's untellInFlight states: a retirement of a task whose confirmation is in doubt gives
-// back what that confirmation told. The merging task takes the place of the relaunch delivery, a
-// task a turn has taken (supervise's queue), and that retirement puts the record of what the
-// relaunch ended back to untold. So the merging task's prompt carries the record's sentence in
-// front of the task, and the turn that confirms it tells the record again. The relaunch prompt's
-// result, which the agent sends next, names a delivery the claim no longer holds, and the daemon
-// drops it as stale. A's merger is sent the relaunch prompt once, and then the merging task once,
-// with the sentence once in front of it.
 func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	rig := newCutoverRig(t)
 	releaseResult := rig.holdRelaunchResult(t, rig.a)
 	rig.boot(t)
 	rig.connect(t, rig.a)
 
-	// The relaunch prompt's turn has started and ended: the claim is idle and holds the relaunch
-	// delivery confirmed, and the agent holds that prompt's result.
 	rig.await(t, "A's merger to be idle holding the relaunch delivery its turn confirmed", func() bool {
 		held := rig.daemon.claim(rig.a.merger)
 		return held.State == string(supervise.StateIdle) && held.Pending != nil &&
@@ -500,44 +398,27 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	}
 }
 
-// cutoverRig is the daemon this test boots on the old record, twice in its first row and once in
-// its second, and the stand-ins it reads back from: Dispatch, GitHub, the runtime the claims launch
-// in, every claim's process, and each boot's log.
 type cutoverRig struct {
-	cfg     config.Config
-	project string
-	pool    *store.Pool
-	records *record.Postgres
-	rt      *releaseRuntime
-	built   *built
-	board   *liveDispatch
-	o       overrides
-	// engine is the workflow engine the daemon booted on cfg builds (engineConfig), which
-	// composes every task it sends a merger, so the task a test expects is the one it composes
-	// (resumeTaskOf).
-	engine *workflow.Engine
-	// daemon is the running boot, and logs is its log alone, so each boot's records are read
-	// apart.
-	daemon *daemon
-	logs   *syncBuffer
-	// a, g, e, d, op, b, n, c, te and s are the ten issues of the doc comment, A, G, E, D, O, B,
-	// N, C, T and S (te, since t names the test), and child is d's open child.
+	cfg                            config.Config
+	project                        string
+	pool                           *store.Pool
+	records                        *record.Postgres
+	rt                             *releaseRuntime
+	built                          *built
+	board                          *liveDispatch
+	o                              overrides
+	engine                         *workflow.Engine
+	daemon                         *daemon
+	logs                           *syncBuffer
 	a, g, e, d, op, b, n, c, te, s cutoverIssue
 	child                          string
-	// upgraded is the merger's phase row of each root as the upgrade left it, before any boot,
-	// by the root's key.
-	upgraded map[string]cutoverMergerRow
-	mu       sync.Mutex
-	agents   map[claim.Token][]*cutoverAgent
-	// merging holds the hand-over of A's merging task until a row lets it go, and results is the
-	// hold on each relaunch prompt's result that a claim's processes keep, by the claim, where a
-	// row set one (holdRelaunchResult).
-	merging *cutoverStartHold
-	results map[claim.Token]<-chan struct{}
+	upgraded                       map[string]cutoverMergerRow
+	mu                             sync.Mutex
+	agents                         map[claim.Token][]*cutoverAgent
+	merging                        *cutoverStartHold
+	results                        map[claim.Token]<-chan struct{}
 }
 
-// cutoverIssue is one root of the old record: its key, its pull request's number and head, and
-// its merger's claim.
 type cutoverIssue struct {
 	key    string
 	number int
@@ -545,24 +426,16 @@ type cutoverIssue struct {
 	merger claim.Token
 }
 
-// roots is the ten roots of the old record, A, G, E, D, O, B, N, C, T and S, numbered 1 to 10 in
-// that order.
 func (r *cutoverRig) roots() []cutoverIssue {
 	return []cutoverIssue{r.a, r.g, r.e, r.d, r.op, r.b, r.n, r.c, r.te, r.s}
 }
 
-// cutoverMergerRow is what a repair that selects a merger can change of it: the handoff it clears
-// on the merger's phases row (workflow's clearHandoff empties the commit, the verdict, the summary
-// and the completion's time) and the entry a start is built from, which a phase worker's run holds
-// (record.RunEntry, roleEntryRun).
 type cutoverMergerRow struct {
 	handoff, verdict, summary, completed string
 	entry                                int64
 	task                                 string
 }
 
-// mergerRow reads issue's merger phases row, and the entry and task of the run that raised its
-// entry. With no such run, it reads the entry and task the row keeps from before runs held entries.
 func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRow {
 	t.Helper()
 	var row cutoverMergerRow
@@ -590,9 +463,6 @@ func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRo
 	return row
 }
 
-// newCutoverRig builds the record legion-v19.57.3 leaves (cutoverReleaseStore, seed), brings it to
-// this head's schema with Store.Migrate, and readies the configuration and every stand-in the
-// daemon boots on. It boots nothing.
 func newCutoverRig(t *testing.T) *cutoverRig {
 	t.Helper()
 	ctx := context.Background()
@@ -600,10 +470,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.PostgresDSN = dsn
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	// A pod quiet for ten minutes is released, and no backstop of one comes due while the test
-	// runs: the test deletes the one the release of G arms.
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
-	// Room for every issue, so the cap holds no start back.
 	cfg.AdmissionCap = 16
 	listener := httptest.NewServer(newNoticeListener())
 	t.Cleanup(listener.Close)
@@ -628,23 +495,11 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
-	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
-	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
-	// before E's merger starts finds it standing once the test approves version 2 (below).
 	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
 	}
-	// The record the daemon boots on is the upgraded one: the fill put every merger at entry 1,
-	// given and served, with no task recorded for that entry, S's included, whose start the old
-	// record still holds but which 20261110233602 unmarked before the fill read the marked starts.
-	// A merger left behind its entry would be sent the same resume task by another rule
-	// (workflow's sendOwedEntry, for an entry with no task), so the tasks the test counts would
-	// not tell the two records apart. The fill wrote these entries on the phases rows, as every
-	// release before the runs held entries kept them, and the upgrade leaves no run of either role
-	// until the boot opens one (workflow's OpenUncountedRuns), so these reads are of the rows: the
-	// entries the next raise rises above (record.PhaseRowsEntry).
 	for _, issue := range rig.roots() {
 		var entry, given, served int64
 		var task string
@@ -659,9 +514,6 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		}
 		rig.upgraded[issue.key] = rig.mergerRow(t, issue)
 	}
-	// T's tester took its testing task, so the fill puts it level with its entry too. Booted passes
-	// over a released claim, and admission's slot repair and entry sweep pass over one level with
-	// its entry, so the repair's selection alone decides whether the boot starts T's tester.
 	var entry, given, served int64
 	if err := st.Pool().QueryRow(ctx, `select p.entry, c.given_entry, c.served_entry from phases p
 		join claims c on c.token = $2 where p.issue = $1 and p.role = 'tester'`, rig.te.key, string(rig.token(t, rig.te.key, claim.RoleTester))).Scan(
@@ -676,8 +528,6 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
-	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
-	// grace timer so a merger can take its next task when the report never arrives.
 	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
@@ -691,11 +541,6 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	return rig
 }
 
-// cutoverReleaseStore is a database of this test's own carrying exactly the migrations
-// legion-v19.57.3 embeds, applied by hand in version order (applyMigrationsByHand): the five of
-// cutoverReleaseText at the tag's own text, and every other one from the embedded set. Each name
-// the list holds must be the embedded migration of its version, so a migration renamed or
-// renumbered since the tag is named here rather than applied as something else.
 func cutoverReleaseStore(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_cutover")
@@ -741,26 +586,6 @@ func cutoverReleaseStore(t *testing.T) (*store.Store, string) {
 	return st, dsn
 }
 
-// seed writes the old record with plain SQL in legion-v19.57.3's columns, as that release's
-// daemon left it (the doc comment of the test): the ten roots and D's child, each tree's lifecycle
-// open under the workflow, the pull requests, each merger's phase row, READY on every root but N,
-// T's tester's phase row and T's slot, the claims, E's design gate closed by a newer spec version,
-// B's open backstop, the start of S's merger that release queued, and a ready report of the Envoy
-// listener, without which the idle release releases nothing.
-//
-// Each merger's phases row holds the assignment that release minted when it started the merger
-// on merging (0067_phase_assignment's phases.assignment), and the merger's claim holds the same
-// token as the one its worker took (claims.serving_assignment), since each of those mergers took
-// its merging task, and each but N's completed it with a READY. That is what the fill of
-// 20261111225552 reads: it puts each merger at entry 1, given and served. It takes no task for
-// that entry, since it reads only a start that still carries the slot mark: S's merger is the
-// only one with a start owed, the start that release's slot repair (cutoverSlotRepairTask) wrote
-// at the assignment the merger's phases row names, waiting for a slot (needsSlot, which that
-// release's StartOrOwe set on every start it wrote). Migration 20261110233602 clears the mark
-// from that old start before the fill. T's tester is the one other role with a phases
-// row: it holds the assignment that release minted when it started the tester on testing, and the
-// tester's claim served it, so the fill puts the tester at entry 1, given and served, too. No
-// other role has a phases row here, and its claim holds no token.
 func (r *cutoverRig) seed(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -858,10 +683,6 @@ func (r *cutoverRig) seed(t *testing.T) {
 	exec("the open backstop of "+r.b.key+"'s merger", `insert into pod_wake_backstops (project, issue, role, due_at)
 		values ($1, $2, 'merger', now() + interval '1 day')`, r.project, r.b.key)
 
-	// The start of S's merger as that release's started wrote it for its slot repair: a start of
-	// merging at S's generation carrying the task, the assignment the merger's phases row names,
-	// and StartOrOwe's needsSlot, and no other mark. It was written before the merger's READY of
-	// two hours ago and never ran, so it holds no lease and was never tried.
 	owed, err := json.Marshal(map[string]any{"op": "start", "tree": r.s.key, "role": string(claim.RoleMerger),
 		"task": cutoverSlotRepairTask(r.s.key), "generation": 1, "phase": string(phase.Merging),
 		"assignment": cutoverAssignment(r.s.key, phase.Merging), "needsSlot": true})
@@ -877,24 +698,14 @@ func (r *cutoverRig) seed(t *testing.T) {
 	exec("the listener's ready report", `insert into listener_reports (project, ready_at) values ($1, now())`, r.project)
 }
 
-// cutoverAssignment is the token legion-v19.57.3 minted onto issue's phases row of the role that
-// works phase p when it started that role on p (0067_phase_assignment), which the role's claim
-// then served. That release minted a random one; any token both sides carry is the same record.
 func cutoverAssignment(issue string, p phase.Phase) string {
 	return string(p) + "-" + issue
 }
 
-// cutoverSlotRepairTask is the task legion-v19.57.3's repair of a slot whose worker held no task
-// (its ResumeSlottedWorker) wrote on a start of issue's merger on merging: that release's resume
-// task, whose title the old record gives as the key. That release's withApprovedHead
-// appends no approved head, since the record holds no review round's approval.
 func cutoverSlotRepairTask(issue string) string {
 	return fmt.Sprintf("Continue %s. Issue: %s. Phase: merging. Resume the existing phase work.", issue, issue)
 }
 
-// startOrOweMark is the slot mark workflow.StartOrOwe writes on a start of merging: the
-// NeedsSlot of the start it queues for the merger of a control issue standing in merging, read
-// back as the repair reads its own (record.Store.RoleRun), in a transaction the test rolls back.
 func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -930,9 +741,6 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	return run.Queued[0].Request.NeedsSlot
 }
 
-// boot runs the daemon on the rig's store until it is stopped or the test ends, with a log of its
-// own, and returns once it answers /healthz. The repair is a boot step before the API serves, so
-// its records are in that log by then. A failed test prints the end of the log of each boot.
 func (r *cutoverRig) boot(t *testing.T) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -946,14 +754,11 @@ func (r *cutoverRig) boot(t *testing.T) {
 	r.daemon = startDaemonLogging(t, r.cfg, r.o, slog.New(slog.NewJSONHandler(logs, nil)))
 }
 
-// await waits for condition within cutoverWait, or what is left of the test binary's own deadline
-// less a second, asking it every cutoverPoll.
 func (r *cutoverRig) await(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	testwait.WithinPolling(t, testwait.Bounded(t, cutoverWait, time.Second), cutoverPoll, what, condition)
 }
 
-// token is role's claim token on issue.
 func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -963,8 +768,6 @@ func (r *cutoverRig) token(t *testing.T, issue string, role claim.Role) claim.To
 	return token
 }
 
-// launches is every launch of token the runtime was asked for from its call since on: a spawn of
-// a new process or a resume of the session the claim kept.
 func (r *cutoverRig) launches(token claim.Token, since int) []fake.Call {
 	calls := r.rt.Calls()
 	var launched []fake.Call
@@ -976,7 +779,6 @@ func (r *cutoverRig) launches(token claim.Token, since int) []fake.Call {
 	return launched
 }
 
-// notStarted holds that token was never launched, why saying why it must not be.
 func (r *cutoverRig) notStarted(t *testing.T, token claim.Token, why string) {
 	t.Helper()
 	if launched := r.launches(token, 0); len(launched) != 0 {
@@ -984,10 +786,6 @@ func (r *cutoverRig) notStarted(t *testing.T, token claim.Token, why string) {
 	}
 }
 
-// connect is the process of issue's merger coming up in its latest launch: it says hello with
-// that launch's boot token, and once the machine has the hello it registers in the session the
-// claim recorded and says ready, as the plugin does. The ready is what gives a relaunched merger
-// its task (workflow's readyWorkerTask), and what a task already pending waits for.
 func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	r.await(t, "a launch of "+issue.key+"'s merger", func() bool {
@@ -1020,11 +818,6 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// relaunchRetired waits until issue's merger has been sent the daemon's own delivery of what its
-// relaunch ended and its claim no longer holds that delivery. The agent answers the prompt's turn
-// and result at once, and a delivery a turn took is retired only once its prompt's result has come
-// (supervise's settle), so the claim then holds nothing, and the turn that confirmed the delivery
-// told the record for good.
 func (r *cutoverRig) relaunchRetired(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	r.await(t, "the relaunch delivery of "+issue.key+"'s merger to have its prompt's result and be retired", func() bool {
@@ -1032,9 +825,6 @@ func (r *cutoverRig) relaunchRetired(t *testing.T, issue cutoverIssue) {
 	})
 }
 
-// holdRelaunchResult has the processes of issue's merger hold the result of each relaunch prompt
-// they are given, once that prompt's turn has started and ended, until the returned release is
-// called or the test ends. It is set before the merger connects.
 func (r *cutoverRig) holdRelaunchResult(t *testing.T, issue cutoverIssue) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -1045,10 +835,6 @@ func (r *cutoverRig) holdRelaunchResult(t *testing.T, issue cutoverIssue) (relea
 	return release
 }
 
-// settled waits until issue's merger has been told something and nothing more is coming for it:
-// no start of it left in the outbox, and its claim idle with no task pending. A start that would
-// give it a second task is one of those two until its prompt is sent, and the agent ends every
-// turn at once, so a task delivered after this shows as a second task or a pending task.
 func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	r.await(t, issue.key+"'s merger to be told its task and hold nothing more", func() bool {
@@ -1060,9 +846,6 @@ func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 	})
 }
 
-// toldOnce holds that issue's merger was given exactly one task over its whole life in this
-// test, and that it is the merging task: the resume task of the phase it holds, as the daemon's
-// engine composes it from the issue as the record holds it now (resumeTaskOf).
 func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	want := resumeTaskOf(t, r.pool, r.engine, issue.key)
@@ -1071,15 +854,6 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// toldOnceWithNews holds that issue's merger was given exactly two tasks over its whole life in
-// this test, in either order: its merging task once, as toldOnce reads it, and once the news of
-// the approved design its phase is owed, which names the command that reads version of the
-// issue's spec. The start the repair owed hands the merger work it was already on, so it carries
-// no news (record.SuperviseRequest.Entry); the reconcile's news-only start
-// (record.SuperviseRequest.News) is what tells it, and the two run in whichever order the
-// outbox's backoff gives them. The daemon's own delivery of a relaunch's record is no task and is
-// not counted (cutoverAgent.told); a news-only start that takes its place carries the record's
-// sentence in front of the news, and is counted as the news.
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
 	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
@@ -1099,9 +873,6 @@ func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version 
 	}
 }
 
-// toldTheQueuedTask holds that issue's merger was given exactly one task over its whole life in
-// this test, and that it is the task of the start the old record queued for it
-// (cutoverSlotRepairTask).
 func (r *cutoverRig) toldTheQueuedTask(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	want := cutoverSlotRepairTask(issue.key)
@@ -1111,7 +882,6 @@ func (r *cutoverRig) toldTheQueuedTask(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// tasks is every task token's processes were given, oldest first (cutoverAgent.told).
 func (r *cutoverRig) tasks(token claim.Token) []string {
 	r.mu.Lock()
 	agents := slices.Clone(r.agents[token])
@@ -1123,8 +893,6 @@ func (r *cutoverRig) tasks(token claim.Token) []string {
 	return told
 }
 
-// relaunchPrompts is every prompt of the daemon's own delivery of a relaunch's record that token's
-// processes were sent, oldest first (cutoverAgent.relaunched).
 func (r *cutoverRig) relaunchPrompts(token claim.Token) []string {
 	r.mu.Lock()
 	agents := slices.Clone(r.agents[token])
@@ -1136,8 +904,6 @@ func (r *cutoverRig) relaunchPrompts(token claim.Token) []string {
 	return sent
 }
 
-// startsQueued is how many starts of role on issue the outbox holds. A finished row is deleted
-// (record.Postgres.FinishOutbox).
 func (r *cutoverRig) startsQueued(t *testing.T, issue string, role claim.Role) int {
 	t.Helper()
 	var queued int
@@ -1148,7 +914,6 @@ func (r *cutoverRig) startsQueued(t *testing.T, issue string, role claim.Role) i
 	return queued
 }
 
-// startWaits is what issue's queued merger start last waited on, "" for none.
 func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
 	t.Helper()
 	var waits string
@@ -1159,9 +924,6 @@ func (r *cutoverRig) startWaits(t *testing.T, issue string) string {
 	return waits
 }
 
-// bootsApplied is how many boots' own facts (intake.DaemonBooted, applied as the daemon's
-// workflowRuntime.booted keys it) the record holds as applied: each is the boot's resume by rule
-// and, through admission's handler beside it, that boot's admission pass.
 func (r *cutoverRig) bootsApplied(t *testing.T) int {
 	t.Helper()
 	var applied int
@@ -1172,21 +934,6 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 	return applied
 }
 
-// releaseAgain has the idle release take issue's pod again, and holds that the release armed no
-// backstop for the merger. The merger's completion stands on its phase row (its READY head)
-// while the issue stays in merging on an open pull request, so it owes its phase nothing, and a
-// release arms no backstop for a released claim that owes nothing and holds no task that no turn
-// has confirmed (dispatch://INFRA-2746 R1, armBackstops): any work it gets later comes as a
-// task or a message of the daemon's, which wakes the pod once it is sent.
-// The release arms its backstops before it forgets its mark (ClearIssueRelease), so once the
-// merger stands suspended by `released` and the mark is gone, every backstop that release arms is
-// in the table. The pass takes a pod whose live claims are idle, have reported since their last
-// turn that they run no background work, and have been quiet for the idle period
-// (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the test writes
-// that report on the issue's claim rows and back-dates the rows past the period, as
-// idle_release_test.go's rig does, and refreshes the listener's ready report, without which the
-// pass releases nothing. It does both at every poll, since a write of the claim's own in between
-// moves the rows forward again.
 func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	ctx := context.Background()
@@ -1221,10 +968,6 @@ func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// matchesTheSelection holds that issue's merger is again one the repair would select, as the
-// repair reads one (workflow's cutoverMergerRepair): the issue in merging on an open pull request,
-// the merger's phase row holding a READY head, its claim suspended by `released`, and no open
-// backstop of it. Without this, a second boot that starts nothing would prove nothing.
 func (r *cutoverRig) matchesTheSelection(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	var stands, pull, head, state, by string
@@ -1243,11 +986,6 @@ func (r *cutoverRig) matchesTheSelection(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-// passedOver holds that the repair passed over issue's merger and that nothing else woke it, why
-// saying why the repair must: what keptItsReady holds, and besides that the merger's claim still
-// stands suspended by by, no start of it is queued, and it was never launched. A repair that
-// selected the merger would queue its start in the fact's own transaction too (workflow's
-// oweCutoverMerger), so it is in the record as soon as the boot serves.
 func (r *cutoverRig) passedOver(t *testing.T, issue cutoverIssue, by supervise.SuspendSource, why string) {
 	t.Helper()
 	r.keptItsReady(t, issue, why)
@@ -1265,13 +1003,6 @@ func (r *cutoverRig) passedOver(t *testing.T, issue cutoverIssue, by supervise.S
 	r.notStarted(t, issue.merger, "the repair must pass over "+why)
 }
 
-// keptItsReady holds that the repair left issue's merger's phase row and issue's messages alone,
-// why saying why it must pass over the merger: the row is still the row the upgrade left
-// (cutoverRig.upgraded), its READY head among it, and no cutover message is queued or posted on
-// issue. A repair that selected the merger would clear its handoff and queue the message, both in
-// the fact's own transaction (workflow's oweCutoverMerger), so each is in the record as soon as the
-// boot serves. It holds of S's merger as well, which the repair passes over and the start the old
-// record queued for it wakes.
 func (r *cutoverRig) keptItsReady(t *testing.T, issue cutoverIssue, why string) {
 	t.Helper()
 	if row, upgraded := r.mergerRow(t, issue), r.upgraded[issue.key]; row != upgraded {
@@ -1283,8 +1014,6 @@ func (r *cutoverRig) keptItsReady(t *testing.T, issue cutoverIssue, why string) 
 	}
 }
 
-// staysReleased holds that role's claim on issue was never launched, has no start queued, and
-// still stands suspended by `released`, why saying why nothing may start it.
 func (r *cutoverRig) staysReleased(t *testing.T, issue string, role claim.Role, why string) {
 	t.Helper()
 	token := r.token(t, issue, role)
@@ -1297,7 +1026,6 @@ func (r *cutoverRig) staysReleased(t *testing.T, issue string, role claim.Role, 
 	}
 }
 
-// cutoverMessagesQueued is how many of the cutover's messages on issue the outbox still holds.
 func (r *cutoverRig) cutoverMessagesQueued(t *testing.T, issue string) int {
 	t.Helper()
 	var queued int
@@ -1308,7 +1036,6 @@ func (r *cutoverRig) cutoverMessagesQueued(t *testing.T, issue string) int {
 	return queued
 }
 
-// cutoverMessages is how many messages the daemon posted on issue that are the cutover's.
 func (r *cutoverRig) cutoverMessages(issue string) int {
 	told := 0
 	for _, write := range r.board.writes() {
@@ -1319,12 +1046,6 @@ func (r *cutoverRig) cutoverMessages(issue string) int {
 	return told
 }
 
-// github is GitHub's REST API for acme/widgets as this test's daemon reads it: each root's pull
-// request, open at its head and mergeable, merged for D, or closed unmerged for C; no reviews and
-// no open pull request in the listing; the repository, with main its default branch, and that
-// branch's ref; and every create of an issue branch answered as GitHub answers a branch that is
-// there already. Anything else is answered 404 and logged, so a read the test did not foresee is
-// named in its output rather than reaching github.com.
 func (r *cutoverRig) github(t *testing.T) string {
 	t.Helper()
 	pulls := map[string]cutoverIssue{}
@@ -1379,7 +1100,6 @@ func (r *cutoverRig) github(t *testing.T) string {
 	}})
 }
 
-// cutoverLogged is every record of a boot's log whose message starts with prefix, oldest first.
 func cutoverLogged(t *testing.T, logs *syncBuffer, prefix string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedLines(t, logs.String(), prefix), func(entry map[string]any) bool {
@@ -1388,7 +1108,6 @@ func cutoverLogged(t *testing.T, logs *syncBuffer, prefix string) []map[string]a
 	})
 }
 
-// cutoverIssues is a record's `issues` attribute as the issue keys it names, in key order.
 func cutoverIssues(value any) []string {
 	listed, _ := value.([]any)
 	keys := make([]string, 0, len(listed))
@@ -1399,7 +1118,6 @@ func cutoverIssues(value any) []string {
 	return keys
 }
 
-// cutoverMethods is how each launch was made, for a failure's text.
 func cutoverMethods(calls []fake.Call) []string {
 	methods := make([]string, 0, len(calls))
 	for _, call := range calls {
@@ -1408,19 +1126,12 @@ func cutoverMethods(calls []fake.Call) []string {
 	return methods
 }
 
-// cutoverStartHold holds the hand-over of the task of each start of one issue's merger
-// (overrides.beforeStartTask) until the test releases it: the start has brought the claim back and
-// read what it holds, and its task reaches the claim's machine only once released. Each row of
-// TestTheCutoverStartsTheMergersTheOldBuildLeftStopped uses it to set when A's merging task reaches
-// the claim, against the turn and the result of the relaunch prompt.
 type cutoverStartHold struct {
 	issue    string
 	released chan struct{}
 	once     sync.Once
 }
 
-// before is the daemon's overrides.beforeStartTask: a start of the held issue's merger waits for
-// the release, or for its lane's context to end; every other start goes on at once.
 func (h *cutoverStartHold) before(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
 	if row.Issue != h.issue || payload.Role != claim.RoleMerger {
 		return
@@ -1431,35 +1142,18 @@ func (h *cutoverStartHold) before(ctx context.Context, row record.OutboxRow, pay
 	}
 }
 
-// release lets the held hand-over go, and every later one through.
 func (h *cutoverStartHold) release() { h.once.Do(func() { close(h.released) }) }
 
-// cutoverAgent is one launch of a claim's process on the daemon's worker stream: the shim and the
-// Oh My Pi behind it, as far as this test needs them. It says hello with the launch's boot token,
-// answers the protocol negotiation and every question about whether a turn is running, records
-// each task it is given (every prompt but the daemon's own delivery of a relaunch's record) and,
-// apart, each prompt of that delivery, and takes each prompt's turn to its end at once, so a task
-// the daemon gives it is over before the next one could arrive and every task it is ever given is
-// one it recorded. Where the rig holds the result of a relaunch prompt (holdRelaunchResult), the
-// agent sends that prompt's turn start and end at once and its result only once the hold is let
-// go, and reads no frame meanwhile. It is the shape of daemon_test.go's shim and
-// wake_wave_refresh_test.go's waveTurn, serving on a goroutine of its own because the daemon
-// prompts it whenever a task reaches its claim.
 type cutoverAgent struct {
-	conn  net.Conn
-	lines *bufio.Reader
-	// resultHeld is what the result of each relaunch prompt waits for, nil for none.
+	conn       net.Conn
+	lines      *bufio.Reader
 	resultHeld <-chan struct{}
-	// mu orders the serving goroutine's writes and its record of prompts against the test's reads.
 	mu         sync.Mutex
 	writer     *shimwire.Writer
 	tasks      []string
 	relaunches []string
 }
 
-// dialCutoverAgent connects a process to the worker stream at address and returns once the
-// daemon has acknowledged its hello with bootToken. resultHeld is what the result of each relaunch
-// prompt the process is given waits for, nil for none.
 func dialCutoverAgent(t *testing.T, address, bootToken string, resultHeld <-chan struct{}) *cutoverAgent {
 	t.Helper()
 	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
@@ -1491,8 +1185,6 @@ func dialCutoverAgent(t *testing.T, address, bootToken string, resultHeld <-chan
 	return a
 }
 
-// serve answers the frames the daemon sends until the connection closes: a shutdown is the
-// process's stop, after which it says nothing more.
 func (a *cutoverAgent) serve() {
 	for {
 		line, err := a.lines.ReadBytes('\n')
@@ -1514,10 +1206,6 @@ func (a *cutoverAgent) serve() {
 			}
 			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
-			// The daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch) is
-			// no task: it tells the relaunched process what its relaunch ended, and a merger
-			// relaunched onto the current plugin is given it at its ready, before any task
-			// (dispatch://INFRA-3276 R3). What this rig counts is the tasks a merger is given.
 			relaunch := (supervise.Delivery{ID: f.DeliveryID}).Relaunch()
 			a.mu.Lock()
 			if relaunch {
@@ -1540,24 +1228,18 @@ func (a *cutoverAgent) serve() {
 	}
 }
 
-// send writes one frame. A write that fails is left to the assertions that follow it, since this
-// runs on the serving goroutine and the test may already be over.
 func (a *cutoverAgent) send(frame shimwire.Frame) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_ = a.writer.WriteFrame(frame)
 }
 
-// told is every task this process was given, oldest first: every prompt but the daemon's own
-// delivery of a relaunch's record.
 func (a *cutoverAgent) told() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.tasks)
 }
 
-// relaunched is every prompt of the daemon's own delivery of a relaunch's record this process was
-// sent, oldest first.
 func (a *cutoverAgent) relaunched() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()

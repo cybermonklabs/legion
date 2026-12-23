@@ -38,25 +38,16 @@ import (
 // session and exits (runRpcMode's end, rpc-mode.ts).
 const DefaultGrace = 5 * time.Second
 
-// abortWait is how long Close waits for the answer to the abort it sends first.
 const abortWait = 2 * time.Second
 
-// maxLine is the longest line the client reads as a frame. Oh My Pi writes no line longer than
-// 1 MiB (MAX_RPC_FRAME_BYTES), an rpc_chunk line under protocol 2 included; a longer line is no
-// frame of the pin's, and is dropped whole.
 const maxLine = 4 << 20
 
-// maxReassembled is the most a frame reassembled from rpc_chunk lines may hold, chunkPayload the
-// most one rpc_chunk line's data may hold, decoded, and maxChunkID the longest chunk id a line may
-// carry (MAX_RPC_REASSEMBLED_BYTES, RPC_CHUNK_PAYLOAD_BYTES, and RpcFrameDecoder.push's
-// `chunkId.length > 128`, rpc-frame.ts at the pin).
 const (
 	maxReassembled = 64 << 20
 	chunkPayload   = 256 << 10
 	maxChunkID     = 128
 )
 
-// stderrKept is how much of the end of Oh My Pi's stderr the client keeps (Stderr).
 const stderrKept = 16 << 10
 
 // ErrExited is the error of a call whose answer never came because Oh My Pi's output ended: the
@@ -109,15 +100,10 @@ type Client struct {
 	exited    chan struct{}
 	closed    chan struct{}
 	closeOnce sync.Once
-	// aborted is whether an abort succeeded (Abort), after which Close sends none of its own.
-	aborted atomic.Bool
-	// chunks is the frame being reassembled from rpc_chunk lines (reassemble); only the goroutine
-	// reading stdout (read) touches it.
-	chunks *chunkedFrame
+	aborted   atomic.Bool
+	chunks    *chunkedFrame
 }
 
-// chunkedFrame is one frame Oh My Pi writes as rpc_chunk lines under protocol 2: its chunk id, how
-// many lines and bytes it has, how many of its lines have been read, and their bytes.
 type chunkedFrame struct {
 	id         string
 	count      int
@@ -149,10 +135,6 @@ func Start(spec Spec) (*Client, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = c.stderr
 	cmd.WaitDelay = procgroup.WaitDelayNow()
-	// stdout is a pipe of the client's own rather than exec's, so Wait never waits on a reader: the
-	// client reads it to its end, which comes once every process holding it has gone. It is made
-	// first and closed again where stdin's pipe cannot be made, so a Start that fails leaves no pipe
-	// of its own open.
 	stdout, writeEnd, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("omprpc: %w", err)
@@ -234,7 +216,6 @@ func (c *Client) Call(ctx context.Context, typ string, args any) (Response, erro
 	}
 }
 
-// command is the frame of the command typ with args's members and a fresh id.
 func (c *Client) command(typ string, args any) (string, []byte, error) {
 	members := map[string]json.RawMessage{}
 	if args != nil {
@@ -259,7 +240,6 @@ func (c *Client) command(typ string, args any) (string, []byte, error) {
 	return id, frame, nil
 }
 
-// forget drops the call id waits on, whose answer no one reads now.
 func (c *Client) forget(id string) {
 	c.mu.Lock()
 	delete(c.pending, id)
@@ -276,7 +256,6 @@ func (c *Client) Send(frame any) error {
 	return c.write(encoded)
 }
 
-// write writes one encoded frame and its newline to Oh My Pi's stdin.
 func (c *Client) write(frame []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -306,12 +285,6 @@ func (c *Client) ExitErr() error {
 // Stderr is the end of what the process wrote on its stderr so far.
 func (c *Client) Stderr() string { return c.stderr.String() }
 
-// exclusiveStop is what the pin writes on stderr as it ends, under OMP_SESSION_EXCLUSIVE=1, a
-// process that would otherwise move its session to a new id because another process writes the
-// session: one that holds the session's lease when this one opens it (it waits for that holder
-// first, SESSION_OPEN_CLAIM_WAIT_MS), or one that changed or replaced its file. The process then
-// writes nothing more of the session and exits 1 (SessionManager's #stopExclusive,
-// session/session-manager.ts at v18.18.6-sami.20261201-121057).
 const exclusiveStop = "OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id"
 
 // SessionHeld says whether the process has exited because another process writes the session it
@@ -347,8 +320,6 @@ func (c *Client) Close() {
 	})
 }
 
-// end is Close's ending of the process, up to the signal that ends it, without waiting for it to
-// be reaped.
 func (c *Client) end() {
 	grace := c.grace
 	select {
@@ -384,42 +355,27 @@ func (c *Client) end() {
 	c.signal(syscall.SIGKILL)
 }
 
-// signal sends sig to the process's group, which holds the started process and every child it
-// started that left no group of its own. A group already gone (fault.ProcKillError's Gone) holds
-// no process left to end, so its ESRCH is not logged.
 func (c *Client) signal(sig syscall.Signal) {
 	if f := fault.ProcKillError(syscall.Kill(-c.cmd.Process.Pid, sig)); f != nil && f.Class != fault.Gone {
 		c.log.Warn("omprpc: signal Oh My Pi's process group", "pid", c.cmd.Process.Pid, "signal", sig.String(), "err", f.Err)
 	}
 }
 
-// wait reaps the process, records how it ended, ends what is left of its group, and closes the
-// output it can no longer write once the pipe's other holders have had WaitDelay to go.
 func (c *Client) wait(done func()) {
 	err := c.cmd.Wait()
 	done()
 	c.mu.Lock()
 	c.waitErr = err
 	c.mu.Unlock()
-	// A child the process left behind in its group holds nothing the client needs.
 	c.signal(syscall.SIGKILL)
 	close(c.exited)
 	select {
 	case <-c.readEnd:
 	case <-time.After(procgroup.WaitDelayNow()):
-		// Something that left the group still holds stdout open: stop reading it.
 		_ = c.stdout.Close()
 	}
 }
 
-// exitError is ErrExited with the end of the process's stderr, and its exit where it has one. It
-// first waits for the process to have exited and been reaped (exited), for at most the bound its
-// command's WaitDelay is set from (procgroup.WaitDelayNow), since stdout's end can come before
-// the last of what the process wrote on stderr is in the client's tail (stderr): cmd.Stderr is no
-// file, so os/exec copies the process's stderr into the tail on a goroutine of its own, and only
-// cmd.Wait waits for that copy to end, so the copy is known to have ended only once Wait has
-// returned (wait, which closes exited after it). A process whose output ended but that has not
-// exited within that bound is answered with what its stderr holds by then, and with no exit.
 func (c *Client) exitError() error {
 	select {
 	case <-c.exited:
@@ -434,8 +390,6 @@ func (c *Client) exitError() error {
 	return ErrExited
 }
 
-// read reads Oh My Pi's stdout to its end, a line at a time, and dispatches each line; at the end
-// it answers every call still waiting with ErrExited and lets the events drain.
 func (c *Client) read() {
 	reader := bufio.NewReaderSize(c.stdout, 64<<10)
 	for {
@@ -466,8 +420,6 @@ func (c *Client) read() {
 	c.wake()
 }
 
-// readLine reads one line, without its newline, into a slice of its own. A line longer than limit
-// is read to its end and dropped: tooLong is true and the line nil.
 func readLine(reader *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
 	for {
 		chunk, err := reader.ReadSlice('\n')
@@ -485,9 +437,6 @@ func readLine(reader *bufio.Reader, limit int) (line []byte, tooLong bool, err e
 	}
 }
 
-// dispatch hands one line to whoever waits for it: a response to its call, the ready frame to
-// Ready, a frame of a type the pin writes to Events, and an rpc_chunk line to the frame it is part
-// of (reassemble), which is dispatched once whole. Anything else is logged and dropped.
 func (c *Client) dispatch(line []byte) {
 	var head struct {
 		Type string `json:"type"`
@@ -519,8 +468,6 @@ func (c *Client) dispatch(line []byte) {
 		delete(c.pending, resp.ID)
 		fenced := ok && resp.Command == "abort"
 		if fenced {
-			// Every frame Oh My Pi wrote before its answer to the abort is queued by now, the aborted
-			// model call's message_end among them (TypeAbortAnswered).
 			c.queue = append(c.queue, Frame{Type: TypeAbortAnswered})
 		}
 		c.mu.Unlock()
@@ -551,14 +498,6 @@ func (c *Client) dispatch(line []byte) {
 	}
 }
 
-// reassemble takes one rpc_chunk line (RpcChunkFrame, rpc-types.ts at the pin): the chunk id of
-// the frame it is part of, its index among the frame's count of lines, the frame's byteLength, and
-// its part of the frame's bytes in base64. Lines come in order, from index 0, with nothing between
-// them (encodeChunkedRpcFrames, rpc-frame.ts at the pin); once the last has come, the bytes are the
-// frame, which is dispatched as a line of its own. A line that breaks that order or the bounds
-// (maxReassembled, chunkPayload, maxChunkID) drops the frame being reassembled, logged, as Oh My
-// Pi's own reader refuses such a sequence; an index-0 line while a frame is being reassembled drops
-// that frame, logged, and opens its own.
 func (c *Client) reassemble(line []byte) {
 	var chunk struct {
 		ChunkID    string `json:"chunkId"`
@@ -613,7 +552,6 @@ func (c *Client) reassemble(line []byte) {
 	c.dispatch(frame.data)
 }
 
-// wake tells pump the queue changed.
 func (c *Client) wake() {
 	select {
 	case c.notify <- struct{}{}:
@@ -621,8 +559,6 @@ func (c *Client) wake() {
 	}
 }
 
-// pump moves queued frames to Events, one at a time, and closes it once the output has ended and
-// the queue is empty, or once Close has returned, whatever is left unread then dropped.
 func (c *Client) pump() {
 	defer close(c.events)
 	for {
@@ -652,7 +588,6 @@ func (c *Client) pump() {
 	}
 }
 
-// clip is a line as a log line shows it: at most its first 512 bytes.
 func clip(line []byte) string {
 	const shown = 512
 	if len(line) > shown {
@@ -661,7 +596,6 @@ func clip(line []byte) string {
 	return string(line)
 }
 
-// tail keeps the last limit bytes written to it, and never holds more than limit bytes.
 type tail struct {
 	mu    sync.Mutex
 	limit int

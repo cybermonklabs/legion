@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// namespaceHelperEnv marks the test binary re-executed as the PID 1 launcher below: TestMain
-// leaves such a child the environment its test hands it (helperChildVariables).
 const namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
 
 // This helper runs the real launcher as PID 1, without a Docker daemon or a model process.
@@ -50,18 +48,12 @@ func TestLauncherPIDOneHelper(t *testing.T) {
 	}
 }
 
-// pidNamespace is the sudo argv prefix that runs a command as PID 1 of a PID namespace of its own,
-// with that namespace's own /proc, as this user: the shape of a pod's container, whose /proc lists
-// the container's few processes and whose first process adopts every orphan. A machine that
-// cannot make one skips the test, and CI, which can, fails it instead.
 func pidNamespace(t *testing.T) []string {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("PID namespace launcher proof requires Linux")
 	}
 	prefix := []string{"-n", "unshare", "--pid", "--fork", "--mount-proc", "--kill-child", "--setuid", strconv.Itoa(os.Getuid()), "--setgid", strconv.Itoa(os.Getgid())}
-	// The probe is killed at the end of its testwait span (testwait.Context), and a probe killed so
-	// fails the test by name, not a skip: it answers in milliseconds where the prerequisite holds.
 	ctx := testwait.Context(t)
 	probe := exec.CommandContext(ctx, "sudo", append(append([]string{}, prefix...), "/bin/true")...)
 	if output, err := probe.CombinedOutput(); err != nil {
@@ -76,22 +68,8 @@ func pidNamespace(t *testing.T) []string {
 	return prefix
 }
 
-// pidOneHelperEnv marks the test binary re-executed as PID 1 of a PID namespace of its own by
-// runAsPIDOne: TestMain leaves such a child the environment its test hands it
-// (helperChildVariables), and each helper it runs returns at once without it.
 const pidOneHelperEnv = "LEGION_LAUNCHER_PID_ONE_HELPER"
 
-// runAsPIDOne runs the test binary's helper test as PID 1 of a PID namespace of its own
-// (pidNamespace), with only the test's own PATH, where its jj and git are, and pidOneHelperEnv in
-// its environment, fails t unless the helper ran and passed, and answers what it printed. The
-// helper's own deadline is reentrySpan from now, or this test's less helperDeadlineGap where that
-// is sooner, so a helper whose wait gives up near its deadline (reaperBound) prints why and ends,
-// and this test then still has that gap for its own cleanups before its alarm. When what ran
-// before it left the helper less than helperLeastTime, t fails by name and no helper starts: one
-// would reach its own alarm before its bounds could give up. The wait for the helper has no span
-// of its own: the helper's own alarm ends it. Its backstop, 30 s before this test's deadline,
-// comes after the helper's own deadline, so it never cuts the helper's report short; at the
-// backstop sudo is sent SIGTERM, and 10 s later the wait returns whatever sudo does (WaitDelay).
 func runAsPIDOne(t *testing.T, helper string) string {
 	t.Helper()
 	prefix := pidNamespace(t)
@@ -123,17 +101,8 @@ func runAsPIDOne(t *testing.T, helper string) string {
 	return string(output)
 }
 
-// helperDeadlineGap is how much sooner than its test a helper of runAsPIDOne reaches its own
-// deadline: the time the test has, once a helper that gave up has ended, for its own cleanups. On
-// this dev box the removal of a tree of ten workspaces of real git and jj, built for a helper, took
-// 17.3 s at a one-minute load of about 1,100 on 288 CPUs (2026-11-22), and more than 15 s in a
-// helper's cleanup at a load of about 760 the day before; a minute is more than twice the most
-// seen.
 const helperDeadlineGap = time.Minute
 
-// helperLeastTime is the least a helper of runAsPIDOne starts with before its own deadline: its
-// waits on the reaper give up 30 s before that deadline (reaperBound), and a wait for an install
-// 15 s before it, so a helper with less would reach its own alarm before either could say why.
 const helperLeastTime = 45 * time.Second
 
 func namespaceRig(t *testing.T, grace time.Duration) *rig {
@@ -169,10 +138,6 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	}()
 	t.Cleanup(func() {
 		g.cancel()
-		// No bound of the case's own on the launcher's end (reentry): one that does not stop after
-		// its context ended is ended by its own -test.timeout, with its alarm's goroutine dump in
-		// its output, and its namespace with it. A case that took the launcher's return itself
-		// leaves the channel closed (rig.result), with nothing left to read here.
 		if err, ok := <-g.result; ok && err != nil {
 			t.Errorf("PID 1 launcher exited: %v (one that did not stop after its context ended ends at its own deadline, its panic below)\n%s", err, output.String())
 		}
@@ -221,11 +186,6 @@ func TestPIDOneLauncherReapsOrphansWhileRoleStaysResident(t *testing.T) {
 	g := namespaceRig(t, 2*time.Second)
 	marker := filepath.Join(t.TempDir(), "orphan")
 	resultFile := filepath.Join(t.TempDir(), "reaped")
-	// The role waits for the orphan to be reaped rather than for a count of its own: a loop of
-	// 500 × 0.01 s read a slow machine as a launcher that never reaped (the orphan still there
-	// after 5 s), and the wait for the marker this writes is the test binary's own
-	// (published → waitBound). A launcher that never reaps leaves the marker unwritten, and
-	// that wait fails by name.
 	script := `/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
 while [ ! -s "$ORPHAN" ]; do /bin/sleep 0.01; done
 read pid unused < "$ORPHAN"
@@ -250,10 +210,6 @@ func TestPIDOneLauncherUsesConfiguredShutdownGrace(t *testing.T) {
 		grace    time.Duration
 		graceful bool
 	}{
-		// The graceful row's trap sleeps 1.2 s and then writes; its grace leaves room for the
-		// signal's delivery and the start of /bin/sleep and printf under parallel tests and the race
-		// step's other packages. The launcher returns once the shell exits, so a passing row spends
-		// none of it.
 		{"graceful", 10 * time.Second, true},
 		{"deadline", 50 * time.Millisecond, false},
 	} {
@@ -271,10 +227,6 @@ while :; do /bin/sleep 600 & wait; done
 			}
 			published(t, ready)
 			g.cancel()
-			// No span of the case's own on the launcher's exit, as namespaceRig's cleanup has none: a
-			// launcher that does not stop after its context ended is ended by its own -test.timeout
-			// (reentry), and this read then takes that exit's error. A fixed 5 s read a slow
-			// machine's shutdown as a launcher over its budget.
 			if err, ok := <-g.result; !ok {
 				t.Fatal("the launcher's result was taken before this test read it")
 			} else if err != nil {

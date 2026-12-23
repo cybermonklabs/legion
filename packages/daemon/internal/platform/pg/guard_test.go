@@ -46,9 +46,6 @@ func TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard(t *testi
 		t.Fatalf("exec while holding a connection = %v, want ErrNestedAcquire", err)
 	}
 
-	// Envoy's store from its source: the non-test files the go command builds, chosen by their build
-	// constraints (go/build's ImportDir), their imports, and the names they declare at package level,
-	// which are its package scope. It runs no go command, so it compiles nothing.
 	dir := testcheckout.In(t, "../../../../envoy/internal/dispatch/store")
 	store, err := gobuild.ImportDir(dir, 0)
 	if err != nil {
@@ -66,8 +63,6 @@ func TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard(t *testi
 	}
 }
 
-// packageScope is the names the files of dir declare at package level: each constant, variable,
-// type and function, a method aside, which a type check puts in the package's scope.
 func packageScope(dir string, files []string) (map[string]bool, error) {
 	declared := make(map[string]bool)
 	fset := token.NewFileSet()

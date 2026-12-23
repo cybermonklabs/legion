@@ -46,25 +46,9 @@ const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 // projectReleaser): one release per process, its record in the daemon's database, and the answers
 // of the roles it asked.
 type ProjectRelease interface {
-	// Start starts the release with bound, or the daemon's pod_update_grace_minutes when bound
-	// is zero, or runs a dry run of it. While a release of this process runs, or after it finished,
-	// it starts nothing and answers that release with started false, a dry run's included, whether
-	// or not a pause holds the project: no pause commits while that release runs. Otherwise a dry
-	// run answers its report with started false. A runtime that runs no pod answers
-	// ErrProjectReleaseRunsNoPod, and a daemon that runs no workflow ErrProjectReleaseRunsNoWorkflow.
-	// A pause that holds the project — the project paused, or a pod a pause stopped still held —
-	// answers every other start a *store.ProjectPausedError, a dry run's included, before anything
-	// of the release acts.
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
-	// Read is the newest release of the project as its record holds it, and whether one ran.
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
-	// AskRound is the round the running release's asks name ("release:<id>"), "" while none runs.
 	AskRound() string
-	// Answer records the answer of token's claim to the running release's ask: the claim's
-	// session and generation must be the ones the claim holds now (claim.SameAgentRefusal,
-	// claim.StaleGeneration), and the claim must be one the release asked. It records the
-	// answer's time on the release and asks the machine nothing. An answer that comes once the
-	// bound of the claim's pod has passed is accepted and not recorded (ReleasedAsk).
 	Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error
 }
 
@@ -292,13 +276,6 @@ func (r ProjectReleaseResult) Listed() ProjectReleaseResult {
 	return r
 }
 
-// startProjectRelease is `POST /legion/v1/operator/project/release`: 202 with the release's record
-// once it is recorded, 200 with the report of a dry run, and 200 with this process's release, which
-// starts nothing, once one ran here. A bound that is no positive Go duration is refused 400 before
-// anything starts, and, while a pause holds the project, a release or a dry run of a process that
-// ran none 409 PROJECT_PAUSED (releasePausedFailure). Its answer is the `legion` command's, which
-// no plugin parses (answerUnparsed, writeUnparsedAnswer), as the operator's pause's is; every
-// refusal is AnswerRefusal.
 func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	if s.projectRelease == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the project release is not served by this daemon")
@@ -347,16 +324,6 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, view)
 }
 
-// releasePausedFailure is the refusal of a project release a pause holds (store.ProjectPausedError):
-// PROJECT_PAUSED, naming the pause that stands where one does, and each pod a pause still holds
-// with its claims stored suspended by `released`. Its sentence says why the
-// release waits — it reads a pod in which no role runs only through the pod's launcher, which does
-// not count every commit its roles did not push, and deletes it with no role asked to push — that
-// nothing was recorded, stopped or deleted, and how an operator ends each hold: the resume of the
-// project, then `legion claims resume --claim <token>` of one role of each held pod, whose ready
-// ends that pod's hold. It says too that a hold ends with no role resumed where nothing needs the
-// pod after the resume and the release of a pod no claim owns, or an update round, deletes the pod
-// (store.PausePodHoldDeleted).
 func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
 	body := PauseFailure{Failure: Failure{Code: projectPaused}}
 	var why []string
@@ -399,9 +366,6 @@ func heldPodClaimsWords(claims []claim.Token) string {
 	return "resume one of " + strings.Join(tokens, ", ")
 }
 
-// readProjectRelease is `GET /legion/v1/operator/project/release`: 200 with the newest release of
-// the project, its progress while it runs and its result once it finished, and 404 when none ran.
-// Its answer is the `legion` command's, as startProjectRelease's is.
 func (s *server) readProjectRelease(w http.ResponseWriter, r *http.Request) {
 	if s.projectRelease == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the project release is not served by this daemon")

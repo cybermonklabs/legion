@@ -13,26 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the steps after a give-up: in an issue pod, a guard that gave a rise up acts again,
-// while the reading stays at or above the mark, at each reading 1% of the limit or more above the
-// lowest reading since the give-up. It ends, in this order, the first of its present order of ends
-// where what it may end holds the floor; else the process it may end that grew the most since the
-// give-up, by 1% of the limit or more (rule=since-stop); else a role's grown agent (rule=agent);
-// and else it gives the rise up again and measures the next step from that reading (actAfterStop).
-// The pod's limit is stepLimit, whose 1% is a whole number of the kB a meminfo reading gives.
-
-// stepLimit is the limit these tests give their pod, 4000 MiB: at harnessStart's settings its
-// mark is 3400 MiB, its band starts at 3000 MiB, its floor is 400 MiB and its urgent share is 3700
-// MiB, and 1% of it, the step after a give-up, is oneStep.
 const stepLimit = 4000 * mib
 
-// oneStep is 1% of stepLimit, 40 MiB exactly.
 const oneStep = stepLimit / 100
 
-// afterGiveUp is an issue pod's guard over pod, at stepLimit and classified by classify, whose first
-// reading, 3500 MiB, gave the rise up with reason nothing to end, what it may end holding less than
-// the floor: it fails the test unless that reading ended nothing and wrote the one stopped line.
-// before has the harness set up before the guard runs.
 func afterGiveUp(t *testing.T, pod *fakePod, classify Classifier, before func(h *harness)) *harness {
 	t.Helper()
 	pod.setLimit(strconv.FormatUint(stepLimit, 10))
@@ -46,20 +30,15 @@ func afterGiveUp(t *testing.T, pod *fakePod, classify Classifier, before func(h 
 	return h
 }
 
-// stepCommand is a process of pid, a child of the agent, that the guard may end, holding anon bytes.
 func stepCommand(pid int, anon uint64) fakeProcess {
 	return fakeProcess{pid: pid, ppid: 100, args: []string{"python3", "work" + strconv.Itoa(pid) + ".py"}, anon: anon}
 }
 
-// garbleStat writes pid's stat as one that does not parse, so a scan counts pid unread and lists no
-// process, no start time, under it (Table.unread), until the process is written again.
 func garbleStat(pod *fakePod, pid int) {
 	pod.t.Helper()
 	pod.writeWhole(filepath.Join(pod.proc, strconv.Itoa(pid), "stat"), strconv.Itoa(pid)+" no command name\n")
 }
 
-// loopReads counts the smaps reads of reads that the guard's loop made (size), its assessments'
-// among them, and not a scan of every process.
 func loopReads(reads []smapsReadAt) int {
 	n := 0
 	for _, r := range reads {
@@ -70,16 +49,12 @@ func loopReads(reads []smapsReadAt) int {
 	return n
 }
 
-// readAndTick sets the pod's reading to anon and lets h's guard take it.
 func readAndTick(h *harness, anon uint64) {
 	h.t.Helper()
 	h.pod.setAnon(anon)
 	h.tick()
 }
 
-// requireSinceStopKill fails unless h's guard's kill i is of pid, a command of the role tester, at
-// size and reading, by the rule of what grew since the give-up: its ended line names
-// rule=since-stop with the reading's sizes, and its report carries the guard's own cause.
 func requireSinceStopKill(h *harness, i, pid int, size, reading uint64) {
 	h.t.Helper()
 	requireChosenKill(h, i, pid, "tester", size, reading, ruleSinceStop, shimwire.MemoryKillCauseGuard)
@@ -273,8 +248,7 @@ func TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead(t *testing.T) {
 // guard ends pid 301.
 func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessUnreadAtTheGiveUp(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// unread makes fp, pid 500, unread at the give-up.
+		name   string
 		unread func(pod *fakePod, fp fakeProcess)
 	}{
 		{"its smaps unread at the give-up", func(pod *fakePod, fp fakeProcess) {
@@ -307,8 +281,7 @@ func TestMemoryGuardAfterAGiveUpGivesNoBaseToAProcessUnreadAtTheGiveUp(t *testin
 // new process has no base, and the guard ends pid 300.
 func TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// unread makes fp, pid 500, unread at the give-up.
+		name   string
 		unread func(pod *fakePod, fp fakeProcess)
 		ended  int
 		size   uint64
@@ -440,8 +413,6 @@ func TestMemoryGuardAfterAGiveUpGivesUpAgainWhereOnlySparedMemoryGrew(t *testing
 	var reads func() []smapsReadAt
 	h := afterGiveUp(t, pod, protect("tester", 100), func(h *harness) { reads = recordReads(h) })
 	firstStop := stamp(h.clock.Now())
-	// stepReads answers whether the reading the agent holds anon at, the pod at reading, read smaps
-	// on the guard's loop.
 	stepReads := func(anon, reading uint64) bool {
 		t.Helper()
 		pod.resize(&spared, anon)
@@ -526,11 +497,9 @@ func TestMemoryGuardAfterAGiveUpKeepsNoSizeOfAStepWhoseKillIsNotSent(t *testing.
 	h := afterGiveUp(t, pod, protect("tester", 100), func(h *harness) {
 		h.signal.onOpen = func(pid int) {
 			if pid == grown.pid {
-				// Pid 301 ends between the step's assessment and its kill.
 				pod.remove(pid)
 			}
 		}
-		// A killed process lingers until the test has it exit.
 		h.signal.onKill = func(int) bool { return false }
 	})
 	giveUp := h.g.stop.table

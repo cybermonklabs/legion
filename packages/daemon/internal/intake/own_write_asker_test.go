@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownWriteIssue is the issue these tests write the status of.
 const ownWriteIssue = "LEGION-208"
 
-// ownWriteRig applies facts of ownWriteIssue through ApplyFact, each under an id of its own, to a
-// handler that keeps every fact it is given, and reads the rows of the daemon's fenced status
-// writes (own_write_askers) the store holds of the issue.
 type ownWriteRig struct {
 	t     *testing.T
 	pool  *store.Pool
@@ -37,8 +33,6 @@ func newOwnWriteRig(t *testing.T) *ownWriteRig {
 	return &ownWriteRig{t: t, pool: testpg.ForProject(migratedPool(t)).(*store.Pool)}
 }
 
-// record records write before its Dispatch write goes, as its writer does
-// (record.Store.RecordOwnWriteAsker), and fails the test unless it was recorded.
 func (r *ownWriteRig) record(write record.OwnWriteAsker) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -52,8 +46,6 @@ func (r *ownWriteRig) record(write record.OwnWriteAsker) {
 	}
 }
 
-// apply applies fact and answers the issue fact the handlers were given in its place, failing the
-// test where they were given none.
 func (r *ownWriteRig) apply(fact Fact) DispatchIssue {
 	r.t.Helper()
 	r.facts++
@@ -70,8 +62,6 @@ func (r *ownWriteRig) apply(fact Fact) DispatchIssue {
 	return r.seen[len(r.seen)-1]
 }
 
-// rows is each row the store holds of the issue, by its reading, as its reading, status, requester
-// and person.
 func (r *ownWriteRig) rows() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select row(reading_seq, status, requester, person)::text from own_write_askers where issue = $1 order by reading_seq`, ownWriteIssue)
@@ -85,21 +75,15 @@ func (r *ownWriteRig) rows() []string {
 	return held
 }
 
-// routeWrite is a route's status write of the issue to status at reading, asked by requester and
-// person, under a key of its own.
 func routeWrite(reading int64, status string, requester claim.Role, person string) record.OwnWriteAsker {
 	return record.OwnWriteAsker{Issue: ownWriteIssue, ReadingSeq: reading, Status: status, Requester: requester, Person: person,
 		Operation: "legion:set_status:" + ownWriteIssue + ":" + string(requester) + person}
 }
 
-// daemonWrite is the daemon's own status write of the issue to status at reading, which no caller
-// asked for, as an outbox row records it.
 func daemonWrite(reading int64, status string) record.OwnWriteAsker {
 	return record.OwnWriteAsker{Issue: ownWriteIssue, ReadingSeq: reading, Status: status, Operation: "legion:outbox:9"}
 }
 
-// echoOf is the event the daemon's own status write of the issue to status makes at seq, as the
-// Dispatch consumer decodes it: the daemon's own actor, and no asker.
 func echoOf(seq int64, status string) DispatchIssue {
 	return DispatchIssue{Key: ownWriteIssue, Seq: seq, Type: "issue.updated", Status: status, DaemonActor: true, ResolvedRepo: "acme/widgets"}
 }
@@ -142,10 +126,8 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 		rows    []record.OwnWriteAsker
 		applied int64
 		fact    DispatchIssue
-		// log is the issue facts of the event log after the earliest row's reading, the event
-		// itself among them, where the event must wait for the log to settle an earlier write.
-		log  []DispatchIssue
-		want want
+		log     []DispatchIssue
+		want    want
 	}{
 		{name: "the echo of the controller's write at the sequence after its reading", rows: []record.OwnWriteAsker{routeWrite(4, "todo", claim.RoleController, "")},
 			fact: echoOf(5, "todo"), want: want{requester: claim.RoleController, move: true}},
@@ -478,8 +460,7 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 		name    string
 		rows    []record.OwnWriteAsker
 		through int64
-		// held is the reading of the write the listing waits for, 0 for none.
-		held int64
+		held    int64
 	}{
 		{name: "a listing at the write's own reading", rows: []record.OwnWriteAsker{controller}, through: 6},
 		{name: "a listing one past the write's reading", rows: []record.OwnWriteAsker{controller}, through: 7, held: 6},

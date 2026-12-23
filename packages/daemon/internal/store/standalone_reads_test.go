@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sentStatements records every statement a pool's connections send (pgx.QueryTracer).
 type sentStatements struct {
 	mu  sync.Mutex
 	sql []string
@@ -62,7 +61,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
 			return err
 		}},
-		// The reads that run through ReadOnly, the one form of a standalone read.
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
 			return err

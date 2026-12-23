@@ -230,12 +230,6 @@ func TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds(t *testing.T)
 	}
 }
 
-// roundOverAConfirmedPodAStopCovers is the round of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
-// the controller's round over P, live in the implementer and the tester, keeps P over its read
-// that found no reader (controllersRoundOverRead); the implementer's turn ends that keep's
-// decline, so the next round's ask reaches its session, and a person confirms; with stop, a stop
-// of the tester in P is recorded after the confirmation. The controller then asks for the round
-// again, and both roles answer it.
 func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	t.Helper()
 	const implementer, tester = claim.RoleImplementer, claim.RoleTester
@@ -268,12 +262,6 @@ func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
 }
 
-// launchOverAConfirmedPodAStopCovers is the launch of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
-// the tester, which the daemon released before the controller's round over P asked it, is
-// launched into P, which no role process runs in (launchRoundOverRead's round), and the launch
-// reads the round (roundPodEndsAtLaunch). Before it, a decline of P that no path can read stands,
-// with its record, as a keep of P records it, and a person confirms; with stop, a stop of the
-// implementer in P is recorded after the confirmation.
 func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	t.Helper()
 	const launching = claim.RoleTester
@@ -322,18 +310,10 @@ func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
 }
 
-// replacementAsked is whether the runtime was asked to replace the round's pod, whatever it
-// answered: through a process, by issue, or at a launch, and refused by the last word or not.
 func (r *podUpdateRig) replacementAsked() bool {
 	return len(r.podDeletions())+len(r.rt.CallsOf("ReplacePodNotDue"))+len(r.byIssueAsks()) > 0
 }
 
-// wantKeptOverAStopAndAConfirmation holds the rig to the round's keep of P over its read that
-// found no reader, while a recorded stop covers P and the person's confirmation confirmed holds
-// (keepPodForRound): one keep line of a stopped pod that no path can read, naming P and the cause
-// pause_stopped_round_keep; the decline of P that no path can read written again since version,
-// with the one record of P's reads; no replacement recorded, fenced or asked of the runtime; and
-// the confirmation unused.
 func (r *podUpdateRig) wantKeptOverAStopAndAConfirmation(version string, confirmed int64) {
 	r.t.Helper()
 	if kept := loggedMessages(r.t, r.logs.String(), noReaderStoppedKeptLine); len(kept) != 1 || kept[0]["pod"] != podUpdatePod ||

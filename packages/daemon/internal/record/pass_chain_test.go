@@ -41,8 +41,6 @@ func TestOnePassWalksOneChain(t *testing.T) {
 	}
 }
 
-// aboveRead is a store whose read of the records above a pass (AncestorsOf) answers above, and
-// whose every other read is the store's own.
 type aboveRead struct {
 	Store
 	above []Issue
@@ -52,7 +50,6 @@ func (s aboveRead) AncestorsOf(context.Context, pgx.Tx, string, []string) ([]Iss
 	return s.above, nil
 }
 
-// allocated is the bytes the heap gave out while do ran.
 func allocated(do func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -74,15 +71,15 @@ func allocated(do func()) uint64 {
 // adds one chain: a line and a held list that each build their own bring the pass to three.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	const (
-		started      = "LEGION-960" // a root in implementing, filed under a done issue
-		held         = "LEGION-961" // a root held before its retro
-		filedUnder   = "LEGION-962" // the done issue the started root was filed under
-		startedChild = "LEGION-963" // filed under the started root, never released
-		heldChild    = "LEGION-964" // filed under the held root, never released
-		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
-		merging      = "LEGION-966" // a member of that tree in merging, so accepted
-		doneParent   = "LEGION-967" // done under the merging member: a record above the pass
-		readyChild   = "LEGION-968" // admitted under the done parent
+		started      = "LEGION-960"
+		held         = "LEGION-961"
+		filedUnder   = "LEGION-962"
+		startedChild = "LEGION-963"
+		heldChild    = "LEGION-964"
+		acceptedRoot = "LEGION-965"
+		merging      = "LEGION-966"
+		doneParent   = "LEGION-967"
+		readyChild   = "LEGION-968"
 		aboveRecords = 4000
 	)
 	ctx := context.Background()
@@ -109,7 +106,6 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
-		// The merging ancestor's tree runs under an open gate, so the child is eligible.
 		for _, issue := range tree {
 			seedAt(t, tx, issue, issue.Phase)
 		}
@@ -126,7 +122,6 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
 				return
 			}
-			// The line is handed the children-first waits as blockers.JudgeLine hands them on.
 			facts.ChildWaits = ChildWaitsOf(facts)
 			line, dropped = Waiting(issues, nil, facts)
 			heldRows = HeldList(issues, nil, line, dropped, facts)

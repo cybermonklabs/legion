@@ -12,60 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The publication of an issue's role sessions to Dispatch is an outbox row the daemon's board lane
-// runs (record.RoleHoldersPublish, PUT /api/v2/issues/{key}/role-holder-session-set), and it reads from the
-// claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole): a
-// claim the idle release suspended is in it, and so is one the project release stopped. Once the
-// daemon has turned the publication on
-// (PublishRoleHolders), the claim write that changes the session holding a role queues it in that
-// write's own transaction (putClaim), where every write of a claim's state and session converges,
-// so the change and the obligation to publish it commit together or not at all: no change of a
-// holder stands that nothing owes a publication, and a write the store refused leaves neither. An
-// end whose own write failed with an error the machine owes is published when the repair that
-// makes it good lands, whichever decision makes it. An end whose write the store refused is not
-// made: the machine reads the claim again from the store and builds itself again over that row
-// (supervise's settleRefusal), so its memory, the store and so Dispatch's set all keep the claim
-// holding its role.
-//
-// A phase worker's entry that moves the step's worker to a different claim queues one too, through
-// the daemon's workflowRuntime.enqueueRoleHolders inside the fact's transaction (workflow's enter,
-// Config.PublishRoleHolders), so Dispatch's fold reaches the claim that works the step now.
-//
-// The row is keyed by the issue, so it is queued only for an issue of the claim's own project
-// (claim.KeyOfProject): a claim of another project's issue, which the operator's spawn makes under
-// this project's token, queues none, since only that project's daemon runs a row keyed by its
-// issue, against its own claims (queuesRoleHolders, EnqueueRoleHolders).
-
-// roleHoldersPublishKind is record.OutboxKindRoleHoldersPublish. This package cannot import record,
-// whose tests import this package, so the name is written here once, and role_holders_test.go reads
-// every row this package queues back through record's decoder, which holds the two to one.
 const roleHoldersPublishKind = "role_holders_publish"
 
-// queueAgainLeaseSQL is record's queueAgainLeaseSQL, the lease_token an upsert writes over the row
-// it queues again: an unleased row stays unleased, and a leased one keeps its run's token with
-// record's queuedAgainMark after it, once. This package cannot import record, so the mark is written
-// here once, and record's outbox_queued_again_test.go holds the two to one by running record's
-// renewal, finish and retry over a row this package queued again.
 const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%+queued-again'
 			then outbox.lease_token else outbox.lease_token || '+queued-again' end`
 
-// roleHoldersPublishPayload is the payload of that row, record.RoleHoldersPublish's shape: the
-// issue alone, since the executor reads the set when the row runs.
 type roleHoldersPublishPayload struct {
 	Issue string `json:"issue"`
 }
 
-// holdsIssueRole is whether c's session can hold a role of an issue at all: a claim on no issue
-// holds none, and neither does the project's controller.
 func holdsIssueRole(c supervise.Claim) bool {
 	return c.Issue != "" && c.Role != claim.RoleController
 }
 
-// roleHolder is the session a claims row names as the holder of its role: its session while its
-// state and suspension source hold the role (supervise.HoldsRole), "" otherwise. It is the row's
-// part of what a publication sends (record.Postgres.RoleHolders, which reads the same rule), so a
-// write that moves the claim between two states that both hold the role, such as the idle
-// release's suspension and the launch that resumes its session, changes no holder.
 func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session string) string {
 	if !supervise.HoldsRole(state, by) {
 		return ""
@@ -135,19 +94,10 @@ func (s *Store) PublishRoleHolders(woken func(issue string)) {
 	s.roleHoldersQueued.Store(&woken)
 }
 
-// queuesRoleHolders is whether a write of claim c can queue a role-holder publication at all: the
-// daemon has turned the publication on (PublishRoleHolders), c's session can hold a role of an
-// issue (holdsIssueRole), and that issue is of c's own project (claim.KeyOfProject), whose row of
-// the issue this daemon's outbox runs. None depends on the stored row, so putClaim reads it before
-// it locks that row (putClaim), and a write for which it is false neither reads the stored holder
-// for it nor writes the publication's row.
 func (s *Store) queuesRoleHolders(c supervise.Claim) bool {
 	return s.roleHoldersQueued.Load() != nil && holdsIssueRole(c) && claim.KeyOfProject(c.Project, c.Issue)
 }
 
-// wakeRoleHolders tells the daemon's wake (PublishRoleHolders) issue, whose publication a claim
-// write queued, once that write's transaction has committed: the hook putClaim registers, the one
-// wake of that publication.
 func (s *Store) wakeRoleHolders(issue string) {
 	if woken := s.roleHoldersQueued.Load(); woken != nil {
 		(*woken)(issue)

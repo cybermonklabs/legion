@@ -25,9 +25,6 @@ func ChildCycleReason(child, ancestor string) string {
 	return fmt.Sprintf("%s is blocked_by %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off", child, ancestor)
 }
 
-// childCycleSentences is ChildCycleReason's sentence for each of open whose own blocked_by link
-// names an issue above it (record.OpenChild.Cycle), in order, each led by a space and ended by a
-// full stop, as the children-first and the awaiting_children notices append them; "" for none.
 func childCycleSentences(open []record.OpenChild) string {
 	var sentences strings.Builder
 	for _, child := range open {

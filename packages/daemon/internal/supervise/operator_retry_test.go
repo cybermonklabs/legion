@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// subArchitectClaim is an architect of a child issue of the tree: an architect whose claim a stop
-// may end, since only the tree's root ends with its tree.
 func subArchitectClaim() Claim {
 	c := rootClaim()
 	c.Token, c.Issue, c.Role = "legion-LEGION-209-architect", "LEGION-209", claim.RoleArchitect

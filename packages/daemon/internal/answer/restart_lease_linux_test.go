@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// holdLease takes session's lease in home as another Oh My Pi running there would on a files
-// store: an OFD write lock on the whole of the session's lock file under home's
-// .omp/run/session-owners, a directory only its owner may enter (sessionLeasePath in
-// session/session-storage.ts at the pin; its lock file is the path `.lock` added). The lock is held
-// until the test ends.
 func holdLease(t *testing.T, home, session string) {
 	t.Helper()
 	dir := filepath.Join(home, ".omp", "run", "session-owners")

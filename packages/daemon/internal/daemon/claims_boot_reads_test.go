@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// projectHistory is pgplan's history of other issues and trees (pgplan.HistoryFixture), and with
-// poisoned its poison (pgplan.PoisonClaims), spelled for cfg's project rather than LEGION: tokens
-// legion-<project>-<project>-<n>-<role>, issue and tree keys <PROJECT>-<n> from 1000 up. A test
-// config names a project of its own (testConfig), so the history is the daemon's own project's.
 func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -40,7 +36,6 @@ func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 		"'legion'", "'"+project+"'", "'LEGION-'", "'"+cfg.Project+"-'").Replace(sql)
 }
 
-// seedProjectHistory writes projectHistory to cfg's database.
 func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -54,7 +49,6 @@ func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	}
 }
 
-// countReads is how many of reads were sent by key's method.
 func countReads(reads []claimsRead, key string) int {
 	n := 0
 	for _, read := range reads {
@@ -194,7 +188,6 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	}
 	seedProjectHistory(t, cfg, true)
 
-	// A live claim the store holds and no machine does: its row is written straight to the store.
 	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)

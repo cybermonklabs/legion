@@ -21,15 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// While the project is paused the loop answers as it does while the project runs, posts the reply
-// and counts its cost in the day's spend; the answer's tools run their reads and refuse every
-// write; and a model call the provider fails keeps its question for the resume. Each test runs the
-// loop with the project paused, so each fails with a pause gate in the loop that starts no answer,
-// stops one in flight and posts nothing until the resume.
-
-// countingTool is the rig's gh tool, recording the arguments of each call an answer runs through
-// it, each answered with PR 7's state as a read gives it; its lookups of an earlier call are the
-// rig's fakeTool's (lookedUp).
 type countingTool struct {
 	*fakeTool
 	mu   sync.Mutex
@@ -43,15 +34,12 @@ func (c *countingTool) Run(_ context.Context, call answer.GHCall) ghtool.Result 
 	return ghtool.Result{Output: "PR 7 is open.", Ran: true}
 }
 
-// ran is the arguments of each call the tool ran, in order.
 func (c *countingTool) ran() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.args)
 }
 
-// pauseRig is the rig with the project's pause flag, which reads counts the loop's reads of, a
-// counted gh tool and the loop's log.
 type pauseRig struct {
 	*rig
 	paused atomic.Bool
@@ -73,7 +61,6 @@ func newPauseRig(t *testing.T) *pauseRig {
 	return p
 }
 
-// question is the question id's row as the store holds it now.
 func (p *pauseRig) question(id string) store.AnswerQuestion {
 	p.t.Helper()
 	q, _, err := p.st.Question(p.ctx, id)
@@ -83,7 +70,6 @@ func (p *pauseRig) question(id string) store.AnswerQuestion {
 	return q
 }
 
-// spent is the day's spend on answers.
 func (p *pauseRig) spent() float64 {
 	p.t.Helper()
 	spent, err := p.st.AnswerSpend(p.ctx, project, testNow)
@@ -93,7 +79,6 @@ func (p *pauseRig) spent() float64 {
 	return spent
 }
 
-// pausingEnvoy is the listener, the project's pause coming as it takes the loop's send of a reply.
 type pausingEnvoy struct {
 	Envoy
 	paused *atomic.Bool
@@ -113,11 +98,8 @@ func (e pausingEnvoy) Send(ctx context.Context, m notify.Message) error {
 // their replies, until the resume fails every case.
 func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		// pause makes the project's pause come where the case says.
-		pause func(p *pauseRig)
-		// envoy hands off two Envoy messages of one session rather than one Dispatch message;
-		// earlier records a gh comment of unknown outcome an earlier run of the question left.
+		name           string
+		pause          func(p *pauseRig)
 		envoy, earlier bool
 	}{
 		{name: "a question received while paused", pause: func(p *pauseRig) { p.paused.Store(true) }},
@@ -179,8 +161,6 @@ func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 	}
 }
 
-// toolResultOf is the tool_result block a Messages request body sends for the tool call id:
-// whether it is an error, and its content as JSON.
 func toolResultOf(t *testing.T, body, id string) (isError bool, content string) {
 	t.Helper()
 	var request struct {
@@ -298,8 +278,7 @@ func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 // fault is posted and the question is passed to the controller, as before.
 func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		// turns is a fault after a model call returned; running is the control.
+		name           string
 		turns, running bool
 	}{
 		{name: "a first model call the provider fails"},
@@ -362,8 +341,6 @@ func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 				t.Fatalf("%d model calls while paused; want no more after the kept question's", p.answerCount())
 			}
 
-			// The wake Receive left is taken first, so once the loop's first schedule has read the
-			// pause only the resume's poke wakes it before its sweep.
 			select {
 			case <-p.loop.wake:
 			default:

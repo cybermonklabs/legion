@@ -16,18 +16,12 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// lockSite is one call of the daemon's production code that takes the project barrier: the
-// runner (store.TransactScoped), or a take of the barrier inside a caller's transaction
-// (treelock.Take, Ensure, RequireTrees, RequireIssues), keyed by its file and enclosing function,
-// with the scope it passes as source text.
 type lockSite struct{ file, function, call, scope string }
 
 func (s lockSite) String() string {
 	return fmt.Sprintf("%s %s %s(%s)", s.file, s.function, s.call, s.scope)
 }
 
-// barrierCalls is each call that takes the barrier, with the index of its scope argument; -1 is a
-// call whose name is its scope.
 var barrierCalls = map[string]int{
 	"store.TransactScoped":   3,
 	"TransactScoped":         3,
@@ -37,28 +31,20 @@ var barrierCalls = map[string]int{
 	"treelock.RequireIssues": -1,
 }
 
-// plainTransactions is each call that opens a transaction without the gate and the runner.
 var plainTransactions = map[string]bool{
 	"store.Transact": true, "Transact": true, "store.TransactWith": true, "TransactWith": true, "pg.TransactRaw": true,
 }
 
-// lifecycleTakes is each treelifecycle function that takes the barrier and its tree's key.
 var lifecycleTakes = map[string]bool{
 	"treelifecycle.Open": true, "treelifecycle.BindWork": true, "treelifecycle.CheckWork": true,
 	"treelifecycle.ReserveCleanup": true, "treelifecycle.CheckReservation": true, "treelifecycle.ConfirmCleanup": true,
 }
 
-// walkedPaths is the daemon's production Go source: the runner's own package files that define
-// the runner and the barrier take are left out, as is the test-only database package.
 var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!internal/treelock/**", ":!internal/testpg/**",
 	":!internal/store/scoped.go"}
 
-// testpgImport is the test-only database package, which production code must not import: its
-// TakeExclusive and Held stand a test's transaction in for the runner's (treelock.Held.MarkRunner).
-// Its Bazel target is testonly as well.
 const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
 
-// calleeName is call's callee as source text, "pkg.Name" or "Name", or "" for any other callee.
 func calleeName(call *ast.CallExpr) string {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
@@ -71,15 +57,6 @@ func calleeName(call *ast.CallExpr) string {
 	return ""
 }
 
-// walkLockSites parses every production file of module and answers each site that takes the
-// barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
-// transaction, which opens its own transaction around the take, outside the gate and the runner
-// (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
-// itself), a mark of a held record as the runner's anywhere but in the runner, a waiver of a held
-// record's barrier (treelock.Held.WaiveForTests) and a call of treelock.HoldExclusiveForTests, which
-// pass in a test binary and panic in production, and an import of testpg (or a package under it),
-// whose TakeExclusive, Held and unserialized transactions mark a record as the runner's for a
-// test's own transaction.
 func walkLockSites(module string) ([]lockSite, []string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)
 	list.Dir = module
@@ -163,10 +140,6 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
-				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
-				// may sit there, as internal/record's fence test puts a read's guard on the context the
-				// read runs under.
 				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
 					return true
 				}
@@ -181,9 +154,6 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 	return sites, wrapped, nil
 }
 
-// plainOpener is the plain transaction (plainTransactions) whose closure is the innermost function
-// literal around the last node of stack, or "" where that literal is handed to no plain
-// transaction or there is none.
 func plainOpener(stack []ast.Node) string {
 	for i := len(stack) - 2; i >= 0; i-- {
 		literal, ok := stack[i].(*ast.FuncLit)
@@ -205,7 +175,6 @@ func plainOpener(stack []ast.Node) string {
 	return ""
 }
 
-// formatNode writes node's source text.
 func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 	start, end := fset.Position(node.Pos()), fset.Position(node.End())
 	text, err := os.ReadFile(start.Filename)
@@ -216,12 +185,6 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 	return nil
 }
 
-// wantLockSites is every site that takes the project barrier, by file, enclosing function and the
-// scope it passes: every holder of the fact lock and every lifecycle operation, the wrappers that
-// opened a transaction of their own around a treelifecycle call, the callers whose transaction
-// a barrier take joins (Service.Pause, the pod release route, cancelRelease, the no-reader notice's
-// end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
-// and its lock of the composition.
 var wantLockSites = []string{
 	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",

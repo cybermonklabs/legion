@@ -30,35 +30,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeClaudeEnv makes the test binary a stand-in for `claude -p` in stream-json: it records every
-// line it reads to FAKE_CLAUDE_RECORD and answers each as fakeClaude's script says.
 const fakeClaudeEnv = "LEGION_TEST_FAKE_CLAUDE"
 
-// fakeClaudeGateEnv names the file whose appearance lets a replay write its stream's last line
-// (rig.open), so a test can act while the turn that line ends is still running.
 const fakeClaudeGateEnv = "FAKE_CLAUDE_GATE"
 
-// fakeClaudeGateDeadlineEnv names, in RFC 3339 with nanoseconds, the moment a replay stops waiting
-// for the gate (gateWait), which no wait of the rig outlasts.
 const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 
-// stopClock is a Config.Clock for a row that reads the bridge's stop against the bounds the bridge
-// states (Run, end), not against the time a loaded machine takes. Until the row raises it, no timer
-// on it fires, so no bound of the bridge's ends a wait of the stand-in's, however slow the machine
-// makes the stand-in. Once raised to ceiling, a timer fires the moment it is asked for when the
-// clock, moved on to that timer's end, stays within ceiling, and never otherwise: each bound the
-// bridge takes runs its full length, one after the other, which is the most its stated bound
-// allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
-// bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
-	now     time.Duration // the clock's time since raise
+	now     time.Duration
 	ceiling time.Duration
 	waiting []stopTimer
 }
 
-// stopTimer is a timer of a stopClock that has not fired: its length and the channel it fires on.
 type stopTimer struct {
 	length time.Duration
 	fires  chan time.Time
@@ -74,8 +59,6 @@ func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	return timer.fires
 }
 
-// raise lets the bridge's bounds run up to ceiling on the clock, counted from now; a timer asked
-// for before counts from now too. The caller holds no lock.
 func (c *stopClock) raise(ceiling time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -89,8 +72,6 @@ func (c *stopClock) raise(ceiling time.Duration) {
 	}
 }
 
-// fire fires timer, moving the clock on to its end, when the clock is raised and that end is
-// within the ceiling. The caller holds c.mu.
 func (c *stopClock) fire(timer stopTimer) bool {
 	if !c.raised || c.now+timer.length > c.ceiling {
 		return false
@@ -112,8 +93,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with
-// fakeClaudeEnv=1 in the copy's environment. It fails t where fakeClaudeCopyRefusal refuses.
 func fakeClaudeCopy(t *testing.T) string {
 	t.Helper()
 	if err := fakeClaudeCopyRefusal(); err != nil {
@@ -122,10 +101,6 @@ func fakeClaudeCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// fakeClaudeCopyRefusal is why this process may start no copy of this test binary, nil when it
-// may. A process that has fakeClaudeEnv=1 was started as the fake Claude Code, and TestMain runs
-// such a process as the fake, so one that runs the tests runs in a build without TestMain, and a
-// copy started there would run the tests again.
 func fakeClaudeCopyRefusal() error {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		return fmt.Errorf("this process has %s=1, so a test started it as the fake Claude Code, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeClaudeEnv)
@@ -163,49 +138,7 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 	}
 }
 
-// fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message
-// gets a system/init, then the message re-emitted as --replay-user-messages does (the same message,
-// marked isReplay, once the step takes it), then its script's lines, then a result. A user
-// message's text picks its script:
-//   - "/rename <title>": no init and no re-emission, an assistant line naming the title, a success
-//     result;
-//   - "handoff ok": a `legion` handoff_complete call and its result;
-//   - "say <text>": an assistant message of text;
-//   - "models <model>…": an assistant message of text for each model named, each naming its own
-//     model, as Claude Code names the model that wrote each message;
-//   - "held <name>": the re-emission only once the test releases name (rig.release);
-//   - "wait <name>": an assistant message "done" only once the test releases name;
-//   - "die": exits, never re-emitting it;
-//   - "fail <text>": an assistant message of text, then an error_during_execution result, as a
-//     turn a tool failed in ends, which is no provider failure;
-//   - "api-error-529 <text>": the same text, then the result a provider failure ends a turn with
-//     — `terminal_reason` "api_error" and `api_error_status` 529 — as the recordings carry it
-//     (testdata/api-error-529.jsonl:5);
-//   - "refusal <text>": the result a content filter's refusal ends a turn with, which is the
-//     same but names no `api_error_status` (testdata/refusal-turn.jsonl:5);
-//   - "max-turns": a result Claude Code's own turn limit ended, which is no provider failure;
-//   - "maxturns <text>": an assistant message of text, then an error_max_turns result, which is
-//     Claude Code's own cap on the steps of one turn rather than the provider failing it;
-//   - "fail-when <name>": a step the provider failed, held until the test opens the gate <name>,
-//     so a test can decide what has reached the bridge before the failure does;
-//   - "replay <file>": no init of the fake's own — the lines of testdata/<file>, a recorded Claude
-//     Code stream, written as they were recorded, the last held back until the gate opens;
-//   - "stoppable <file>": replays a recorded interrupt, waiting for the control requests at the
-//     recorded boundaries and for the test's "stop-result" release before the result;
-//   - "foreign-result-<queued|started>-<named|unnamed>": the input queued (and started), then,
-//     after the bridge's interrupt and the test's "foreign-result" release, a result of another
-//     turn, naming another input or none; after the "own-result" release, the input's own start,
-//     init, re-emission and result;
-//   - "background-first <success|failure|aborted> <queued|started|runs|runs-529|exit> <final state> [stop]":
-//     the input queued, a background turn's init (and, with stop, the bridge's interrupt answered),
-//     and after the test's "background" release that turn's result: clean, a provider's 529, or
-//     interrupted. After the "own" release, the input's own rows: its final state alone, its start
-//     and final state, a clean or 529-failing turn of its own, or an immediate exit;
-//   - anything else: an assistant message "done".
 func fakeClaude() int {
-	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
-	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
-	// nothing with it; the fake, like Claude Code, ends on it.
 	signal.Reset(syscall.SIGTERM)
 	record, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -219,7 +152,6 @@ func fakeClaude() int {
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
 	out := json.NewEncoder(os.Stdout)
 	emit := func(v any) { _ = out.Encode(v) }
-	// released waits for the test to create name beside the record, and takes it.
 	released := func(name string) {
 		path := filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), name)
 		for os.Remove(path) != nil {
@@ -232,8 +164,6 @@ func fakeClaude() int {
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
 	var inputUUID string
 	var inputPending bool
-	// named names the input a fake result answers, as Claude Code 2.1.310 does for an input with
-	// a uuid (e6Recorded[40]). The seed carries none, so its result names none.
 	named := func(line map[string]any) map[string]any {
 		if inputUUID != "" {
 			line["user_message_uuids"] = []string{inputUUID}
@@ -247,16 +177,10 @@ func fakeClaude() int {
 	result := func(subtype string, isError bool) {
 		emit(named(map[string]any{"type": "result", "subtype": subtype, "is_error": isError}))
 	}
-	// failed is the result of a step Claude Code could not finish on a tool or on itself, which
-	// is no failure of the provider's: it names no terminal_reason.
 	failed := func() {
 		emit(named(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
 			"errors": []string{"API Error: 529 overloaded"}}))
 	}
-	// providerFailed is the result a provider failure ends a turn with, as the recordings carry
-	// it: subtype "success" with is_error true and terminal_reason "api_error"
-	// (testdata/api-error-529.jsonl:5). status is the api_error_status it names, and zero is the
-	// refusal, which names none (testdata/refusal-turn.jsonl:5).
 	providerFailed := func(status int) {
 		line := named(map[string]any{"type": "result", "subtype": "success", "is_error": true,
 			"terminal_reason": "api_error", "errors": []string{"API Error: 529 overloaded"}})
@@ -343,22 +267,18 @@ func fakeClaude() int {
 				if command != "" {
 					lines := stopFixture("interrupt-command.jsonl")
 					write(lines[0])
-					// The refusal proves the bridge has read command_lifecycle before a test acts.
 					emit(map[string]any{"type": "control_request", "request_id": "command-open"})
 					if reply, err := read(); err != nil || reply.Response.Subtype != "error" || reply.Response.RequestID != "command-open" {
 						return 3
 					}
 					if command == "idle" {
 						released("command-idle")
-						for _, line := range lines[2:] { // no interrupt response in the idle case
+						for _, line := range lines[2:] {
 							write(line)
 						}
 					}
 				}
 				if file := os.Getenv("FAKE_CLAUDE_SELF_STARTED"); file == "ends-by-itself" {
-					// A turn of Claude Code's own whose result comes before the interrupt takes
-					// it: the interrupt is answered as an idle one is, and the turn ends as it
-					// would have without it.
 					released("self-start")
 					emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
 					interrupt, err := read()
@@ -525,9 +445,6 @@ func fakeClaude() int {
 			fmt.Fprintln(record, "out natural result")
 			continue
 		case body == "stop-split-result":
-			// The result reaches the pipe in two writes, as a line Claude Code writes into a pipe
-			// the bridge has stopped reading does: its first half, and the rest with its newline
-			// once the test releases result-end.
 			burst()
 			released("stop-result")
 			line, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false})
@@ -553,9 +470,6 @@ func fakeClaude() int {
 					"content": []map[string]any{text("answered")}}})
 			}
 		case strings.HasPrefix(body, "subagent "):
-			// The main conversation's model calls a subagent, which answers on a model of its
-			// own: Claude Code writes the subagent's messages as assistant lines that name the
-			// tool call they serve in parent_tool_use_id ("Follow subagent messages").
 			models := strings.Fields(strings.TrimPrefix(body, "subagent "))
 			emit(map[string]any{"type": "assistant", "parent_tool_use_id": nil, "message": map[string]any{"role": "assistant", "model": models[0],
 				"content": []map[string]any{{"type": "tool_use", "id": "tu-agent", "name": "Agent", "input": map[string]any{"prompt": "look"}}}}})
@@ -578,11 +492,6 @@ func fakeClaude() int {
 			failed()
 			continue
 		case body == "max-turns":
-			// Claude Code's own end of a turn it ran out of turns in. This line is written here
-			// rather than taken from a recording: no result of the Claude Code 2.1.310 refusal
-			// measurement carries this subtype. It names the one terminal_reason that was measured,
-			// which would put an error in the prompt_result were the subtype not excluded by name
-			// (bridge.go's providerFailed).
 			emit(map[string]any{"type": "result", "subtype": "error_max_turns", "is_error": true,
 				"terminal_reason": "api_error", "errors": []string{"Reached max turns (30)"}})
 			continue
@@ -592,12 +501,6 @@ func fakeClaude() int {
 				"errors": []string{"reached the maximum number of turns"}})
 			continue
 		case strings.HasPrefix(body, "fail-when "):
-			// The step fails on the provider only once the test opens the gate. The fake cannot
-			// order a delivery against its own result: both reach the bridge through two cases of
-			// one select, and a queued delivery emits no frame for this process to see. So the
-			// test sends the delivery, waits for the bridge's own log line saying it is queued,
-			// and opens the gate; the failure then lands with the delivery already in the queue,
-			// which is the order the case under test is about.
 			released(strings.TrimPrefix(body, "fail-when "))
 			assistant(text("trying"))
 			providerFailed(529)
@@ -651,20 +554,15 @@ func fakeClaudeReply(write func([]byte), line []byte, id string) {
 	write(raw)
 }
 
-// playStopFixture keeps the recorded output order, replacing only the request id and the echo of
-// the current test input. Each response waits for an interrupt; interrupt-before-prompt-check.jsonl
-// and resume-initialize.jsonl put the last response after the result, so the result waits for that
-// interrupt too. The result gate lets a test act after the control response but before the bridge
-// can conclude that the stop took.
 func playStopFixture(record *os.File, file string, message json.RawMessage, read func() (fakeClaudeInput, error),
 	write func([]byte), release func(string), burst func()) bool {
 	lines := stopFixture(file)
 	if file == "resume-initialize.jsonl" {
-		lines = lines[1:] // initialize was answered before this user line
+		lines = lines[1:]
 	}
 	if os.Getenv("FAKE_CLAUDE_OPEN_COMMAND") != "" {
 		command := stopFixture("interrupt-command.jsonl")
-		lines = append(command[1:], lines[1:]...) // the command's answer is the first interrupt's
+		lines = append(command[1:], lines[1:]...)
 	}
 	isControl := func(line []byte) bool { return bytes.Contains(line, []byte(`"type":"control_response"`)) }
 	var requestID string
@@ -711,8 +609,6 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 			}
 			write(line)
 			if bytes.Contains(line, []byte(`"state":"cancelled"`)) {
-				// The command's init and result have arrived, but not the step's
-				// init. Any early retry would arrive before this refusal.
 				write([]byte(`{"type":"control_request","request_id":"command-result"}`))
 				reply, err := read()
 				if err != nil || reply.Response.Subtype != "error" || reply.Response.RequestID != "command-result" {
@@ -724,18 +620,6 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 	return true
 }
 
-// replay writes a recorded Claude Code stream line for line, holding its last line back until the
-// gate opens. The recordings are of Claude Code 2.1.310 in print mode: each of their lines is what
-// that binary wrote, never written by hand. background-turn.jsonl and background-during-prompt.jsonl
-// were recorded against the provider; refusal-turn.jsonl, api-error-529.jsonl and
-// api-error-429.jsonl against a stand-in endpoint that answered one refusal, one 529 and one 429
-// in the Claude Code 2.1.310 refusal measurement. They are its out-refusal.jsonl, out-e529.jsonl
-// and out-e429.jsonl. A stream is one recording trimmed to the lines a case needs, and
-// commandBlockInTurn is the only one whose lines stand in another order than the recorded one,
-// which its own comment says. command-init-first.jsonl is made by hand, not recorded.
-// subagent-turn.jsonl is the one recording of another release, Claude Code 2.1.311, the version
-// both pins name. It is the whole stream of one session against a stand-in endpoint.
-// TestASubagentLineEndsNoResponse says what that endpoint served.
 func replay(record *os.File, file string, write func([]byte)) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
@@ -751,11 +635,6 @@ func replay(record *os.File, file string, write func([]byte)) {
 	}
 }
 
-// waitForGate waits for the test to open the gate, and answers at once when none is set. Its one
-// bound is the moment fakeClaudeGateDeadlineEnv names, which no wait of the rig outlasts
-// (gateWait): a test a loaded machine makes slow to open the gate still opens it first, and one
-// that never does fails by name at its own wait, the held line never written, rather than reading
-// a line the gate let through on its own.
 func waitForGate(record *os.File) bool {
 	gate := os.Getenv(fakeClaudeGateEnv)
 	if gate == "" {
@@ -776,7 +655,6 @@ func waitForGate(record *os.File) bool {
 	return false
 }
 
-// rig runs one bridge over the fake Claude: frames go in through daemon, come out on frames.
 type rig struct {
 	t       *testing.T
 	daemon  *io.PipeWriter
@@ -788,34 +666,24 @@ type rig struct {
 	stopped context.CancelFunc
 }
 
-// newRig runs one bridge over the fake Claude Code, with the environment a pane gives it, less the
-// variables that name a daemon (rigEnviron).
 func newRig(t *testing.T, args ...string) *rig {
 	t.Helper()
 	return newRigWithEnv(t, nil, args...)
 }
 
-// newRigWithEnv is newRig with more of the pane's environment than a bare bridge needs: the
-// daemon, boot token file and generation a bridge reports its turns with (turnoutcome.go).
 func newRigWithEnv(t *testing.T, extra []string, args ...string) *rig {
 	t.Helper()
 	return startRig(t, extra, nil, args...)
 }
 
-// newRigOn is newRig with the bridge's timers on clock (Config.Clock).
 func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 	t.Helper()
 	return startRig(t, nil, clock, args...)
 }
 
-// startRig runs one bridge over the fake Claude Code with extra on top of the pane's environment
-// less the variables that name a daemon (rigEnviron), its timers on clock, or on the wall clock
-// where clock is nil.
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
-	// room for the inbox's socket.
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
@@ -867,9 +735,6 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	return r
 }
 
-// rigEnviron is the test process's environment without the variables that name a daemon to report
-// turns to: in a Legion pod they name the live daemon and the role's boot token, and a test must
-// never post a turn there. A rig that reports passes its own (newReportingRig).
 func rigEnviron() []string {
 	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
@@ -888,8 +753,6 @@ func (r *rig) send(frame shimwire.Frame) {
 	}
 }
 
-// nextRaw is the next frame the bridge wrote, pane summaries (tool_execution_start) included,
-// waited for under waitBound.
 func (r *rig) nextRaw() map[string]any {
 	r.t.Helper()
 	select {
@@ -901,8 +764,6 @@ func (r *rig) nextRaw() map[string]any {
 	}
 }
 
-// nextWithSummaries is the next frame the bridge wrote that names no model (namesAModel), pane
-// summaries (tool_execution_start) included.
 func (r *rig) nextWithSummaries() map[string]any {
 	r.t.Helper()
 	for {
@@ -912,7 +773,6 @@ func (r *rig) nextWithSummaries() map[string]any {
 	}
 }
 
-// next is nextWithSummaries without the pane summaries: the cases that read next are about turns.
 func (r *rig) next() map[string]any {
 	r.t.Helper()
 	for {
@@ -922,21 +782,16 @@ func (r *rig) next() map[string]any {
 	}
 }
 
-// answerFrame is whether frame is the message_end the bridge writes for each answer of a model,
-// naming that model; the message_end of a failed turn names none.
 func answerFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	_, named := message["model"]
 	return frame["type"] == "message_end" && named
 }
 
-// namesAModel is whether frame only names a model, which says nothing about a turn. It is the name
-// of a model that answered (answerFrame), or the launch's set model, which the bridge names once.
 func namesAModel(frame map[string]any) bool {
 	return answerFrame(frame) || frame["type"] == "legion_set_model"
 }
 
-// expect is the next frame, which must be a typ frame carrying every field of want.
 func (r *rig) expect(typ string, want map[string]any) map[string]any {
 	r.t.Helper()
 	frame := r.next()
@@ -951,8 +806,6 @@ func (r *rig) expect(typ string, want map[string]any) map[string]any {
 	return frame
 }
 
-// quiet holds that the bridge writes no frame within a short while, but a frame that only names a
-// model (namesAModel).
 func (r *rig) quiet() {
 	r.t.Helper()
 	deadline := time.After(300 * time.Millisecond)
@@ -968,7 +821,6 @@ func (r *rig) quiet() {
 	}
 }
 
-// open lets a replay write the last line of its recorded stream (fakeClaudeGateEnv).
 func (r *rig) open() {
 	r.t.Helper()
 	if err := os.WriteFile(r.gate, nil, 0o600); err != nil {
@@ -981,7 +833,6 @@ func (r *rig) recorded() string {
 	return string(raw)
 }
 
-// waitFor waits for holds under waitBound, failing with what it waited for.
 func (r *rig) waitFor(what string, holds func() bool) {
 	r.t.Helper()
 	if !testwait.Holds(waitBound(r.t), 5*time.Millisecond, holds) {
@@ -989,13 +840,11 @@ func (r *rig) waitFor(what string, holds func() bool) {
 	}
 }
 
-// logged waits for the bridge to log text.
 func (r *rig) logged(text string) {
 	r.t.Helper()
 	r.waitFor("the log line "+strconv.Quote(text), func() bool { return strings.Contains(r.log.String(), text) })
 }
 
-// release lets the fake's "held <name>" or "wait <name>" go on, once it has taken the release.
 func (r *rig) release(name string) {
 	r.t.Helper()
 	path := filepath.Join(filepath.Dir(r.record), name)
@@ -1008,8 +857,6 @@ func (r *rig) release(name string) {
 	})
 }
 
-// inboxClient is one connection to the bridge's inbox, which claude-envoy's channel server keeps
-// for every delivery, writing each without waiting for the answers before it.
 type inboxClient struct {
 	t       *testing.T
 	conn    net.Conn
@@ -1032,14 +879,11 @@ func (c *inboxClient) deliver(id, content string) {
 	c.deliverBlocks(id, content, nil)
 }
 
-// deliverBlocks is one delivery that carries Claude Code's own content blocks beside its text, as
-// claude-envoy writes a person's own message and the pictures it embeds (src/legion-inbox.ts).
 func (c *inboxClient) deliverBlocks(id, content string, blocks []json.RawMessage) {
 	c.t.Helper()
 	c.writeLine(InboxDelivery{ID: id, Content: content, Blocks: blocks})
 }
 
-// answer is the inbox's next answer, waited for under waitBound.
 func (c *inboxClient) answer() InboxAnswer {
 	c.t.Helper()
 	var answer InboxAnswer
@@ -1068,7 +912,6 @@ func (c *inboxClient) readLine(v any) {
 	}
 }
 
-// noAnswer holds that the inbox answers nothing within a short while.
 func (c *inboxClient) noAnswer() {
 	c.t.Helper()
 	if err := c.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
@@ -1192,9 +1035,8 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 // there only when Claude Code named one.
 func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		script string
-		// errored is whether the frame carries an error object, and status the status in it.
+		name    string
+		script  string
 		errored bool
 		status  any
 	}{
@@ -1228,8 +1070,6 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 			if got, _ := failure["message"].(string); !strings.Contains(got, "API Error: 529 overloaded") {
 				t.Errorf("the error's message %q is not Claude Code's own words", got)
 			}
-			// False for every failure of the bridge's: it knows nothing that says one can clear,
-			// and the daemon decides from the status alone (supervise's classifyProviderError).
 			if failure["retryable"] != false {
 				t.Errorf("retryable = %v, want false", failure["retryable"])
 			}
@@ -1254,8 +1094,6 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 		t.Fatalf("the inbox answered %+v", answer)
 	}
 	r.expect("agent_end", nil)
-	// The prompt's turn is over and the bridge says so: the frame that names the prompt, which an
-	// agent_end never does (shimwire.PromptResult).
 	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true, "status": "completed"})
 	if recorded := r.recorded(); !strings.Contains(recorded, `"text":"say WAITING on the CI"`) {
 		t.Fatalf("the delivery was not a user message: %s", recorded)
@@ -1358,13 +1196,6 @@ func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// backgroundTurn and backgroundDuringPrompt are the two recorded streams these cases drive the
-// bridge with (replay). In backgroundTurn one prompt starts a background Bash command and ends its
-// turn; the task finishes between turns, and lines 13-15 — task_updated, task_notification and
-// background_tasks_changed, each naming the task and its run — are followed by the system/init of
-// the turn Claude Code starts by itself, its assistant lines and its own result. In
-// backgroundDuringPrompt the task finishes while a foreground command of the same turn still runs,
-// and the same three lines arrive inside that turn, which has one result, its last line.
 const (
 	backgroundTurn         = "replay background-turn.jsonl"
 	backgroundDuringPrompt = "replay background-during-prompt.jsonl"
@@ -1388,10 +1219,6 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 			ends++
 		}
 	}
-	// The prompt's turn carries one tool call, the background Bash command, which the bridge shows
-	// on the pane; the turn Claude Code started by itself calls no tool, so the bridge writes
-	// nothing of its own between that turn's start and its end but the names of the model that
-	// answered in it, which TestTheBridgeNamesClaudesModel reads.
 	want := []string{"agent_start", "tool_execution_start", "agent_end", "prompt_result", "agent_start", "agent_end"}
 	if !slices.Equal(types, want) {
 		t.Fatalf("the daemon saw %q, want %q", types, want)
@@ -1446,8 +1273,6 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 		t.Fatalf("a turn two models answered in names %v, want %v: each message names the model that wrote it", named, want)
 	}
 
-	// A subagent answers on a model of its own, and its messages are no answer of the worker's: a
-	// turn whose main model calls one names the main model alone.
 	parent := newRig(t, "-p", "--resume", sessionID)
 	parent.prompt("p1", "subagent claude-sonnet-5 claude-haiku-4-5")
 	named = nil
@@ -1478,8 +1303,6 @@ func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
-	// The turn's two tool calls, the background command and the foreground one; the task's three
-	// lines come between the second call and the turn's result, which the gate holds back.
 	for i := range 2 {
 		frame := r.nextWithSummaries()
 		if frame["type"] != "tool_execution_start" {
@@ -1550,18 +1373,6 @@ func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	}
 }
 
-// commandBlock and the three streams beside it are the four the command cases drive the bridge
-// with (replay), all four trimmed from one recorded run of the pinned Claude Code: a mod of the
-// plugin's called `$.command.run({command:"context"})` nine seconds into a print-mode turn that
-// was running `sleep 20`; the command waited for the turn, and its whole block — a
-// `command_lifecycle` `started` row, a `system` `init`, the command's own output and a `result`
-// of its own, then the `completed` row of the same command_uuid — landed after the turn's own
-// result. commandBlock is the recorded order, the block between turns. commandBlockInTurn is the
-// same recorded lines with the turn's own result moved last, so the block nests inside the turn
-// it was called from, which is the shape the measurement did not produce and the bridge must
-// read all the same. The two torn streams drop one lifecycle row each, as a real process's
-// output can: commandBlockUnstarted a `completed` whose command never started, and
-// commandBlockUnfinished a `started` whose `completed` never came.
 const (
 	commandBlock           = "replay command-block.jsonl"
 	commandBlockInTurn     = "replay command-block-in-turn.jsonl"
@@ -1579,12 +1390,9 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-	// The block's `started`, its `init`, the command's output and its `result`; the `completed`
-	// row is the stream's last line, which the gate holds back.
 	r.quiet()
 	r.open()
 	r.quiet()
-	// The block did arrive: what the bridge passed over is what it read.
 	r.logged("ignoring the init of the command Claude Code is running")
 	r.logged("ignoring the success result of the command Claude Code is running")
 }
@@ -1602,7 +1410,6 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 	r.logged("Envoy delivery ev1 waits for the next step")
 	inbox.noAnswer()
 	r.quiet()
-	// The turn's own result, the stream's last line.
 	r.open()
 	if answer := inbox.answer(); answer != (InboxAnswer{ID: "ev1", OK: true}) {
 		t.Fatalf("the inbox answered %+v, want the delivery taken by the step the turn's own result started", answer)
@@ -1610,7 +1417,6 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 	r.expect("agent_end", nil)
 	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
-	// The block did arrive: the result the bridge passed over is the command's own.
 	r.logged("ignoring the success result of the command Claude Code is running")
 }
 
@@ -1658,15 +1464,11 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 		r.expect("agent_start", nil)
 		r.expect("agent_end", nil)
 		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-		// The block is open: its `started` row and its own `init` are read, and its own `result`
-		// is the stream's last line, which the gate holds back.
 		r.logged("ignoring the init of the command Claude Code is running")
 		inbox := r.dialInbox()
 		inbox.deliver("ev1", "held h1")
 		r.expect("agent_start", nil)
 		inbox.noAnswer()
-		// The command's own result. Claude Code reads the delivery behind it, and answers it only
-		// once the test releases h1, so no frame of the delivery's turn stands in the way here.
 		r.open()
 		inbox.noAnswer()
 		r.quiet()
@@ -1688,7 +1490,6 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 		r.prompt("p2", "held h2")
 		r.expect("agent_start", nil)
 		r.open()
-		// p2's turn has not run, so neither its agent_end nor its prompt_result may come yet.
 		r.quiet()
 		r.logged("ignoring the success result of the command Claude Code is running")
 		r.release("h2")
@@ -1742,8 +1543,6 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	// An answer proves the inbox accepted the connection and serves it, so its client is one the
-	// inbox's close waits for: a malformed delivery is answered with its refusal.
 	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -1756,10 +1555,6 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	bound := Grace + drainTimeout + inboxFlushTimeout + flushTimeout
 	clock.raise(bound)
 	r.stopped()
-	// The clock fires every timer of the stop as it is asked for, so a bridge that has not ended
-	// waits on something else: a process, a pipe, a goroutine that is runnable but not yet run on a
-	// loaded machine, or the wall clock. Only the last is a hold, and it leaves a goroutine of the
-	// bridge's blocked in a sleep or a timed wait (heldOnTheWallClock), which no clock moves.
 	held := make(chan string, 1)
 	watched := make(chan struct{})
 	defer close(watched)
@@ -1810,10 +1605,7 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 // removed. (A shim that stops reading holds Claude Code's output back instead; cmd/legion's
 // TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses.)
 func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
-	// A refusal repeats its request's id, so a long id fills the pipe within a few dozen refusals.
 	controlRequest := `{"type":"control_request","request_id":"` + strings.Repeat("r", 1000) + `","request":{"subtype":"can_use_tool"}}`
-	// The inbox is opened under the process TMPDIR, so the test places that directory, with room
-	// for the inbox's socket.
 	tmp := testtmp.Dir(t, InboxLongestPath)
 	t.Setenv("TMPDIR", tmp)
 	dir := t.TempDir()
@@ -1840,7 +1632,6 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
 		}
 	case <-time.After(waitBound(t)):
-		// Claude Code still runs, unreaped, under a bridge that never ended.
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -1869,32 +1660,18 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	}
 }
 
-// lockedBuffer is a log the bridge's goroutines write while a test reads it.
 type lockedBuffer = testlog.Buffer
 
-// deadlineMargin is how long before the test binary's deadline the fake's gate closes (gateWait).
-// It is no longer than testwait.Margin: every wait of the rig (waitBound) ends by testwait.Margin
-// before that deadline, so none outlasts the gate.
 const deadlineMargin = 30 * time.Second
 
-// waitBound is the bound of a wait for something the bridge or the fake Claude Code does:
-// testwait.Remaining. Each of these waits is for a fact, so a step a loaded machine makes slow is
-// waited for, and a fact that never comes fails its row by name within the span.
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
 }
 
-// gateWait is how long a replay waits for its gate (fakeClaudeGateDeadlineEnv): what is left of
-// the test binary's deadline less deadlineMargin, and under -timeout 0 longer than any run. The
-// rig takes it once, as it starts, and it must outlast every wait of the rig: each begins later
-// and ends no later than that moment (waitBound), so a test a loaded machine makes slow still
-// opens the gate before it closes. A span taken at the rig's start could close the gate before a
-// later wait gives up.
 func gateWait(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, deadlineMargin)
 }
 
-// inboxPathOf is the inbox Claude Code was told, as the fake recorded it.
 func inboxPathOf(t *testing.T, r *rig) string {
 	t.Helper()
 	for _, line := range strings.Split(r.recorded(), "\n") {

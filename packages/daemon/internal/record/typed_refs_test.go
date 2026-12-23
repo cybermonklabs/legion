@@ -268,8 +268,6 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		if held := taskOf(t, tx, issue.Key, issue.Generation, "a"); held.State != record.TaskHeld || held.Place.Started() {
 			t.Fatalf("the pre-run hold reads %+v, want held at no act", held)
 		}
-		// A release at no act, where no act ran, leaves the task waiting there for its first act:
-		// no act is no place a task runs at.
 		must(t, records.ReleaseTask(ctx, tx, a))
 		if released := taskOf(t, tx, issue.Key, issue.Generation, "a"); released.State != record.TaskWaiting || released.Place.Started() ||
 			released.HoldReason != "" || released.HoldOriginUnknown {

@@ -16,16 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// faultMetBound is the longest Met waits for an armed fault to meet its COMMIT.
 const faultMetBound = 10 * time.Second
 
 // Cut is how a fault breaks the client's connection at the COMMIT it meets.
 type Cut int
 
 const (
-	CutBeforeCommit        Cut = iota + 1 // the client's connection closes and the COMMIT never reaches the server: the server rolls back
-	CutAfterCommit                        // the COMMIT reaches the server, its answer is read and dropped, the client's connection closes
-	CutAfterCommitRefusing                // CutAfterCommit, with Refuse(true) taking effect before the client's connection closes
+	CutBeforeCommit Cut = iota + 1
+	CutAfterCommit
+	CutAfterCommitRefusing
 )
 
 // CommitFaults is dsn through a TCP proxy on 127.0.0.1 that passes the Postgres protocol unchanged
@@ -72,8 +71,6 @@ type CommitFault struct {
 	wg      sync.WaitGroup
 }
 
-// armedFault is a fault waiting for its COMMIT: the SQL that COMMIT's transaction must have sent,
-// what the fault does to that COMMIT's link, and the channel meet closes once it has done it.
 type armedFault struct {
 	match string
 	meet  func(l *link, commit []byte, fired chan<- struct{})
@@ -165,7 +162,6 @@ func Met(t *testing.T, fired <-chan struct{}) {
 		return
 	case <-timer.C:
 	}
-	// Asked once more, so a fault that met its COMMIT as the bound passed is not reported missed.
 	select {
 	case <-fired:
 	default:
@@ -184,7 +180,6 @@ func (f *CommitFault) arm(match string, meet func(l *link, commit []byte, fired 
 	return f.armed.fired
 }
 
-// take is the armed fault, disarmed, when the transaction of l has sent SQL holding its match.
 func (f *CommitFault) take(l *link) *armedFault {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -226,7 +221,6 @@ func (f *CommitFault) serve() {
 	}
 }
 
-// track records l, and ends it instead when the proxy is closed or refusing.
 func (f *CommitFault) track(l *link) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -238,7 +232,6 @@ func (f *CommitFault) track(l *link) bool {
 	return true
 }
 
-// untrack ends l, once either direction ends or a fault cuts it.
 func (f *CommitFault) untrack(l *link) {
 	f.mu.Lock()
 	delete(f.links, l)
@@ -246,8 +239,6 @@ func (f *CommitFault) untrack(l *link) {
 	l.end()
 }
 
-// close ends every link and waits for the proxy's goroutines. It runs as the test's context ends
-// and again as the proxy's cleanup, which finds nothing left open.
 func (f *CommitFault) close() {
 	f.mu.Lock()
 	f.closed = true
@@ -260,8 +251,6 @@ func (f *CommitFault) close() {
 	f.wg.Wait()
 }
 
-// relay passes the client's messages to the server, one whole message at a time, so that it reads
-// the SQL each one sends and meets an armed fault at its COMMIT.
 func (f *CommitFault) relay(l *link) {
 	in := bufio.NewReader(l.client)
 	out := bufio.NewWriter(l.server)
@@ -293,13 +282,8 @@ func (f *CommitFault) relay(l *link) {
 	}
 }
 
-// maxStartupLength is the longest message without a type byte that the server reads
-// (PostgreSQL's MAX_STARTUP_PACKET_LENGTH). The bytes of a TLS handshake read as a longer one, and
-// the proxy ends such a link as the server would.
 const maxStartupLength = 10000
 
-// nextMessage is the client's next message, whole. Before the startup message, the client's
-// messages carry no type byte, only an int32 length; after it, a type byte and an int32 length.
 func nextMessage(in *bufio.Reader, untyped bool) ([]byte, error) {
 	header := 5
 	if untyped {
@@ -320,21 +304,17 @@ func nextMessage(in *bufio.Reader, untyped bool) ([]byte, error) {
 	return message, nil
 }
 
-// negotiates says whether an untyped message asks the server for an encryption it answers with one
-// byte (SSLRequest, GSSENCRequest), so the client's next message carries no type byte either.
 func negotiates(message []byte) bool {
 	const sslRequest, gssEncRequest = 80877103, 80877104
 	code := binary.BigEndian.Uint32(message[4:8])
 	return code == sslRequest || code == gssEncRequest
 }
 
-// link is one client's connection through the proxy, and the server connection dialled for it.
 type link struct {
 	client, server net.Conn
 	ended          chan struct{}
 	endOnce        sync.Once
 
-	// statements and sent are read and written by relay alone.
 	statements map[string]string
 	sent       []string
 
@@ -343,8 +323,6 @@ type link struct {
 	onReply   func()
 }
 
-// read notes the SQL a typed message of the client sends, and says whether the message is a
-// COMMIT.
 func (l *link) read(message []byte) bool {
 	body := message[5:]
 	switch message[0] {
@@ -364,7 +342,7 @@ func (l *link) read(message []byte) bool {
 		l.statements[name] = sql
 		l.sent = append(l.sent, sql)
 	case 'B':
-		_, rest := cString(body) // the portal
+		_, rest := cString(body)
 		statement, _ := cString(rest)
 		if sql, ok := l.statements[statement]; ok {
 			l.sent = append(l.sent, sql)
@@ -373,7 +351,6 @@ func (l *link) read(message []byte) bool {
 	return false
 }
 
-// sentHolds says whether the transaction has sent SQL containing match; "" matches any.
 func (l *link) sentHolds(match string) bool {
 	if match == "" {
 		return true
@@ -386,19 +363,12 @@ func (l *link) sentHolds(match string) bool {
 	return false
 }
 
-// dropReply makes the server's next answer to this client read and dropped, up to its
-// ReadyForQuery, after which reply runs. It is set before the COMMIT is written, so the answer to
-// that COMMIT is the one dropped.
 func (l *link) dropReply(reply func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.onReply = reply
 }
 
-// answer copies the server's bytes to the client. Each chunk waits until heldUntil. Once onReply
-// is set, the server's bytes are dropped until they hold a whole ReadyForQuery, and onReply runs.
-// The client has read every answer before it sends its COMMIT, so the dropped bytes start at a
-// message.
 func (l *link) answer() {
 	buffer := make([]byte, 64<<10)
 	var dropped []byte
@@ -429,7 +399,6 @@ func (l *link) answer() {
 	}
 }
 
-// waitUntil waits until held, and says false if the link ended first, which drops what it held.
 func (l *link) waitUntil(held time.Time) bool {
 	wait := time.Until(held)
 	if wait <= 0 {
@@ -445,7 +414,6 @@ func (l *link) waitUntil(held time.Time) bool {
 	}
 }
 
-// end closes both connections of the link, once.
 func (l *link) end() {
 	l.endOnce.Do(func() {
 		_ = l.client.Close()
@@ -454,8 +422,6 @@ func (l *link) end() {
 	})
 }
 
-// readyForQuery says whether the server's messages in answer, read from the start of a message,
-// hold a whole ReadyForQuery: the end of the server's answer to a query.
 func readyForQuery(answer []byte) bool {
 	for len(answer) >= 5 {
 		length := int(binary.BigEndian.Uint32(answer[1:5]))
@@ -470,7 +436,6 @@ func readyForQuery(answer []byte) bool {
 	return false
 }
 
-// cString is the NUL-terminated string at the start of b, and what follows its NUL.
 func cString(b []byte) (string, []byte) {
 	end := bytes.IndexByte(b, 0)
 	if end < 0 {

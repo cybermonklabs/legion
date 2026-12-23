@@ -30,34 +30,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// gatePublishProject is the Dispatch project every design-gate publication here records under. The
-// outbox scopes a row to its issue key's prefix (record.Store.DueRows), so the project the runner
-// claims for and the keys the records carry are one.
 const gatePublishProject = "LEGION"
 
-// gatePublishSteps are the design-gate steps these deployments gate. Two of them, because an
-// issue's publication carries the pairs of every step at once: a deployment of one step could not
-// tell a publication of the issue's whole set from a publication of the row a write touched.
 var gatePublishSteps = []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 
-// gatePublished is one design-gate publication as Dispatch received it: the issue whose row it was
-// written onto and the set it carried.
 type gatePublished struct {
 	Issue string
 	Gates []dispatch.DesignGateDocument
 	Open  *bool
 }
 
-// gatePublishDispatch is a Dispatch that takes design-gate publications and records each. answers
-// is what the next PUTs answer, oldest first, so a test drives an outage, a refusal and a success
-// in the order its rows meet them; a PUT past the list is taken.
 type gatePublishDispatch struct {
 	noArtifacts
 	puts    []gatePublished
 	answers []error
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t       testing.TB
 }
 
 func (d *gatePublishDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
@@ -86,9 +73,6 @@ func (d *gatePublishDispatch) PutDesignGates(_ context.Context, key string, gate
 	return answer
 }
 
-// taken is every publication sent to Dispatch since the last call, refused ones included, and
-// empties the record: each assertion of "this act published" or "this act published nothing"
-// reads the writes made since the one before it.
 func (d *gatePublishDispatch) taken() []gatePublished {
 	taken := d.puts
 	d.puts = nil
@@ -150,11 +134,6 @@ func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int
 }
 func (d *gatePublishDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 
-// gatePublishRig is the daemon over a database of its own: the workflow engine and the admission
-// every gate path runs through, and the board lane that takes the project's design-gate
-// publications to Dispatch. Nothing here stands in for a gate write — the tests drive the facts
-// the architect's registration, a person's review, an adoption, a re-admission and a child's
-// re-entry arrive as, and read what Dispatch was told.
 type gatePublishRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -164,18 +143,10 @@ type gatePublishRig struct {
 	admission *admit.Admission
 	client    *gatePublishDispatch
 	runner    *outbox
-	// steps are the design-gate steps the rig's deployment gates, which decide whether each row
-	// a publication carries holds its tree (record.GateDocuments).
-	steps []record.DesignStep
-	// ahead moves the rig's clock past the wall clock, so a row's backoff is read rather than
-	// waited out. The clock is the wall clock plus this offset rather than a moment of its own,
-	// because the one collaborator a test cannot hand a clock to is admission, whose own now is
-	// the wall clock (admit.New): a publication it queues is due at the wall clock, and a rig
-	// frozen at a date of its own would never find one due.
-	ahead time.Duration
+	steps     []record.DesignStep
+	ahead     time.Duration
 }
 
-// newGatePublishRig is the rig of a deployment that gates steps.
 func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gatePublishRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -191,12 +162,8 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 	return rig
 }
 
-// clock is the rig's now: the wall clock, which is the clock admission queues under, moved by
-// whatever the test has advanced.
 func (r *gatePublishRig) clock() time.Time { return time.Now().UTC().Add(r.ahead) }
 
-// inTx runs fn in a transaction of its own: how the rigs seed the records a daemon that had
-// already run would hold, and how they read those records back.
 func (r *gatePublishRig) inTx(fn func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
@@ -204,8 +171,6 @@ func (r *gatePublishRig) inTx(fn func(ctx context.Context, tx pgx.Tx) error) {
 	}
 }
 
-// seedRoot records key as a root of its own tree, running under a tree lifecycle the workflow
-// opened: what admission's promotion leaves, and what record.TreeLive reads as a live tree.
 func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 	r.t.Helper()
 	token, err := claim.ProjectToken(gatePublishProject)
@@ -233,8 +198,6 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 	})
 }
 
-// seedMember records key as an issue of tree under parent, at the phase and status given: the
-// member of a tree whose generation a clear empties.
 func (r *gatePublishRig) seedMember(key, tree, parent string, at phase.Phase, status, rank string, seq int64) {
 	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
@@ -245,8 +208,6 @@ func (r *gatePublishRig) seedMember(key, tree, parent string, at phase.Phase, st
 	})
 }
 
-// seedGates writes the gate rows of issue, one per step of pairs, each approved at version 1: the
-// rows a tree already gated holds when the test's own act reaches it.
 func (r *gatePublishRig) seedGates(issue string, pairs ...record.DesignGateDocument) {
 	r.t.Helper()
 	approved := 1
@@ -261,8 +222,6 @@ func (r *gatePublishRig) seedGates(issue string, pairs ...record.DesignGateDocum
 	})
 }
 
-// apply applies fact through the workflow engine and then admission, as intake does for every
-// fact the daemon takes.
 func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.ctx, r.pool, "test", id, fact, r.engine, r.admission)
@@ -275,9 +234,6 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
-// published runs the board lane over the project's design-gate publications alone and answers what
-// Dispatch was told since the last call. The lane is the real one (outbox.drain), so a row it
-// publishes is finished and a set it never queued is a set nobody is told.
 func (r *gatePublishRig) published() []gatePublished {
 	r.t.Helper()
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
@@ -286,8 +242,6 @@ func (r *gatePublishRig) published() []gatePublished {
 	return r.client.taken()
 }
 
-// gatesOf is the pairs issue's gate rows record now, in step order: what a publication of that
-// issue carries (record.GateDocuments).
 func (r *gatePublishRig) gatesOf(issue string) []record.DesignGateDocument {
 	r.t.Helper()
 	var pairs []record.DesignGateDocument
@@ -302,7 +256,6 @@ func (r *gatePublishRig) gatesOf(issue string) []record.DesignGateDocument {
 	return pairs
 }
 
-// gateOf is the gate row of issue's step, which must be there.
 func (r *gatePublishRig) gateOf(issue string, step record.DesignStep) record.DesignGate {
 	r.t.Helper()
 	var gate record.DesignGate
@@ -321,7 +274,6 @@ func (r *gatePublishRig) gateOf(issue string, step record.DesignStep) record.Des
 	return gate
 }
 
-// wantPublished compares what Dispatch was told with want, in order.
 func (r *gatePublishRig) wantPublished(what string, got []gatePublished, want ...gatePublished) {
 	r.t.Helper()
 	if len(want) == 0 {
@@ -335,7 +287,6 @@ func (r *gatePublishRig) wantPublished(what string, got []gatePublished, want ..
 	}
 }
 
-// wire is a record's step-to-document pairs as Dispatch's route takes them.
 func wire(pairs ...record.DesignGateDocument) []dispatch.DesignGateDocument {
 	sent := make([]dispatch.DesignGateDocument, 0, len(pairs))
 	for _, pair := range pairs {
@@ -463,16 +414,12 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r := newGatePublishRig(t, 2, gatePublishSteps)
 	r.seedRoot(root, phase.Admitted, "A")
 
-	// 1. The architect registers the criteria document of its root's gate.
 	r.apply("register-criteria", intake.GateRegistered{Issue: root, Step: record.DesignStepCriteria,
 		ArtifactID: criteria, Version: 1, DispatchVersion: 1})
-	// The deployment gates both steps, so every row of this test holds its tree.
 	criteriaPair := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: criteria, Holds: new(true)}
 	r.wantPublished("the registration of the criteria document", r.published(),
 		gatePublished{Issue: root, Gates: wire(criteriaPair), Open: new(false)})
 
-	// It then registers the spec, and the publication carries both pairs: the set the record holds
-	// after the write, not the row the write touched.
 	r.apply("register-spec", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec,
 		ArtifactID: spec, Version: 1, DispatchVersion: 1})
 	specPair := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}
@@ -482,8 +429,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	}
 	r.wantPublished("the registration of the spec", r.published(), gatePublished{Issue: root, Gates: wire(both...), Open: new(false)})
 
-	// 2. A new version of the registered spec, and then a person's approval of it. Each moves the
-	// gate — the first its latest version, the second its approval mark — and neither moves a pair.
 	r.apply("spec-version-2", intake.DispatchArtifact{Key: root, ArtifactID: spec,
 		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 7}})
 	if gate := r.gateOf(root, record.DesignStepSpec); gate.LatestVersion != 2 {
@@ -505,9 +450,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	}
 	r.wantPublished("a person's approval of the registered spec", r.published())
 
-	// 3. A finished root that lingers, gated on both its steps, and a child of it mid-run. The
-	// person hands the child to Legion while the tree is done, so admission admits it as a root of
-	// its own and carries the old root's rows onto it.
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
 	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
@@ -554,9 +496,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 	t.Parallel()
 	const root, criteria, spec = "LEGION-100", "artifact-criteria", "artifact-spec"
-	// registerBoth registers the criteria document and then the spec of a root waiting at
-	// admitted, and answers what Dispatch was told of both: one publication, since the second
-	// registration's set replaces the one the first queued while it still waits.
 	registerBoth := func(r *gatePublishRig) []gatePublished {
 		r.seedRoot(root, phase.Admitted, "A")
 		r.apply("register-criteria", intake.GateRegistered{Issue: root, Step: record.DesignStepCriteria,
@@ -619,8 +558,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r := newGatePublishRig(t, 3, gatePublishSteps)
 		r.seedRoot(live, phase.Implementing, "A")
 		r.seedGates(live, spec)
-		// The queued root never ran, so it is adoptable: its own tree, waiting in the line, with
-		// two members under it and gates on two of the three.
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: queued, Tree: queued,
@@ -661,8 +598,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.seedMember(ungated, root, root, phase.Done, "done", "C", 1)
 		r.wantPublished("the seeded records", r.published())
 
-		// The root closed with no merge in its record: a person's confirmation that its work never
-		// merged (D17) is what lets the todo take today's re-admission.
 		confirmOutboxNeverMerged(t, r.pool, root)
 		r.apply("root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
 			Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true})
@@ -690,8 +625,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		if got == nil || got.Generation != 2 || got.Tree != root {
 			t.Fatalf("%s = %+v after its todo, want generation 2 in the tree of %s: the re-entry this row is about never happened", child, got, root)
 		}
-		// Its own run alone: the tree's root and the sibling that stayed parked keep their rows and
-		// are told nothing.
 		r.wantPublished("the child's re-entry", r.published(), gatePublished{Issue: child, Gates: empty, Open: new(true)})
 		if pairs := r.gatesOf(root); len(pairs) != 2 {
 			t.Fatalf("the gates of %s = %+v after its child re-entered, want both rows kept", root, pairs)
@@ -754,8 +687,6 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 		t.Fatalf("%d of the answers were never given, so the row never met them", answers)
 	}
 
-	// The ended row is ended for its refusal, not for having run: a publication queued after it
-	// runs and is taken.
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: issue, Gates: set, Open: new(true)}, r.clock())
 	})

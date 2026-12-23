@@ -55,7 +55,6 @@ func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same download through bucketClient, beside it, so the two wait out their 10 s at once.
 	bare := make(chan error, 1)
 	go func() { bare <- download(bucketClient) }()
 	recorded := download(bucketFillClient(stream))

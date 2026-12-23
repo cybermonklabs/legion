@@ -33,14 +33,11 @@ func Title(role claim.Role, issue string) string { return "Legion " + string(rol
 // Recorder records every registration a claim persists (supervise.Deps.Registered) as a
 // registered conversation, and hands the row to Mirror when the answer loop is configured.
 type Recorder struct {
-	Store Store
-	// Harness is the harness a role runs on (config.Config.BackendFor): the registering process
-	// runs on it.
+	Store   Store
 	Harness func(claim.Role) runtime.Backend
 	Now     func() time.Time
-	// Mirror is the registry mirror, nil when the answer loop is not configured.
-	Mirror *Mirror
-	Log    *slog.Logger
+	Mirror  *Mirror
+	Log     *slog.Logger
 }
 
 // Registered records c's registration. A claim on no issue role (the daemon's own controller) is

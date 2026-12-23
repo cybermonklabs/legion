@@ -39,35 +39,23 @@ import (
 )
 
 const (
-	// planProber is the role the owner's plan defines, of the type testing, with planProberModel,
-	// the one model the deployment lists, and planProberPrompt, the block's text.
 	planProber       claim.Role = "prober"
 	planProberModel             = "prober-model"
 	planProberPrompt            = "# Prober\n\nProbe the change."
 )
 
-// planRolesMigration ends the name of the migration of the roles a plan defines (plan_roles). It is
-// found by its name rather than its number, as deploymentRolesMigration is.
 const planRolesMigration = "_plan_roles.up.sql"
 
-// planRolesRig is the walk's rig of an owner's plan (ownerStepsRig) under settings of the test's
-// own: the roles of the deployment and the listed models it is booted with.
 type planRolesRig struct {
 	*ownerStepsRig
 }
 
-// newPlanRolesRig is the rig of an owner's plan over issues issues (newOwnerStepsRig), with the
-// settings of proof defining roles; each issue stands at admitted with no design gate and no pull
-// request until its owner gives its plan and its gate opens.
 func newPlanRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, issues int) *planRolesRig {
 	t.Helper()
 	proof.cfg.Roles = roles
 	return &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, dispatch, issues, config.Project{})}
 }
 
-// restartWith stops and boots the daemon on the same store, Dispatch and ports with roles.
-// The step-record rig models panes as outliving the daemon; live claims reconnect below.
-// Every other claimant is forgotten because its issue is done.
 func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
 	r.t.Helper()
 	r.d.stop()
@@ -83,9 +71,6 @@ func (r *planRolesRig) restartWith(roles []config.Role, live ...string) {
 	}
 }
 
-// planWithProber is the text of a plan.md whose task a names `implementer prober`
-// (deploymentPlanOf), after a role block of prober of the type testing on model, or with no role
-// block where block is false.
 func planWithProber(model string, block bool) string {
 	text := deploymentPlanOf("implementer", string(planProber))
 	if !block {
@@ -94,8 +79,6 @@ func planWithProber(model string, block bool) string {
 	return ":::plan_role{#prober type=\"testing\" model=\"" + model + "\"}\n" + planProberPrompt + "\n:::\n\n" + text
 }
 
-// servedBlockSchema is what GET /api/v1/schema/blocks answers of the schema Dispatch installed:
-// its version and, of each typed block, its name and from which version a build creates it.
 type servedBlockSchema struct {
 	Version int `json:"version"`
 	Types   []struct {
@@ -104,11 +87,6 @@ type servedBlockSchema struct {
 	} `json:"types"`
 }
 
-// requirePlanRoleCreatable fails the test unless the schema Dispatch serves creates plan_role: it
-// declares the type, with a creatable_since (1 where it names none, as pmdoc's normalizeVersions
-// reads it) at or below its version. Every test below writes a role block through Dispatch, so a
-// build or a store that stages the type fails here, naming what Dispatch serves, rather than on
-// the write's refusal.
 func (r *planRolesRig) requirePlanRoleCreatable() {
 	t := r.t
 	t.Helper()
@@ -250,10 +228,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 	r.logTo = logs
 	r.restartWith([]config.Role{{Name: planProber, Type: "testing", PromptFile: prompt, Model: deploymentProberModel, GitHubApp: config.RoleAppImplement}},
 		kept, other)
-	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	implementer.ownTurn()
-	// The implementer's completion is the first moment GitHub lists the issue's pull request
-	// (ownerStepsRig.runStep).
 	r.github.open("legion/"+r.key, r.number)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 	if err := r.proberLaunched(planProberModel, planProberPrompt, "legion-review[bot]", true); err != nil {
@@ -274,10 +249,6 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 	}
 }
 
-// proberLaunched says whether the latest launch of prober on the walk's issue names model, holds
-// prompt in its launch prompt, commits as bot, the bot of the App it acts as, and says whether it
-// is the role the issue's plan defines (planRole). The error names the first of them that does
-// not hold.
 func (r *planRolesRig) proberLaunched(model, prompt, bot string, planRole bool) error {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, r.worker(planProber).token)
@@ -335,14 +306,6 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	}
 }
 
-// walkImplementerProber is the walk of `implementer prober` on the walk's issue: its gate opens at
-// implementing, the implementer works its step, the prober launches with the plan's model and a
-// prompt that holds the plan's prompt between the two parts Legion puts around the prompt of a role
-// the deployment defines (prompts.Composer.ComposeStep), its task names the issue, the
-// task's text and the implementer's report, and its completion, the verdict pass with its commit,
-// as every role outside Legion's six reports its step, moves the issue to merging with the retro
-// beside the merge (lastStepInto), and the retro and the merge then run to done. The error names
-// the first thing that does not hold.
 func (r *planRolesRig) walkImplementerProber() error {
 	r.t.Helper()
 	if first := r.firstStep(); first != phase.Implementing {
@@ -361,9 +324,6 @@ func (r *planRolesRig) walkImplementerProber() error {
 	if !strings.Contains(prompt, planProberPrompt) {
 		return fmt.Errorf("the prober's launch prompt lacks %q:\n%s", planProberPrompt, prompt)
 	}
-	// The part ComposeStep puts before a role's prompt and the part it puts after it, in the
-	// snapshot the daemon booted from below its state directory, which this read leaves as it is
-	// (prompts.New writes no part that already holds its text).
 	composer, err := prompts.New(r.cfg.StateDir)
 	if err != nil {
 		return fmt.Errorf("read the daemon's prompt snapshot: %w", err)

@@ -7,15 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// busyWords is Oh My Pi's busy answer as it words it. The words decide nothing: the stream mints
-// the outcome from the refusal's code (stream.PromptRefusalOutcome), and the words ride along for
-// the log, as the stream's own events carry them.
 const busyWords = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
-// mintedRefusal is a prompt refusal carrying the outcome the stream minted for it, as
-// stream.RefusedError carries it: runtime.ErrPromptRefused with its words (runtime.RefusalReason)
-// and its member (sendOutcome). runtime/fake's refusal carries words and no member, which
-// sendOutcome reads as OutcomeUnrecognised.
 type mintedRefusal struct {
 	outcome runtime.Outcome
 	reason  string
@@ -32,7 +25,6 @@ func outcomeRefusal(o runtime.Outcome) mintedRefusal {
 	return mintedRefusal{outcome: o, reason: "refused as " + string(o)}
 }
 
-// unknownOutcome is a value of the type the set does not hold.
 const unknownOutcome runtime.Outcome = "a word no release of the daemon has minted"
 
 // The rows of the charge policy: whether each member of the set charges the budget its site counts.
@@ -84,7 +76,6 @@ func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
 		}
 	}
 
-	// And a send refused under it is charged by the prompt budget, as a refusal is.
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.conn.FailPrompt(outcomeRefusal(unknownOutcome))
@@ -175,18 +166,16 @@ func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
-		name string
-		// answer has the agent answer the pending prompt that it is in a turn of its own, by
-		// this path.
+		name   string
 		answer func(h *harness)
 	}{
 		{name: "refused", answer: func(h *harness) {
 			h.conn.FailPrompt(busyRefusal())
-			h.observe(runtime.Alive) // the sweep sends it, and the agent refuses it busy
+			h.observe(runtime.Alive)
 			h.conn.FailPrompt(nil)
 		}},
 		{name: "lateRefused", answer: func(h *harness) {
-			h.observe(runtime.Alive) // the sweep sends it, and the agent acknowledges it
+			h.observe(runtime.Alive)
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
 				Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
 		}},
@@ -197,8 +186,6 @@ func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testin
 		}},
 		{name: "noTurn", answer: func(h *harness) {
 			h.observe(runtime.Alive)
-			// The shim replays what Oh My Pi answered an earlier send of this same task: it is
-			// in a turn of its own. The wait for this send's turn is still armed, and runs out.
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
 				Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: h.conn.Sequence()})
 			h.advance(2 * testRPC)
@@ -208,7 +195,6 @@ func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testin
 			h := newHarness(t)
 			h.reach(StateReady)
 			process := h.locator()
-			// The first send is lost, so each answer below is to a send the sweep makes.
 			h.conn.FailPrompt(errBoom)
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			h.conn.FailPrompt(nil)

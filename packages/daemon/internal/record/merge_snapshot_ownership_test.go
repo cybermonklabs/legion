@@ -124,8 +124,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						}
 					}
 					for _, pr := range tc.rows {
-						// Ownership comes from the issue's current plan, not the observation's task or
-						// its CI-settlement generation counter.
 						pr.Task, pr.Generation = "not-the-stored-task", 100
 						must(t, records.PutPullRequest(ctx, tx, pr))
 					}

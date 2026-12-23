@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// toldVersions is the versions each told row of tree's issues holds, keyed `<issue>/<audience>`;
-// a row that knows no version holds an empty map.
 func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[record.DesignStep]int {
 	t.Helper()
 	versions := map[string]map[record.DesignStep]int{}
@@ -66,9 +64,6 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 		t.Fatalf("the told rows at the tree's first opening = %v, want %v: the architect takes the version that released its tree", got, want)
 	}
 
-	// The opening starts no phase itself: admission's pass gives each issue whose first phase can
-	// start the slot it needs, and that start is each member's first working phase. The child
-	// starts; the root's own first phase waits for that open child (record.LineFacts.ChildWaits).
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, child); got != phase.Planning {
 		t.Fatalf("%s = %s after the opening's pass, want planning", child, got)
@@ -82,8 +77,6 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 		t.Fatalf("the told rows once the first phases started = %v, want %v: each holder takes the version approved when its work started, and the waiting root has started none", got, released)
 	}
 
-	// A new version closes the gate and a person approves it: the gate opens again, at 5, and no row
-	// moves, so each is owed the difference between 4 and 5.
 	apply("version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5})
 	apply("approve-5", stepApproval(gatedRoot, gateDoc, 5, record.EventMark{Seq: 9}))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != 5 {
@@ -94,14 +87,8 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 	}
 }
 
-// laterEntryRoot and laterEntryMember are the tree the later-entry cases stand on: a root waiting
-// at admitted while its child is tested.
 const laterEntryRoot, laterEntryMember = "LEGION-207", "LEGION-208"
 
-// seedTestedMember records laterEntryMember in testing under laterEntryRoot, whose spec gate stands
-// approved at approved, with the pull request and the two phase rows a tester's fail and an
-// implementer's completion move it through, and answers the engine and an apply that refuses no
-// fact.
 func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, func(string, intake.Fact)) {
 	t.Helper()
 	root, member := laterEntryRoot, laterEntryMember
@@ -115,9 +102,6 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: wakeTokenOf(t, member, claim.RoleTester)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	// SeedAt's runs precede the transitions under test. Its start times use the seeding clock,
-	// so put this engine after them: otherwise an old planner run can appear newer than the
-	// implementer's new entry and supply the fresh tester's baseline instead.
 	now := engine.now()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		runs, err := record.NewStore().Runs(t.Context(), tx, []string{member})
@@ -141,16 +125,12 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	}
 }
 
-// laterEntryTesterFails is the tester's failed verdict on laterEntryMember, which starts the
-// implementer, under the claim of the tester's run (seedAt).
 func laterEntryTesterFails(t *testing.T) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: wakeTokenOf(t, laterEntryMember, claim.RoleTester),
 		Verdict: "fail", HandoffRecord: "test-0", HandoffVersion: 1}
 }
 
-// owedNewsOf is what record.OwedNews owes tree as the record holds it now, over the facts every
-// reader of a tree's news reads (record.TreeNewsFacts).
 func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) record.TreeNews {
 	t.Helper()
 	var news record.TreeNews
@@ -177,8 +157,6 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	root, member := laterEntryRoot, laterEntryMember
 	engine, apply := seedTestedMember(t, pool, 3)
 
-	// The tester's fail starts the implementer: the first entry this issue's record holds a holder
-	// row for, written at the version its tree root's gate stands approved at.
 	apply("test-0", laterEntryTesterFails(t))
 	if got := phaseOf(t, pool, member); got != phase.Implementing {
 		t.Fatalf("%s = %s after the tester's fail, want implementing", member, got)
@@ -188,8 +166,6 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 		t.Fatalf("the told rows after the first entry = %v, want %v: the holder takes the version its work starts from", got, baseline)
 	}
 
-	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
-	// of an issue whose holder row stands already, which it leaves at 3.
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
 	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
@@ -201,7 +177,6 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 		t.Fatalf("the tester's record after a later entry = %v (held %t), want %v: the tester inherits what the implementer took and is owed the version since",
 			got.Versions, held, baseline[member+"/holder"])
 	}
-	// What that leaves owed is the version approved since, to the holder whose phase stands now.
 	news := owedNewsOf(t, pool, engine, root)
 	if len(news.Members) != 1 || news.Members[0].Issue != member || !reflect.DeepEqual(news.Members[0].Items,
 		[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: gateDoc, From: new(3), To: 4}}) {

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseReviewedHeadVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseReviewedHeadVersion = 20261116234034
 
 // 20261116234034 adds the commit the reviewer's newest recorded review read
@@ -67,8 +65,6 @@ func TestThePhaseReviewedHeadMigrationLeavesEveryRowWithNoCommitAndTheCommitRoun
 		}
 	}
 
-	// The column refuses null: the phases read scans it into a string (record.PhaseRow.ReviewedHead),
-	// where the empty string is no commit, and a null would fail every read of the issue's rows.
 	if _, err := store.Pool().Exec(ctx, "update phases set reviewed_head = null where issue = 'LEGION-208'"); err == nil ||
 		!strings.Contains(err.Error(), "null value") {
 		t.Fatalf("setting reviewed_head to null = %v, want the not-null constraint to refuse it", err)

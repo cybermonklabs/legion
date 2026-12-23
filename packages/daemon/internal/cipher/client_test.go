@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// jwkThumbprint is the RFC 7638 thumbprint of the ECDSA JWK a JWS header embeds.
 func jwkThumbprint(t *testing.T, header map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(header["jwk"])
@@ -56,27 +55,20 @@ func jwkThumbprint(t *testing.T, header map[string]any) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// fakeBroker is the broker's token-login and enrollment routes (its HTTP API reference:
-// https://cybermonklabs.github.io/legion/broker/reference/api/) as a fake: it records every token login's
-// token and request object and every enrollment-route request's headers and body, and answers
-// exactly what the test configures. It never honors an Authorization header — none is ever sent.
 type fakeBroker struct {
 	t *testing.T
 
 	mu           sync.Mutex
 	logins       []tokenLogin
-	refuseLogins []enrollAnswer // answered, in order, to the next logins instead of accepting them
-	dropLogins   int            // this many next logins get their connection closed with no answer
-	lifetime     time.Duration  // each accepted login's credential lives this long; an hour by default
-	holdLogins   chan struct{}  // when set, every login waits for it to close before answering
+	refuseLogins []enrollAnswer
+	dropLogins   int
+	lifetime     time.Duration
+	holdLogins   chan struct{}
 
-	// enrollment-route behavior: answered in order, the last entry repeating once exhausted.
 	enrollAnswers []enrollAnswer
 	enrollSeq     int
 	enrollReqs    []enrollRequest
-	// outages, when set, answer the next enrollment-route requests, in order, ahead of
-	// enrollAnswers: the broker's answer through a key set it cannot read (keySetOutage).
-	outages []keySetAnswer
+	outages       []keySetAnswer
 }
 
 type tokenLogin struct {
@@ -240,14 +232,12 @@ func (b *fakeBroker) lastEnrollRequest() enrollRequest {
 	return b.enrollReqs[len(b.enrollReqs)-1]
 }
 
-// enrollCount is how many enrollment-route requests the broker has received.
 func (b *fakeBroker) enrollCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.enrollReqs)
 }
 
-// withLoginRetry sets the wait after a failed login, and the most it doubles to, for one test.
 func withLoginRetry(t *testing.T, initial, most time.Duration) {
 	t.Helper()
 	oldInitial, oldMax := loginRetryInitial, loginRetryMax
@@ -255,8 +245,6 @@ func withLoginRetry(t *testing.T, initial, most time.Duration) {
 	t.Cleanup(func() { loginRetryInitial, loginRetryMax = oldInitial, oldMax })
 }
 
-// withUnansweredRetry sets the wait after a login the broker was not there to decide (no HTTP
-// answer, or an outage: a 5xx, a 408 or a 429), and the most it doubles to, for one test.
 func withUnansweredRetry(t *testing.T, initial, most time.Duration) {
 	t.Helper()
 	oldInitial, oldMax := unavailableRetryInitial, unavailableRetryMax
@@ -264,8 +252,6 @@ func withUnansweredRetry(t *testing.T, initial, most time.Duration) {
 	t.Cleanup(func() { unavailableRetryInitial, unavailableRetryMax = oldInitial, oldMax })
 }
 
-// tokenFile writes token to a fresh file, as the kubelet projects the daemon's ServiceAccount
-// token, and returns its path.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -275,11 +261,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// eventually polls fn until it returns true or the deadline passes, failing the test otherwise.
-// The deadline is a hang guard: every caller waits for a retry schedule measured in tens of
-// milliseconds, and a loaded machine stretches an HTTP round trip far past that without the
-// schedule being wrong. Five seconds was too near the work's own duration (INFRA-985); the
-// callers whose claim is "well before a refusal's minute" still read below that minute.
 func eventually(t *testing.T, fn func() bool, msg string) {
 	t.Helper()
 	if !testwait.Holds(30*time.Second, time.Millisecond, fn) {
@@ -287,8 +268,6 @@ func eventually(t *testing.T, fn func() bool, msg string) {
 	}
 }
 
-// withCredential gives c an already-won credential directly, bypassing the login, for tests whose
-// subject is Enroll/Revoke's request shape and error handling.
 func withCredential(t *testing.T, c *Client, id string) {
 	t.Helper()
 	c.state.Store(&loginState{cred: &credential{key: mustTestKey(t), id: id, expires: time.Now().Add(time.Hour)}})
@@ -306,18 +285,10 @@ var podEnrollment = PodEnrollment{
 	Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig", Session: "ses_implementer",
 }
 
-// lockedLog is a log a test reads while the login loop writes it.
 type lockedLog = testlog.Buffer
 
-// keySetAnswersFile is the secrets broker's own answers to a token check that reached no verdict
-// because the key set of the token's issuer could not be read, from this package's directory,
-// where go test runs its tests: envoy's internal/cipher/api writes it from the broker's real HTTP
-// server (TestTheUnreadableKeySetAnswersAreTheFixture), and fails in every other run where that
-// server answers otherwise.
 const keySetAnswersFile = "../../../envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json"
 
-// keySetAnswer is one answer of that file as a stand-in replays it: the request that drew it, its
-// status, its Retry-After and Content-Type headers, and its body.
 type keySetAnswer struct {
 	Request     string          `json:"request"`
 	Status      int             `json:"status"`
@@ -326,12 +297,6 @@ type keySetAnswer struct {
 	Body        json.RawMessage `json:"body"`
 }
 
-// keySetOutage is a JSON route's answer through a key set that cannot be read, the shape every
-// route this client calls answers in (the file's json_route): 503,
-// {"code":"ISSUER_UNAVAILABLE","error":...} and Retry-After 5, the default spacing of a failing
-// key set's reads, which a row about another wait replaces (asking). A stand-in replays it rather
-// than a body written here, so the client reads what the broker sends. Its body is the file's
-// with the white space between its JSON tokens taken out, as the broker writes it.
 func keySetOutage(t *testing.T) keySetAnswer {
 	t.Helper()
 	raw, err := os.ReadFile(keySetAnswersFile)
@@ -356,14 +321,11 @@ func keySetOutage(t *testing.T) keySetAnswer {
 	return answer
 }
 
-// asking is a asking for a wait of seconds in place of its own; "" asks for none.
 func (a keySetAnswer) asking(seconds string) keySetAnswer {
 	a.RetryAfter = seconds
 	return a
 }
 
-// write answers w with a as the broker sent it: its Content-Type, its Retry-After where it names
-// one, its status and its body.
 func (a keySetAnswer) write(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", a.ContentType)
 	if a.RetryAfter != "" {
@@ -373,11 +335,8 @@ func (a keySetAnswer) write(w http.ResponseWriter) {
 	_, _ = w.Write(a.Body)
 }
 
-// outageStart is when the client's fake clock starts in each test of a 503's Retry-After.
 var outageStart = time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 
-// isKeySetOutage reports whether err is the broker's 503 ISSUER_UNAVAILABLE (keySetOutage) as the
-// client answers it, and no refusal a retry cannot change.
 func isKeySetOutage(err error) bool {
 	var api *APIError
 	return errors.As(err, &api) && api.Status == http.StatusServiceUnavailable && api.Code == "ISSUER_UNAVAILABLE" && !IsPermanent(err)
@@ -485,7 +444,6 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 			t.Fatalf("Enroll after login %d = %v, want NO_MACHINE_CREDENTIAL naming %s", i, err, code)
 		}
 	}
-	// The path a made-up token pasted where it goes would be: the refusal names why, never the path.
 	const pasted = "madeUpServiceAccountToken0123456789"
 	missing := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: filepath.Join(t.TempDir(), pasted)}
 	if _, err := missing.Login(context.Background()); err == nil || !strings.Contains(err.Error(), "read the ServiceAccount token: its file cannot be read: it does not exist") ||
@@ -707,10 +665,6 @@ func TestTokenLoginRetriesQuicklyWhileTheFrontDoorAnswersForADownBroker(t *testi
 	withLoginRetry(t, time.Minute, time.Minute)
 	withUnansweredRetry(t, 20*time.Millisecond, 100*time.Millisecond)
 	broker, server := newFakeBroker(t)
-	// The down broker is a listener this test owns that accepts each connection and closes it at
-	// once: the proxy reads EOF and answers 502, exactly as the front door answers while no broker
-	// serves. A port bound and released instead - which this row used - leaves the test depending
-	// on the OS not giving that ephemeral port to anything else (INFRA-985).
 	down, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -751,9 +705,6 @@ func TestTokenLoginRetriesQuicklyWhileTheFrontDoorAnswersForADownBroker(t *testi
 	if !errors.As(err, &api) || api.Status != http.StatusBadGateway {
 		t.Fatalf("the first login = %v, want the front door's 502", err)
 	}
-	// A broker serves again, from the test and after the 502 it asserted. Keyed to a count of the
-	// front door's requests instead, the flip lands wherever the retries and any future
-	// non-login request happen to put it.
 	serving.Store(true)
 	eventually(t, func() bool { return c.LoginStatus().State == "issued" }, "a login to succeed once a broker serves behind the front door, well before a refusal's minute")
 	if n := broker.loginCount(); n != 1 {
@@ -821,7 +772,6 @@ func TestAProofDuringALoginPOSTReturnsWithinItsDeadline(t *testing.T) {
 	}
 }
 
-// isNoCredential reports whether err is the client's NO_MACHINE_CREDENTIAL, its message naming why.
 func isNoCredential(err error, why string) bool {
 	var api *APIError
 	return errors.As(err, &api) && api.Status == 0 && api.Code == "NO_MACHINE_CREDENTIAL" && strings.Contains(api.Message, why) && !IsPermanent(err)
@@ -868,7 +818,6 @@ func TestEnrollWithoutASessionSendsNull(t *testing.T) {
 	}
 }
 
-// plannerClaim is a role claim token as the daemon spells it (claim.NewToken).
 const plannerClaim = "legion-acme-acme-12-planner"
 
 // TestEnrollSendsTheClaim: the claim the process runs for goes to the broker as `claim`, beside
@@ -889,8 +838,6 @@ func TestEnrollSendsTheClaim(t *testing.T) {
 	}
 }
 
-// olderEnrollmentBody is POST /v1/enrollments's body as a broker from before the claim declares
-// it: the fields that broker reads, and no other.
 type olderEnrollmentBody struct {
 	Kind       string  `json:"kind"`
 	RuntimeID  string  `json:"runtime_id"`
@@ -901,9 +848,6 @@ type olderEnrollmentBody struct {
 	PodToken   *string `json:"pod_token"`
 }
 
-// newOlderBroker is POST /v1/enrollments as a broker from before the claim answers it: it reads
-// the body as that broker's readJSON does, refusing a field it does not declare with
-// 400 INVALID_ENROLLMENT and the decoder's own words, and records every body it was sent.
 func newOlderBroker(t *testing.T) (*Client, func() []map[string]any) {
 	t.Helper()
 	var mu sync.Mutex
@@ -1026,11 +970,9 @@ func TestEnrollRefusalsCarryTheCodeAndPermanence(t *testing.T) {
 		tokenExpired bool
 	}{
 		{http.StatusForbidden, "POD_IDENTITY_MISMATCH", true, false},
-		// The same key enrolls with the pod's current token, so it is not permanent.
 		{http.StatusForbidden, "POD_TOKEN_EXPIRED", false, true},
 		{http.StatusConflict, "ALREADY_ENROLLED", true, false},
 		{http.StatusTooManyRequests, "RATE_LIMITED", false, false},
-		// The broker, or a proxy before it, did not take the request: an outage, as a 429 is.
 		{http.StatusRequestTimeout, "REQUEST_TIMEOUT", false, false},
 		{http.StatusServiceUnavailable, "DATABASE", false, false},
 	} {
@@ -1205,10 +1147,7 @@ func TestAPodEnrolmentWaitsOutA503sRetryAfter(t *testing.T) {
 	live := enrollAnswer{status: http.StatusOK, body: `{"enrollment_id":"enr-1","lease_expires_at":"2026-09-26T12:20:00Z"}`}
 	outage := keySetOutage(t).asking("30")
 	for _, row := range []struct {
-		name string
-		// before is what the broker answers ahead of the 503: nothing ahead of the pod's first
-		// enrolment, the enrolment itself ahead of the renewal of a live one. after is its answer
-		// once the wait has passed.
+		name   string
 		before []enrollAnswer
 		after  enrollAnswer
 	}{

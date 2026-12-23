@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// serveRepo is a fake GitHub over g's real repository, which records the path of each request and
-// fails the test on any request g does not answer.
 func serveRepo(t *testing.T, g *githubtest.GitRepo) (api string, paths func() []string) {
 	t.Helper()
 	var mu sync.Mutex

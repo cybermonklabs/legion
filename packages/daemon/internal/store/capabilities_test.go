@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// liveReport is a session's report of every live row, from tmuxClaim(token)'s process, with one
-// row failing: what a ready normalised and the daemon took at minute 2 of a measurement at minute 1.
 func liveReport(token claim.Token) capabilities.Report {
 	rows := make([]capabilities.Row, 0, len(capabilities.Live()))
 	for _, name := range capabilities.Live() {
@@ -38,8 +36,6 @@ func liveReport(token claim.Token) capabilities.Report {
 	}
 }
 
-// sameReport compares two reports field by field, with the times compared as instants: Postgres
-// hands a timestamptz back in the session's zone, not the one it was written in.
 func sameReport(t *testing.T, got, want capabilities.Report) {
 	t.Helper()
 	untimed := func(r capabilities.Report) capabilities.Report {

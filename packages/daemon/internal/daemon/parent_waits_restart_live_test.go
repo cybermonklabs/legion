@@ -55,7 +55,6 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 		return child != nil && child.DispatchStatus == "done" && child.LastDispatchSeq == r.seq && mirror.Status == "done"
 	})
 	r.parentKeeps(before, mark, "the close echo after the restart interrupted the parent")
-	// A person's reopen after both echoes is a move of the child's own, and it holds the parent.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -101,8 +100,6 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 		t.Fatalf("the caught-up listing of the daemon's own testing at %d replaced the committed close across the restart: %+v", echo, child)
 	}
 	r.undisturbed(before, mark, "testing", echo)
-	// The old testing change stays in HTTP history, below EventsAfter's lower bound. Each new
-	// update advances the listing, but changes no status and must not reuse movement authority.
 	for _, changed := range [][]string{{"title"}, nil} {
 		r.restart(func() {
 			r.seq++
@@ -125,7 +122,6 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 		return child != nil && child.DispatchStatus == "done" && child.LastDispatchSeq == r.seq && mirror.Status == "done" && mirror.Seq == r.seq
 	})
 	r.undisturbed(before, mark, "done", r.seq)
-	// A person's reopen after both echoes is a move of the child's own, and it holds the parent.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -215,16 +211,6 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 	r.heldOn(r.child, "the person's testing round trip the caught-up listing applied holds the parent")
 }
 
-// dispatchCaughtUp fails unless the stopped daemon's Dispatch consumer stands caught up as the next
-// boot's reconcile reads it, and the child's new moves are in Dispatch's event log alone: the
-// consumer has no message waiting to be delivered and none awaiting its acknowledgement, and the
-// stream holds no child issue.updated envelope newer than the record's applied issue sequence.
-// An older, already acknowledged testing echo may remain stored. The reconcile then reads the
-// consumer idle (intake.Consumers.ReconcilePosition: nothing pending or awaiting an acknowledgement,
-// and no message stored after the consumer's delivered sequence on its subjects), its position has
-// reached every target (intake.DispatchConsumerPosition.Reached), and admission applies the boot's
-// listing at once rather than holding the child's summary for the consumer (admit's Reconcile).
-// It reads JetStream and the record alone, setting nothing in the daemon to force catch-up.
 func (r *parentWaitsCloseLive) dispatchCaughtUp() {
 	r.t.Helper()
 	ctx := r.t.Context()
@@ -272,11 +258,6 @@ func (r *parentWaitsCloseLive) dispatchCaughtUp() {
 		name, info.AckFloor.Stream, subject)
 }
 
-// restart stops the daemon, runs between while none runs, and boots the next daemon on the same
-// store, broker, board and seams (tune), as a deploy restarts it. The parent's architect and
-// implementer reconnect with the boot tokens of their launches, as their panes' shims do, the
-// implementer still in the turn of its confirmed task. restart returns once the daemon holds the
-// implementer's claim working again.
 func (r *parentWaitsCloseLive) restart(between func()) {
 	r.t.Helper()
 	r.d.stop()
@@ -293,11 +274,6 @@ func (r *parentWaitsCloseLive) restart(between func()) {
 	})
 }
 
-// reconnect dials the daemon that runs now with the boot token of this claim's latest launch, as
-// the pane's shim does after a daemon restart, and answers the daemon's negotiation and state
-// questions on the new connection from then on, streaming while inTurn. A prompt on it is
-// acknowledged and logged: what the parent's work must keep is judged on the store (parentWork,
-// noParentEffects), not on what reached the connection.
 func (c *liveSession) reconnect(inTurn bool) {
 	t := c.p.t
 	t.Helper()

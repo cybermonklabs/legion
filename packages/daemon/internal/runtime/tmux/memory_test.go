@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// memoryRuntime is a fake server runtime over the operator's overlay, the tester's own, and the
-// project's memory overlays, all on stateDir, so two launches differ by the spec alone. A nil
-// memory list is a daemon whose project names no `memory` block at all.
 func memoryRuntime(t *testing.T, stateDir string, memory []string) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
@@ -25,12 +22,6 @@ func memoryRuntime(t *testing.T, stateDir string, memory []string) *fakeServerRu
 	})
 }
 
-// memoryVariants are the two arms the `memory` block declares
-// (config.Project.ExperimentsDeclared): memory, carrying the block's overlays, and none, carrying
-// nothing. A nil list stands for a project that names neither the block nor `experiments.memory`:
-// every project declares the memory experiment, and such a project declares it at mode off with
-// two arms that name no file, which add nothing to PI_CONFIG_FILES (runtime.VariantOverlays), so
-// the runtime is handed nothing it would read.
 func memoryVariants(memory []string) []runtime.Variant {
 	if memory == nil {
 		return nil
@@ -41,17 +32,12 @@ func memoryVariants(memory []string) []runtime.Variant {
 	}
 }
 
-// memoryOverlays are the project's `memory.config_files` in every test here.
 var memoryOverlays = []string{"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml"}
 
-// memoryDraw is the arm a tree the draw put in the memory group runs in, as a launch carries it
-// (runtime.SpawnSpec.Variants). The daemon's copy of the block's instructions is no part of an
-// arm's overlays: a launch names it among its prompt's own (runtime.PromptParts.VariantInstructions).
 func memoryDraw() []runtime.Variant {
 	return []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: memoryOverlays}}
 }
 
-// newWindow is the new-window argv of one launch of spec by f, and the launch's -e pairs.
 func newWindow(t *testing.T, f *fakeServerRuntime, spec runtime.SpawnSpec) ([]string, []string) {
 	t.Helper()
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
@@ -110,10 +96,8 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	// One spec for both launches, so the two differ by the runtime's memory overlays alone.
 	spec := memoryRuntime(t, stateDir, nil).spec(t, claim.RoleTester)
 
-	// Both launches write the one prompt file of the claim, so each is read before the next.
 	without, withoutPairs := newWindow(t, memoryRuntime(t, stateDir, nil), spec)
 	withoutPrompt := panePrompt(t, claim.RoleTester, without)
 	with, withPairs := newWindow(t, memoryRuntime(t, stateDir, memoryOverlays), spec)

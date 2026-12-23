@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// swapText is a pgx query rewriter that replaces the statement's text with its own.
 type swapText string
 
 var _ pgx.QueryRewriter = swapText("")
@@ -27,7 +26,6 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 	pool, _ := tracedPool(t, "legion_pg_statement_args")
 	heldLocks := Observe("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")
 
-	// Control: each constructor refuses the rewriter when it is given as an argument.
 	if err := Lock(KeyIntakeGiveUpNotice, swapText("x")).err; !errors.Is(err, ErrLockArgument) {
 		t.Fatalf("Lock with the rewriter as its argument = %v, want ErrLockArgument", err)
 	}

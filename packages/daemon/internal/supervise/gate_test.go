@@ -4,9 +4,6 @@ import "testing"
 
 const gateRate = 8
 
-// grant is every credit the gate grants in a row, up to limit, before it refuses one. The credits
-// it grants stay out. A gate that grants limit credits without refusing one fails the test rather
-// than granting for ever.
 func grant(t *testing.T, g *RefreshGate, limit int) []*RefreshCredit {
 	t.Helper()
 	var credits []*RefreshCredit
@@ -21,14 +18,11 @@ func grant(t *testing.T, g *RefreshGate, limit int) []*RefreshCredit {
 	return nil
 }
 
-// admissions is how many credits the gate grants in a row, up to limit, before it refuses one.
-// The credits it grants stay out.
 func admissions(t *testing.T, g *RefreshGate, limit int) int {
 	t.Helper()
 	return len(grant(t, g, limit))
 }
 
-// admit is one admission the test needs granted.
 func admit(t *testing.T, g *RefreshGate) *RefreshCredit {
 	t.Helper()
 	c := g.Admit()
@@ -56,7 +50,6 @@ func TestTheRefreshGateGrantsTheRateAndNoMoreUntilACreditComesBack(t *testing.T)
 	for _, c := range credits[1:] {
 		c.Release()
 	}
-	// A credit given back again gives nothing back: Release is idempotent.
 	credits[0].Release()
 	if granted := admissions(t, g, gateRate+1); granted != gateRate {
 		t.Fatalf("got %d admissions after every credit came back, want %d", granted, gateRate)
@@ -95,9 +88,7 @@ func TestWithNoPacingTheRefreshGateGrantsEveryRefresh(t *testing.T) {
 // reading exceeds the credits out while every refresh wake in the pacing holds a credit.
 func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// admit is the credits granted, release how many of them came back, and waiting what the
-		// sweep's re-read reports.
+		name    string
 		admit   int
 		release int
 		waiting int

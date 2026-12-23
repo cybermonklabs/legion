@@ -12,10 +12,9 @@ import (
 func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 	t.Parallel()
 	closes := []struct {
-		name string
-		key  string
-		run  uint64
-		// root says whether key is the tree's root, which lingers at its close.
+		name  string
+		key   string
+		run   uint64
 		root  bool
 		setup func(t *testing.T, r *retroRig)
 		close func(t *testing.T, r *retroRig)

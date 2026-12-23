@@ -418,31 +418,13 @@ const (
 // wait.
 // Each task the return starts names every child of Children that merged during the wait.
 type ChildrenWait struct {
-	// Owner is the task whose start the wait holds, its id at the issue's generation: the column
-	// issues.children_wait_owner keeps the task's name alone, and the store's read qualifies it with
-	// the key and the generation of the issue row it reads (scanIssue). It is the wait's subject and
-	// no copy of anything of the task: the start, the task text, the reason, the children and the
-	// re-admission stay the wait's own fields below. A task of another generation, or another task
-	// of the same name a later version of the plan writes after the wait is gone, is never it: each
-	// move that opens a generation clears the wait with its owner (SetChildrenWait).
-	Owner TaskID
-	Start phase.Phase
-	Task  string
-	// TaskPull is the selection made when Task was composed, unknown for legacy text.
-	TaskPull PullRequestSnapshot `json:"-"`
-	Reason   string
-	Since    time.Time
-	// Children is the key of every Dispatch child that held the parent while it waited: the open
-	// children the move into the wait named, and each child a later admission pass found open
-	// under the waiting parent (dispatch://INFRA-3320 R12).
-	Children []string
-	// Readmission is the person's re-admission the held start would have named, which the start
-	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
-	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
-	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
-	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
-	// return launches the claim without waiting out the hour of its failed launches, as the held
-	// start would have.
+	Owner       TaskID
+	Start       phase.Phase
+	Task        string
+	TaskPull    PullRequestSnapshot `json:"-"`
+	Reason      string
+	Since       time.Time
+	Children    []string
 	Readmission *Readmission
 }
 
@@ -485,10 +467,6 @@ func (i Issue) WaitHolds(task PlanTask, at phase.Phase) bool {
 	return wait != nil && !wait.Owner.zero() && wait.Owner == task.ID && task.State == TaskRunning && wait.Start == at
 }
 
-// besidesChildrenWait is steps, the running steps of i's plan rows (RunningOf), without the step of
-// the task i's wait on its open Dispatch children holds (ChildrenWait.Owner): that task waits on
-// the children, and no step of it is under way while another task's work puts i at a step. It
-// changes steps in place and returns it.
 func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 	if i.ChildrenWait == nil {
 		return steps
@@ -548,41 +526,14 @@ func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
 // (workflow.ForgetSuperseded, the one forget, which Store.ClearGeneration is handed): nothing of
 // it is left to tell.
 type ParkedDecision struct {
-	// Issue is where in Dispatch the decision was made: the issue of the ask, comment or spec it
-	// was made on. It is the row's key with Ref, and what says whose debt the row is: the
-	// architect of the tree this issue stands in now owes the person the answer, whatever tree it
-	// stood in when the decision was made. It is empty for no row the daemon writes, since every
-	// path that keeps one knows where it was made (RelayParkedDecision).
-	Issue    string
-	Ref      string
-	Decision DecisionKind
-	Actor    string
-	// At and Seq place the decision: for a spec decision, where Dispatch recorded the person's
-	// review (the notice's Review: Dispatch's time of it and its event's sequence, Seq 0 when
-	// Dispatch gave none), so it is judged against the gate's approval mark by Dispatch's own order
-	// (workflow.SupersedingApproval); the daemon's clock at keep time only where the notice carried
-	// no time of the review. For an answer, resolution or reply on an ask, the daemon's clock at
-	// keep time and no sequence: those are never judged against a gate. At is also the row's
-	// identity with Ref (DecisionMark).
-	At  time.Time
-	Seq int64
-	// Artifact is the Dispatch artifact id of the document a spec decision's review is of (the
-	// notice's Artifact, which its relay to the controller carries too), so the kept decision is
-	// asked of that document as its relay is (workflow.SupersedingApproval): a step's gate can
-	// move to another document while Ref stays the step's, and the approval of that document
-	// answers no review of this one. It is "" for an answer, resolution or reply on an ask, for a
-	// notice that carried none, and for a row kept before the column was added, and such a
-	// decision is asked of whichever document the gate holds (workflow's keptSuperseded).
-	Artifact string
-	// Version is the version of that document the review is of (the notice's Version, which its
-	// relay carries too), so the kept decision is asked at the version the person reviewed as its
-	// relay is (workflow.SupersedingApproval): an approval of a later version is the person's word
-	// in the review's place, whichever of the two Dispatch marked first. It is 0 for an answer,
-	// resolution or reply on an ask, for a notice that carried none, and for a row kept before the
-	// column was added, and such a decision is asked at the version its gate holds approved.
-	Version int
-	// ClaimedBy is the outbox row claiming it, 0 when no row does; HeldBy is the claim and the
-	// delivery id of the queued start task holding it, the zero value when none does.
+	Issue     string
+	Ref       string
+	Decision  DecisionKind
+	Actor     string
+	At        time.Time
+	Seq       int64
+	Artifact  string
+	Version   int
 	ClaimedBy int64
 	HeldBy    DeliveryHold
 }

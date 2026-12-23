@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podReleaseRecords is every release, resume and hold the rig's project has recorded.
 func (r *idleRig) records(t *testing.T) store.PodReleaseRecords {
 	t.Helper()
 	records, err := r.st.PodReleaseRecords(context.Background(), "legion", time.Time{})
@@ -28,7 +27,6 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	ctx := context.Background()
 
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// Nothing is recorded until the release completes: the record is the teardown's to write.
 	if records := rig.records(t); len(records.Releases) != 0 {
 		t.Fatalf("releases recorded before the teardown = %+v, want none", records.Releases)
 	}
@@ -45,8 +43,6 @@ func TestAReleaseRecordsItsRunAndItsRoles(t *testing.T) {
 	if len(recorded.Roles) != 1 || recorded.Roles[0] != "implementer" {
 		t.Errorf("release roles = %v, want the one role whose claim it suspended", recorded.Roles)
 	}
-	// No release saves the workspace's unpushed work: the check found none, and the record's
-	// bundle bytes, which an earlier release filled, stay zero.
 	if recorded.BundleBytes != 0 {
 		t.Errorf("release bundle = %d bytes, want none: no release saves a bundle", recorded.BundleBytes)
 	}
@@ -90,7 +86,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 
 	t.Run("quiet and held", func(t *testing.T) {
 		rig := newIdleRig(t)
-		// The session reported background work of its own: the pod is quiet, and the rule keeps it.
 		if _, err := rig.pool.Exec(ctx, `update claims set activity_background = true, activity_kinds = 'async-job'
 			where issue = $1`, rig.issue.Key); err != nil {
 			t.Fatalf("report background work: %v", err)
@@ -115,8 +110,6 @@ func TestAHeldPodRecordsTheRulesOwnReason(t *testing.T) {
 			t.Errorf("releases = %+v, want none", records.Releases)
 		}
 
-		// A pod held again for the same reason is the same streak with another pass counted, not
-		// another row: a pod can be held for days, and the tick runs every minute.
 		rig.w.releaseIdlePod(ctx, rig.issue.Key)
 		records = rig.records(t)
 		if len(records.Holds) != 1 || records.Holds[0].Passes != 2 {

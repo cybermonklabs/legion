@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// dispatchEventJSON is one Dispatch event of LEGION-7, built from its fields, as Dispatch writes
-// it.
 func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{
@@ -25,8 +23,6 @@ func dispatchEventJSON(t *testing.T, eventType string, actor, payload map[string
 	return event
 }
 
-// decodeEvent decodes one Dispatch event of LEGION-7, built from its fields (dispatchEventJSON),
-// as the consumer would: the fact, and the fields the decoder could not read.
 func decodeEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	event := dispatchEventJSON(t, eventType, actor, payload)
@@ -120,9 +116,6 @@ func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
 	}
 }
 
-// decodeLoggedEvent decodes one Dispatch event of LEGION-7, built from its fields
-// (dispatchEventJSON), as the boot catch-up does: as Dispatch's issue event log serves it
-// (DecodeDispatchEvent), which is where a deleted post's events are read masked.
 func decodeLoggedEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
 	fact, unread, err := DecodeDispatchEvent("LEGION", "LEGION-7", dispatchEventJSON(t, eventType, actor, payload))
@@ -166,9 +159,6 @@ func TestADeletedReplyDecodesAsItsReplyAndACorrectionAsNoFact(t *testing.T) {
 				"deleted_at": deletedAt, "deleted_by": deletedBy, "thread_root_id": "comment-root"}},
 			{"message.edited", map[string]any{"id": "message-1", "body": "The staging run is green again.", "edited_at": deletedAt}},
 			{"message.deleted", map[string]any{"id": "message-1", "body": "", "deleted_at": deletedAt, "deleted_by": deletedBy}},
-			// A deleted message's message.created, as every read of the log serves it: its marks and
-			// no body. The intake reads no message's body, so it is no fact and no failure, and never
-			// a message the intake gives up on (main's #4590).
 			{"message.created", map[string]any{"id": "message-1", "deleted_at": deletedAt, "deleted_by": deletedBy}},
 		} {
 			if decoded := decode(t, correction.eventType, person, correction.payload); decoded.Fact != nil || len(decoded.Unread) != 0 {
@@ -281,7 +271,6 @@ func TestAnEditThatMovesAnApprovalRequestDecodesAsItsMove(t *testing.T) {
 			t.Fatalf("an edit of %s decoded to %#v, want no fact", name, decoded.Fact)
 		}
 	}
-	// A request edit that does not say both versions cannot say whether it moved: no fact, reported.
 	for name, approval := range map[string]map[string]any{
 		"no requested_version": {"artifact_id": "artifact-7", "version": 4},
 		"no version":           {"artifact_id": "artifact-7", "requested_version": 3},
@@ -335,9 +324,6 @@ func TestAnUnknownAskKindDecodesWithNoKindAndIsReported(t *testing.T) {
 	}
 }
 
-// declineDispatchWords is what Dispatch writes beside a person's note when they decline to answer
-// (its model.DeclineDispatchWords), as the daemon's fixtures carry it: the daemon keeps no
-// constant of its own, so the words reach the architect only by travelling as data.
 const declineDispatchWords = "The person chose not to answer this question. " +
 	"Decide the next step without an answer. " +
 	"Do not ask this question again unless the facts change. " +

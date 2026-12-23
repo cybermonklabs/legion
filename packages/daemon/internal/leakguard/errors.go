@@ -22,18 +22,8 @@ const (
 // *SetupFailure and *NotFound. All three refuse the write, and a call site tells them apart with
 // errors.As.
 type Refusal struct {
-	// What is the write, in the entry point's words: "the push to origin", "the gh call".
-	What string
-	// By names the check or condition that refused the write.
-	By RefusedBy
-	// Lines is the report. The rule pass writes one line for each distinct finding, to
-	// maxLinesShown lines and one more that counts the matches past them (shownReport), naming the
-	// record, the class the deployment's rule gives it, the text that matched and the line it
-	// stands on, within the bounds RuleSet.scan names, with a record about a file named by its
-	// path, each label as shownText shows it. A refusal by the shared check carries that check's own report
-	// instead, which is the only account of it anyone gets. A refusal by the credential rules
-	// names each line and rule id alone, within the same bounds, and last the id of every rule that
-	// matched (CheckCredentials). A moved-ref refusal names the ref and the two object IDs.
+	What  string
+	By    RefusedBy
 	Lines []string
 }
 
@@ -71,12 +61,9 @@ func (r *Refusal) Error() string {
 // check's own words, so that a person reading a log can tell a broken pod from a write that names
 // something private.
 type SetupFailure struct {
-	// What is the write, in the entry point's words, as a Refusal's is.
 	What string
-	// Why is what could not be made to run.
-	Why string
-	// Err is the failure underneath, where there is one.
-	Err error
+	Why  string
+	Err  error
 }
 
 // Error is the setup failure as a log or a terminal shows it, with the write's name, the reason
@@ -105,9 +92,7 @@ func (f *SetupFailure) Unwrap() error {
 // answered and holds neither marker: the write named nothing private, and no check failed to run,
 // so a person who read either marker would look for the wrong fault.
 type NotFound struct {
-	// What is the write, in the entry point's words, as a Refusal's is.
 	What string
-	// Repo is the destination, "owner/name", as shownText shows a text the caller wrote.
 	Repo string
 }
 
@@ -115,19 +100,10 @@ func (f *NotFound) Error() string {
 	return shown(f.What) + ": " + notFoundText(f.Repo)
 }
 
-// notFoundText is what a *NotFound and the read's own *notFoundError say of repo, a repository
-// GitHub answered 404 for, repo already shown as shownText shows it. The shared check, from
-// leak-check-v54, looks for `GitHub answers 404`, case aside, in what `legion gh` says on standard
-// error when it cannot answer the check's own visibility read, and its refusal then names a 404:
-// another wording leaves the check's verdict as it is and takes that name out of its refusal.
 func notFoundText(repo string) string {
 	return "GitHub answers 404 for " + repo + ", so the repository does not exist or this credential cannot read it"
 }
 
-// shown is s, a part of an answer that is not this file's own words, as an answer writes it: every
-// URL in it without its userinfo and its query (redact.URLCredentials), and then each control byte
-// escaped (termsafe.Escaped), uncut. The URL rule runs first, on the text as it is: it ends a URL at
-// white space, which the escaping would write as letters.
 func shown(s string) string {
 	return termsafe.Escaped(redact.URLCredentials(s), 0)
 }

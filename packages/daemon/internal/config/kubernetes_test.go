@@ -17,10 +17,6 @@ import (
 
 const workerImage = "ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// kubernetesFile is the smallest file `runtime: kubernetes` loads: every key a pod needs to reach
-// the daemon, Envoy, NATS, and Dispatch, and the required members of the block. The App
-// keys are commands that fail, so a passing LoadForValidation also shows it never ran them. The
-// block comes last, so a test appends a member of it by appending a four-space-indented line.
 const kubernetesFile = `project: LEGSMOKE
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -46,8 +42,6 @@ runtime:
     session_dsn_secret: SESSION_DSN
 `
 
-// kubernetesWith is kubernetesFile with one line replaced; it panics when the line is not there,
-// so a table row cannot pass by editing nothing.
 func kubernetesWith(line, replacement string) string {
 	if !strings.Contains(kubernetesFile, line) {
 		panic("kubernetesFile has no line " + line)
@@ -55,14 +49,10 @@ func kubernetesWith(line, replacement string) string {
 	return strings.Replace(kubernetesFile, line, replacement, 1)
 }
 
-// sessionStoreLines are kubernetesFile's session store: the postgres one, with its key.
 const sessionStoreLines = "    session_store: postgres\n    session_dsn_secret: SESSION_DSN\n"
 
-// withSessionStore is kubernetesFile with its session store replaced by lines.
 func withSessionStore(lines string) string { return kubernetesWith(sessionStoreLines, lines) }
 
-// sessionStoreRefusal is the one answer a store that keeps sessions as files gets, an omitted key
-// included: a file session would die with the pod's disk.
 const sessionStoreRefusal = "runtime.kubernetes.session_store must name a store that keeps sessions in a database, and is required (INFRA-80):" +
 	" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
 	" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)"
@@ -138,8 +128,6 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 		IssueVolume:  "30Gi",
 		Kubeconfig:   filepath.Join(filepath.Dir(path), "kube/legion-daemon"),
 		Context:      "legion-daemon@example",
-		// A store that keeps sessions in a database is required under this runtime, so the one
-		// kubernetesFile names settles on every load of the block.
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"},
 		Setup:        []string{"/bin/sh", "-c", "omp plugin marketplace add acme/agent-skills"},
 		Scheduling: Scheduling{
@@ -150,8 +138,6 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 			},
 			PriorityClass: "legion-workers",
 		},
-		// The issue pod's entry sets each field it names, a raised limit alone requested in full;
-		// the controller's reservation, which the file leaves out, is the default.
 		Resources: resources,
 		Pod: PodConfig{
 			Env: map[string]string{
@@ -184,24 +170,17 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 				{Name: "nas", MountPath: "/mnt/nas"},
 			},
 		},
-		// The cache's reservation sets cpu alone, requested in full; the rest is the default's,
-		// field by field.
 		RepositoryCache: RepositoryCacheConfig{
 			Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24,
 			Resources: Reservation{CPU: "2", CPURequest: "2", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
 		},
 		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
-		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
-		// class, so its pods' is runtime.kubernetes.storage_class, and names its own runtime class
-		// and guest memory.
 		Sandbox: SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGSMOKE-7"}, MicroVM: &MicroVMConfig{
 			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2",
 			Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 		}},
-		// The file sets no memory_guard block, so the guard settles on at the wire's defaults.
 		MemoryGuard: DefaultMemoryGuard(),
-		// The file sets no volume_trim, so the whole block settles on the daemon's defaults.
-		VolumeTrim: DefaultVolumeTrim(),
+		VolumeTrim:  DefaultVolumeTrim(),
 	}}
 	if cfg.Runtime.Name != want.Name || cfg.Runtime.Kubernetes == nil {
 		t.Fatalf("Runtime = %+v, want %q with its block", cfg.Runtime, want.Name)
@@ -305,8 +284,6 @@ func TestLoadForValidationReadsAVolumesDefaultModeInOctal(t *testing.T) {
 	}
 }
 
-// modeRefusal is load's refusal of the first volume's default_mode under its source kind, got
-// naming what the file holds there.
 func modeRefusal(kind, got string) string {
 	return "runtime.kubernetes.pod.volumes[0]." + kind + ".default_mode must be a file mode in octal digits with a leading 0 or 0o, " +
 		`from 0 to 0777, such as 0440 or "0440"; got ` + got
@@ -513,8 +490,6 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 	}
 }
 
-// serviceAccountRefusal is the loader's refusal of a value that is no ServiceAccount's name, named
-// is the key, and the value quoted where it has a key's shape.
 func serviceAccountRefusal(named string) string {
 	return named + " is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.'," +
 		" starting and ending with a letter or digit, in at most 253 characters"
@@ -688,33 +663,21 @@ func TestLoadForValidationSettlesTheSessionStore(t *testing.T) {
 	}
 }
 
-// testWriterAudience is a workload identity provider's full resource name, with placeholder ids.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 
-// tokenRunWriterAudience is a workload identity provider's full resource name whose pool id holds a
-// run of 8 or more hex digits, as a token does: a refusal names such an audience by its keys alone
-// (writerAudienceNamed).
 const tokenRunWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/writer-0a1b2c3d4e5f/providers/example-cluster"
 
-// writerAudienceRefusal is the loader's answer to a writer_audience of another form than a
-// provider's full resource name. It spells the whole rule out, the gcp- prefix Google keeps for
-// itself included, so a refusal of a pool or provider id that starts with it says why.
 func writerAudienceRefusal(_ string) string {
 	return "runtime.kubernetes.session_database.writer_audience must be a workload identity provider's full resource name," +
 		" //iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool id>/providers/<provider id>," +
 		" each id 4 to 32 characters of a-z, 0-9 and - that does not start with gcp-"
 }
 
-// brokerAudienceRefusal is the loader's answer to a writer_audience that is the broker's audience
-// member (audience or exchange_audience): every role of a pod reads the broker's tokens.
 func brokerAudienceRefusal(member string) string {
 	return "runtime.kubernetes.session_database.writer_audience must differ from runtime.kubernetes.agent_secrets." + member +
 		" (both " + testWriterAudience + "): the broker's tokens are mounted where every role of a pod reads them, and the writer token is the launcher's alone"
 }
 
-// brokerHTTPSAudienceRefusal is the loader's answer to a writer_audience whose https: form is the
-// broker's audience member: a provider whose allowed audiences are empty takes a token of that
-// form as one of the writer audience itself.
 func brokerHTTPSAudienceRefusal(member string) string {
 	return "runtime.kubernetes.session_database.writer_audience must differ from runtime.kubernetes.agent_secrets." + member +
 		" (https:" + testWriterAudience + "), which a provider whose allowed audiences are empty takes as the same audience, its full resource name with the https: prefix:" +
@@ -874,8 +837,6 @@ func TestConfigCheckAndTheBootLoadRefuseAWriterAudienceWithoutTheAccountOrOfAnot
 				" and the writer token is the launcher's alone",
 		},
 		{
-			// A volume no volume_mounts entry names is refused all the same: every pod carries it,
-			// and one later mount would show it to every role.
 			name: "an operator's pod token in a volume no mount names",
 			body: withSessionStore("    session_store: cloudsql-iam\n" +
 				"    session_database: " + database + account + ", writer_audience: \"" + testWriterAudience + "\"}\n" +
@@ -933,11 +894,9 @@ func TestConfigCheckTakesAWriterAudienceThatNoRoleReadableTokenCarries(t *testin
 
 func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		body string
-		want string
-		// contains is set where want is a part of the refusal and not all of it: the refusal must
-		// hold want, and its other words are free.
+		name     string
+		body     string
+		want     string
 		contains bool
 	}{
 		{
@@ -966,8 +925,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes names namespace twice",
 		},
 		{
-			// A file on the daemon's disk reaches no pod: under kubernetes a provider key is a key of
-			// the providers Secret every pod mounts.
 			name: "a provider key naming a file",
 			body: kubernetesFile + "provider_keys: {GEMINI_API_KEY: \"file:/SUAMADEUPPASTEDSEEDSHAPE0123456789ABCDEFGHIJKLMNOPQRSTUV\"}\n",
 			want: "provider_keys.GEMINI_API_KEY names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret",
@@ -1008,7 +965,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.issue_volume must be a positive Kubernetes quantity (e.g. 20Gi or 500m)",
 		},
 		{
-			// The runtime reads a zero volume as "use the default", so zero would be a silent 50Gi.
 			name: "issue_volume zero",
 			body: kubernetesFile + "    issue_volume: 0\n",
 			want: "runtime.kubernetes.issue_volume must be a positive Kubernetes quantity (e.g. 20Gi or 500m)",
@@ -1089,8 +1045,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.repository_cache.resources.cpu_request 2 exceeds cpu 1",
 		},
 		{
-			// The tree-volume layout's key (LEGION-632): refused naming the key that replaced it, not
-			// as a generic unknown key, so `legion config check` says what to edit.
 			name: "the tree-volume layout's tree_volume",
 			body: kubernetesFile + "    tree_volume: 30Gi\n",
 			want: "runtime.kubernetes.tree_volume is now issue_volume: one volume per issue",
@@ -1142,7 +1096,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.scheduling.tolerations[0] must be a mapping",
 		},
 		{
-			// A camelCase name is no key of the grammar, so it is named by its line.
 			name: "a toleration with an unknown member",
 			body: kubernetesFile + "    scheduling: {tolerations: [{key: spot, operator: Exists, effect: NoSchedule, tolerationSeconds: 5}]}\n",
 			want: "unknown key at line 24 under runtime.kubernetes.scheduling.tolerations[0], whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)",
@@ -1178,7 +1131,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.resources must be a mapping of issue and controller to each pod's cpu and memory reservation",
 		},
 		{
-			// The TypeScript daemon's resource profiles are no pod.
 			name: "resources keyed by a profile",
 			body: kubernetesFile + "    resources: {small: {cpu: 500m}}\n",
 			want: `runtime.kubernetes.resources key "small" must be issue or controller`,
@@ -1199,8 +1151,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "unknown key runtime.kubernetes.resources.issue.claims",
 		},
 		{
-			// The earlier shape's nested mappings (LEGION-632): each refused naming the one
-			// reservation that replaced them, never as a generic unknown key.
 			name: "a pod's requests mapping",
 			body: kubernetesFile + "    resources: {issue: {requests: {cpu: 500m, memory: 1Gi}}}\n",
 			want: "runtime.kubernetes.resources.issue.requests is gone: a reservation is its cpu and memory limits, with cpu_request and memory_request below them where set",
@@ -1211,7 +1161,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.resources.controller.limits is gone: a reservation is its cpu and memory limits, with cpu_request and memory_request below them where set",
 		},
 		{
-			// The settled request is held to the settled limit, whichever side the file set.
 			name: "an ephemeral_storage_request past its ephemeral_storage",
 			body: kubernetesFile + "    resources: {issue: {ephemeral_storage_request: 81Gi}}\n",
 			want: "runtime.kubernetes.resources.issue.ephemeral_storage_request 81Gi exceeds ephemeral_storage 80Gi",
@@ -1252,8 +1201,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
 		},
 		{
-			// describedMembers leaves a null member out, so the key written with no value is
-			// refused too, rather than read as unset.
 			name: "skills_repository with no value",
 			body: kubernetesFile + "    skills_repository:\n",
 			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
@@ -1289,8 +1236,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.session_dsn_secret is not a Secret data key ([-._a-zA-Z0-9]+)`,
 		},
 		{
-			// A DSN pasted where the key's name goes, its made-up password among it: the refusal
-			// names the key alone and quotes none of the value.
 			name: "session_store postgres with a DSN where its key goes",
 			body: kubernetesWith("    session_dsn_secret: SESSION_DSN\n",
 				"    session_dsn_secret: \""+(&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "madeUpSessionPassword"), Host: "db.internal.example:5432", Path: "/sessions"}).String()+"\"\n"),
@@ -1360,17 +1305,12 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.session_database.instance must be the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project`,
 		},
 		{
-			// A key=value DSN pasted where the connection name goes: no "@", "/" or "?", so it
-			// reaches the shape check, whose refusal names the key alone. The password is made up.
 			name: "session_database with a key=value DSN where the instance goes",
 			body: withSessionStore("    session_store: cloudsql-iam\n" +
 				"    session_database: {instance: \"host=db user=legion password=madeUpKvPassword0123\", name: legion_sessions, user: legion-sessions@example-project.iam}\n"),
 			want: `runtime.kubernetes.session_database.instance must be the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project`,
 		},
 		{
-			// A DSN pasted where the connection name goes, its made-up password among three ":",
-			// which ValidInstance would read as domain:project:region:instance: refused by the key
-			// alone, quoting none of it.
 			name: "session_database with a DSN where the instance goes",
 			body: withSessionStore("    session_store: cloudsql-iam\n" +
 				"    session_database: {instance: \"postgres://legion:" + "madeUpDsnPassword0123@db.internal.example:5432/sessions\", name: legion_sessions, user: legion-sessions@example-project.iam}\n"),
@@ -1398,7 +1338,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.session_database.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com`,
 		},
 		{
-			// A key pasted where the account goes, made up: the refusal names the key alone.
 			name: "session_database impersonating a pasted key",
 			body: withSessionStore("    session_store: cloudsql-iam\n" +
 				"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam," +
@@ -1434,8 +1373,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.session_database.user must be "legion-sessions@example-project.iam": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com`,
 		},
 		{
-			// A made-up token pasted where the login goes: the refusal names the key and the login
-			// the account takes, never the value.
 			name: "session_database signing in as a pasted token",
 			body: withSessionStore("    session_store: cloudsql-iam\n" +
 				"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: madeUpPastedLoginToken0123456789," +
@@ -1472,8 +1409,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			body: kubernetesWith("nats_urls: [nats://nats.internal.example:4222]", "nats_urls: [nats://nats.internal.example:4222, nats://127.0.0.2:4222]"),
 			want: "nats_urls nats://127.0.0.2:4222 names a loopback host, which in a pod is the pod itself; name the host pods reach it at when runtime is kubernetes",
 		},
-		// The refusal names the URL by its scheme and host: its userinfo is where these keys take a
-		// credential, and `legion stop` prints this error as it is.
 		{
 			name: "a nats_urls entry on loopback with a password",
 			body: kubernetesWith("nats_urls: [nats://nats.internal.example:4222]\n", withNATSPassword("madeUpNatsPassword", "127.0.0.2:4222")),
@@ -1623,8 +1558,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.pod.env entry 1: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// A credential pasted where a variable name goes, a made-up one: the refusal names the
-			// entry by its position and quotes none of it.
 			name: "a pod variable that is a credential pasted as its name",
 			body: kubernetesFile + "    pod:\n      env: {OPENAI_BASE_URL: https://api.example, \"madeUp-pod-credential-0123456789\": x}\n",
 			want: `runtime.kubernetes.pod.env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
@@ -1635,8 +1568,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "runtime.kubernetes.pod.env entry 1: its value must be a string",
 		},
 		{
-			// A credential made only of letters, digits and underscores passes the name rule; with
-			// a list value the refusal names the entry by position and quotes none of it.
 			name: "a pod variable with a token-shaped name and a list value",
 			body: kubernetesFile + "    pod:\n      env: {OPENAI_BASE_URL: https://api.example, madeUp_pod_credential_0123456789: [x]}\n",
 			want: "runtime.kubernetes.pod.env entry 2: its value must be a string",
@@ -1712,7 +1643,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: `runtime.kubernetes.pod.volumes[0].nfs.server must be an IP address or a DNS name, with no scheme, port, path or brackets`,
 		},
 		{
-			// A made-up user name and password in the URL: the refusal quotes none of the value.
 			name: "an NFS server given as a URL with userinfo",
 			body: kubernetesFile + "    pod:\n      volumes: [{name: nas, nfs: {server: 'nfs://madeUpNfsUser0123:" + "madeUpNfsPassword0123@nas.internal.example', path: /share}}]\n",
 			want: `runtime.kubernetes.pod.volumes[0].nfs.server must be an IP address or a DNS name, with no scheme, port, path or brackets`,
@@ -1883,8 +1813,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: modeRefusal("secret", "a mapping"),
 		},
 		{
-			// Kubernetes sets the mode of a projected volume's files for the whole volume, never per
-			// source, so a projected source takes no default_mode.
 			name: "a default_mode on a projected source",
 			body: kubernetesFile + "    pod:\n      volumes: [{name: token, projected: {sources: [{secret: {name: a, default_mode: 0440}}]}}]\n",
 			want: "unknown key runtime.kubernetes.pod.volumes[0].projected.sources[0].secret.default_mode",
@@ -2026,18 +1954,10 @@ func TestLoadForValidationAcceptsBindUnspecifiedWithAdvertiseHost(t *testing.T) 
 	}
 }
 
-// operatorRouteAudience is the audience the tests fill into the operator route's placeholder, as an
-// operator and each live harness run fill in their gateway's.
 const operatorRouteAudience = "operator-audience"
 
-// operatorRouteAccount is the ServiceAccount the tests fill into the operator route's placeholder,
-// as an operator and each live harness run fill in their own.
 const operatorRouteAccount = "operator-account"
 
-// operatorRoutePod is the operator route the Go live harnesses run on
-// (deploy/kubernetes/operator-route/pod.yml), its token audience filled in with audience and its
-// ServiceAccount with account, each when that one is not empty, so a test may leave either
-// placeholder standing on its own. It is indented to sit under `runtime.kubernetes.pod`.
 func operatorRoutePod(t *testing.T, audience, account string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "kubernetes", "operator-route", "pod.yml"))
@@ -2148,7 +2068,6 @@ runtime:
 	}
 }
 
-// agentSecretsTokenFile is the token_file line every agent_secrets block in these tests carries.
 const agentSecretsTokenFile = "      token_file: /var/run/legion/agent-secrets-token/token\n"
 
 func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
@@ -2207,25 +2126,17 @@ func TestAgentSecretsBlockIsAbsentByDefault(t *testing.T) {
 func TestAgentSecretsBlockRefusals(t *testing.T) {
 	const tf = agentSecretsTokenFile
 	for name, tc := range map[string]struct{ block, want string }{
-		"no url":            {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
-		"url with a path":   {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
-		"plain http remote": {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
-		// The daemon logs in with its own ServiceAccount token, so the block must say where the
-		// kubelet projects it.
-		"no token_file":       {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
-		"relative token_file": {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
-		// A made-up token pasted where its path goes: the refusal is the whole text, so it holds
-		// none of the token.
+		"no url":                               {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
+		"url with a path":                      {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
+		"plain http remote":                    {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
+		"no token_file":                        {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
+		"relative token_file":                  {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
 		"a token where token_file's path goes": {"    agent_secrets:\n      url: https://s\n      token_file: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
 		"expiry too long":                      {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 7200\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
 		"expiry too short":                     {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 60\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
 		"blank audience":                       {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
 		"unknown key":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
-		// A launcher credential is never read off disk: the old key must fail loudly, never parse
-		// as a silently-ignored unknown.
-		"the removed launcher_token_file key": {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
-		// No person approves the daemon's login, so it names no approver: a file that still sets
-		// one is refused, naming the key and why.
+		"the removed launcher_token_file key":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
 		"the removed operator key": {"    agent_secrets:\n      url: https://s\n" + tf + "      operator: sjawhar\n",
 			"runtime.kubernetes.agent_secrets.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key"},
 		"not a mapping": {"    agent_secrets: yes\n", "runtime.kubernetes.agent_secrets must be a mapping"},
@@ -2257,11 +2168,6 @@ func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 		"the default audience": {"    agent_secrets:\n      url: https://s\n" + tf + "      exchange_audience: cipher\n", "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (both cipher)"},
 		"the named audience": {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: broker\n      exchange_audience: broker\n",
 			"runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (both broker)"},
-		// A shared audience is named only where it has an audience's shape: a key's, a Workload
-		// Identity pool's whose project is a project id, or a writer audience's whose pool id and
-		// provider id hold no token's run; any other is named by the two keys alone, a pool of a
-		// project the pool's grammar takes that is no project id among them (capitals, or 31
-		// characters), and a writer audience whose pool id holds a run of hex digits.
 		"a named audience of a pool's shape": {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: example-project.svc.id.goog\n      exchange_audience: example-project.svc.id.goog\n",
 			"runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (both example-project.svc.id.goog)"},
 		"a named audience of no audience's shape": {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: legion-broker\n      exchange_audience: legion-broker\n",
@@ -2341,8 +2247,6 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 			}
 		})
 	}
-	// A tmux daemon with no envoy_token_file has no pod identity to trade, and sends the listener
-	// no credential.
 	if (Config{Runtime: Runtime{Name: "tmux"}}).ListenerPresentsBrokerToken() {
 		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token to the listener; want none: it has no pod identity to trade")
 	}
@@ -2395,7 +2299,6 @@ func TestNFSServerMayBeMixedCaseASCII(t *testing.T) {
 // a full-width name to localhost (UTS-46), past the loopback refusal. Each is named by its key
 // alone, never the host: a host that is no ASCII name fits no grammar of its key.
 func TestPodURLHostMustBeASCII(t *testing.T) {
-	// A made-up password holding a bare "@", built here so no source line holds a URL with one.
 	passwordAt := "legion:p" + "@"
 	const notASCII = " must be an IP address or an ASCII DNS name; it holds a character that is not ASCII"
 	for name, tc := range map[string]struct{ body, want string }{
@@ -2413,8 +2316,6 @@ func TestPodURLHostMustBeASCII(t *testing.T) {
 			"bind" + notASCII},
 		"agent_secrets.url with a long s": {kubernetesFile + "    agent_secrets:\n      url: http://localho\u017Ft:13380\n" + agentSecretsTokenFile,
 			"runtime.kubernetes.agent_secrets.url host" + notASCII},
-		// A made-up password holding a bare "@": url.Parse reads its tail as the host, which holds
-		// a character that is not ASCII. The refusal names the key alone, never that tail.
 		"envoy_url with a password holding an @ and a tail that is not ASCII": {kubernetesWith("envoy_url: http://envoy-listener.internal.example:9020",
 			"envoy_url: \"http://"+passwordAt+"sswmadeuptail0123\u00f6rd.example:9020\""),
 			"envoy_url host" + notASCII},

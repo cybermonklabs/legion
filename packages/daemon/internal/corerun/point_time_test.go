@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
-// backClock answers its times in turn, then its last one for good.
 type backClock struct {
 	mu    sync.Mutex
 	times []time.Time

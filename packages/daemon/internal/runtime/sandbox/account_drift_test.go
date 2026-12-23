@@ -12,23 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// otherAccount is the ServiceAccount an operator moves runtime.kubernetes.pod.service_account to
-// over pods the configuration before it created: distinct from testOptions()'s own account, which
-// names none, so every pod a rig launches runs as the namespace's default.
 const otherAccount = "legion-worker"
 
-// controllerAccount is the runtime.kubernetes.pod.controller_service_account an operator gives the
-// controller's pod in place of otherAccount, the account every other pod runs as.
 const controllerAccount = "legion-controller"
 
-// withControllerAccount configures a restarted daemon as an operator who gives the controller an
-// account of its own does: every other pod on otherAccount, the controller's on controllerAccount.
 func withControllerAccount(o *Options) {
 	o.Pod.ServiceAccount, o.Pod.ControllerServiceAccount = otherAccount, controllerAccount
 }
 
-// onAccount edits a stored pod to run as account, as the API server records the account a pod was
-// created under: the one field accountDrift reads.
 func onAccount(account string) func(*corev1.Pod) {
 	return func(pod *corev1.Pod) { pod.Spec.ServiceAccountName = account }
 }
@@ -94,8 +85,6 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 			if newLoc.Sandbox.Generation != 2 {
 				t.Fatalf("resumed at %+v, want generation 2", newLoc.Sandbox)
 			}
-			// The replacement is the Sandbox's next pod, never another Sandbox: the Sandbox and
-			// its address record are kept across it.
 			if after := g.sandbox(loc.Sandbox.Name); after == nil || after.UID != sandboxUID {
 				t.Fatalf("the Sandbox is %+v, want the one the launch spawned (%s) kept", after, sandboxUID)
 			}
@@ -105,11 +94,6 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 				}
 			}
 			if tc.plugins != nil {
-				// A kept pod's installing Resume starts through the install wrapper, as a kept
-				// drifted image's does (TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs):
-				// the launch installs the current pair into the pod it is leaving to its round.
-				// A replaced pod's does not: its fresh copies are already current, so the argv
-				// starts the shim directly.
 				start := lastStart(t, g, spec.Claim)
 				i := slices.Index(start.Argv, "--")
 				if i < 0 || i+1 >= len(start.Argv) {
@@ -140,7 +124,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	spec := workerSpec(t)
 	issue, controller := g.spawn(spec), g.spawn(controllerSpec(t))
 	child := g.spawn(childSpec(t))
-	// The child's pod already runs as the account the restarted daemon is configured with.
 	g.update(g.pod(child.Sandbox.Name), onAccount(otherAccount))
 	logs := &lockedLog{}
 	r2 := secondRuntime(t, g, func(o *Options) {
@@ -301,7 +284,6 @@ func TestTheBootReconciliationWarnsOfTheLeakCheckOfAPodWhoseLabelsNameNoKind(t *
 	t.Parallel()
 	g := newRig(t, nil, withWaitsToTheirSpan())
 	loc := g.spawn(workerSpec(t))
-	// The Sandbox keeps its pod and its record, and loses the label that names its kind.
 	s := g.sandbox(loc.Sandbox.Name)
 	if s == nil {
 		t.Fatalf("sandbox %s is absent", loc.Sandbox.Name)
@@ -325,7 +307,6 @@ func TestTheBootReconciliationWarnsOfTheLeakCheckOfAPodWhoseLabelsNameNoKind(t *
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	})()
 
-	// The sweep keeps a Sandbox whose labels name no kind, and says so.
 	if err := r2.ReconcileOrphans(g.ctx, nil, 0); err == nil || !strings.Contains(err.Error(), loc.Sandbox.Name) {
 		t.Fatalf("ReconcileOrphans = %v, want it to name %s, whose labels name no kind", err, loc.Sandbox.Name)
 	}

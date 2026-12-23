@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// scripted is a scripted answer of the GitHub stand-in (nextBranchGitHub.answer): the request of
-// method at path is answered status with body, and every other request as the stand-in answers it.
 func scripted(method, path string, status int, body string) func(*http.Request) (int, string, bool) {
 	return func(r *http.Request) (int, string, bool) {
 		if r.Method != method || r.URL.Path != path {
@@ -30,22 +28,18 @@ func scripted(method, path string, status int, body string) func(*http.Request) 
 	}
 }
 
-// script makes answer the stand-in's scripted answer (nextBranchGitHub.answer), under the lock its
-// handler reads it under; nil answers every request as the stand-in does.
 func (g *nextBranchGitHub) script(answer func(*http.Request) (int, string, bool)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.answer = answer
 }
 
-// scriptedAnswers is how many requests the scripted answer answered.
 func (g *nextBranchGitHub) scriptedAnswers() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.answered
 }
 
-// queue writes one branch row of generation 2 into the outbox, due now, and answers its id.
 func (r *nextBranchRig) queue(from *record.BranchFrom) int64 {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, "LEGION-208", record.IssueBranch{Generation: 2, From: from}, time.Now())
@@ -60,8 +54,6 @@ func (r *nextBranchRig) queue(from *record.BranchFrom) int64 {
 	return id
 }
 
-// drain runs branch row id once as a lane runs it: claimed, run, and settled under its lease
-// (runRow), with runner, the rig's own outbox unless a test brings another.
 func (r *nextBranchRig) drain(runner *outbox, id int64) {
 	r.t.Helper()
 	if err := runner.runRow(context.Background(), record.OutboxRow{ID: id, Kind: record.OutboxKindIssueBranch, Issue: "LEGION-208"}); err != nil {
@@ -69,8 +61,6 @@ func (r *nextBranchRig) drain(runner *outbox, id int64) {
 	}
 }
 
-// branchRow is branch row id as the outbox holds it, and whether it holds it: its attempts and the
-// error it last met.
 func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, held bool) {
 	r.t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select attempts, coalesce(last_error, '') from outbox where id = $1`, id).Scan(&attempts, &lastError)
@@ -83,7 +73,6 @@ func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, hel
 	return attempts, lastError, true
 }
 
-// noticesTo is the kind and the role of every notice the rows queued for LEGION-208.
 func (r *nextBranchRig) noticesTo() [][2]string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2 order by id`,
@@ -103,8 +92,6 @@ func (r *nextBranchRig) noticesTo() [][2]string {
 	return notices
 }
 
-// refusedInState is LEGION-208's branchRefused as the state route builds it (projection.Project),
-// read in a snapshot of its own.
 func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	r.t.Helper()
 	var state api.State
@@ -123,8 +110,6 @@ func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	return issue.BranchRefused
 }
 
-// branchRefusal is LEGION-208's refusal as the record holds it (record.Store.BranchRefusals), read
-// directly rather than through the state (projection.Project), and nil when the record holds none.
 func (r *nextBranchRig) branchRefusal() *record.BranchRefusal {
 	r.t.Helper()
 	var refusals []record.BranchRefusal
@@ -144,10 +129,6 @@ func (r *nextBranchRig) branchRefusal() *record.BranchRefusal {
 	return nil
 }
 
-// wantRefusedOnce fails the test unless branch row id is gone from the outbox, the issue's
-// architect holds exactly one branch-refused notice, and the record names row id with write and
-// kind and a reason that carries carries. It reads the refusal from the record directly
-// (record.Store.BranchRefusals), so each check costs no projection of the whole state.
 func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
 	r.t.Helper()
 	if attempts, lastError, held := r.branchRow(id); held {

@@ -31,9 +31,6 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	testbin.OMPHome(t, omp, home)
-	// A profile whose one model is an operator's provider that nothing listens on: RPC mode starts
-	// only on a profile with a model, and naming it keeps the test off any credential the machine
-	// carries. get_state makes no model call, so the provider is never dialled.
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
 	for path, content := range map[string]string{
 		filepath.Join(agent, "models.yml"): "providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n" +
@@ -77,11 +74,9 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 		cmd := exec.CommandContext(testwait.Context(t), shell, "-c", inner)
 		cmd.Dir = work
 		cmd.Env = []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
-		// The pane's own pairs, as tmux hands them to the pane's environment.
 		for i := 1; i < len(pairs); i += 2 {
 			cmd.Env = append(cmd.Env, pairs[i])
 		}
-		// One RPC request, then end of input: a session that started answers it and exits.
 		cmd.Stdin = strings.NewReader(`{"type":"get_state","id":"1"}` + "\n")
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -173,9 +168,6 @@ func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
 	}
 }
 
-// resumedCwd runs command, a pane's Oh My Pi command, in dir under environ and the values of its
-// pane pairs, as tmux hands them to the pane, and answers the working directory /proc gives its
-// process once it has answered get_state.
 func resumedCwd(t *testing.T, command string, pairs []string, dir string, environ []string) string {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)

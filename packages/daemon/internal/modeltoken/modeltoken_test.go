@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// childConfig is the Config a test hands a fresh process of this test binary (TestMain), whose
-// Token result it prints as JSON: the TLS roots and proxy settings crypto/x509 and net/http read
-// from the environment are loaded once per process, so only a fresh process proves what a pod's
-// command reads.
 const childConfig = "MODELTOKEN_TEST_CHILD_CONFIG"
 
 type childResult struct{ Token, Err string }
@@ -54,8 +50,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// tokenChildCopy is the path of this test binary, which a test runs as the child with childConfig
-// in the copy's environment. It fails t where tokenChildCopyRefusal refuses.
 func tokenChildCopy(t *testing.T) string {
 	t.Helper()
 	if err := tokenChildCopyRefusal(); err != nil {
@@ -64,10 +58,6 @@ func tokenChildCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// tokenChildCopyRefusal is why this process may start no copy of this test binary, nil when it
-// may. A process that has childConfig set was started as the child, and TestMain runs such a
-// process as the child, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
 func tokenChildCopyRefusal() error {
 	if os.Getenv(childConfig) != "" {
 		return fmt.Errorf("this process has %s set, so a test started it as the child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", childConfig)
@@ -105,7 +95,6 @@ func TestACopyStartedAsTheChildRunsAsTheChild(t *testing.T) {
 	}
 }
 
-// tokenInFreshProcess runs Token for cfg in a new process of this test binary with env added.
 func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 	t.Helper()
 	encoded, err := json.Marshal(cfg)
@@ -125,9 +114,6 @@ func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 	return result
 }
 
-// fakeCognito answers the two calls of Cognito's custom authentication: InitiateAuth with
-// CUSTOM_AUTH, then RespondToAuthChallenge with the pod's service-account token as the answer.
-// accessToken, when set, is the access token every sign-in returns in place of access-<n>.
 type fakeCognito struct {
 	t               *testing.T
 	mu              sync.Mutex
@@ -432,8 +418,6 @@ func TestTokenTakesNoProxyFromTheEnvironment(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied.Add(1) }))
 	defer proxy.Close()
 
-	// 192.0.2.1 is TEST-NET-1: unreachable directly, and not a loopback address, which net/http's
-	// environment proxy would skip.
 	result := tokenInFreshProcess(t, testConfig(t, "https://192.0.2.1"), "HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL)
 	if result.Token != "" || result.Err == "" {
 		t.Fatalf("Token = %q, %q; want the sign-in to fail on an unreachable endpoint", result.Token, result.Err)

@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture composes (populatedState) holds three issues in the workflow that stand in
-// neither `admission.active` nor `admission.waiting`, two of them held by issues they name and one
-// held by none, so one state proves the key comes off the wire with both shapes of the row on it.
-
-// heldServed is the `admission.held` of a state body — the issues it names, in the order the
-// body lists them, and whether the key is on the wire at all, which an empty array is not. The
-// two are read apart because the reader before the contract refuses `held` whether it names an
-// issue or nothing, so an emptied key is as bad as a filled one.
 func heldServed(t *testing.T, body []byte) (rows []HeldIssue, carried bool) {
 	t.Helper()
 	var state struct {

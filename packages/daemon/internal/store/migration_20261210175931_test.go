@@ -8,15 +8,11 @@ import (
 	"testing"
 )
 
-// claimPodSessionRegisteredVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const (
 	claimPodSessionRegisteredVersion   = 20261210175931
 	claimPodSessionRegisteredMigration = "20261210175931_claim_pod_session_registered.up.sql"
 )
 
-// claimPodSessionRegisteredRelease names the release whose way back the migration's header
-// carries, as a failure to read that block names it.
 const claimPodSessionRegisteredRelease = "the release that records each claim's taken pod-session registration"
 
 // 20261210175931 adds claims.agent_secrets_registered_incarnation as a nullable text column with
@@ -79,8 +75,6 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	}) {
 		t.Fatalf("claims after PutClaim = %v, want recorded marker beside pre-migration NULL", got)
 	}
-	// An older release updating a claim neither reads nor writes the new column, so it leaves
-	// a recorded marker standing.
 	if _, err := store.Pool().Exec(ctx, releaseBeforesClaim, writtenToken, "idle"); err != nil {
 		t.Fatalf("older release updates claim: %v", err)
 	}

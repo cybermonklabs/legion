@@ -19,9 +19,6 @@ import (
 
 const acceptingCheck = "ci"
 
-// seedAccepting seeds LEGION-208 in accepting on an open pull request at head, its implementer's,
-// reviewer's and merger's phase rows as the review round left them: the reviewer's round completed
-// and approved at head.
 func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Accepting)
@@ -179,9 +176,6 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			// A backward move reaches the daemon's API, not Dispatch. The workflow core posts who
-			// asked and why in a separate issue message. The status write carries no reason, so
-			// the issue shows the reason once.
 			var posted string
 			if err := pool.QueryRow(context.Background(),
 				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {
@@ -307,8 +301,6 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 	}
 }
 
-// seedAcceptingChild seeds an issue of LEGION-208's tree under parent, in the phase and status
-// given.
 func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at phase.Phase, status string) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: at, Generation: 1, Status: status, Rank: "U"}, at)

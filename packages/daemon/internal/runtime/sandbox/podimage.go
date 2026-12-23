@@ -54,13 +54,6 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
-// podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is
-// suspended and whether it owns a kept volume: live where the Sandbox is not suspended and the pod
-// is its own, has not ended and has no failed init container; stuck where its node has not
-// started it past its start bound (neverStarted over startBoundFor), with how long it has gone
-// unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
-// (relaunch), and IssuePodContract and PodLacks (through livePod) answer live by the same
-// reading.
 type podLiveness struct {
 	live, stuck                    bool
 	unstarted, scheduledFor, bound time.Duration
@@ -122,8 +115,6 @@ func (r *Runtime) IssueSandbox(issue string) (string, bool) {
 	if err != nil || u == nil {
 		return "", false
 	}
-	// The deletion mark is read in place, as the object is: GetDeletionTimestamp parses it into a
-	// metav1.Time it returns by pointer, and this read runs once per pod per tick.
 	deleting, _, _ := unstructured.NestedFieldNoCopy(u.Object, "metadata", "deletionTimestamp")
 	if deleting != nil || kept && took.uid == u.GetUID() || releasedKept(u) {
 		return "", false
@@ -131,11 +122,6 @@ func (r *Runtime) IssueSandbox(issue string) (string, bool) {
 	return name, true
 }
 
-// releasedKept is whether u is a kept Sandbox an earlier release already released: Suspended,
-// owning the issue's kept volume (storedOwnsKeptVolume) and carrying that release's record with its
-// own uid (recordsRelease). It runs no pod and owns no Secret, so nothing of it is a release's to
-// take: IssueSandbox answers it absent, and a release finds nothing of it to release (endIssuePod).
-// It reads u in place, with no decode.
 func releasedKept(u *unstructured.Unstructured) bool {
 	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	return mode == modeSuspended && recordsRelease(u, u.GetUID()) && storedOwnsKeptVolume(u)
@@ -192,9 +178,6 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return diskShapeChange(held, want) == ""
 }
 
-// storedClaimTemplates are the claim templates of a Sandbox as the API server or the informer holds
-// it, each decoded in place without a copy of the object, and false where one of them cannot be
-// read.
 func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, bool) {
 	field, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "volumeClaimTemplates")
 	stored, _ := field.([]any)

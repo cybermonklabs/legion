@@ -13,11 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The retry of a pass that failed: after firstRetry, doubling to lastRetry, until a pass succeeds.
-// A pass's failure may have used up the event that asked for it, the SIGCHLD of the last orphan to
-// exit, and no later event need come, so a failed pass is tried again on a clock of its own rather
-// than left waiting for one. A successful pass waits for events alone, so a held child cannot
-// make the reaper spin.
 const (
 	firstRetry = 100 * time.Millisecond
 	lastRetry  = 5 * time.Second
@@ -41,8 +36,6 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("make this process its descendants' child subreaper: %w", err)
 	}
-	// A test of this package may hand the reaper its SIGCHLD events and its retry's clock
-	// (Guard.exits, Guard.clock); production leaves both nil.
 	exits := g.exits
 	if exits == nil {
 		exits = make(chan os.Signal, 1)
@@ -64,8 +57,6 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 			if err != nil {
 				retry = min(max(2*retry, firstRetry), lastRetry)
 				logf("reap this process's exited orphans: %v; trying again in %s", err, retry)
-				// A timer nothing refers to any more is collected (Go 1.23 on), so one left
-				// behind by an event that came first costs nothing.
 				again = after(retry)
 			} else {
 				retry = 0
@@ -92,11 +83,6 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 	}, nil
 }
 
-// pass is one pass of the reaper, under the guard's lock for the whole of it: it waits, with
-// WNOHANG, on every process /proc lists but this one, PID 1 and the guard's, and answers the pids
-// it reaped. A process that is not this one's child answers ECHILD and is passed over; one still
-// running answers 0. This is the pass the launcher's reapNamespace makes (internal/launcher's
-// process.go), a wait on each process by its id, so a held child is never waited on at all.
 func (g *Guard) pass() ([]int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -111,9 +97,6 @@ func (g *Guard) pass() ([]int, error) {
 		if err != nil || pid <= 1 || pid == self || g.pids[pid] > 0 {
 			continue
 		}
-		// No __WCLONE or __WALL: a child that sends no SIGCHLD when it exits, such as the clone
-		// Go's os package makes to probe for pidfd support (CLONE_VFORK|CLONE_PIDFD, no exit
-		// signal, waited with WCLONE), is never one this reaps.
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
 		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
 			return reaped, fmt.Errorf("reap process %d: %w", pid, f.Err)

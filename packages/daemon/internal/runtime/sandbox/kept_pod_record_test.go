@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// keptPodStore is a migrated store whose issues table records testTree under the rig's project:
-// the store records a pod of a kept volume only for an issue the asking project records
-// (store.Store.StartKeptPod).
 func keptPodStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := migratedStore(t)
@@ -31,16 +28,12 @@ func keptPodStore(t *testing.T) *store.Store {
 	return st
 }
 
-// keptPodStart is st's record of a role's start in a pod of the rig's project whose Sandbox owns
-// the issue's kept volume, as the daemon wires it into the runtime (internal/daemon's keptPodStart).
 func keptPodStart(st *store.Store) runtime.KeptPodStart {
 	return func(ctx context.Context, issue, podUID string, keptSince time.Time) error {
 		return st.StartKeptPod(ctx, testProject, issue, podUID, keptSince)
 	}
 }
 
-// faultedStore is st's database through a commit-fault proxy, opened as a store of its own: the
-// record runs on it, and st reads what committed.
 func faultedStore(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	dsn, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
@@ -52,8 +45,6 @@ func faultedStore(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFa
 	return faulted, fault
 }
 
-// keptPodRows is the store's record of each pod of the rig's issue, as "<pod>/<kept_since>/<mark>"
-// in the order of the pods' uids, kept_since in RFC 3339.
 func keptPodRows(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), `select pod_uid || '/'
@@ -89,8 +80,6 @@ func TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume(t *testing.T) 
 		t.Fatalf("the issue's Sandbox = %+v, want one that owns the kept volume, or this case proves nothing", s)
 	}
 
-	// The release keeps the Sandbox and its volume, and the issue's next launch brings the next pod
-	// of that Sandbox, in which the role starts again.
 	if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
 		t.Fatalf("ReleaseIssue = %v, %v; want the issue's pod released", released, err)
 	}

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// wrappedTools are the three programs the daemon writes a wrapper for into its launcher directory
-// (workerbin.Install): a pane's gh is `legion gh`, which hands the real gh the GitHub App token of
-// the repository's owner, and its git and its jj are `legion git --after` and `legion jj --after`,
-// which add the session trailers and run the push through the leak guard. One of the three found
-// on PATH before that directory answers in their place.
 var wrappedTools = []string{"gh", "git", "jj"}
 
 // CheckLauncherFirst refuses a PATH that is not led by the daemon's launcher directory under the
@@ -48,15 +43,6 @@ func CheckLauncherFirst(path, stateDir string) error {
 	return nil
 }
 
-// launchPath is the PATH a launch's pane exports and tells its shim (shimShellCommand): the
-// launcher directory first, then the pane's own PATH — panePath, the operator's
-// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
-// carries it where they set none — with the launcher directory removed so it leads once.
-//
-// The launcher directory always leads, so a pane's gh, git and jj stay the wrappers that directory
-// holds and nothing an operator adds answers first (CheckLauncherFirst, which boot holds the
-// daemon's PATH and `pane_env`'s to). Every other entry of panePath keeps its place, duplicates
-// and all.
 func launchPath(panePath, launcher string) string {
 	dirs := filepath.SplitList(panePath)
 	entries := append(make([]string, 0, 1+len(dirs)), launcher)
@@ -68,23 +54,10 @@ func launchPath(panePath, launcher string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// paneLaunchPath is the PATH r's launches give their panes (launchPath): the launcher directory
-// under r's state directory first, then the pane's own PATH, which is the operator's
-// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
-// carries it where they set none.
 func (r *Runtime) paneLaunchPath() string {
 	return launchPath(cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
 }
 
-// shadowingTheWrappers is the parenthesis the refusal carries when a directory before the launcher
-// directory holds a gh, a git or a jj: that directory and what it holds, each of them a program a
-// pane would run in place of the wrapper. It is empty when none of the entries holds one, which is
-// still a refusal — the next installation in such a directory would be answered first.
-//
-// Each entry is read as the resolver that answers a pane's own tool reads it (lookpath.On, one
-// entry at a time): an executable file wins, and a relative entry is passed over and never
-// stated, since what it names is the directory the daemon happens to run in, which is nothing
-// this refusal can tell an operator about.
 func shadowingTheWrappers(before []string) string {
 	var said []string
 	for _, dir := range before {
@@ -104,7 +77,6 @@ func shadowingTheWrappers(before []string) string {
 	return " (" + strings.Join(said, "; ") + ")"
 }
 
-// spokenList is words as a sentence names them: `a gh`, `a gh and a git`, `a gh, a git and a jj`.
 func spokenList(words []string) string {
 	if len(words) < 2 {
 		return strings.Join(words, "")

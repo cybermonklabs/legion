@@ -11,17 +11,9 @@ import (
 )
 
 type GateReset struct {
-	// EarlierBoot is the newest boot of the project before this one, which ran no reset and so has
-	// no row of design_gate_verdict_boots: an earlier release's, or this release's without the
-	// workflow. It is 0 where the project has no boot or its newest boot ran the reset, and the
-	// reset did nothing.
 	EarlierBoot int64
 	Rows, Seeds int
-	// Moved is the designGate changes of each issue one of whose steps the reset moved between
-	// open and closed (gateChange), in issue order and each issue's steps in step order: the state
-	// changes the boot queues after its boot event in the reset's own transaction (the daemon's
-	// queueStateBoot), since the reset runs before the state events are on.
-	Moved []GatesMoved
+	Moved       []GatesMoved
 }
 
 // GatesMoved is the designGate changes of one issue that one write moved (gateChange), each of
@@ -129,9 +121,6 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	return reset, nil
 }
 
-// gatesMoved is the designGate changes a write that rewrote rows in place moved from before to
-// after, the same rows read in issue and then step order before and after it (gatesWhere), one
-// entry for each issue with a change (gateChange).
 func gatesMoved(before, after []DesignGate) []GatesMoved {
 	type key struct {
 		issue string
@@ -156,10 +145,6 @@ func gatesMoved(before, after []DesignGate) []GatesMoved {
 	return moved
 }
 
-// carriedCopies is the statement of migration 20261127204213_design_gate_verdict that marks each
-// copy of a gate a hand-over carried, restricted to the rows of the issues of the project $1: a
-// row whose issue holds a hand-over (handed_over_roots) that carried a gate at the issue's current
-// generation, on a document a row of another issue names.
 const carriedCopies = `update design_gates set carried = true
 	from handed_over_roots, issues
 	where handed_over_roots.issue = design_gates.issue

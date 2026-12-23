@@ -30,9 +30,6 @@ import (
 // leave a directory that stands as it is are the os.MkdirAll alone their writers have always
 // called, whose mode the umask narrows.
 type Modes struct {
-	// group is the pane user's own group, and paneUser is whether there is a pane user at all:
-	// an account could have the group 0, and a Modes is read by its accessors alone, so the two
-	// fields keep the zero value meaning no pane user rather than meaning the root group.
 	group    int
 	paneUser bool
 }
@@ -290,9 +287,6 @@ func (m Modes) WriteFile(path string, mode fs.FileMode, content string) error {
 		if err := file.Sync(); err != nil {
 			return err
 		}
-		// The group first, as Apply changes the two in that order, and only where there is a
-		// pane user: without one the group a chown would name is -1, and the file keeps the
-		// daemon's own.
 		if m.paneUser {
 			if err := file.Chown(-1, m.group); err != nil {
 				return fmt.Errorf("give %s to group %d: %w", path, m.group, err)
@@ -305,14 +299,8 @@ func (m Modes) WriteFile(path string, mode fs.FileMode, content string) error {
 	})
 }
 
-// atSync is nil but in a test, which stands in a slow sync at the point WriteFile syncs the
-// content of the file at path, under whatever the write holds across its sync.
 var atSync func(path string)
 
-// heldWhileOpen is what a write of a file at mode holds from the open of its temporary file to
-// its close: syscall.ForkLock's read side where mode gives any execute bit, which makes the file
-// a program a pane may run the moment its rename lands, and nothing for any other file, so that
-// no fork waits on its write or on its sync.
 func heldWhileOpen(mode fs.FileMode) sync.Locker {
 	if mode&0o111 != 0 {
 		return syscall.ForkLock.RLocker()
@@ -320,16 +308,11 @@ func heldWhileOpen(mode fs.FileMode) sync.Locker {
 	return holdsNothing{}
 }
 
-// holdsNothing is what the write of a file no process runs holds while it is open (heldWhileOpen).
 type holdsNothing struct{}
 
 func (holdsNothing) Lock()   {}
 func (holdsNothing) Unlock() {}
 
-// replaceFile is WriteFile's temporary file and rename: write fills a temporary file of this
-// writer's own in path's directory, which is then renamed over path. write is handed the open
-// file and gives it the group and the mode its reader needs through that handle, before the
-// rename, and held is held from the file's open to its close (fill).
 func (m Modes) replaceFile(path string, held sync.Locker, write func(*os.File) error) error {
 	if m.paneUser {
 		return replaceNoFollow(path, held, write)
@@ -345,20 +328,12 @@ func (m Modes) replaceFile(path string, held sync.Locker, write func(*os.File) e
 		err = os.Rename(temporary, path)
 	}
 	if err != nil {
-		// The write's own error is the whole answer, and the removal's is dropped: a caller
-		// logs the innermost cause of what it is handed (internal/daemon's instructionsCopy's
-		// refused, which logs a refusal that stands once), and a second error joined here would
-		// end that unwrap at the join and put this file's name, which is a new one at each try,
-		// in every line.
 		_ = os.Remove(temporary)
 		return err
 	}
 	return nil
 }
 
-// fill opens a temporary file with open, hands it to write and closes it, holding held from the
-// open to the close, and answers whether open made the file: its caller removes the file where
-// any step after the open fails, and leaves alone a name it never made.
 func fill(held sync.Locker, open func() (*os.File, error), write func(*os.File) error) (bool, error) {
 	held.Lock()
 	defer held.Unlock()
@@ -373,9 +348,4 @@ func fill(held sync.Locker, open func() (*os.File, error), write func(*os.File) 
 	return true, err
 }
 
-// temporaryName is what a replacement of the file name calls the file it writes before the
-// rename: a hidden name of its own in the same directory, so the rename stays within one
-// filesystem and no reader of the directory takes the half-written file for the real one. The
-// name ends in the random text crypto/rand makes, so no two writers of one path meet and no
-// reader of the directory can make the name first.
 func temporaryName(name string) string { return "." + name + "." + rand.Text() }

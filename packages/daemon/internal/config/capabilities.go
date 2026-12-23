@@ -21,12 +21,6 @@ type Capabilities struct {
 	Decided map[capabilities.Name]string
 }
 
-// readCapabilities reads `capabilities`: a mapping whose one member, `decided`, maps a deployment
-// capability (capabilities.Decidable) to the reason the operator decided it. A name the daemon
-// does not measure from its deployment is refused naming the ones it does — nothing else can be
-// decided here, since every other row is the image's, a live check's, or a cited issue's — and so is a
-// blank reason: the reason is what the report shows in the gap's place, and a blank one records
-// nothing.
 func readCapabilities(value *yaml.Node, key string) (*Capabilities, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -74,7 +68,6 @@ func readCapabilities(value *yaml.Node, key string) (*Capabilities, error) {
 	return block, nil
 }
 
-// orList is names as prose: "a, b or c".
 func orList(names []capabilities.Name) string {
 	words := make([]string, len(names))
 	for i, name := range names {

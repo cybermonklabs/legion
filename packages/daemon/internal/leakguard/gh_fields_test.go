@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The tests of a gh call read one field at a time: each of them drives the fixture's two-word
-// rule, `<name>[^\n]*<word>`, over a call whose two words stand in two fields GitHub stores apart,
-// which passes, and in one field, which is refused. Each joined form is refused by the rule
-// itself (refusedWhole), so a pass is the reader's and not a rule that never matched.
-
-// ghFieldCall is the error GhCall answers req with, under a guard whose destination is public and
-// whose shared check is fieldCheck's.
 func ghFieldCall(t *testing.T, req GhRequest) error {
 	t.Helper()
 	req.Repo = "invented-org/invented-repo"
@@ -26,8 +19,6 @@ func ghFieldCall(t *testing.T, req GhRequest) error {
 	return err
 }
 
-// fieldCheck is the path of a stand-in shared check for req that clears the call: one that asks
-// for its standard input first where the call has one, and one that clears it at once otherwise.
 func fieldCheck(t *testing.T, req GhRequest) string {
 	t.Helper()
 	check := passes
@@ -37,16 +28,12 @@ func fieldCheck(t *testing.T, req GhRequest) string {
 	return leakguardtest.Write(t, t.TempDir(), check)
 }
 
-// stdinParse is the GhSent a caller's parse hands for a call whose one option of standard input
-// is option, named with use (field, the name of the field the input is the value of, "" for any
-// other option): what internal/ghroute's sentFiles builds for it, by the rule of GhSent.Names.
 func stdinParse(option, field string, use StdinUse) *GhSent {
 	sent := &GhSent{}
 	sent.Names(option, "-", field, use)
 	return sent
 }
 
-// cleared fails the test unless err is nil.
 func cleared(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -54,8 +41,6 @@ func cleared(t *testing.T, err error) {
 	}
 }
 
-// refusedWhole fails the test unless the fixture's rules refuse text read as one record: the
-// joined form of a write whose fields the guard reads apart.
 func refusedWhole(t *testing.T, text string) {
 	t.Helper()
 	if err := fixtureRules(t).Check(bound(t), "the joined text", Record{Label: "the joined text", Text: text}); err == nil {
@@ -63,7 +48,6 @@ func refusedWhole(t *testing.T, text string) {
 	}
 }
 
-// fieldFile writes text to a file of the test's own named name, and answers its path.
 func fieldFile(t *testing.T, name, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -73,8 +57,6 @@ func fieldFile(t *testing.T, name, text string) string {
 	return path
 }
 
-// reviewDocument is a pull request review as `gh api --input` sends one: compact, on one line,
-// with body the review's body and comment the body of its one comment.
 func reviewDocument(t *testing.T, body, comment string) string {
 	t.Helper()
 	type reviewComment struct {
@@ -152,8 +134,6 @@ func TestGhJSONReadsOneFieldAtATime(t *testing.T) {
 		err := ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: strings.NewReader(markdown)})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
 	})
-	// A comment's body given on standard input is the comment GitHub shows, JSON or not, so the
-	// two fields of a document given that way stand on its one line.
 	t.Run("standard input the argv names --body-file - is read as text", func(t *testing.T) {
 		err := ghFieldCall(t, GhRequest{Args: []string{"pr", "comment", "1", "--body-file", "-"}, Stdin: strings.NewReader(apart)})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
@@ -166,14 +146,11 @@ func TestGhJSONReadsOneFieldAtATime(t *testing.T) {
 		})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
 	})
-	// A caller that parsed the call but names no option of its standard input knows nothing of
-	// it, and the table is not consulted for it: the input is read both ways.
 	t.Run("standard input nothing names is read raw", func(t *testing.T) {
 		err := ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: strings.NewReader(apart), Sent: &GhSent{}})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
 	})
 	t.Run("standard input nothing names is read decoded", func(t *testing.T) {
-		// The name with its l written as a JSON escape, so that the raw read does not match.
 		escaped := `{"body":"the ` + strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1) + ` and the ` + leakguardtest.PairWord + `"}`
 		err := ghFieldCall(t, GhRequest{Args: []string{"api", endpoint, "--input", "-"}, Stdin: strings.NewReader(escaped), Sent: &GhSent{}})
 		reports(t, refusal(t, err).Lines, "the gh call's standard input, JSON .body: "+leakguardtest.PairClass)
@@ -207,14 +184,10 @@ func TestAnUploadsBodyIsReadAsGitHubStoresIt(t *testing.T) {
 	if strings.Contains(asset, "\n") {
 		t.Fatalf("the asset %q is on more than one line, so a read of it whole would not join its fields", asset)
 	}
-	// The fixture's one word with its t written as a JSON escape, so that no rule reads the word
-	// in the asset's bytes.
 	escaped := `{"a":"the ` + strings.Replace(leakguardtest.Word, "t", `\u0074`, 1) + ` notes"}`
 	if strings.Contains(escaped, leakguardtest.Word) {
 		t.Fatalf("the asset %q spells the word in its own bytes, so it proves nothing", escaped)
 	}
-	// fieldsAreTheBody fails the test unless args, a call to the upload, is the setup failure of
-	// fields gh sends as the asset.
 	fieldsAreTheBody := func(t *testing.T, args []string) {
 		t.Helper()
 		failed := setupFailure(t, ghFieldCall(t, GhRequest{Args: args}))
@@ -300,8 +273,6 @@ func TestAnUploadsBodyIsReadAsGitHubStoresIt(t *testing.T) {
 func TestAnEndpointsPercentEscapesAreReadDecoded(t *testing.T) {
 	t.Parallel()
 	const uploads = "https://uploads.github.com/repos/invented-org/invented-repo/releases/1/assets"
-	// The fixture's one word with its t percent-escaped, so that no rule reads the word in the
-	// endpoint as written.
 	escaped := strings.Replace(leakguardtest.Word, "t", "%74", 1)
 	clean := func(t *testing.T) string {
 		t.Helper()
@@ -364,7 +335,6 @@ func TestEveryTextGitHubStoresIsReadAsItIsStored(t *testing.T) {
 		uploads = "https://uploads.github.com/repos/invented-org/invented-repo/releases/1/assets?name=a.txt"
 	)
 	plain := "the " + leakguardtest.Word + " notes"
-	// The word with a letter behind a JSON escape, and behind a percent-escape.
 	jsonWord := strings.Replace(leakguardtest.Word, "e", `\u0065`, 1)
 	percentWord := strings.Replace(leakguardtest.Word, "t", "%74", 1)
 	for _, hidden := range []string{jsonWord, percentWord} {
@@ -375,8 +345,6 @@ func TestEveryTextGitHubStoresIsReadAsItIsStored(t *testing.T) {
 	jsonEscaped := "the " + jsonWord + " notes"
 	for _, tc := range []struct {
 		name string
-		// call is the row's write, made afresh for each guard it meets, and the label of the one
-		// record its report names.
 		call func(t *testing.T) (GhRequest, string)
 	}{
 		{"an argument, as written", func(t *testing.T) (GhRequest, string) {
@@ -476,9 +444,6 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 	apart := `{"name":"` + leakguardtest.PairName + `","greeting":"` + leakguardtest.PairWord + `"}`
 	together := `{"name":"the ` + leakguardtest.PairName + ` and the ` + leakguardtest.PairWord + `","greeting":"hello"}`
 	refusedWhole(t, apart)
-	// parsed is the GhSent `legion gh`'s parse hands for a run (internal/ghroute's sentFiles):
-	// standard input named by each field given `@-`, and as a request body where --json ends
-	// true (body).
 	parsed := func(body bool, fields ...string) *GhSent {
 		sent := &GhSent{}
 		for _, field := range fields {
@@ -489,8 +454,6 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 		}
 		return sent
 	}
-	// bodies are the runs whose input is a request body: --json ends true, and nothing else
-	// names the input. sent is the caller's parse of options.
 	bodies := []struct {
 		options []string
 		sent    *GhSent
@@ -499,8 +462,6 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 		{[]string{"--json=true"}, parsed(true)},
 		{[]string{"--json=false", "--json=true"}, parsed(true)},
 	}
-	// raw are the runs whose input is of no known use, read raw as well as decoded wherever it
-	// is read; sends is whether the run sends it at all.
 	raw := []struct {
 		options []string
 		sent    *GhSent
@@ -524,8 +485,6 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 				caller = "the caller's parse"
 			}
 			t.Run(check.name+", "+caller, func(t *testing.T) {
-				// call is GhCall's answer to the run of options whose standard input is stdin,
-				// handed sent where the caller parsed it.
 				call := func(t *testing.T, sent *GhSent, stdin string, options ...string) (GhAnswer, error) {
 					t.Helper()
 					req := GhRequest{
@@ -766,14 +725,10 @@ func TestGhFieldsAreReadOnlyWhereGhHasThem(t *testing.T) {
 	})
 }
 
-// graphQLMutation is a one-line createIssue mutation whose title and body literals hold title
-// and body as written, escapes and all: its literals are 1 the repository's id, 2 the title and
-// 3 the body.
 func graphQLMutation(title, body string) string {
 	return `mutation { createIssue(input: {repositoryId: "R_invented", title: "` + title + `", body: "` + body + `"}) { issue { number } } }`
 }
 
-// graphQLBody is a `gh api graphql --input` request body holding query.
 func graphQLBody(t *testing.T, query string) string {
 	t.Helper()
 	document, err := json.Marshal(map[string]any{"query": query, "variables": map[string]any{}})

@@ -18,24 +18,15 @@ import (
 	"path/filepath"
 )
 
-// inlineBodyLimit is the largest request body a fixture holds inline. Write saves a larger one,
-// such as the 4.5 MiB and 1.5 MiB publishes of 413-body and 413-forward-too-large, gzipped in a
-// file of its own beside the fixture, which keeps every fixture under the repository's 2 MiB file
-// bound.
 const inlineBodyLimit = 256 << 10
 
 // Fixture is one answer the listener's publish route gave, the request that drew it, and where
 // both came from.
 type Fixture struct {
-	// Answer is the answer's id, which names the file: <Answer>.json.
-	Answer string `json:"answer"`
-	// Listener is the commit of the listener that answered.
-	Listener string `json:"listener"`
-	// Base is the commit the capture program was built at, whose Publish sent the request.
-	Base string `json:"base"`
-	// Command is the capture command that made the fixture.
-	Command string `json:"command"`
-	// Run is the Job or run that made the fixture.
+	Answer   string   `json:"answer"`
+	Listener string   `json:"listener"`
+	Base     string   `json:"base"`
+	Command  string   `json:"command"`
 	Run      string   `json:"run"`
 	Request  Request  `json:"request"`
 	Response Response `json:"response"`
@@ -125,8 +116,6 @@ func Read(dir, id string) (Fixture, []byte, error) {
 	return fixture, body, nil
 }
 
-// sentBody is the bytes of the request's body: Body compacted, or the file in dir that BodyGzip
-// names, ungzipped.
 func (r Request) sentBody(dir string) ([]byte, error) {
 	if r.BodyGzip == "" {
 		var compact bytes.Buffer

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// declaredPair is a tree experiment naming overlays and an issue experiment naming an
-// instructions file, each with a control arm that names nothing.
 func declaredPair() []config.Experiment {
 	return []config.Experiment{
 		{Name: "alpha", Unit: config.ExperimentTree, Variants: []config.Variant{
@@ -53,7 +51,6 @@ func TestTheKeysReadAreTheUnitsTheDeclarationDrawsFor(t *testing.T) {
 			}
 		})
 	}
-	// A root's own launch reads its key once, since its issue is its tree.
 	if got := ForLaunch(declaredPair(), "/state").Keys(tree, tree); !reflect.DeepEqual(got, []string{tree}) {
 		t.Errorf("a root's Keys = %q, want %q alone", got, tree)
 	}

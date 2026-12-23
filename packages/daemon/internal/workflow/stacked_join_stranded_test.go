@@ -37,14 +37,11 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 	join := base + claim.JoinBranchSuffix
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name string
-		// into is the base #43 merges into; through says ACME-2's #44 carries it from there into
-		// join, before ACME-1's close (beforeClose) or after it.
+		name        string
 		into        string
 		through     bool
 		beforeClose bool
-		// stranded is the pull request the notice names as merged into join; "" for the control.
-		stranded string
+		stranded    string
 	}{
 		{name: "into_the_join_branch", into: join, stranded: "#43"},
 		{name: "through_a_base_merged_into_the_join_branch_before_the_close", into: middleBranch, through: true, beforeClose: true, stranded: "acme/widgets#44"},
@@ -107,7 +104,6 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 				if closed.Phase != phase.Done {
 					t.Errorf("child phase after close = %s, want done", closed.Phase)
 				}
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -178,14 +174,11 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 	}
 }
 
-// assertWaitOf is assertStackedWait for #43 alone, with t.Errorf, so a run goes on to say what it
-// saw next.
 func assertWaitOf(t *testing.T, pool *pgxpool.Pool, issue, wantBase string, wantAfter time.Time) {
 	t.Helper()
 	assertWaitOfNumber(t, pool, issue, 43, wantBase, wantAfter)
 }
 
-// assertWaitOfNumber is assertWaitOf for issue's pull request number.
 func assertWaitOfNumber(t *testing.T, pool *pgxpool.Pool, issue string, number int, wantBase string, wantAfter time.Time) {
 	t.Helper()
 	var base string

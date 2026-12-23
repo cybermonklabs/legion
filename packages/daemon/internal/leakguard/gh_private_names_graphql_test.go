@@ -173,7 +173,6 @@ query Y { user(login: """ ]) { id } } query A { viewer { login } } query Z { use
 
 func TestPrivateNamesDestinationCollectionIncludesRepositoryPairs(t *testing.T) {
 	t.Parallel()
-	// Exercise destination parsing independently of whether the server accepts an input field.
 	const document = `mutation Create($reference: RepositoryReference = {owner: "example", name: "also-needed"}) {
 	  createIssue(input: {repositoryId: "R_kwDOGhWrite1", title: "example", related: $reference}) { clientMutationId }
 	}`

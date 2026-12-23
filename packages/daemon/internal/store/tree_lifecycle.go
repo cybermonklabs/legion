@@ -38,8 +38,6 @@ func (s *Store) OpenOperatorTreeLifecycle(ctx context.Context, project, tree str
 	return s.openTreeLifecycle(ctx, project, tree, treelifecycle.AuthorityOperator, created)
 }
 
-// openTreeLifecycle is the open both entry points share: one transaction holding the open and
-// whatever created runs where the open created the tree's row.
 func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, authority treelifecycle.Authority,
 	created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error) {
 	var lifecycle treelifecycle.Lifecycle
@@ -62,8 +60,6 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 	return lifecycle, nil
 }
 
-// runNothing is the created of every open but the operator's: nothing is drawn or written beside
-// those opens, so there is nothing for the transaction to hold.
 func runNothing(context.Context, pgx.Tx) error { return nil }
 
 // ReopenTreeForRetro reopens the lifecycle of project's tree for the retro Legion runs after a
@@ -233,8 +229,6 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		}
 		var generation int64
 		var lingering, retroOpen bool
-		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
-		// project here is the normalized runtime project, so the key alone names the root.
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
@@ -275,14 +269,6 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 	return lifecycle, true, nil
 }
 
-// pendingTreeClaims names every stored claim of the tree that has not retired, as token:state.
-// Read after the tree's cleanup reservation committed, it is the tree's complete runnable
-// population: no later claim can bind to the reserved epoch, and a claim that won before the
-// reservation is already stored, whether or not its process launched yet. A claim whose issue has
-// since moved to another tree and runs nothing is not this tree's: its next start re-points it, and
-// waiting on it would hold this tree's cleanup for as long as the new tree leaves it idle. "Runs
-// nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
-// still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
@@ -312,7 +298,6 @@ type TreeReleaser interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
-// releasingTree is a tree whose reserved cleanup a caller runs now (Store.releasing).
 type releasingTree struct{ project, tree string }
 
 // CleanupReservedTree finishes the cleanup of tree that its caller reserved at epoch, for the
@@ -453,7 +438,6 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
 			name := claim.Agent(stored)
-			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
 			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
 				continue
 			}

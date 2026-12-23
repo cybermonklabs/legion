@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// projectPauseRelease names the release whose way back the header of projectPauseVersion carries,
-// as a failure to read that block names it.
 const projectPauseRelease = "the release that pauses a project"
 
 // The way back of the release that pauses a project is the last paragraph of its migration's header
@@ -41,7 +39,6 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	queue("supervise", `{"op": "start", "claim": "`+role+`", "wakeKind": "rule", "generation": 4}`)
 	queue("supervise", `{"op": "start", "claim": "`+role+`", "generation": 5}`)
 	queue("supervise", `{"op": "stop", "claim": "`+role+`"}`)
-	// What a statement matches, under another kind than the statement's.
 	queue("notice", `{"kind": "project-paused"}`)
 	queue("dispatch_message", `{"op": "pause_stop", "claim": "`+role+`"}`)
 	queue("dispatch_message", `{"op": "start", "pause": 1}`)

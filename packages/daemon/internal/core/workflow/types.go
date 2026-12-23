@@ -104,12 +104,8 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
-	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
-	// architect's move back is fenced on; zero where no event names a task or no step is open.
-	OpenStep StepEntry
-	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
-	// (workerLostJudge), in the order the core kept them.
-	LostWorkers []LostWorker
+	OpenStep        StepEntry
+	LostWorkers     []LostWorker
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -132,8 +128,6 @@ type StepEntry struct {
 type PullRequest struct {
 	State string
 	Head  string
-	// Draft is GitHub's draft flag (record.PullRequest.Draft): a linked draft merges in no review
-	// round (mergesInRound).
 	Draft bool
 
 	Repo                string
@@ -158,11 +152,7 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
-	// CommentReviews is the project's `review_on_github: comment` (the engine's
-	// Config.CommentReviews), which the loader gives every pull request: no review of the review
-	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
-	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
-	CommentReviews bool
+	CommentReviews     bool
 }
 
 type Task struct {
@@ -187,39 +177,14 @@ type Task struct {
 	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
-	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
-	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
-	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
-	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
-	RetroHeldMovedBack bool
+	RetroHeldMovedBack  bool
 
-	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
-	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
-	// with each task, and onMain is it or the task's own pull request's merge.
-	PassedHeadOnMain bool
-	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
-	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
-	// read:<task>, the digest of the inputs that read compared
-	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
-	// attested), and a read stands only while that digest names the inputs the task needs now
-	// (record.StoredPlan.ReadStands); beside it, read:<task>.compared holds those inputs themselves.
-	// The loader sets these to them and ReadComparedKnown wherever their digest is the read's
-	// (record.ReadCompared), whatever the inputs at load; for a digest-only read, to the inputs its
-	// answer found where their digest is the read's, else only where the digest is of the task's
-	// ReadInputs at load; otherwise to none and not known. The core compares them with the inputs the
-	// task needs at each point of the step (readStands), a pass of the settle that moved one of those
-	// inputs among them.
-	ReadCompared []Input
-	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
+	PassedHeadOnMain  bool
+	ReadCompared      []Input
 	ReadComparedKnown bool
-	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
-	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo   string
-	PullNumber int64
-	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
-	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
-	// of the task asked (EffectReadForward), From "" where none is.
-	Forward Forward
+	PullRepo          string
+	PullNumber        int64
+	Forward           Forward
 }
 
 type LineStep struct {
@@ -232,10 +197,7 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
-	// Key is the plan's key of the step (record.PlanStep.AgentKey), "" for a step with no key and
-	// for a place no plan step works (the retro, the merge, a run with no plan rows): the move
-	// back's words list a task's steps as its plan writes them, role:key (stepListWord, plan.Words).
-	Key string
+	Key        string
 }
 
 type Run struct {
@@ -469,15 +431,9 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
-	// report that names no task reads.
-	OwnClaim bool
-	Read     AttestationRead
-	// Place is the step of Task whose run r reports, as the route resolved that run: the run whose
-	// start raised the entry r's claim serves (record.Store.RunOfEntry), else the claim's open or
-	// latest run; 0 where that run is no step's or the claim runs none. The attestation fence holds
-	// a read behind its step's run to that step (otherStepOfEntry).
-	Place int64
+	OwnClaim     bool
+	Read         AttestationRead
+	Place        int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -646,26 +602,19 @@ type StepRecord struct {
 }
 
 type Owe struct {
-	Claim     string
-	Role      string
-	Task      string
-	Place     int64
-	Phase     Phase
-	Entry     int64
-	MovedBack bool
-	Report    Handoff
-	Reason    string
-	Failed    FailedInput
-	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
-	// wait, so the runner keeps no second owed copy of it.
-	Resent bool
-	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
-	// reconstructing its pull selection, first-start flag, task and readmission.
+	Claim         string
+	Role          string
+	Task          string
+	Place         int64
+	Phase         Phase
+	Entry         int64
+	MovedBack     bool
+	Report        Handoff
+	Reason        string
+	Failed        FailedInput
+	Resent        bool
 	FromAgentWait bool
-	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
-	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
-	// when it starts the agent.
-	Fresh bool
+	Fresh         bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

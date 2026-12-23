@@ -67,7 +67,6 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 	})
 }
 
-// slicesIndexPhase is the index of the first step of line at phase p, -1 for none.
 func slicesIndexPhase(line []workflow.LineStep, p workflow.Phase) int {
 	for i, step := range line {
 		if step.Phase == p {

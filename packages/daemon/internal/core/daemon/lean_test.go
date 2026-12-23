@@ -73,11 +73,6 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	})
 }
 
-// firstDifference runs evs through step and through the Lean copy, both from start, and compares the
-// bytes of the whole next table and of the effects after each event. The bytes cannot tell a nil list
-// from an empty one, so a Go list that is empty and not nil counts as a difference too. It answers the
-// index of the first event at which they differ, -1 where none does, and there the first field of the
-// table, or else of an effect, where they differ.
 func firstDifference(t *testing.T, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent, step stepFunc) (int, string) {
 	t.Helper()
 	h, err := leancopy.Table.Load(leancopy.EncodeRun(l, start))
@@ -108,7 +103,6 @@ func firstDifference(t *testing.T, l daemon.Limits, start daemon.Table, evs []da
 	return -1, ""
 }
 
-// emptyNotNil names a list of the step's answer that is empty and not nil, "" where none is.
 func emptyNotNil(t daemon.Table, effects []daemon.TableEffect) string {
 	switch {
 	case t.Entries != nil && len(t.Entries) == 0:
@@ -121,8 +115,6 @@ func emptyNotNil(t daemon.Table, effects []daemon.TableEffect) string {
 	return ""
 }
 
-// firstChange is the first start, seed and event of the fixed sequences at which step answers
-// otherwise than StepTable, given the same table.
 func firstChange(t *testing.T, step stepFunc) (daemon.Table, uint64, int) {
 	t.Helper()
 	for _, start := range starts {
@@ -143,7 +135,6 @@ func firstChange(t *testing.T, step stepFunc) (daemon.Table, uint64, int) {
 	return daemon.Table{}, 0, 0
 }
 
-// plantedFault is a faulted Go step.
 type plantedFault struct {
 	name string
 	step stepFunc
@@ -265,8 +256,6 @@ func plantedFaults() []plantedFault {
 	}
 }
 
-// inFreshLists answers StepTable's answer in lists of its own, each nil where StepTable's is: unlike
-// the planted empty list that is not nil, it alters no behaviour.
 func inFreshLists(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 	next, effects := daemon.StepTable(l, tab, e)
 	next.Entries, next.Highest = slices.Clone(next.Entries), slices.Clone(next.Highest)

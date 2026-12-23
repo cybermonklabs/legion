@@ -35,7 +35,6 @@ func (p pointTally) PointEvent(ctx context.Context, tx pgx.Tx, point corerun.Poi
 	return tallyEvent{Kind: "add", N: 1}, true, nil
 }
 
-// pointPool is tallyPool with the table of the tally core's open obligations.
 func pointPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := tallyPool(t)
@@ -45,12 +44,10 @@ func pointPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// tallyPoint is point id of issue: the work point, due at the epoch, of the obligation issue/a.
 func tallyPoint(issue string, id core.EffectID) corerun.Point {
 	return corerun.Point{Project: "P", Issue: issue, ID: id, Due: ms(epoch), Kind: "step", Subject: issue + "/a", Episode: 1, Point: "work"}
 }
 
-// openObligation opens the obligation of p in the tally core's own table.
 func openObligation(t *testing.T, pool *pgxpool.Pool, p corerun.Point) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into corerun_open (subject) values ($1) on conflict do nothing`, p.Subject); err != nil {
@@ -58,7 +55,6 @@ func openObligation(t *testing.T, pool *pgxpool.Pool, p corerun.Point) {
 	}
 }
 
-// spent is how many times the key of p is spent (core_events).
 func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 	t.Helper()
 	return count(t, pool, `select count(*) from core_events where core = 'tally' and subject = $1 and key = $2`,

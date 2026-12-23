@@ -12,12 +12,12 @@ func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
 	const (
 		root            = "LEGION-1"
 		child           = "LEGION-2"
-		grandchild      = "LEGION-3" // under child
-		greatGrandchild = "LEGION-4" // under grandchild
+		grandchild      = "LEGION-3"
+		greatGrandchild = "LEGION-4"
 		sibling         = "LEGION-5"
-		nephew          = "LEGION-6" // under sibling
-		strayed         = "LEGION-7" // its parent is no issue of the tree
-		looped          = "LEGION-8" // its parent's parent is itself
+		nephew          = "LEGION-6"
+		strayed         = "LEGION-7"
+		looped          = "LEGION-8"
 		loop            = "LEGION-9"
 	)
 	member := func(key, parent string) Issue {

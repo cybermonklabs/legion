@@ -124,11 +124,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	assertOneFirstMessageProcess(t, r, tester)
 }
 
-// firstMessagePhase is a first-message phase proof's run before its boot: the rig, the issue in
-// implementing on scratch Dispatch with its plan and an open pull request, the implementer seeded
-// with its task, no claim of the tester yet, and the completion stand-in with the implementer's
-// handoff_complete armed and held (TestFirstMessagePrecedesPhaseWorkLive,
-// TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive).
 type firstMessagePhase struct {
 	r                   *rig
 	issue               string
@@ -137,9 +132,6 @@ type firstMessagePhase struct {
 	call                *paneCall
 }
 
-// startFirstMessagePhase starts that run on script's rig, its issue titled title. The profile
-// still names the rig's own model until the proof points it at the stand-in, or at a model of its
-// own in front of the stand-in (pointFirstMessageModel).
 func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhase {
 	t.Helper()
 	r := startFirstMessageRig(t, script, title, nil)
@@ -150,7 +142,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 
-	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
 		title: title, number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
@@ -160,8 +151,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
 	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
 		"report": completion.report("implement")}, true)
-	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
-	// before the stand-in's server waits for it.
 	t.Cleanup(call.release)
 
 	implementer := r.token(issue, claim.RoleImplementer)
@@ -186,8 +175,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 	return firstMessagePhase{r: r, issue: issue, implementer: implementer, tester: tester, model: model, call: call}
 }
 
-// pointFirstMessageModel has the profile name base as its model's base URL in place of the rig's
-// own stand-in, before the boot launches any pane.
 func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	t.Helper()
 	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
@@ -201,7 +188,6 @@ func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, base, 1))
 }
 
-// holdFirstPhaseCompletion delays the real tool's request before it reaches the daemon.
 func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 	t.Helper()
 	target, err := url.Parse(r.cfg.DaemonURL)

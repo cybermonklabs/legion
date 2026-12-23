@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// storedEnvelope is the envelope the listener stores for published, encoded.
 func storedEnvelope(t *testing.T, published listenerPublish) []byte {
 	t.Helper()
 	minted := hex.EncodeToString(make([]byte, 16))
@@ -41,11 +40,6 @@ func storedEnvelope(t *testing.T, published listenerPublish) []byte {
 	return encoded
 }
 
-// seedBootStore seeds by SQL the store cfg's daemon boots over: issue, which the project shipped,
-// done with its own state done and no plan rows, as the workflow leaves a done issue
-// (recordtest.SeedAt), and with earlier the state row of its last write, which the run earlierRun
-// wrote and never published. It answers the sequence that row's commit gave it, 0 without it. The
-// store is migrated first, so the boot applies no migration.
 func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, earlierRun string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -148,8 +142,6 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 				t.Fatalf("the boot's message carries %d-%d, first event %q, want the boot event alone at sequence %d, one above every row before this run",
 					boot.message.FirstSeq, boot.message.Seq, boot.events[0].Kind, earlierSeq+1)
 			}
-			// Nothing of the state rides with it: the event carries its sequence, its kind, the
-			// settings and the store's schema version, and no other key.
 			var keys map[string]json.RawMessage
 			if err := json.Unmarshal(boot.message.Events[0], &keys); err != nil {
 				t.Fatal(err)
@@ -176,8 +168,6 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			if got, want := decodedJSON(t, boot.events[0].Settings), decodedJSON(t, state.Settings); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the boot event's settings = %s, want the settings the state serves, %s", boot.events[0].Settings, state.Settings)
 			}
-			// The schema version is the one the store records after the boot's migrations, which
-			// the state serves and the boot's line names.
 			if logged, _ := lines[0]["schemaVersion"].(float64); state.Daemon.SchemaVersion < 1 || *boot.events[0].SchemaVersion != state.Daemon.SchemaVersion ||
 				int64(logged) != state.Daemon.SchemaVersion {
 				t.Fatalf("the boot event carries schema version %d and the boot logged %v, want the state's daemon.schemaVersion %d",
@@ -186,14 +176,9 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			if state.Daemon.StateSeq == nil || *state.Daemon.StateSeq < boot.message.Seq {
 				t.Fatalf("the state serves daemon.stateSeq %v, want at least the boot event's %d, which committed before the API served", state.Daemon.StateSeq, boot.message.Seq)
 			}
-			// The state serves the run that published the boot, which a reader takes as its
-			// starting point's run: a boot of that run at or below the state's stateSeq is one
-			// the state already holds.
 			if state.Daemon.StateRun != boot.message.Run {
 				t.Fatalf("the state serves daemon.stateRun %q, want the run of the boot event this daemon published, %q", state.Daemon.StateRun, boot.message.Run)
 			}
-			// Every message counted in this store carries its one id, the earlier run's left row
-			// among them, and the state serves the same id.
 			for _, published := range states {
 				if published.message.StateID != state.Daemon.StateID {
 					t.Fatalf("a message of the store carries stateId %q, want the daemon.stateId %q the state serves", published.message.StateID, state.Daemon.StateID)
@@ -241,7 +226,6 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 	d.stop()
 
-	// Read once the run has returned, so every write and every publish of the run is counted.
 	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -259,17 +243,12 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 }
 
-// resetBootRig is a stateRig over a store that a boot's reset after an earlier release's boot moves
-// (record.ResetGatesAfterEarlierRelease): LEGION-1's spec step, open on Dispatch's verdict for its
-// latest version, which a person approved one version before, so version mode reads it closed;
-// and an earlier release's daemon_boot row, which writes no marker.
 type resetBootRig struct {
 	*stateRig
 	st    *store.Store
 	issue record.Issue
 }
 
-// nextBootRun is the run of a boot after the one stateTestRun names.
 const nextBootRun = "9c2e4b7a-61d3-4f08-8a95-3e7b0c1d2f64"
 
 func newResetBootRig(t *testing.T) *resetBootRig {
@@ -297,9 +276,6 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 	return r
 }
 
-// boot runs the boot's record of run over records (recordBoot), as openWorkflow does, and then
-// returns as a boot that fails right after its record does, stamping its row (stampRecordedBoot).
-// It answers recordBoot's error.
 func (r *resetBootRig) boot(run string, records record.Store) error {
 	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
 		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
@@ -309,8 +285,6 @@ func (r *resetBootRig) boot(run string, records record.Store) error {
 	return err
 }
 
-// published drains the project's state lane and answers each message it published, as `run
-// [kinds of its events]`, beside the messages themselves.
 func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
 	t.Helper()
 	r.drain(t)
@@ -326,8 +300,6 @@ func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
 	return got, states
 }
 
-// assertSpecClosedByTheReset fails the test unless event is LEGION-1's change of its spec step's
-// design-gate answer from open to closed, and nothing else.
 func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent) {
 	t.Helper()
 	if len(event.Changes) != 1 {
@@ -365,11 +337,8 @@ func TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfter
 	r.assertSpecClosedByTheReset(t, states[0].events[1])
 }
 
-// errBootEventRefused is refusedBootEvent's refusal.
 var errBootEventRefused = errors.New("the boot event's row is refused")
 
-// refusedBootEvent is a record store that refuses the boot event's row (record.OutboxKindStateBoot),
-// as a database that refuses its insert does, and writes every other row through.
 type refusedBootEvent struct{ record.Store }
 
 func (s refusedBootEvent) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {

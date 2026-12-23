@@ -18,9 +18,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testbuild.Main(func() int { return testnats.Main(m) }))
 }
 
-// startCheckoutListener runs this checkout's listener rather than the pinned release. The
-// listener does not create copied buckets, so the test provisions its server before startup.
-// The server is the in-process pool's, which runs in the test's own process.
 func startCheckoutListener(t *testing.T) *testenvoy.Listener {
 	t.Helper()
 	url := testnats.InProcessURL(t)
@@ -42,14 +39,10 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	if health["status"] != "healthy" {
 		t.Fatalf("the listener's /healthz says %v, want healthy: %v", health["status"], health)
 	}
-	// The field the rig reads production's session age from.
 	if _, named := health["session_max_age"]; !named {
 		t.Errorf("/healthz carries no session_max_age: %v", health)
 	}
 
-	// A listener no session has registered with answers an empty list, not a refusal: the rig reads
-	// each session's registration row out of this list, which is a JSON array
-	// ([]listenerwire.SessionInfo), so any other answer fails here.
 	sessions := getRaw(t, listener, "/v1/sessions?include=unresponsive")
 	var list []map[string]any
 	if err := json.Unmarshal(sessions, &list); err != nil {
@@ -69,8 +62,6 @@ func get(t *testing.T, listener *testenvoy.Listener, path string) map[string]any
 	return body
 }
 
-// getRaw is the body of GET path, made with the listener's token, and fails the test on any answer
-// but 200.
 func getRaw(t *testing.T, listener *testenvoy.Listener, path string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

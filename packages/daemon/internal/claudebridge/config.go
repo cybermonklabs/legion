@@ -65,32 +65,18 @@ import (
 
 // Config is one bridge's resolved inputs. Run spawns Argv once and bridges until it exits.
 type Config struct {
-	// Argv is the `claude` invocation, which names its session with exactly one of --session-id
-	// (a fresh session) and --resume.
-	Argv []string
-	// Env is the environment Claude Code runs under; Run adds InboxVariable and InboxStopVariable.
-	Env []string
-	// SessionID is the session Argv names; Seed is whether it is fresh and so seeded with Title.
-	SessionID string
-	Seed      bool
-	Title     string
-	// DaemonURL, BootTokenFile and Generation are what the bridge reports each turn's outcome
-	// with (turnoutcome.go): the daemon's API, the launch's own boot token file, and the launch
-	// generation, as the pane is told them (LEGION_DAEMON_URL, LEGION_BOOT_TOKEN_FILE,
-	// LEGION_GENERATION). A bridge run outside a pane has none of them and reports nothing.
+	Argv          []string
+	Env           []string
+	SessionID     string
+	Seed          bool
+	Title         string
 	DaemonURL     string
 	BootTokenFile string
 	Generation    uint64
-	// Stdin carries the daemon's frames from the shim, Stdout the frames back to it. Log receives
-	// the bridge's own lines and Claude Code's stderr: what the pane shows.
-	Stdin  io.Reader
-	Stdout io.Writer
-	Log    io.Writer
-	// Clock is what every timer of the bridge runs on: start and turn stop, process shutdown,
-	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
-	// read a bound by moving the clock, not by how long a loaded machine took.
-	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
-	Clock Clock
+	Stdin         io.Reader
+	Stdout        io.Writer
+	Log           io.Writer
+	Clock         Clock
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
@@ -99,12 +85,10 @@ type Clock interface {
 	After(d time.Duration) <-chan time.Time
 }
 
-// wallClock is the Clock of a bridge whose Config names none.
 type wallClock struct{}
 
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// clock is cfg's Clock, the wall clock where it names none.
 func (cfg Config) clock() Clock {
 	if cfg.Clock == nil {
 		return wallClock{}
@@ -145,9 +129,6 @@ func Configure(argv, env []string) (Config, error) {
 	return cfg, nil
 }
 
-// generationOf is LEGION_GENERATION as the launch generation a report names, and 0 for a pane
-// that names none or names one that is not a launch's number: a launch is generation 1 or later,
-// and 0 turns the reporting off rather than reporting turns of a generation no launch has.
 func generationOf(value string) uint64 {
 	generation, err := strconv.ParseUint(value, 10, 64)
 	if err != nil {
@@ -156,9 +137,6 @@ func generationOf(value string) uint64 {
 	return generation
 }
 
-// sessionOf is the session args name: --session-id's (fresh) or --resume's, each as `--flag value`
-// or `--flag=value`. Naming neither, both, or one twice is refused: the bridge must know whether to
-// seed, and which session's state it keeps.
 func sessionOf(args []string) (id string, fresh bool, err error) {
 	found := 0
 	for i := 0; i < len(args); i++ {
@@ -187,7 +165,6 @@ func sessionOf(args []string) (id string, fresh bool, err error) {
 	return id, fresh, nil
 }
 
-// envValue is name's value in env, the last assignment winning; "" when env assigns none.
 func envValue(env []string, name string) string {
 	for i := len(env) - 1; i >= 0; i-- {
 		if value, ok := strings.CutPrefix(env[i], name+"="); ok {

@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
-// cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
 // 20261205174728 releases every claim the release before held for OpenAI's cyber-policy refusal
@@ -129,8 +126,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 	}
 
-	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
-	// file again over a hold the release before wrote meanwhile.
 	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
 	if _, err := openWayBackConn(t, store).run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
 		t.Fatalf("run the way back of %s: %v", release, err)
@@ -150,7 +145,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 	}
 }
 
-// migrationNamed is the SQL of the embedded migration of that file name.
 func migrationNamed(t *testing.T, name string) string {
 	t.Helper()
 	all, err := migrations.All()

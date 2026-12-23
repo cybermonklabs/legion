@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// preparedWrites keeps each fact a route gives its own status write, as the daemon's preparation
-// of it receives it (Options.PrepareRepository), and gives it on unchanged.
 type preparedWrites struct {
 	mu    sync.Mutex
 	facts []intake.DispatchIssue
@@ -26,7 +24,6 @@ func (p *preparedWrites) prepare(_ context.Context, fact intake.DispatchIssue) (
 	return fact, nil
 }
 
-// of is the event of the one fact the routes gave for key's own write.
 func (p *preparedWrites) of(t *testing.T, key string) intake.DispatchIssue {
 	t.Helper()
 	p.mu.Lock()
@@ -73,7 +70,6 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 		}
 		var grant GrantResponse
 		decodeInto(t, recorder, &grant)
-		// set_status names the sequence it read the child at, as statusHarness seeds it (4).
 		request := IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}
 		if status := h.request(http.MethodPost, "/legion/v1/issues/status", request, nil); status.Code != http.StatusOK {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)

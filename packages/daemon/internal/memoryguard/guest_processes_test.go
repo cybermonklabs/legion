@@ -15,15 +15,6 @@ import (
 	"time"
 )
 
-// The tests of the guest watch's processes line: the guard's processes line with the watch's
-// prefix, right after each of its hour lines and after each process the guest kernel killed, named
-// or not, each process sized by the RssAnon plus the RssShmem of its status. Each reads the line
-// back with encoding/json (parseProcessesLine).
-
-// rssStatus is a /proc/<pid>/status of Linux's shape for a live process of one thread, with the
-// keys of the captured ones (testdata/status): anon of RssAnon and shmem of RssShmem, in kB as Linux
-// writes them, beside 4 MiB of RssFile, which its VmRSS adds and the watch does not count; SIGTERM
-// pending for its thread group and SIGKILL in no pending mask, as addGuest's status has.
 func rssStatus(pid int, name string, anon, shmem uint64) string {
 	const file = 4 * mib
 	return fmt.Sprintf("Name:\t%s\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t1\n"+
@@ -32,13 +23,11 @@ func rssStatus(pid int, name string, anon, shmem uint64) string {
 		name, pid, pid, (anon+shmem+file)/kib, anon/kib, file/kib, shmem/kib)
 }
 
-// sizeByStatus writes pid's status as rssStatus gives it.
 func sizeByStatus(pod *fakePod, pid int, name string, anon, shmem uint64) {
 	pod.t.Helper()
 	pod.writeWhole(filepath.Join(pod.proc, strconv.Itoa(pid), "status"), rssStatus(pid, name, anon, shmem))
 }
 
-// guestProcessesLines are the guest watch's processes lines in h's log, in order, read back.
 func guestProcessesLines(t *testing.T, h *guestHarness) []processesRead {
 	t.Helper()
 	var out []processesRead
@@ -48,7 +37,6 @@ func guestProcessesLines(t *testing.T, h *guestHarness) []processesRead {
 	return out
 }
 
-// guestLineIndexes are the indexes in h's log of its lines that start with prefix, in order.
 func guestLineIndexes(h *guestHarness, prefix string) []int {
 	var out []int
 	for i, line := range h.log.all() {
@@ -59,9 +47,6 @@ func guestLineIndexes(h *guestHarness, prefix string) []int {
 	return out
 }
 
-// recordProcessesReads records the pid of each status the watch's reads for its processes lines
-// read (processesStatusRead), and answers those it has recorded so far, in their order. It is set
-// before the watch runs.
 func recordProcessesReads(h *guestHarness) func() []int {
 	var mu sync.Mutex
 	var pids []int
@@ -158,7 +143,6 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 		t.Fatalf("the hour's processes line gives roles %+v, want %+v: each of the tester's processes, named or not", l.roles, want)
 	}
 
-	// The next hour: the agent's anonymous memory grew, and the cgroup sets no limit.
 	sizeByStatus(pod, guestAgent, "omp", 2500*mib, 64*mib)
 	cgroup.setLimit("max")
 	cgroup.setUsage(3500 * mib)
@@ -176,8 +160,6 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	if !strings.Contains(next, fmt.Sprintf(" reading=%d limit=- named=", 3500*mib)) {
 		t.Fatalf("the second hour's processes line is %q, want the usage %d and the limit the cgroup does not set written -", next, 3500*mib)
 	}
-	// parseProcessesLine reads each figure as a number: the limit written `-`, checked above, is
-	// read as 0.
 	l = parseProcessesLine(t, guestPrefix, strings.Replace(next, " limit=- ", " limit=0 ", 1))
 	if l.trigger != triggerHour || l.window != "2026-11-14T04:00:00Z" || l.at != stamp(h.clock.Now()) {
 		t.Fatalf("the second hour's processes line is %q, want trigger hour for the hour from 04:00, read at %s", l.line, stamp(h.clock.Now()))
@@ -209,7 +191,6 @@ func TestGuestWritesAProcessesLineAfterEachNamedKill(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// One rise of two: cc1 shows the kernel's kill at the next scan, and ld at the one after.
 	cgroup.setUsage(3900 * mib)
 	reaped(pod, cc1, 9710, "cc1")
 	cgroup.setKills(2)
@@ -306,8 +287,6 @@ func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 					t.Fatalf("processes line %d is %q, want trigger kill, the usage %d and the limit %d, none left out, and the agent (%d) first", i, l.line, gib, podLimit, agent)
 				}
 			}
-			// One read of every process the pod shows for each line: cc1 stays in /proc as the
-			// kernel reaps it.
 			if got, want := slices.Sorted(slices.Values(reads())), []int{agent, agent, cc1, cc1}; !slices.Equal(got, want) {
 				t.Fatalf("the reads for the processes lines read the statuses of %v, want %v: one read of each process for each line", got, want)
 			}
@@ -329,17 +308,11 @@ func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 func TestGuestProcessesLineSizesEachProcessByRssAnonPlusRssShmem(t *testing.T) {
 	const pid, tid = 700, 701
 	for _, tc := range []struct {
-		name string
-		// status is the fixture that is the process's status, "" for none; sum its sha256.
-		status, sum string
-		// zombie and noExe are the process's stat in state Z and its exe unread, as a live
-		// process whose main thread exited reads on Linux.
-		zombie, noExe bool
-		// thread, where set, is the fixture of the status of its live thread tid, and threadSum
-		// its sha256.
+		name              string
+		status, sum       string
+		zombie, noExe     bool
 		thread, threadSum string
-		// size is its size in the line, 0 where it counts unread.
-		size uint64
+		size              uint64
 	}{
 		{name: "anonymous, memfd and shared anonymous memory", status: "anon64-memfd32-sharedanon16.txt",
 			sum: "05e6b82980b9b1f27918a1e084b05725a54dd7c497f2286d6c0f9b0fd230a951", size: 117700 * kib},

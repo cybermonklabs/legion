@@ -36,11 +36,8 @@ type reasonRun struct {
 	expect   string
 	contract int
 	version  string
-	// python is the python3 the wrapper and each keeper run (hosttool.Path).
-	python string
+	python   string
 
-	// localEnded is the local wrapper's reasonProcess ended. It is nil in image mode, whose
-	// wrapper runs in another container.
 	localEnded func() error
 }
 
@@ -118,9 +115,6 @@ func reasonCopy(t *testing.T, from, to string) {
 	reasonWrite(t, to, data)
 }
 
-// Every process is stopped and waited by its exact exec.Cmd. No process-group sweep runs.
-// ended answers nil while the process runs and, once it has exited, an error that names it and
-// its cmd.Wait result, so a reasonOutput wait for its missing or empty file ends at that exit.
 func reasonProcess(t *testing.T, cmd *exec.Cmd, output io.Writer) (stop func(), ended func() error) {
 	t.Helper()
 	cmd.Stdout, cmd.Stderr = output, output
@@ -164,11 +158,6 @@ func reasonProcess(t *testing.T, cmd *exec.Cmd, output io.Writer) (stop func(), 
 	return stop, ended
 }
 
-// reasonOutput waits for the first non-empty contents of path. ended is nil when this test
-// process writes path itself. For another writer, ended answers nil while that writer may still
-// write path, and otherwise why it cannot. If path is missing or empty, the wait then fails at
-// once with that reason, not when testwait.Eventually gives up. ended is asked before path is
-// read, so a readable non-empty file still passes even if its writer has ended.
 func reasonOutput(t *testing.T, path string, ended func() error) []byte {
 	t.Helper()
 	var data []byte
@@ -193,12 +182,7 @@ func reasonOutput(t *testing.T, path string, ended func() error) []byte {
 	return data
 }
 
-// wrapperEnded reports wrapper-failed or the local wrapper's exit to reasonOutput waits for
-// ordinary output files in either mode. A readable non-empty file still passes that wait.
-// The separate stopped handshake waits up to 40 seconds: a wrapper whose stop failed may
-// leave its daemon running, and only a case's stopped acknowledges the stop.
 func (r *reasonRun) wrapperEnded() error {
-	// Asked before the marker is read: a local wrapper publishes its failure before it exits.
 	var exited error
 	if r.localEnded != nil {
 		exited = r.localEnded()
@@ -239,7 +223,6 @@ func (r *reasonRun) startWrapper() {
 	if err := os.MkdirAll(r.shared, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// This cleanup runs after every case's stop/stopped handshake and before removing local files.
 	t.Cleanup(func() { reasonWrite(t, filepath.Join(r.shared, "finished"), []byte("finished\n")) })
 	if binary != "" {
 		if !filepath.IsAbs(binary) {
@@ -249,8 +232,6 @@ func (r *reasonRun) startWrapper() {
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			t.Fatalf("unreadable or non-executable daemon binary %s: %v", binary, err)
 		}
-		// The wrapper and the daemon it starts run tmux by name under the case's own HOME, where a
-		// mise shim of tmux exits before tmux starts.
 		tmuxLinkDir, _ := hosttool.LinkDir(t, "tmux")
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
 		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
@@ -258,8 +239,6 @@ func (r *reasonRun) startWrapper() {
 		cmd.Env = []string{"PATH=" + tmuxLinkDir + string(os.PathListSeparator) + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
 		r.localEnded = ended
-		// Request normal wrapper exit before its forced-stop fallback runs. A wrapper that has
-		// already ended cannot acknowledge it, so the wait ends there and names that exit.
 		t.Cleanup(func() {
 			reasonWrite(t, filepath.Join(r.shared, "finished"), []byte("finished\n"))
 			acknowledged := func() bool { _, err := os.Stat(filepath.Join(r.shared, "wrapper-stopped")); return err == nil }
@@ -347,8 +326,6 @@ exit 97
 		t.Fatal(err)
 	}
 	reasonWrite(t, filepath.Join(caseDir, "operator-token"), []byte("next-change-operator\n"))
-	// The panes' bearer: the daemon's own calls present the token it trades at the package's broker
-	// (sharedScratchBroker), whose identity file it reads from the shared case directory.
 	reasonWrite(t, filepath.Join(caseDir, "dispatch-token"), []byte(f.scratch.token+"\n"))
 	reasonWrite(t, filepath.Join(caseDir, "machine-token"), []byte("next-change-daemon-subject\n"))
 	app := func(role string) string {
@@ -382,7 +359,6 @@ github_apps:
 		t.Fatal("held API port must differ from worker_stream_port")
 	}
 	reasonWrite(t, filepath.Join(caseDir, "legion.yaml"), []byte(cfg))
-	// The tmux runtime uses a Unix worker socket. The positive stream port is configuration only.
 	env := map[string]string{"HOME": home, "TMPDIR": caseDir, "XDG_CONFIG_HOME": filepath.Join(home, "config"), "XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_CACHE_HOME": filepath.Join(home, "cache"),
 		"LEGION_OMP_PATH": omp, "TMUX_TMPDIR": caseDir, "TMUX": "", "OMP_PROFILE": "", "PI_PROFILE": "", "OMP_SESSION_STORAGE": "jsonl",
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "JJ_CONFIG": "", "GIT_ALLOW_PROTOCOL": "https:file",
@@ -390,13 +366,10 @@ github_apps:
 		"AGENT_SECRETS_URL": sharedScratchBroker().url, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": filepath.Join(caseDir, "machine-token"),
 		"NEXT_CHANGE_REASONS_TMUX": "legion-" + strings.ToLower(f.project)}
 	reasonJSON(t, filepath.Join(caseDir, "environment.json"), env)
-	// Last registered means first cleaned: release gates, stop/wait daemon, then keeper/dependencies.
 	var stopped sync.Once
 	f.stopDaemon = func() {
 		stopped.Do(func() {
 			f.gate.cancel()
-			// Until the wrapper confirms the stop, nothing here may t.Fatal: that would run the later
-			// cleanups, which drop what the daemon may still use. An unconfirmed stop ends the driver.
 			err := os.WriteFile(filepath.Join(caseDir, "stop"), []byte("stop\n"), 0600)
 			if err != nil || !testwait.Holds(40*time.Second, 20*time.Millisecond, func() bool { _, err := os.Stat(filepath.Join(caseDir, "stopped")); return err == nil }) {
 				why := "the wrapper did not acknowledge stopped"

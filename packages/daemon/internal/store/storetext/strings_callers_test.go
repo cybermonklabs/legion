@@ -13,17 +13,11 @@ import (
 
 const daemonModule = "github.com/sjawhar/legion/daemon/"
 
-// These types have private strings, but their constructors admit only storable text.
-// TestParseRefusesNulAndInvalidUTF8 checks ghrepo.Parse, the constructor for Repository.
-// record.StepRef has no constructor outside record: record makes one only from a run it
-// stored or read back (StartRun, Run, OpenRuns, LatestRun), so its task and kind are stored text.
 var parserClean = map[string]string{
 	daemonModule + "internal/ghrepo.Repository": "ghrepo.Parse",
 	daemonModule + "internal/record.StepRef":    "record's stored runs",
 }
 
-// The private fields of a cleaned value cannot be changed. These are the
-// types already reached there and why they are not stored text.
 var allowedPrivateTypes = map[string]string{
 	"*time.Location": "time.Time's location is timezone metadata, not stored text",
 	"time.Time":      "a time is stored as a timestamp, not its private location data",
@@ -51,8 +45,6 @@ type textWalker struct {
 	allowed  map[string]bool
 }
 
-// canHoldText checks behind an unexported field, including fields reflection
-// cannot enter. Cycles are cut only along the current path.
 func canHoldText(typ types.Type, active map[types.Type]bool) bool {
 	typ = types.Unalias(typ)
 	if active[typ] {
@@ -88,10 +80,8 @@ func canHoldText(typ types.Type, active map[types.Type]bool) bool {
 		errorType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 		return !types.Implements(typ, errorType)
 	case *types.Signature, *types.Chan:
-		// Strings cannot inspect a function's closure or values held by a channel.
 		return false
 	default:
-		// Unknown type forms must not silently pass this check.
 		return true
 	}
 }

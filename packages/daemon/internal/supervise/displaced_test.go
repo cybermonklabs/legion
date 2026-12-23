@@ -1,11 +1,5 @@
 package supervise
 
-// A process the runtime reports ended with a pod the daemon itself replaced while it ran
-// (runtime.Observation.Displaced: the Sandbox runtime replacing a role's issue pod to launch
-// another role there, LEGION-729) is not a death: these tests pin that the claim is relaunched at
-// once on its recorded session, charging neither a launch failure nor a death, however often it
-// happens, and that a held suspension ends in a suspension instead.
-
 import (
 	"errors"
 	"strings"
@@ -16,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// observeDisplaced is the runtime's verdict that the claim's process ended with a pod the daemon
-// replaced: the field, beside the kind the runtime read the pod as.
 func (h *harness) observeDisplaced(kind runtime.ObservationKind) {
 	h.t.Helper()
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now(), Displaced: true}})

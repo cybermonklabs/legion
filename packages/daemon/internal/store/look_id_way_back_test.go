@@ -51,27 +51,14 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 		status             string
 		closed             bool
 	}{
-		// A root re-admitted after its check's merge, which keeps its check as the release before does,
-		// and keeps its look id, which its checking role can still report with while the root runs.
 		{"LEGION-300", "LEGION", "LEGION-300", phase.Planning, "in_progress", false},
-		// A child that runs again: set back to todo after its check opened. Its check closes with its
-		// look id.
 		{"LEGION-301", "LEGION", "LEGION-300", phase.Implementing, "in_progress", false},
-		// A done child, which keeps its look id.
 		{"LEGION-302", "LEGION", "LEGION-300", phase.Done, "done", false},
-		// A parked child: its status takes it out of the workflow whatever its phase. It keeps its
-		// look id.
 		{"LEGION-303", "LEGION", "LEGION-300", phase.Implementing, "backlog", false},
-		// A child that runs again whose check closed already, which keeps its look id.
 		{"LEGION-304", "LEGION", "LEGION-300", phase.Testing, "testing", true},
-		// A done root whose check is open, which keeps its look id: a person can re-admit the root
-		// before the roll forward, and its checking role then reports with that id.
 		{"LEGION-305", "LEGION", "LEGION-305", phase.Done, "done", false},
-		// A done root whose check closed: a closed check keeps its look id.
 		{"LEGION-306", "LEGION", "LEGION-306", phase.Done, "done", true},
-		// Another project's done root whose check is open, which keeps its look id.
 		{"OTHER-300", "OTHER", "OTHER-300", phase.Done, "done", false},
-		// Another project's child that runs again.
 		{"OTHER-301", "OTHER", "OTHER-300", phase.Implementing, "in_progress", false},
 	} {
 		issue := record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.tree, Repo: "acme/widgets",

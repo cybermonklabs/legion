@@ -33,18 +33,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// conflictBase is the base branch of every pull request of these proofs, the repository's
-// default, and conflictRequiredCheck the one check its ruleset requires (conflictRulesFor). The
-// daemon reads that ruleset for a conflicting head (readBaseRules).
 const (
 	conflictRequiredCheck = "ci"
 	conflictBase          = "main"
 )
 
-// The lines the daemon logs for what it decides of a conflicting head, which the steps read its
-// decisions from: the first read (workflow's mergeability), the second read's attempt that GitHub
-// answered (the outbox's conflictConfirm), the ask a confirmed conflict needs (workflow's
-// mergeForward), and the confirmed conflict that needs none (mergeability).
 const (
 	conflictFirstReadLine  = "workflow: a conflict read waits for a second read"
 	conflictSecondReadLine = "outbox conflict confirm: GitHub answered; the workflow decides on the answer"
@@ -52,34 +45,15 @@ const (
 	conflictNoMergeLine    = "workflow: a confirmed conflict needs no merge yet"
 )
 
-// conflictSecondReadBound is how long a step waits for what the second read decides: the minute
-// the daemon waits after a first read (workflow's conflictConfirmWait), with room for the lane that
-// runs the read and the one that publishes the messages it writes.
 const conflictSecondReadBound = 3 * time.Minute
 
-// conflictLive is what a live proof of a conflicting head holds beyond liveIssueProof: the daemon's
-// own log, kept in memory as it is written, and how many messages each role topic of the issue had
-// taken, and how many publishes the listener had refused on each, at the step's baseline, so a
-// later step reads what the conflict sent apart from anything before it.
 type conflictLive struct {
 	liveIssueProof
-	// logged is the daemon's own log, kept in memory as it is written, which the steps read the
-	// daemon's decisions of a conflicting head from.
-	logged *recordingLog
-	// heard is how many messages each role topic of the issue had taken at the baseline a step set.
-	heard map[claim.Role]int
-	// refused is how many publishes the listener had refused on each role topic of the issue at
-	// that baseline (refusalsOn).
+	logged  *recordingLog
+	heard   map[claim.Role]int
 	refused map[claim.Role]int
 }
 
-// bootLogged boots the daemon as liveIssueProof.boot does, with the daemon's own log also kept in
-// memory as it is written (recordingLog, as sub_architect_live_test.go keeps it), since the steps
-// read what the daemon decided of a conflicting head from the lines it logs for it. The listener
-// stand-in refuses a publish to a role no session holds, as the real listener does
-// (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
-// waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
-// names is the session liveIssueProof.register registered.
 func (r *conflictLive) bootLogged() {
 	r.t.Helper()
 	r.rt.InPod = true
@@ -91,8 +65,6 @@ func (r *conflictLive) bootLogged() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 
-// silent holds that the daemon sends this role's connection nothing at all for within: the RPC
-// carries no abort frame, and nothing else it could send would end that role's turn either.
 func (c *liveClaimant) silent(within time.Duration) {
 	t := c.p.t
 	t.Helper()
@@ -111,14 +83,10 @@ func (c *liveClaimant) silent(within time.Duration) {
 	}
 }
 
-// loggedFor is every line the daemon logged with message for issue, oldest first.
 func (r *conflictLive) loggedFor(message, issue string) []loggedRecord {
 	return r.logged.matching(func(kept loggedRecord) bool { return kept.Message == message && kept.Attrs["issue"] == issue })
 }
 
-// awaitLogged waits up to bound for the daemon's first line with message for issue, and returns it.
-// The log grows with every line the daemon writes at debug, so it is read ten times a second rather
-// than at testwait's own pace.
 func (r *conflictLive) awaitLogged(message, issue string, bound time.Duration) loggedRecord {
 	r.t.Helper()
 	var lines []loggedRecord
@@ -129,7 +97,6 @@ func (r *conflictLive) awaitLogged(message, issue string, bound time.Duration) l
 	return lines[0]
 }
 
-// roleTopic is the Envoy role topic of role's claim on issue, as the daemon spells it.
 func (r *conflictLive) roleTopic(issue string, role claim.Role) string {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -139,8 +106,6 @@ func (r *conflictLive) roleTopic(issue string, role claim.Role) string {
 	return notify.RoleTopicPrefix + string(token)
 }
 
-// heardOn is how many messages the listener has taken on the role topic of each of issue's roles,
-// the architect's among them.
 func (r *conflictLive) heardOn(issue string) map[claim.Role]int {
 	heard := map[claim.Role]int{}
 	for _, role := range claim.Roles {
@@ -149,12 +114,6 @@ func (r *conflictLive) heardOn(issue string) map[claim.Role]int {
 	return heard
 }
 
-// refusalsOn is how many publishes the listener has refused on the role topic of each of issue's
-// roles, the architect's among them (noticeListener's refusedOn). The listener refuses a publish to
-// a role no session holds (bootLogged), so each is a message the daemon tried to send to a role
-// nobody holds, and a step that says a topic took nothing expects no refusal on it either: a role
-// message the listener refuses ends undelivered, as does a notice to an architect whose claim
-// ended (the outbox's roleMessage and noticeAnswered), and neither is ever counted as heard.
 func (r *conflictLive) refusalsOn(issue string) map[claim.Role]int {
 	refused := map[claim.Role]int{}
 	for _, role := range claim.Roles {
@@ -163,9 +122,6 @@ func (r *conflictLive) refusalsOn(issue string) map[claim.Role]int {
 	return refused
 }
 
-// awaitHeard waits up to bound for the role topic of role on the issue to have taken count messages
-// more than it had at the baseline (heard), and returns every message it took since then, oldest
-// first.
 func (r *conflictLive) awaitHeard(role claim.Role, count int, bound time.Duration) []listenerPublish {
 	r.t.Helper()
 	topic := r.roleTopic(r.key, role)
@@ -177,8 +133,6 @@ func (r *conflictLive) awaitHeard(role claim.Role, count int, bound time.Duratio
 	return heard[r.heard[role]:]
 }
 
-// architectNoticesSince is every notice the architect's role topic of the issue took since the
-// baseline (heard), each decoded from the payload the outbox publishes it with (record.Notice).
 func (r *conflictLive) architectNoticesSince() []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice
@@ -192,9 +146,6 @@ func (r *conflictLive) architectNoticesSince() []record.Notice {
 	return notices
 }
 
-// published waits for the outbox to hold no message of issue still to be published to a role
-// topic — a notice, a role message, a hook prompt or a merge-forward message — so the step that
-// counts what the topics took does not count while a message an earlier step wrote is on its way.
 func (r *conflictLive) published(issue string) {
 	r.t.Helper()
 	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt),
@@ -209,17 +160,12 @@ func (r *conflictLive) published(issue string) {
 	})
 }
 
-// mergeForwardsLogged is every line the daemon logged for a merge-forward message of issue, oldest
-// first: the daemon logs each such message it delivers or ends undelivered, with the role and the
-// step it names.
 func (r *conflictLive) mergeForwardsLogged(issue string) []loggedRecord {
 	return r.logged.matching(func(kept loggedRecord) bool {
 		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == issue
 	})
 }
 
-// pullRequestOf is issue's pull request as the store records it, which no route shows whole: its
-// conflicting head and its merge forward.
 func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 	r.t.Helper()
 	var pr *record.PullRequest
@@ -234,11 +180,6 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 	return *pr
 }
 
-// conflictRulesFor is GitHub's answer for base: a ruleset that requires ci and, when strict, a
-// pull request current with base, on a branch otherwise unprotected. A 404 would instead leave the
-// rules unread (record.ConflictRulesUnread). Each answer is keyed by its path under
-// /repos/acme/widgets, as liveGitHub's also holds it, and a driver adds its own answers to the map
-// it is given.
 func conflictRulesFor(base string, strict bool) map[string]any {
 	return map[string]any{
 		"/rules/branches/" + base: []map[string]any{

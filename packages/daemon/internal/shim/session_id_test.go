@@ -11,11 +11,8 @@ import (
 	"testing"
 )
 
-// uuidV4 is the form of a session id the shim chooses: a random (version 4) UUID, which Oh My Pi's
-// --session-id takes.
 var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// virtualWorkspace is a role's LEGION_WORKSPACE in a virtual-mode pod, under workspace.VirtualRoot.
 const virtualWorkspace = "/vws/workspaces/acme/widgets/legion-208"
 
 // The agent is told the session id the shim starts Oh My Pi with, as LEGION_SESSION_ID, which jj's
@@ -33,9 +30,7 @@ func TestShimSetsSessionID(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		args, env []string
-		// want is the id the agent is told: chosen, a UUID the shim chose and passed with
-		// --session-id; "" none.
-		want string
+		want      string
 	}{
 		{"a fresh session under an id the launch chose", []string{"--session-id", id}, nil, id},
 		{"a resume by the id the launch chose", []string{"--resume", id}, nil, id},
@@ -80,7 +75,6 @@ func TestShimSetsSessionID(t *testing.T) {
 	}
 }
 
-// commandLine is the command line of the running process pid, read from its /proc entry.
 func commandLine(t *testing.T, pid int) []string {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))

@@ -17,14 +17,11 @@ import (
 func TestThePromisorRemotesAreTheOnesGitFetchesFrom(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// config are the settings `git config` writes, each a key and its value.
+		name   string
 		config [][2]string
-		// file is text appended to the repository's configuration file.
-		file string
-		// env is the environment's own settings, beyond the fixture's.
-		env  []string
-		want []string
+		file   string
+		env    []string
+		want   []string
 	}{
 		{name: "no setting"},
 		{name: "a clone's settings", config: [][2]string{{"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}}, want: []string{"origin"}},

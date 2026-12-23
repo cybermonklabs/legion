@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// versionBlocksFixture is one answer under packages/contracts/fixtures/dispatch-version-blocks,
-// which a real Dispatch served and envoy's api tests write: version 1 of ACME-1's plan.md, whose
-// task blocks t1, t2 and t3 stand under default, and a build of the release before refusing that
-// version (TestAVersionsBlocksCarryTheParentOfATaskBlock); and version 1 of another plan.md, whose
-// task f names its sub-owner and whose task blocks f1 and f2 stand under f
-// (TestAVersionsBlocksCarryTheOwnerOfATaskBlock).
 func versionBlocksFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
@@ -31,9 +25,6 @@ func versionBlocksFixture(t *testing.T, name string) []byte {
 	return body
 }
 
-// fixtureAttribute is each block of body, a version read with its blocks, that carries the
-// attribute name, by its id, as the attribute's kind and value joined by a space: the shape the
-// contract names, read from the fixture itself before any client reads it.
 func fixtureAttribute(t *testing.T, body []byte, name string) map[string]string {
 	t.Helper()
 	var served struct {
@@ -83,7 +74,6 @@ func servingVersion(t *testing.T, status int, body []byte) *httptest.Server {
 func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-parent.json")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
-	// The fixture is the shape the contract names: `parent` among the attributes, of kind block[].
 	kinds := fixtureAttribute(t, body, "parent")
 	if want := map[string]string{"t1": "block[] " + parent, "t2": "block[] " + parent, "t3": "block[] " + parent}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("the fixture's parent attributes = %v, want %v", kinds, want)
@@ -120,7 +110,6 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 // block's attributes: f then names no sub-owner, and f1 and f2 are elements of f, not parts of it.
 func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-owner.json")
-	// The fixture is the shape the contract names: `owner` among f's attributes, of kind string.
 	owners := fixtureAttribute(t, body, "owner")
 	if want := map[string]string{"f": "string architect"}; !reflect.DeepEqual(owners, want) {
 		t.Fatalf("the fixture's owner attributes = %v, want %v", owners, want)
@@ -132,7 +121,6 @@ func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		// A conversion, so the build fails once the two types' fields differ.
 		blocks[i] = plan.Block(block)
 	}
 	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
@@ -202,7 +190,6 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 		case "/api/v1/artifacts/plan-1/versions/3?blocks=true", "/api/v1/artifacts/plan-2/versions/3?blocks=true", "/api/v1/artifacts/plan-3/versions/3?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 3, "named": false, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1/versions/4?blocks=true":
-			// A Dispatch of the release before ignores the parameter and answers the version alone.
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 4, "named": false})
 		case "/api/v1/artifacts/plan-1/versions/5?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 5, "blocks": []map[string]any{
@@ -266,7 +253,6 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
 		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
 	}
-	// No version below 1 exists, so none is asked for.
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
 		t.Fatal("version 0 was read, want a refusal before any request")
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// gateWaiting is how many waiters of the mode pool's fact gate holds now.
 func gateWaiting(pool *Pool, exclusive bool) int {
 	pool.gate.mu.Lock()
 	defer pool.gate.mu.Unlock()
@@ -60,7 +59,7 @@ func TestTheFactGateLetsEightSharedFactsInAndHoldsTheNinth(t *testing.T) {
 		return gateWaiting(pool, false) > 0
 	})
 	releases[0]()
-	releases[0]() // release is idempotent
+	releases[0]()
 	select {
 	case release := <-acquired:
 		release()

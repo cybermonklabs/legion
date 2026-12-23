@@ -44,8 +44,6 @@ type Scope struct {
 	PullRequests                          []PullRequestRef
 }
 
-// needsResolve is whether the scope names something other than tree roots, which a take reads
-// the issues, pull requests or claims to resolve.
 func (s Scope) needsResolve() bool {
 	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0
 }
@@ -94,12 +92,8 @@ var (
 	ErrNotRunner = errors.New("tree lock: the barrier is taken only in a transaction store.TransactScoped opened")
 )
 
-// factsCounted is a transaction that says which connection class its connection counts in
-// (pg's transaction layer).
 type factsCounted interface{ CountsInFacts() bool }
 
-// countsInFacts is whether tx's connection counts in facts: tx says so itself, or wraps, on the
-// same connection, a transaction that does. Any other transaction does not.
 func countsInFacts(tx pgx.Tx) bool {
 	for tx != nil {
 		if counted, ok := tx.(factsCounted); ok {
@@ -121,13 +115,11 @@ func countsInFacts(tx pgx.Tx) bool {
 type heldKey struct{}
 type allowReadKey struct{}
 
-// hold is a transaction's one successful take: its mode and the roots it resolved.
 type hold struct {
 	kind  Kind
 	roots []string
 }
 
-// covers is whether the hold has the key of every root.
 func (h *hold) covers(roots []string) bool {
 	for _, root := range roots {
 		if !slices.Contains(h.roots, root) {
@@ -203,10 +195,6 @@ func (h *Held) End() {
 	}
 }
 
-// heldFor is ctx's held record when tx may take the barrier under it, else the refusal: no record
-// or no project (ErrNoHeld), an ended transaction, one not read committed (ErrNotReadCommitted), a
-// connection not counted in facts (ErrNotFacts), or a transaction the runner did not open
-// (ErrNotRunner). None of them sends anything.
 func heldFor(ctx context.Context, tx pgx.Tx) (*Held, error) {
 	h := HeldOf(ctx)
 	switch {
@@ -285,8 +273,6 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	return runAfterTake(ctx, scope, roots)
 }
 
-// takeExclusive takes a project's barrier exclusive and then the key every project's exclusive
-// holders share (legion_take_exclusive). Go sends it only from this package.
 const takeExclusive = "select legion_take_exclusive($1)"
 
 // HoldExclusiveForTests takes in tx what an exclusive take takes, project's barrier exclusive and

@@ -35,8 +35,6 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 			t.Fatal(err)
 		}
 	}
-	// Each start row r marks the merger's entry r+100, so the entry the claim holds says which
-	// row's mark it kept.
 	mark := func(what string, row int64, at time.Time, wantRow int64, wantAt time.Time) {
 		t.Helper()
 		got, err := MarkClaimSignOff(ctx, st.Pool(), c.Token, row, at, row+100)
@@ -91,7 +89,6 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	put()
 	read("a turn of the live session after the mark", 44, third, false)
 
-	// A start whose launch failed: the machine ends the mark of the row it read and keeps the row.
 	fourth := third.Add(time.Hour)
 	c.LastStartRow = 45
 	put()
@@ -102,8 +99,6 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	mark("a retry of the row whose mark ended", 45, fourth, 45, time.Time{})
 	read("that retry", 45, time.Time{}, false)
 
-	// The outbox marks a newer row the machine has not read yet; the machine's next write, which
-	// still holds the end of the older row, leaves the newer mark standing.
 	fifth := fourth.Add(time.Hour)
 	c.LastStartRow = 46
 	mark("a newer sign-off's start", 46, fifth, 46, fifth)
@@ -124,8 +119,6 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	}
 	c.SignOffMarkAt = time.Time{}
 
-	// The start that brings the retired claim back runs against it (its write of the start row)
-	// and marks it, and its admission writes the claim still retired before its launch.
 	sixth := fifth.Add(time.Hour)
 	c.LastStartRow = 47
 	put()

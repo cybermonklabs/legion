@@ -115,15 +115,12 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 		name     string
 		base     string
 		mergeSHA string
-		// squash is a merge of #45 that GitHub squashed: its merge commit descends from no
-		// commit of z's branch.
-		squash bool
-		holds  map[string][]string
-		failed string
-		read   bool
-		opens  bool
-		// earlier seeds ACME-3's #47 merged into base a minute before #43, at merge-47.
-		earlier bool
+		squash   bool
+		holds    map[string][]string
+		failed   string
+		read     bool
+		opens    bool
+		earlier  bool
 	}{
 		{name: "transitive_need", base: transitive, mergeSHA: "merge-43", read: true},
 		{name: "legacy_plan", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"head-45": {"merge-43"}}, read: true, opens: true},
@@ -268,8 +265,7 @@ func TestATiedMergeIntoANeededBranchIsNotRead(t *testing.T) {
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	hopAt := childAt.Add(time.Minute)
 	for _, tc := range []struct {
-		name string
-		// hopSHA is #47's merge commit; third, where set, is when #48 merges, at merge-48.
+		name   string
 		hopSHA string
 		third  time.Time
 		why    string
@@ -450,11 +446,10 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		closeFirst bool
-		// late merges #43 a minute after #45's merge.
-		late  bool
-		holds map[string][]string
-		read  bool
-		opens bool
+		late       bool
+		holds      map[string][]string
+		read       bool
+		opens      bool
 	}{
 		{name: "closes_after_the_merge_held", holds: held, read: true, opens: true},
 		{name: "closes_after_the_merge_not_held", read: true},
@@ -483,7 +478,6 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -688,9 +682,7 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 	headJoined := intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44", Base: task + claim.JoinBranchSuffix,
 		MergedAt: childAt.Add(3 * time.Minute)}
 	for _, tc := range []struct {
-		name string
-		// order is the facts applied after #43's merge: close (ACME-1's close), root (#45's
-		// merge) and join (#44's merge).
+		name  string
 		order []string
 	}{
 		{"own_head_join_while_the_read_is_pending", []string{"close", "root", "join"}},
@@ -719,7 +711,6 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 					apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 						Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 					stored := storedIssue(t, pool, child)
-					// The admission stub does not record the Dispatch observation.
 					stored.Status, stored.DispatchStatus, stored.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 					seedIssue(t, pool, stored)
 					closed = true
@@ -781,7 +772,6 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 				apply("person-"+status, intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: seq, Type: "issue.updated",
 					Status: status, Title: "child", Parent: root, Rank: "B", PersonActor: "person-1"})
 			}
-			// The admission stub leaves the observation to the test after a leave.
 			observe := func(status string) {
 				t.Helper()
 				moved := storedIssue(t, pool, child)
@@ -1052,7 +1042,6 @@ func TestAWaitThroughItsParentsOwnJoinIsCarriedByTheLaterMergeIntoMain(t *testin
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -1240,7 +1229,6 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 				closed := storedIssue(t, pool, child)
-				// The admission stub does not record the Dispatch observation.
 				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 				seedIssue(t, pool, closed)
 			}
@@ -1279,10 +1267,6 @@ func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testin
 	}
 }
 
-// assertNotShown holds that issue's production check did not open (check is nil), that the wait of
-// its pull request number still stands on base after after, so a later merge of base can carry it,
-// and that its architect was told once more than told notices before, in a pr-merged-into-base
-// notice that names base and does not say that no check waits. It answers that notice's reason.
 func assertNotShown(t *testing.T, pool *pgxpool.Pool, issue string, number int, base string, after time.Time, told int, check *record.ProductionCheck) string {
 	t.Helper()
 	if check != nil {
@@ -1349,7 +1333,6 @@ func TestAKeepDoesNotCarryAWaitLeftInAnotherRepository(t *testing.T) {
 	assertWaitOfNumber(t, pool, child, 43, base, childAt)
 }
 
-// planAttests is whether the plan of key at generation 1 records task attestations.
 func planAttests(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

@@ -58,8 +58,6 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 			t.Fatalf("%s is unset; scripts/e2e/burstable-kind.sh sets it", name)
 		}
 	}
-	// The proof creates pods, so it runs only on a kind cluster, the one its script made, and
-	// never on whatever the operator's current context is.
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
@@ -87,7 +85,6 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 			liveSafeToEvictAnnotation, pod.Annotations[liveSafeToEvictAnnotation])
 		fmt.Printf("   roles container: requests cpu %s memory %s; limits cpu %s memory %s\n",
 			roles.Resources.Requests.Cpu(), roles.Resources.Requests.Memory(), roles.Resources.Limits.Cpu(), roles.Resources.Limits.Memory())
-		// failed is this case's own errors, so its ok line is printed only for a case that held.
 		failed := false
 		errorf := func(format string, args ...any) {
 			t.Helper()
@@ -119,26 +116,16 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 	}
 }
 
-// launchBurstableLiveRoot runs the cluster check, creates cfg's providers Secret
-// (putLiveProvidersSecret), builds the Agent Sandbox runtime from cfg (burstableLiveRuntime) on a
-// worker stream at cfg's bind, launches the root architect of an issue of cfg's project through
-// the runtime's Spawn, and returns the issue pod as the API server holds it once the launch
-// returned.
 func launchBurstableLiveRoot(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger) *corev1.Pod {
 	t.Helper()
 	return launchLiveRoot(ctx, t, cfg, log, burstableLiveRepository, "master")
 }
 
-// launchLiveRoot is launchBurstableLiveRoot on the public repository repo, whose default branch is
-// defaultBranch (liveRootSpec), with repo the runtime's cache set.
 func launchLiveRoot(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *corev1.Pod {
 	t.Helper()
 	return startLiveRoots(ctx, t, cfg, log, repo, defaultBranch).launch(cfg.Project + "-1")
 }
 
-// liveRoots is the Agent Sandbox runtime a kind proof builds from its legion.yaml
-// (burstableLiveRuntime), with the public repository it launches on as its cache set, on a worker
-// stream at the file's bind that admits the boot token of each root it launches.
 type liveRoots struct {
 	ctx           context.Context
 	t             *testing.T
@@ -157,8 +144,6 @@ type liveRoots struct {
 	boots         map[string]claim.Token
 }
 
-// startLiveRoots runs the cluster check, creates cfg's providers Secret (putLiveProvidersSecret)
-// and builds the runtime of liveRoots from cfg.
 func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string, options ...burstableLiveRuntimeOption) *liveRoots {
 	t.Helper()
 	k := *cfg.Runtime.Kubernetes
@@ -208,7 +193,6 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 	return l
 }
 
-// startRuntime replaces the runtime without closing the worker stream or its boot-token resolver.
 func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ...burstableLiveRuntimeOption) error {
 	if l.stopRuntime != nil {
 		l.stopRuntime()
@@ -224,8 +208,6 @@ func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ..
 	return nil
 }
 
-// launch launches the root architect of issue through the runtime's Spawn and returns the issue
-// pod as the API server holds it once the launch returned.
 func (l *liveRoots) launch(issue string) *corev1.Pod {
 	l.t.Helper()
 	token, err := claim.NewToken(l.project, issue, claim.RoleArchitect)
@@ -253,10 +235,6 @@ func (l *liveRoots) launch(issue string) *corev1.Pod {
 	return nil
 }
 
-// putLiveProvidersSecret puts cfg's providers Secret (liveProvidersSecret) on cfg's cluster: the
-// operator's step before any pod of the project launches, since every pod mounts it. One already
-// there is an earlier driver's on the same cluster (controller-sweep-kind.sh's negative control
-// runs its driver after the proof's own), and its data is set to this one's.
 func putLiveProvidersSecret(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger) {
 	t.Helper()
 	secret, err := liveProvidersSecret(cfg, log)
@@ -288,8 +266,6 @@ func putLiveProvidersSecret(ctx context.Context, t *testing.T, cfg config.Config
 	fmt.Printf("   providers Secret %s/%s %s: keys %v, each a placeholder\n", secret.Namespace, secret.Name, verb, slices.Sorted(maps.Keys(secret.Data)))
 }
 
-// awaitCache waits, within limit, for the repository cache of the proof's repository to be Ready
-// as the runtime's stores show it, and answers it.
 func (l *liveRoots) awaitCache(limit time.Duration) sandbox.CacheStatus {
 	l.t.Helper()
 	deadline := time.Now().Add(limit)

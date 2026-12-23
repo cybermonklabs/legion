@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// repositoryCorrectionVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const repositoryCorrectionVersion = 20261112012123
 
 // A record written before this migration was never corrected, because the daemon that wrote it

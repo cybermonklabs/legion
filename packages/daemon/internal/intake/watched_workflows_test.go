@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// watchedRunEnvelope is Envoy's envelope of a completed workflow run, as its own normalizer wrote
-// one from a real sjawhar/legion release.yaml push run on main (the workflow-run-completed
-// golden), with each of fields put in place of the golden's own.
 func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "workflow-run-completed.json"))
@@ -53,7 +50,6 @@ func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	return envelopeJSON(t, id, "github", string(payload))
 }
 
-// alertLines is each entry of logs, a JSON log, whose message is the alert line's.
 func alertLines(t *testing.T, logs string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -72,15 +68,12 @@ func alertLines(t *testing.T, logs string) []map[string]any {
 	return lines
 }
 
-// withRunFields is base with each of fields put in place of its own.
 func withRunFields(base, fields map[string]any) map[string]any {
 	run := maps.Clone(base)
 	maps.Copy(run, fields)
 	return run
 }
 
-// alertTopic is a stand-in for Pub/Sub's REST API: it counts each publish, refuses the first
-// refuse of them, and keeps the program notification each publish it takes carries, decoded.
 type alertTopic struct {
 	mu       sync.Mutex
 	refuse   int
@@ -125,7 +118,6 @@ func (a *alertTopic) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.taken...)
 }
 
-// alertRoute is CAPTURE's alert route to topic's stand-in, logging to logger.
 func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
@@ -194,8 +186,6 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 			withRunFields(withRunFields(legion, feature), map[string]any{"run_id": "41000000007"})},
 		{"notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000008", "conclusion": "success"})},
-		// The last delivery is on a subject of the repository the consumer hears, so its
-		// acknowledgement says that every delivery the consumer takes before it was handled.
 		{"notifications.github.sjawhar.legion.default_branch.workflow.ci_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000009", "path": ".github/workflows/ci.yaml"})},
 	}
@@ -474,25 +464,17 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	}
 }
 
-// foldedRun is the run of workflow numbered id, on main, that ended with conclusion at 05:00 UTC on
-// 2026-11-30 plus after.
 func foldedRun(workflow config.WatchedWorkflow, id int, conclusion string, after time.Duration) WatchedRun {
 	return WatchedRun{Workflow: workflow, Event: "schedule", Conclusion: conclusion, RunID: id, Attempt: 1, Branch: "main",
 		EndedAt: time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC).Add(after), EventID: fmt.Sprintf("run-%d", id)}
 }
 
-// foldSpec is ACME's consumer spec watching workflows, indexed as normalizedSpec indexes them,
-// with replaced as its WatchedRunReplaced. Each run these tests give names its end, so a read of
-// the spec's clock fails the test (unreadClock).
 func foldSpec(t *testing.T, replaced func(context.Context, WatchedRun) (bool, error), workflows ...config.WatchedWorkflow) ConsumerSpec {
 	t.Helper()
 	return ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), watched: newWatchedRuns(workflows),
 		WatchedRunReplaced: replaced, Clock: newUnreadClock(t)}
 }
 
-// unreadClock is the clock of a spec each of whose runs names its end: a fake that never moves
-// (clocktest.Fake), a read of whose time fails t. watchedRunAlert hands the fold its spec's
-// clock whether or not the spec has a fold, so a spec normalizedSpec did not make needs one too.
 type unreadClock struct {
 	*clocktest.Fake
 	t *testing.T
@@ -507,23 +489,16 @@ func (c unreadClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// foldedText is run's own alert text followed by what an alert that count failed runs share adds:
-// since, when the first of them ended, and newest, which names the newest of them (thisNewest, or
-// "the newest " and that run's link).
 func foldedText(run WatchedRun, count int, since, newest string) string {
 	return run.alert("ACME", "").Text + fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, %s", count, since, newest)
 }
 
-// thisNewest is how a shared alert's text names its newest run where that is the run it is of.
 const thisNewest = "this run the newest"
 
-// runLink is run's GitHub link.
 func runLink(run WatchedRun) string {
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", run.Workflow.Repository.String(), run.RunID)
 }
 
-// foldStep is a failed run given to watchedRunAlert, and the key, the text and the link its alert
-// is to have, an empty link standing for the run's own (runLink).
 type foldStep struct {
 	run  WatchedRun
 	key  string
@@ -531,8 +506,6 @@ type foldStep struct {
 	link string
 }
 
-// assertFolds gives each step's run to watchedRunAlert in turn and checks that it alerts with the
-// step's key, text and link.
 func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {

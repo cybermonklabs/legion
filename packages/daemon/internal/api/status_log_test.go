@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// Two of the lines a status write of a route leaves in the daemon's log: one for a write Dispatch
-// took, and one for a write that never lands, because Dispatch's refusal settled it or the route
-// sent none. A write whose answer settles nothing leaves the third, statusWriteUnsettled. The
-// production check reads the first by its message, so each is held whole.
 const (
 	statusWrittenLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusNotWrittenLine = "api: a route did not write an issue status in Dispatch for its caller"
 )
 
-// statusCall is one call of a route that writes an issue's status in Dispatch for its caller, as
-// it was made: the route, the issue and the status it writes, the caller and the sequence its log
-// line names, the grant it was made with and the daemon's answer.
 type statusCall struct {
 	route, issue, status, caller string
 	sequence                     int64
@@ -34,12 +27,8 @@ type statusCall struct {
 	answer                       *httptest.ResponseRecorder
 }
 
-// statusCaller makes one call of a route that writes a status for its caller, on statusHarness.
 type statusCaller func(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder) statusCall
 
-// statusRoutes is each member of the class of routes that write a status for a caller, by the
-// callers the daemon tells apart: set_status under a controller session's grant and under the
-// operator's, release_children and rerun_child, each under an architect's grant.
 var statusRoutes = []struct {
 	name string
 	call statusCaller
@@ -68,8 +57,6 @@ var statusRoutes = []struct {
 	}},
 }
 
-// setStatusCall is set_status of statusChild to backlog under grant, at the sequence 4 Dispatch
-// shows it at, which the route writes for caller.
 func setStatusCall(h *harness, grant, caller string) statusCall {
 	answer := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": grant, "issue": statusChild, "status": "backlog", "expectedSequence": 4,
@@ -77,7 +64,6 @@ func setStatusCall(h *harness, grant, caller string) statusCall {
 	return statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: caller, sequence: 4, grant: grant, answer: answer}
 }
 
-// childOfStatusRoot is an issue under statusRoot that Dispatch shows at status and seq.
 func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 	root := statusRoot
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &root, Rank: "C", LastSeq: seq}
@@ -159,9 +145,6 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 			}
 			wantNoGrantID(t, h, call.grant)
 		})
-		// Dispatch took the write and kept the issue as it stands (dispatch.StatusKept): the write
-		// never lands, so the route answers what Dispatch kept, under the line of a write that did
-		// not land, and not as one that may have landed.
 		t.Run(row.name+" whose write Dispatch keeps", func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
 			statuses.keeps = "done"
@@ -186,18 +169,15 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	}
 }
 
-// named is what the log line of c's write names: its route, issue, status, caller and sequence.
 func (c statusCall) named() map[string]string {
 	return map[string]string{"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10)}
 }
 
-// wantNamedBy holds line to the route, issue, status, caller and sequence of the call.
 func (c statusCall) wantNamedBy(t *testing.T, line map[string]string) {
 	t.Helper()
 	wantLineNames(t, line, c.named())
 }
 
-// wantLineNames holds line to each attribute of want.
 func wantLineNames(t *testing.T, line, want map[string]string) {
 	t.Helper()
 	for key, value := range want {
@@ -207,8 +187,6 @@ func wantLineNames(t *testing.T, line, want map[string]string) {
 	}
 }
 
-// wantNoGrantID holds the whole of the server's log to never naming grant, the id of the grant a
-// call was made with, which is the bearer of every call made with it.
 func wantNoGrantID(t *testing.T, h *harness, grant string) {
 	t.Helper()
 	if grant == "" {
@@ -219,8 +197,6 @@ func wantNoGrantID(t *testing.T, h *harness, grant string) {
 	}
 }
 
-// oneStatusLine is the one line of the server's log whose message is msg; a log with no such line,
-// or more than one, fails the test.
 func oneStatusLine(t *testing.T, h *harness, msg string) map[string]string {
 	t.Helper()
 	lines := statusLines(t, h, msg)
@@ -230,8 +206,6 @@ func oneStatusLine(t *testing.T, h *harness, msg string) map[string]string {
 	return lines[0]
 }
 
-// statusLines is every line of the server's log whose message is msg, each as its attributes by
-// key (textLogAttributes).
 func statusLines(t *testing.T, h *harness, msg string) []map[string]string {
 	t.Helper()
 	var found []map[string]string
@@ -247,9 +221,6 @@ func statusLines(t *testing.T, h *harness, msg string) []map[string]string {
 	return found
 }
 
-// textLogAttributes reads one line of slog's text format (slog.TextHandler, the harness's log) as
-// its attributes by key: `key=value` pairs parted by a space, a value quoted as Go quotes a string
-// where it holds a space, a quote, an equals sign or a character that does not print.
 func textLogAttributes(line string) (map[string]string, error) {
 	attributes := map[string]string{}
 	for line != "" {
@@ -276,17 +247,11 @@ func textLogAttributes(line string) (map[string]string, error) {
 	return attributes, nil
 }
 
-// refusedStatusWrites is the Dispatch: every read answers from the fake, and every status write
-// goes through the real client (dispatch.HTTPClient) to an address that refuses the connection
-// (testport.Refused), so the write fails before Dispatch answers, as a Dispatch that is down fails
-// it.
 type refusedStatusWrites struct {
 	*statusRecorder
 	client *dispatch.HTTPClient
 }
 
-// refusingStatusWrites is statusHarnessOver's Dispatch whose status writes meet a refused
-// connection (refusedStatusWrites), over the harness's fake.
 func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	t.Helper()
 	address := testport.Refused(t)

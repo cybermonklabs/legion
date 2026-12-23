@@ -36,8 +36,6 @@ func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.
 		t.Fatalf("premise: the clear kept %+v, want the own merge, which breaks the equal-time tie", retained.Merge)
 	}
 
-	// As in TestANextChangeFollowsTheMergeByRepositoryAndNumber, events for the retained
-	// merge can return after the clear. They are not a new pull request of the change.
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne})
 	rig.mergeRoot()
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", retained.Merge.SHA)))

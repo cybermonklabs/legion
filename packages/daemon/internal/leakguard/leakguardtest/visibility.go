@@ -33,8 +33,6 @@ const GhReadServerError = "HTTP/2.0 500 Internal Server Error\n" + ghReadHeaders
 // its standard error, and the end of GhReadServerError.
 const GhReadServerErrorLine = "gh: Server Error (HTTP 500)\n"
 
-// ghReadHeaders are the headers of GhReadNotFound's capture, each ended by CRLF, and the blank line
-// after them, which GhReadServerError shares.
 const ghReadHeaders = "Access-Control-Allow-Origin: *\r\n" +
 	"Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, " +
 	"X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, " +

@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-// The frames are the pinned Oh My Pi's RPC wire as packages/coding-agent/src/modes/rpc/rpc-types.ts
-// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261201-121057: each type below holds
-// the members of its frame the engine and its tests read, and encoding/json drops every other
-// member, so a frame that grows a member still decodes.
-
 // Response is the frame that answers one command (`type: "response"`): the command's id and name,
 // whether it succeeded, the error and its machine-readable code when it did not, and its data.
 type Response struct {
@@ -224,7 +219,6 @@ type ToolExecutionEnd struct {
 // refusal (UnmarshalJSON), and no tool's details fail the decode of a frame or of a session's
 // messages.
 type Details struct {
-	// ArgumentsRefused is set for details that hold `isError: true` and a string `error`.
 	ArgumentsRefused bool `json:"-"`
 }
 
@@ -336,15 +330,10 @@ const (
 	TypeAbortAnswered = "omprpc.abort_answered"
 	typeResponse      = "response"
 	typeReady         = "ready"
-	// typeChunk is one line of a frame Oh My Pi writes in parts under protocol 2 (reassemble).
-	typeChunk = "rpc_chunk"
+	typeChunk         = "rpc_chunk"
 )
 
-// known are the types of every frame the pin writes to its stdout: the session events (RpcAgentEvent
-// in wire/events.ts) and every other output frame (wire/frames.ts, wire/state.ts and rpc-types.ts's
-// extension UI request). A frame of any other type is logged and dropped.
 var known = map[string]bool{
-	// Session events.
 	"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true,
 	TypeMessageStart: true, "message_update": true, TypeMessageEnd: true,
 	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, TypeToolExecutionEnd: true,
@@ -354,7 +343,6 @@ var known = map[string]bool{
 	"advisor_cost_changed": true, "advisor_yielded": true, "ttsr_triggered": true, "todo_reminder": true, "todo_auto_clear": true,
 	"irc_message": true, TypeNotice: true, TypeThinkingLevelChanged: true, "goal_updated": true, "queue_update": true,
 	"user_wait_start": true, "user_wait_end": true,
-	// Every other output frame.
 	"available_commands_update": true, "btw_delta": true, "btw_record": true, "command_output": true, "config_update": true,
 	"dictation_end": true, "dictation_state": true, "dictation_transcript": true, "extension_error": true,
 	TypeUIRequest: true, TypeHostToolCall: true, TypeHostToolCancel: true, "host_uri_cancel": true,

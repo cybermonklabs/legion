@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// launchSpecNamesList is the tmux runtime's committed list of the names a launch spec carries,
-// read from this package's directory. internal/runtime/tmux's
-// TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves reads each of its lines as a
-// variable the runtime sets on a pane, a row of the guide's `runtime.tmux` table each. That
-// package cannot run the builders that put the names in a spec, and this one cannot read the
-// runtime's own lists, so the list is the seam between the two tests, as the table's committed
-// copy is between the guide and that test.
 const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 
 // The tmux runtime's list of the names a launch spec carries is every name the daemon's builders
@@ -123,9 +116,6 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	}
 }
 
-// numberedClass is name as launchSpecNamesList names it: a numbered git configuration key or
-// value (GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0, …, after runtime.GitConfigurationPrefixes) as its
-// class, GIT_CONFIG_KEY_* or GIT_CONFIG_VALUE_*, and every other name as it is.
 func numberedClass(name string) string {
 	for _, prefix := range runtime.GitConfigurationPrefixes {
 		if number, ok := strings.CutPrefix(name, prefix); ok && number != "" && strings.Trim(number, "0123456789") == "" {
@@ -135,8 +125,6 @@ func numberedClass(name string) string {
 	return name
 }
 
-// listedLaunchSpecNames is every line of launchSpecNamesList under its header, the run of `#`
-// lines it opens with and the blank line under them.
 func listedLaunchSpecNames(t *testing.T) map[string]bool {
 	t.Helper()
 	body, err := os.ReadFile(launchSpecNamesList)

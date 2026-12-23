@@ -53,66 +53,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sizeSince and sizeCreatableSince are the block schema versions that read and create a plan
-// task's size: every build from 16 reads it, and the build of 19, the version that creates check's
-// branches, is the first that creates it, so no build creates a size before every build serving
-// the store reads one.
 const (
 	sizeSince          = 16
 	sizeCreatableSince = 19
 )
 
-// sizeMost is the most minutes a write may set a size to, Dispatch's contracts.MinutesAttributeMax;
-// a write sets one at least.
 const sizeMost = 10000
 
-// sizeSteps is the steps attribute of every task of every plan this driver writes.
 const sizeSteps = "implementer reviewer"
 
-// sizeBody is the text of the one task, a, of the plans sizePlan writes.
 const sizeBody = "Make the change."
 
-// sizeV16Env names the Dispatch executable built at 6cece6d2631c, the version-16 build of the
-// release before, which creates size and stores it as its total minutes followed by one `m`.
 const sizeV16Env = "LEGION_E2E_SIZE_V16_BINARY"
 
-// sizeDispatchCLIEnv names the optional dispatch command of the pi-envoy release Legion's pods run,
-// an executable the caller gives, such as a wrapper that runs that release's dist/dispatch.js with
-// bun. Unset, the deployed command's read of the document stays a person's record.
 const sizeDispatchCLIEnv = "LEGION_E2E_SIZE_DISPATCH_CLI"
 
 var (
-	// sizeRule is the words of Dispatch's refusal of a size that is no whole number of minutes
-	// from 1 to sizeMost, in a write that sets or changes a size.
-	sizeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", sizeMost)
-	// sizeHeldRule is the words of Dispatch's refusal of a size no document can hold: one that is
-	// no whole number of minutes from 0 to JavaScript's largest safe integer.
-	sizeHeldRule = "must be a non-negative safe whole number of minutes"
-	// sizeSpellingRule is the words of the ordinary build's refusal of a size that neither the
-	// version-16 build's grammar nor the plain count spells.
+	sizeRule         = fmt.Sprintf("must be a whole number of minutes from 1 to %d", sizeMost)
+	sizeHeldRule     = "must be a non-negative safe whole number of minutes"
 	sizeSpellingRule = "must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)"
 )
 
-// sizeTakenSpellings is each spelling of a size, other than the one a version-16 build stored,
-// that the ordinary build takes in a write, as that build takes whole hours and minutes and as the
-// candidate writes the plain count, and the stored form it writes it in.
 var sizeTakenSpellings = []struct{ written, stored string }{{"1h30m", "90m"}, {"2h", "120m"}, {"90", "90m"}}
 
-// sizeUnreadSpellings is each spelling of a size with a unit that no build of this source reads.
 var sizeUnreadSpellings = []string{"90s", "90M"}
 
-// sizeChanges is each size the candidate writer gives task a after it creates the plan with 90,
-// in order: a change, the removal (""), then a middle value, the least and the most.
 var sizeChanges = []string{"45", "", "120", "1", "10000"}
 
-// sizeRefused is each size every write of the candidate writer must refuse - a duration with a
-// unit, zero, a sign, more than sizeMost and a fraction - with the words of the candidate's edit's
-// refusal of it (sizeOp). The check of each tree the edit writes reads the value alone, before the
-// bound a write is held to: it refuses a value no document can hold, a JSON string (a duration
-// with a unit, a signed count) or a JSON number that is negative or a fraction, in sizeHeldRule's
-// words, and a count a document can hold that a write may not set, 0 or more than sizeMost, in
-// sizeRule's. The parse of a replacement or a creation reads the written text, and refuses every
-// size here in sizeRule's words.
 var sizeRefused = []struct{ size, editRule string }{
 	{"1h30m", sizeHeldRule}, {"90m", sizeHeldRule}, {"2d", sizeHeldRule}, {"0", sizeRule},
 	{"-1", sizeHeldRule}, {"-5", sizeHeldRule}, {"+5", sizeHeldRule}, {"10001", sizeRule},
@@ -192,10 +159,6 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
-		// The ordinary build reads every version the candidate stored, at its own version over the
-		// migrated store. It cannot create size, so it writes each size it reads in the form a
-		// version-16 build stored (sizeUnitForm), which every build reads, and every read gives the
-		// same JSON number.
 		if !d.stop() {
 			t.Fatal("stop the candidate writer")
 		}
@@ -245,8 +208,6 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1`, r.key).Scan(&registered); err != nil || registered != 2 {
 			t.Fatalf("registered plan version = %d, %v; want 2", registered, err)
 		}
-		// Registration commits before it answers; read the identities at once, then watch the
-		// settle interval for a later replacement or a task sent to the agent at work.
 		if after := observeSizeRun(r, implementer); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the size-only version changed the running task: before %+v, after %+v", before, after)
 		}
@@ -263,22 +224,12 @@ func TestPlanTaskSizeLive(t *testing.T) {
 	})
 }
 
-// sizeStoredDocument is a plan the version-16 build stored: its id and name, the number of its
-// newest version, and its tasks as that version spells them, the first holding a size in that
-// build's unit form.
 type sizeStoredDocument struct {
 	id, name string
 	versions int
 	tasks    []sizeTask
 }
 
-// v16StoresSizes is the version-16 build storing, through its document API on issue, the plans
-// whose sizes the ordinary build then reads (stored): stored-plan.md, whose task a holds
-// size="90m" and task b none, in one version; and stored-zero.md and stored-big.md, whose task a
-// holds size="0m" and size="10001m", counts outside 1..sizeMost that build took, each in a
-// document and a second numbered version. It also stores anchored, stored-anchored.md, a copy of
-// stored-plan.md in one version, the document the ordinary build's uploads over an open comment
-// write (ordinaryKeepsAnchoredSize). Each is stored by v16StoresDocument.
 func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) (stored []sizeStoredDocument, anchored sizeStoredDocument) {
 	r.t.Helper()
 	stored = []sizeStoredDocument{
@@ -294,10 +245,6 @@ func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) (stored []si
 	return stored, anchored
 }
 
-// v16StoresDocument is the version-16 build storing document on issue: its first version, then
-// each later one up to document.versions, giving task a new text, and it sets document.id. It
-// fails the test unless each stored version holds each task's opening line as it was written, the
-// size in the unit form among them.
 func v16StoresDocument(r *ownerStepsRig, conn *pgx.Conn, issue string, document *sizeStoredDocument) {
 	t := r.t
 	t.Helper()
@@ -328,11 +275,6 @@ func v16StoresDocument(r *ownerStepsRig, conn *pgx.Conn, issue string, document 
 	r.note("the version-16 build stored %s (%s), %d version(s), its task a opening %q", document.name, document.id, document.versions, sizeOpening(document.tasks[0]))
 }
 
-// ordinaryWritesNewSize is the ordinary build's writes of a new size on the walk's issue: an edit
-// giving the plain count 90 to the task of a document that holds no size, whose answer it records,
-// and the upload of a document whose task holds size="90". Each is taken and writes the size as the
-// version-16 build stores one, its count followed by one `m`, and every read of the version it
-// stored gives the JSON number 90, each read recorded (requireWrittenSizes).
 func ordinaryWritesNewSize(r *ownerStepsRig, conn *pgx.Conn) {
 	r.t.Helper()
 	plain := r.document("ordinary-size.md", sizePlan(""))
@@ -343,12 +285,6 @@ func ordinaryWritesNewSize(r *ownerStepsRig, conn *pgx.Conn) {
 	requireSizeDocument(r, conn, created, 1, "90m")
 }
 
-// ordinaryReadsStoredSizes is the ordinary build's read of what the version-16 build stored on
-// issue: each stored plan, stored-plan.md first, reads its sizes as the JSON numbers they count
-// through every API read and the daemon's plan read (requireStoredSizes). Then the parse a write
-// makes of a document holding each of sizeTakenSpellings, and the creation of one, is taken and
-// writes the size in its stored form, and each of sizeUnreadSpellings is refused in both, leaving
-// the issue's documents as they were.
 func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument) {
 	t := r.t
 	t.Helper()
@@ -380,17 +316,6 @@ func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	}
 }
 
-// ordinaryKeepsStoredSizes is the ordinary build's writes of what the version-16 build stored on
-// issue, each answer recorded. An unrelated edit of each stored plan is taken, and its text keeps
-// the stored form. In stored-plan.md, whose task a holds 90m and task b none, a whole-document
-// upload repeating a's size, as 90m and as 90, is taken and a keeps 90m. Then each write that
-// changes a's size or gives b one is taken, as the version-16 build takes it, and writes the size
-// as its count followed by one `m`: a whole-document upload, a quote-anchored edit rewriting the
-// task (in that build's grammar of hours and minutes), an edit of the task's attributes, an insert
-// of a new task holding a size, and the uploads and attribute edits setting a size to 0 and 10001.
-// The removal of a's size is taken. A Yjs update that sets a's size to 45, as a page built at
-// 6cece6d2631c sends it, is stored and versioned as 45m, and every read gives 45 (pageGivesSize).
-// The creation of a document holding 90m is taken and keeps 90m.
 func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument) {
 	t := r.t
 	t.Helper()
@@ -418,8 +343,6 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 		current = requireWrittenSizes(r, conn, what, plan.id, plan.versions, a, b)
 	}
 
-	// Each write below is taken, send having set the size each task then holds in the stored form,
-	// and the plan's newest version holds those tasks.
 	c := sizeTask{"c", "", "Add a task."}
 	write := func(what string, want int, send func() (int, []byte)) {
 		t.Helper()
@@ -484,17 +407,8 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	requireSizeDocument(r, conn, created, 1, "90m")
 }
 
-// sizeAnchoredQuote is the words of task a's text that the comment on stored-anchored.md quotes.
 const sizeAnchoredQuote = "Make the change"
 
-// ordinaryKeepsAnchoredSize is the ordinary build's uploads of anchored, stored-anchored.md, a copy
-// of stored-plan.md whose task a holds 90m and task b none, once it holds an open comment anchored
-// on sizeAnchoredQuote in a's text through POST /api/v1/issues/{key}/comments. An upload over an
-// open anchor writes its target into a copy of the document first, where it marks the anchor
-// again (docs' ReplaceText). As stored-plan.md's uploads do, two whole-document uploads repeat a's
-// size, as 90m and as 90, each also giving task b, a paragraph outside the anchored quote, new
-// text. Each is taken, its version holds b's new text and a with size="90m", every read giving
-// 90, and the comment stays open and anchored on its quote (requireAnchoredComment).
 func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, anchored sizeStoredDocument) {
 	t := r.t
 	t.Helper()
@@ -523,8 +437,6 @@ func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, a
 	}
 }
 
-// requireAnchoredComment reads comment id through GET /api/v1/comments/{id} after what, and fails
-// the test unless the comment is open and its anchor, not orphaned, quotes sizeAnchoredQuote.
 func requireAnchoredComment(r *ownerStepsRig, what, id string) {
 	r.t.Helper()
 	var read struct {
@@ -546,25 +458,13 @@ func requireAnchoredComment(r *ownerStepsRig, what, id string) {
 	r.note("%s: comment %s is open, its anchor quoting %q, not orphaned", what, id, anchor.Quote)
 }
 
-// sizePageMinutes is the size a page built at 6cece6d2631c gives task a of stored-plan.md through
-// the document's room, and sizePageWhat names that update in every note and failure of it.
 const (
 	sizePageMinutes = 45
 	sizePageWhat    = "the Yjs update setting task a's size to 45, as a page built at 6cece6d2631c sends it"
 )
 
-// sizeSettleWithin bounds the wait for a document's settlement: a room settles docs.DefaultSettle,
-// 2 s, after its last change, and the rest of the bound is a loaded machine's.
 const sizeSettleWithin = 30 * time.Second
 
-// pageGivesSize is a page built at 6cece6d2631c setting task a's size to sizePageMinutes in the
-// document artifact, whose newest version is version and whose tasks are a, holding no size, and
-// others, through the document's room (sizePageSetsSize), as step-records, the person the rig's
-// writes name. The room checks no element of a browser's update, and the settlement writes the
-// size in the stored form. It waits for that settlement's version, the next one, and fails the
-// test unless the live text, /api/v2's read and that version hold a with size="45m" and the others
-// as they were, and every API read and the daemon's plan read give a's size as 45
-// (requireWrittenSizes, requireVersionSizes). It answers the version.
 func pageGivesSize(r *ownerStepsRig, conn *pgx.Conn, artifact string, version int, a sizeTask, others ...sizeTask) int {
 	r.t.Helper()
 	answer := sizePageSetsSize(r.t, r.dispatch.base, artifact, "step-records", a.id, sizePageMinutes)
@@ -582,9 +482,6 @@ func pageGivesSize(r *ownerStepsRig, conn *pgx.Conn, artifact string, version in
 	return version
 }
 
-// awaitSizeVersion waits until the live text of artifact is settled at version or a later one,
-// and fails the test, naming its last read, unless it is settled at version itself within
-// sizeSettleWithin; what names the write that version holds.
 func awaitSizeVersion(r *ownerStepsRig, what, artifact string, version int) {
 	r.t.Helper()
 	var live sizeText
@@ -600,14 +497,6 @@ func awaitSizeVersion(r *ownerStepsRig, what, artifact string, version int) {
 	}
 }
 
-// candidateWritesSize is the candidate writer's part of c-size-document on issue: it creates the
-// plan size-values.md with size 90, which cli, the deployed dispatch command where the caller
-// names one, reads with doc-read --blocks (readSizeBlocksWithCLI); it gives task a each size of
-// sizeChanges in turn through the edit route, reading every version through each API read, and
-// then refuses each size of sizeRefused in a replacement of the document's text, in an edit and in
-// the creation of another document, the edit in the words sizeRefused gives it and the others in
-// sizeRule's, leaving the document, its versions and the issue's documents as they were. It answers
-// the plan's id and the size of each version it stored, in order.
 func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (string, []string) {
 	t := r.t
 	t.Helper()
@@ -652,11 +541,6 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 	return plan, sizes
 }
 
-// readSizeBlocksWithCLI runs cli, the dispatch command of the release Legion's pods run, as an omp
-// session's shell runs it (cliShell) with the running Dispatch's base and agent token:
-// `doc-read --issue <issue> --artifact <name> --blocks`. It records the command, its exit status
-// and both its streams, and fails the test unless the command exits 0 and prints, for each block
-// GET /api/v1/artifacts/{id}/blocks listed, a line whose first word is that block's id.
 func readSizeBlocksWithCLI(r *ownerStepsRig, cli, issue, name string, listed []sizeBlock) {
 	r.t.Helper()
 	args := []string{"doc-read", "--issue", issue, "--artifact", name, "--blocks"}
@@ -680,7 +564,6 @@ func readSizeBlocksWithCLI(r *ownerStepsRig, cli, issue, name string, listed []s
 	}
 }
 
-// requiredSizeInput is the absolute path the environment variable name holds, which must name one.
 func requiredSizeInput(t *testing.T, name string) string {
 	t.Helper()
 	value := os.Getenv(name)
@@ -694,9 +577,6 @@ func requiredSizeInput(t *testing.T, name string) string {
 	return absolute
 }
 
-// requireSizeRegistration records register_plan's answer to version of the walk's issue's plan,
-// fails the test unless the daemon took that version with task a and its steps, and answers the
-// act task a stands at as that answer names it (`running`), none where the task does not run.
 func requireSizeRegistration(r *ownerStepsRig, version, status int, body string) []api.RunningStep {
 	r.t.Helper()
 	r.note("register_plan of version %d: HTTP %d %s", version, status, body)
@@ -713,9 +593,6 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 	return got.Plan.Tasks[0].Running
 }
 
-// sizeRunObservation is where task a of the walk's issue stands and who works it: the task's row
-// and its steps' rows, the implementer's phase row and run entry, the worker its run names, the
-// claim's session, state and locator, the step starts, and the runtime's launches of the claim.
 type sizeRunObservation struct {
 	Task    string
 	Steps   string
@@ -730,8 +607,6 @@ type sizeRunObservation struct {
 	Starts  []string
 }
 
-// observeSizeRun reads sizeRunObservation of worker, the implementer, from the daemon's store,
-// its runtime and its operator API, which must agree with the store.
 func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 	r.t.Helper()
 	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}

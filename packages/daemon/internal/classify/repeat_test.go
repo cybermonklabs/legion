@@ -8,13 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// redAtH0 is where every test of a move made again starts: a red settlement at h0.
 func redAtH0() record.PullRequest {
 	return record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
 }
 
-// delivered is pr once facts are delivered in turn, each through the store's round trip.
 func delivered(t *testing.T, pr record.PullRequest, facts ...runFact) record.PullRequest {
 	t.Helper()
 	for _, f := range facts {
@@ -23,9 +21,6 @@ func delivered(t *testing.T, pr record.PullRequest, facts ...runFact) record.Pul
 	return pr
 }
 
-// judged is the judgement a test of a move made again compares: the head, the settlement standing
-// for it (with a fresh commit's name read as the head made again, so a control compares with it),
-// and whether a head run is open.
 func judged(pr record.PullRequest, fresh, again string) string {
 	head, checked := pr.HeadSHA, pr.CheckedHead
 	if fresh != "" {
@@ -39,9 +34,6 @@ func judged(pr record.PullRequest, fresh, again string) string {
 	return fmt.Sprintf("head=%q checked=%q failing=%v run=%v", head, checked, pr.Failing, pr.Run != nil)
 }
 
-// moveAgain is the facts of h0..h1, a forced return h1..h0 and h0..again, a red settling at each
-// head, each push delivered before its head or after it (late), each synchronize naming its move.
-// by says whose each push was: the review App's or the implementer's.
 func moveAgain(by [3]bool, late bool, again string) []runFact {
 	var facts []runFact
 	for i, s := range []struct {

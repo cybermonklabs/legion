@@ -1,14 +1,5 @@
 package sandbox
 
-// The project
-// release settles the standing records of a pod's replacements under the pod's launch turn that its
-// delete holds (runtime.IssueSuspender's settle, internal/daemon's settleReplacements). The runtime
-// runs each settle hook under that turn, once the Sandbox is found and before its first write, and
-// hands it the read of a recorded act that takes no turn again (runtime.ActRead), since ReadAct,
-// which takes it, answers ErrTurnBusy there. A launch the release's mark refuses just after
-// RoundPodEnds answered yes leaves the pod running, so the round's record of that replacement reads
-// not made under the release's turn.
-
 import (
 	"context"
 	"errors"
@@ -21,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// settleReads is what a settle hook read under SuspendIssue: what ReadAct, which takes the pod's
-// launch turn, answered there, the read handed to the hook of the pod's own act and of an earlier
-// pod's, and the writes the runtime had made by then.
 type settleReads struct {
 	calls          int
 	busy           error

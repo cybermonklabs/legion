@@ -97,17 +97,14 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 // deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing.
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
-	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
 		name       string
 		deployment bool
 		commit     string
-		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
-		zero bool
-		// taskless takes the entry's task off the critic's row before its second completion.
-		taskless bool
-		want     string
+		zero       bool
+		taskless   bool
+		want       string
 	}{
 		{name: "a commit not spelled as a head", commit: stepCommitY[:7], want: stepCommitX},
 		{name: "a completion of entry 0", commit: stepCommitY, zero: true, want: stepCommitX},

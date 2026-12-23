@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checkLookWayBackSQL is the procedure's executable artifact, shared with operators.
 const checkLookWayBackSQL = "check_look_way_back.sql"
 
 // This exercises the operator's SQL and its scope, not the previous daemon's route. That

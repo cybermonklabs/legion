@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -63,8 +63,6 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	if err := os.Mkdir(f.evidence, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// Each subtest takes the external broker afresh. Its cleanup resets consumers and streams
-	// only after this case's daemon and Dispatch have stopped and their clients have closed.
 	f.natsURL = testnats.URL(t)
 	js, err := jetstream.New(testnats.Connect(t, f.natsURL))
 	if err != nil {
@@ -100,7 +98,6 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	if mainMergeCommit(f.block(initial, reasonA)) != doneByChecksMergeCommit {
 		t.Fatal("Dispatch's actual initial answer does not retain merge M")
 	}
-	// Patch last, so the seeded mirror/cursor is after all setup events.
 	f.person("PATCH", "/api/v1/issues/"+f.key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, 200, &made.createdIssue)
 	f.dsn = testDSN(t)
 	f.st, err = testpg.OpenStore(t.Context(), f.dsn)
@@ -114,14 +111,11 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	t.Cleanup(listener.Close)
 	f.seed(made.createdIssue, made.PrimaryArtifactID, initial)
 	f.gate = newReasonGate(t, f.scratch.base, f.key)
-	// The daemon signs each DPoP proof for the gate's URL, which it calls in Dispatch's place.
 	f.scratch.acceptProofsAt(f.gate.url)
 	f.startDaemon()
 	return f
 }
 
-// The small HTTP body duplicates recordCheck because its receiver requires a whole registered
-// stepRecordsRig. Neither that rig's in-process boot nor its fake runtime may judge this daemon.
 func (f *reasonFixture) request(method, path string, body any, agent bool) (int, []byte) {
 	f.t.Helper()
 	data, err := json.Marshal(body)
@@ -209,7 +203,6 @@ func (f *reasonFixture) requireCheck(got dispatch.IssueResults, id, answer, reas
 	}
 }
 
-// A claim read by project must use the claims store's spelling, not the Dispatch project key.
 func (f *reasonFixture) projectToken() string {
 	f.t.Helper()
 	project, err := claim.ProjectToken(f.project)
@@ -264,7 +257,6 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		if err != nil {
 			return err
 		}
-		// PutStanding does not write the merge snapshot. Update only the wait here.
 		if _, err = tx.Exec(ctx, `update issues set close_wait=$2 where key=$1`, f.key, encoded); err != nil {
 			return err
 		}
@@ -369,7 +361,6 @@ func (f *reasonFixture) transact(fn func(context.Context, pgx.Tx) error) {
 func (f *reasonFixture) awaitResult(id string) {
 	f.t.Helper()
 	var event doneByChecksEvent
-	// Real events are read directly from Dispatch. Only their committed intake marks count.
 	if !testwait.Holds(6*time.Second, 5*time.Millisecond, func() bool {
 		if event.ID == 0 {
 			var events []doneByChecksEvent

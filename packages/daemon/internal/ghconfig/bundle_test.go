@@ -336,9 +336,6 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 		t.Fatalf("ReadPairs = %v, %v, want the pair the bundle holds", pairs, err)
 	}
 
-	// A stray file at the root goes; the pairs file stays, and a bundle that no longer routes by
-	// a pair is written with an empty one rather than none, since a missing file says only that
-	// nothing wrote it.
 	if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +377,6 @@ func TestParsePairsRefusesALineThatIsNoPair(t *testing.T) {
 	}
 }
 
-// entryNames is the names of dir's entries, sorted, as os.ReadDir answers them.
 func entryNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -539,7 +535,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	if err := os.Chmod(stale, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	// The temporary directory's own cleanup could not remove the stale directory at 0555.
 	t.Cleanup(func() { _ = os.Chmod(stale, 0o755) })
 	_, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "remove acme/widgets from the gh bundle") {
@@ -550,8 +545,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 		t.Fatalf("the planted link is %v (%v), want it left as it was", info, err)
 	}
 
-	// The stale directory goes, its link first, so that nothing but the config.yml below is left
-	// for the write to refuse.
 	if err := os.Chmod(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -578,8 +571,6 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
 	_, err = WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{})
-	// The file the link names is checked first, so that a removal which followed the link fails
-	// the test naming the file it deleted.
 	kept(t)
 	named := filepath.Join("acme", ConfigFile, "sub", "link")
 	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), named) {
@@ -617,9 +608,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 		{"the root's pairs file", PairsFile, RenderPairs(bundle.Pairs)},
 	}
 	shapes := []struct {
-		name string
-		// plant puts the shape at path and answers the check of what it must leave as it was,
-		// or nil.
+		name  string
 		plant func(t *testing.T, path string) (kept func(t *testing.T))
 	}{
 		{"a fifo", func(t *testing.T, path string) func(t *testing.T) {

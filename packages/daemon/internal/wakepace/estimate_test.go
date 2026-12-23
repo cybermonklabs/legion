@@ -7,29 +7,11 @@ import (
 	"time"
 )
 
-// seededJitter is the daemon's own jitter — a draw from [0, interval) — from a source seeded with
-// a fixed value, so a run of this file draws the same numbers every time. The daemon passes
-// math/rand/v2's global rand.N (wakepace.New).
 func seededJitter() func(time.Duration) time.Duration {
 	source := rand.New(rand.NewPCG(0x8048, 0x5682))
 	return func(i time.Duration) time.Duration { return time.Duration(source.Int64N(int64(i))) }
 }
 
-// ranAfterItsEstimate samples one place turnsAhead turns back: it joins one place that the
-// refilled bucket lets out at once, then turnsAhead filler places, which wait, and then the
-// sampled place, which it checks waits behind exactly turnsAhead turns before it reads its
-// estimate. It runs the clock until every place is let out, and answers how far the sampled
-// place's let-out fell after the estimate its join was given, in intervals. No place passes
-// another and none leaves, so the two things that move a waiting place's estimate are out of the
-// measure and what is left is the pace and its jitter.
-//
-// The first place is what keeps the count honest: the clock has run past the last let-out of the
-// sample before, so the bucket has refilled and the first join after it waits for nothing. A
-// filler in its place would leave the sampled place one turn nearer than asked.
-//
-// Each sample runs on the caller's pacer and clock, and the clock drops the timers it has fired
-// (paceClock.move), so the measure's tens of thousands of turns cost no more than the places
-// still waiting.
 func ranAfterItsEstimate(t *testing.T, p *Pacer, clock *paceClock, turnsAhead int) float64 {
 	t.Helper()
 	if _, out := p.Join(Second).Let(); !out {

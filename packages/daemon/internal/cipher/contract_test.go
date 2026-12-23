@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 )
 
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own Postgres service
-// (services = ["postgres"]), which sets it, and a silent skip would let the contract tests stop
-// running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -41,8 +37,6 @@ func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	return ciphertest.NewRig(t)
 }
 
-// daemonTokenFile writes a fresh ServiceAccount token for account, living lifetime, where the
-// kubelet would project it, and returns its path.
 func daemonTokenFile(t *testing.T, rig *ciphertest.Rig, account string, lifetime time.Duration) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -52,7 +46,6 @@ func daemonTokenFile(t *testing.T, rig *ciphertest.Rig, account string, lifetime
 	return path
 }
 
-// count answers one count(*) query against the rig's broker database.
 func count(t *testing.T, rig *ciphertest.Rig, query string) int {
 	t.Helper()
 	var n int
@@ -62,7 +55,6 @@ func count(t *testing.T, rig *ciphertest.Rig, query string) int {
 	return n
 }
 
-// enrollPod enrolls a fresh pod under c, answering its enrollment.
 func enrollPod(t *testing.T, rig *ciphertest.Rig, c *Client, podUID string) Enrollment {
 	t.Helper()
 	e, err := c.Enroll(context.Background(), PodEnrollment{PodUID: podUID, Thumbprint: "tp-" + podUID, PodToken: rig.MintPodToken(t, podUID)})
@@ -155,7 +147,6 @@ func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
 	before := c.snapshot().cred
 	enrolled := enrollPod(t, rig, c, "pod-uid-1")
 	time.Sleep(10 * time.Millisecond)
-	// The kubelet's next token, which outlives the first, so the renewed credential expires later.
 	c.TokenFile = daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour+30*time.Second)
 	renewed, err := c.Login(ctx)
 	if err != nil {
@@ -239,7 +230,6 @@ func TestContractAPodEnrollmentStatesItsClaim(t *testing.T) {
 	}
 }
 
-// deref is *s, or "<null>" for nil.
 func deref(s *string) string {
 	if s == nil {
 		return "<null>"
@@ -278,9 +268,6 @@ func TestContractARegistrationIsAuthenticatedByTheDaemonsOwnToken(t *testing.T) 
 	}
 }
 
-// rolesSubject is one issue pod's exchange token as a role's broker client presents it: under the
-// broker's Kubernetes subject token type (oauthwire.SubjectTokenTypeKubernetes, which this module
-// cannot import).
 type rolesSubject struct{ token string }
 
 func (s rolesSubject) Token(context.Context) (string, string, error) {
@@ -332,7 +319,6 @@ func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
 	}
 }
 
-// keyThumbprint is key's RFC 7638 thumbprint, as a role's shim hello names it.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	tp, err := thumbprint(&key.PublicKey)
@@ -342,8 +328,6 @@ func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return tp
 }
 
-// tradeAs is one role's trade at the rig's broker: the pod's exchange token, proved with key, for
-// session.
 func tradeAs(t *testing.T, rig *ciphertest.Rig, exchangeToken string, key *ecdsa.PrivateKey, session string) error {
 	t.Helper()
 	client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(rig.URL), Key: key, Subject: rolesSubject{token: exchangeToken}, Session: session})

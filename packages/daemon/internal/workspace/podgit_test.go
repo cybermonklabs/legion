@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
-// podGitWrapper runs the image's wrapper over the fixture's compiled Git, not the host's wrapper.
 func podGitWrapper(t *testing.T, git string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "docker", "git"))

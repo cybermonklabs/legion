@@ -7,18 +7,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// holderAt is the instant every holder of TestHolderState is timed from.
 var holderAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// holderMinutesBefore is the instant minutes before holderAt, as the pointer a time HolderFacts
-// may not hold is carried in.
 func holderMinutesBefore(minutes int) *time.Time {
 	at := holderAt.Add(-time.Duration(minutes) * time.Minute)
 	return &at
 }
 
-// holderFactsAt is a slot holder standing at stands that took its slot three hours before
-// holderAt and of which nothing else is known: a root of its own tree, handed to Legion.
 func holderFactsAt(stands phase.Phase) HolderFacts {
 	return HolderFacts{
 		Issue: Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: stands, Generation: 1,
@@ -27,7 +22,6 @@ func holderFactsAt(stands phase.Phase) HolderFacts {
 	}
 }
 
-// heldHolderFacts is a holder in phase held, held from implementing, whose hold began at since.
 func heldHolderFacts(since *time.Time) HolderFacts {
 	facts := holderFactsAt(phase.Held)
 	facts.Issue.Hold = &Hold{From: phase.Implementing}
@@ -35,8 +29,6 @@ func heldHolderFacts(since *time.Time) HolderFacts {
 	return facts
 }
 
-// awaitingHolderFacts is a root in awaiting_person on what waiting names, whose wait began at
-// since.
 func awaitingHolderFacts(waiting Awaiting, since *time.Time) HolderFacts {
 	facts := holderFactsAt(phase.AwaitingPerson)
 	waiting.Since = EventMark{Seq: 4, At: *since}
@@ -45,7 +37,6 @@ func awaitingHolderFacts(waiting Awaiting, since *time.Time) HolderFacts {
 	return facts
 }
 
-// holderTimeSaid is a time HolderStateOf may give, as a failure message reads it.
 func holderTimeSaid(at *time.Time) string {
 	if at == nil {
 		return "no time"
@@ -149,9 +140,6 @@ func TestHolderState(t *testing.T) {
 		})
 	}
 
-	// One way to make each state hold for a holder, touching no field another of them touches,
-	// and the time it gives that state. Stopped is made by a stranded claim rather than by
-	// phase held, because person sets the phase too.
 	makes := map[HolderState]func(*HolderFacts) *time.Time{
 		HolderWorking: func(facts *HolderFacts) *time.Time {
 			at := holderMinutesBefore(7)

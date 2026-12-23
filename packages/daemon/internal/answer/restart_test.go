@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
-// the daemon withdraws; started is closed as the first call starts, which call then holds.
 type blockingGH struct {
 	once    sync.Once
 	started chan struct{}
@@ -39,9 +37,6 @@ func (g *blockingGH) Run(ctx context.Context, call GHCall) ghtool.Result {
 	return ghtool.Result{Output: "gh was ended", Ran: true, Exit: -1}
 }
 
-// recordOf is the daemon's record of call, a gh call the engine handed the gh tool in an answer to
-// question, as the tool records it before it runs it (ghtool's StartAnswerToolCall): its seq and
-// its arguments as the tool runs them, with no result.
 func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 	t.Helper()
 	var args []string
@@ -128,11 +123,6 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 	}
 }
 
-// abortUnanswered reads an answer's log, its JSON lines (Request.Log): whether it holds the
-// engine's warning that its abort of a running Oh My Pi got no answer (none within abortWait, or
-// the abort could not be written), after which the engine closed the process whatever Oh My Pi did
-// (run.stop), and that warning's error. A log without the answer's own line (`answers: answered`)
-// cannot show how the answer ended, so it fails the test.
 func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
 	t.Helper()
 	answered, why, unanswered := false, "", false
@@ -386,8 +376,6 @@ func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
 	}
 }
 
-// promptIn is the text of the last user message an Anthropic Messages request carries that holds
-// mark: the latest prompt of the question mark names.
 func promptIn(t *testing.T, body []byte, mark string) string {
 	t.Helper()
 	var request struct {
@@ -409,15 +397,12 @@ func promptIn(t *testing.T, body []byte, mark string) string {
 	return ""
 }
 
-// message is a session message of role with content (JSON).
 func message(role, content string) omprpc.Message {
 	return omprpc.Message{Role: role, Content: json.RawMessage(content)}
 }
 
-// textOf is a message content of one text block.
 func textOf(text string) string { return `[{"type":"text","text":` + quote(text) + `}]` }
 
-// callsOf is an assistant message content of tool calls, each id, name and arguments (JSON).
 func callsOf(calls ...[3]string) string {
 	var blocks []string
 	for _, call := range calls {

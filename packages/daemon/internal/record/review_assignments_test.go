@@ -11,14 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// reviewAssignmentFixture is an assignment of pull request number of acme/widgets at head to the
-// reviewer of issue, written by its tree's architect at the generation of issueFixture.
 func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
 	return ReviewAssignment{Issue: issue, Generation: 3, TreeGeneration: 3, Repo: "acme/widgets", Number: number, Head: head,
 		AssignedBy: "legion-LEGION-301-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)}
 }
 
-// readReviewAssignment is issue's assignment as the store reads it back, nil where it holds none.
 func readReviewAssignment(t *testing.T, records *Postgres, tx pgx.Tx, issue string) *ReviewAssignment {
 	t.Helper()
 	assigned, err := records.ReviewAssignmentOf(context.Background(), tx, issue)

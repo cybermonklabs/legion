@@ -9,13 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// defaultStepsFile is minimalFile with a second project, ACME, whose block is acme.
 func defaultStepsFile(acme string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {}\n  ACME: "+acme+"\n", 1)
 }
 
-// todaysSteps is the default steps of this release as a plan writes them: today's line up to the
-// owner's acceptance, with the tester before the reviewer.
 func todaysSteps(t *testing.T) []plan.Step {
 	t.Helper()
 	steps, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
@@ -45,7 +42,6 @@ func TestTheDefaultStepsStaySerialUntilJoinsAreEnabled(t *testing.T) {
 	if got := (Project{}).RunsByDefault(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Project{}.RunsByDefault() = %#v, want the five serial default steps %#v", got, want)
 	}
-	// Each answer is the caller's own: changing one leaves the next whole.
 	first := (Project{}).RunsByDefault()
 	first[0].Role = "changed"
 	if got := (Project{}).RunsByDefault(); got[0].Role != "planner" {
@@ -72,8 +68,6 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	if got := cfg.Projects["DEMO"].RunsByDefault(); !reflect.DeepEqual(got, todaysSteps(t)) {
 		t.Fatalf("DEMO, which names none, runs %+v, want today's line", got)
 	}
-	// A step's key names the agent that does it, so a key is taken on a role but acceptance; the
-	// key owner on a role but acceptance, and any other key on acceptance, are refused below.
 	keyed, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer:r]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load of a key: %v", err)
@@ -82,7 +76,6 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps of a key = %+v, want %+v", got, want)
 	}
 
-	// The steps in another order than today's load as the list writes them.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, reviewer, tester]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load([implementer, reviewer, tester]): %v", err)
@@ -92,8 +85,6 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
-	// An entry is split at white space as the plan splits its steps, so a quoted entry with white
-	// space around its role is that one step.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile(`{default_steps: ["implementer ", reviewer]}`)), noEnv)
 	if err != nil {
 		t.Fatalf(`Load(["implementer ", reviewer]): %v`, err)
@@ -172,11 +163,6 @@ func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
 	}
 }
 
-// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner and a step after it that
-// attests the implementer's work (the tester, or the reviewer where role is the tester), since a
-// step of the key owner attests nothing, or role:owner reviewer for an implementation role, so the
-// plan's one cause is that key.
 func ownerKeyedSteps(role string, typ plan.Type) []string {
 	if typ == plan.TypeImplementation {
 		return []string{role + ":owner", "reviewer"}

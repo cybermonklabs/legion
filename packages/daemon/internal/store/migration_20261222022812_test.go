@@ -11,19 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// pauseStopPodVersion is the version of the migration this file tests, which the test applies
-// last (migrateAllBut).
 const pauseStopPodVersion = 20261222022812
 
-// pauseStopPodRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const pauseStopPodRelease = "the release that names a pause stop's pod"
 
-// migrateAllBut applies every embedded migration but version, in version order: the shape of a
-// database that the release before this migration upgraded. A migration's version is the moment
-// its author created it, so a database can hold migrations newer than this one, which merged
-// first; the store applies whichever it has not recorded (Store.migrate), and the code that seeds
-// the rows writes their columns too.
 func migrateAllBut(t *testing.T, store *Store, version int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -136,10 +127,6 @@ func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerOfW
 	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("%s before the migration = %v, want the column unknown: the fixture is not the old shape", setToldReason, err)
 	}
-	// The rows as the release before writes them: the controller's row of a pod it was told of,
-	// whose reason is a failed read, which a silent failed read can have moved; a controller row that
-	// names no told pod; the architect's row of a pod it was told of; and the controller's row of a
-	// pod it was told of, whose reason is work the read found.
 	if _, err := store.pool.Exec(ctx, `insert into idle_release_declines
 		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, told_pod)
 		values ('legion', 'LEGION-1', now() - interval '1 hour', now(), 'controller', 'workspace_unread', 'abc', 1, false, 0, 'pod-a', 'pod-a'),

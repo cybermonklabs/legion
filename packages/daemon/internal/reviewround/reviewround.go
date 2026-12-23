@@ -31,10 +31,6 @@ const CommitLabel = "Last reviewed commit"
 // Delivery.message). The tests that read a reviewer's prompt name it by this constant.
 const LaunchHeadLabel = "Recorded review head"
 
-// anotherAgentLabel labels the commit another agent's review on the same task read, which a review
-// step's task names where the step's own row holds no commit (record.AnotherAgentsReview): its
-// agent has no deciding review of its own on the task, so it names no commit of its own and reads
-// the whole change, and this sentence lets it see what changed since the other agent's review.
 const anotherAgentLabel = "Commit another agent's review read"
 
 // AnotherAgentsSentence is " Commit another agent's review read: <commit>.", and "" where commit
@@ -46,8 +42,6 @@ func AnotherAgentsSentence(commit string) string {
 	return " " + anotherAgentLabel + ": " + commit + "."
 }
 
-// none is what the reviewer's sentence names where there is no commit. A commit is 40 hexadecimal
-// characters, so it is never this word.
 const none = "none"
 
 // RoundSentence is the sentence that ends a reviewer's task, " Last reviewed commit: <commit>."

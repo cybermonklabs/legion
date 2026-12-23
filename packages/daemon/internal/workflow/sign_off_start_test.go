@@ -42,15 +42,12 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		}
 		return starts[0]
 	}
-	// A clock the test moves or holds still between steps: nothing of the sign-off's obligation
-	// reads a time, so a step stamped at another's moment, or before it, changes nothing.
 	controlledEngine := func() (*Engine, *checkClock) {
 		engine := returnEngine()
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock = clock.Now
 		return engine, clock
 	}
-	// Enter accepting through the engine: a phase seeded at accepting is a run the boot opened.
 	signedOffIntoRetro := func(t *testing.T) (*pgxpool.Pool, *Engine, *checkClock) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -73,8 +70,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		assertPhase(t, pool, phase.Merging)
 		return pool, engine, clock
 	}
-	// owed is the generation of each sign-off LEGION-208's acceptance still owes a move into
-	// merging (record.Store.TakeSignOff).
 	owed := func(t *testing.T, pool *pgxpool.Pool) []int64 {
 		t.Helper()
 		rows, err := pool.Query(t.Context(), `select generation from step_sign_offs
@@ -151,10 +146,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		}
 	})
 
-	// The obligation is the sign-off's, not a comparison of two starts' times: a second sign-off
-	// marks the merger's start again when every step is stamped at one moment, and when the clock
-	// stepped back after the first merger start, and the retro's next end after a move back out of
-	// merging marks nothing on either clock.
 	for _, clocked := range []struct {
 		name string
 		back time.Duration
@@ -217,8 +208,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		startedUncounted(t, pool, "LEGION-208", placeOf(record.PlaceStep, 5))
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 		engine, clock := controlledEngine()
-		// The boot before the sign-off opens the acceptance no start of this release counted, as
-		// an issue in accepting at the deploy: the architect raises no entry, so its moment is unknown.
 		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
 		assertPhase(t, pool, phase.Retro)
 		var acceptance record.Run
@@ -267,8 +256,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		pool, engine, clock := signedOffIntoRetro(t)
 		errRolledBack := errors.New("a later write of the move failed")
 		var marked bool
-		// The move runs in a transaction opened as a fact's is (store.TransactScoped), and
-		// the sentinel rolls it back after the merger's start is written.
 		err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx = engine.OpenFact(ctx)
 			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
@@ -286,8 +273,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			if err := engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "the retro's end"); err != nil {
 				return err
 			}
-			// The merger's start is handed to the workflow core, which decides it at the fact's
-			// settle: the move's fact settles before the sentinel rolls it back.
 			if err := engine.SettleFact(ctx, tx); err != nil {
 				return err
 			}
@@ -318,8 +303,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		if got := owed(t, pool); !slices.Equal(got, []int64{1}) {
 			t.Fatalf("after the sign-off LEGION-208 owes the sign-offs of generations %v, want 1", got)
 		}
-		// The issue's next run, as a re-admission that carries it at its retro writes it, finds the
-		// earlier run's sign-off on the acceptance's row, which a generation's clear keeps.
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.CarryPlan(t.Context(), tx, "LEGION-208", 1, 2, true)
 		})
@@ -353,8 +336,6 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 				return pool, engine, clock
 			}
-			// The old line must not start the merger before its retro completes; the new line
-			// must reach merging without completing the retro beside it.
 			finishEntry := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, clock *checkClock, summary string) {
 				t.Helper()
 				if line.oldLine {

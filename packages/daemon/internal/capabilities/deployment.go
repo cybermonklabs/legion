@@ -18,47 +18,17 @@ import (
 // never refused (LEGION-578, "The check"): a daemon that will not run its pods would itself keep
 // workers from working.
 type Deployment struct {
-	// Decided is legion.yaml's capabilities.decided: the deployment rows the operator has decided,
-	// each with the reason, which the report shows in the gap's place.
-	Decided map[Name]string
-	// Runtime is the daemon's runtime, "tmux" or "kubernetes".
-	Runtime string
-	// Probed is whether the worker image passed the daemon's probe (kubernetes), whose log carries
-	// every image row's evidence; the image rows then read present.
-	Probed bool
-	// SecretsLogin is the broker login's state (cipher.LoginState.State: "none", "issued" or
-	// "failed"); "" before the boot measured it, as `legion config check` reports.
-	SecretsLogin string
-	// UnreservedPods are the pods the daemon builds that reserve no CPU and memory, those whose
-	// entry under runtime.kubernetes.resources lacks CPU and memory requests and limits: the issue
-	// pod and, under controller: daemon, the controller's pod, in that order (PodIssue,
-	// PodController).
-	UnreservedPods []Pod
-	// BurstablePods are the pods among the same set whose cpu or memory request is below its limit
-	// (config.Reservation.Burstable). Every other pod requests its limit, and the image probe its
-	// own fixed reservation, so a deployment that names none runs Guaranteed pods alone.
-	BurstablePods []Pod
-	// ModelFallback is whether the pod's Oh My Pi falls back to another model,
-	// bootprobe.ModelFallbackOn or bootprobe.ModelFallbackOff as the probe's OK line reports it
-	// (bootprobe.ImageReport) or the plugin gate read it under tmux, bootprobe.ModelFallbackUnread
-	// when the probe could not read it, and "" when nothing has read it.
-	ModelFallback string
-	// ProbeCapacityWaits is how many of the image probe's attempts at boot ended with its pod
-	// Unschedulable — the pool had no room for the probe's reservation — before one scheduled
-	// (bootprobe.ImageReport.CapacityWaits); zero when the first pod scheduled, and under tmux,
-	// which runs no probe pod. ProbeCapacityReason is the scheduler's message on the last such
-	// pod; "" with no wait.
+	Decided             map[Name]string
+	Runtime             string
+	Probed              bool
+	SecretsLogin        string
+	UnreservedPods      []Pod
+	BurstablePods       []Pod
+	ModelFallback       string
 	ProbeCapacityWaits  int
 	ProbeCapacityReason string
-	// Sessions is every session the daemon judges live — its claim ready, working or idle, and its
-	// report's incarnation its claim's current Locator's — each with its report of the live rows
-	// (LEGION-663). The daemon filters; Report renders a live row from them.
-	Sessions []Session
-	// Caches is every repository cache the runtime keeps, in its order (by repository), each as the
-	// daemon's last health read of it found it, which the repository-cache-room row reads; none
-	// under tmux, which runs no cache, and none in what the configuration alone states
-	// (daemon.Deployment). The daemon fills it from memory alone (supervision.caches).
-	Caches []Cache
+	Sessions            []Session
+	Caches              []Cache
 }
 
 // Cache is one repository cache as the daemon's last health read of it found it: the runtime's
@@ -66,27 +36,14 @@ type Deployment struct {
 // (supervision.caches), since this package imports neither — the cache's package imports config,
 // which imports this one.
 type Cache struct {
-	// Repo is the repository the cache serves, as its annotation names it.
-	Repo string
-	// Claim is the name of the cache's volume claim: the one an operator grows in place.
-	Claim string
-	// Read is whether the daemon's last health read of the cache answered. A cache that is not
-	// Ready is not read, and one whose /healthz could not be read keeps why (HealthError): either
-	// is unread and counts for nothing, and the present detail counts it.
-	Read bool
-	// Reported is whether that answer carried the room fields a cache of this release sends: a
-	// volume figure or the error of the statfs that read it, or a failure time. A cache of an
-	// earlier release sends none, so it counts for nothing, and the present detail counts it.
-	Reported bool
-	// VolumeBytes is the volume's size and AvailableBytes the bytes available to the cache, both
-	// zero where the cache's statfs failed, whose error VolumeError is.
-	VolumeBytes    uint64
-	AvailableBytes uint64
-	VolumeError    string
-	// Bytes is the clone's, as the cache's /tar streams it.
-	Bytes int64
-	// FetchOutOfSpaceAt and RepackOutOfSpaceAt are the time of that step's last failure for lack of
-	// space since its last success, zero while there is none.
+	Repo               string
+	Claim              string
+	Read               bool
+	Reported           bool
+	VolumeBytes        uint64
+	AvailableBytes     uint64
+	VolumeError        string
+	Bytes              int64
 	FetchOutOfSpaceAt  time.Time
 	RepackOutOfSpaceAt time.Time
 }
@@ -130,18 +87,12 @@ const (
 // State is one row of the deployment's report, as `legion state` carries it (api.CapabilityState),
 // and of the probe's table (CheckImage): one row type on every surface.
 type State struct {
-	Name   Name
-	Status string
-	// Detail is the row's evidence: what the probe checked, what the live sessions reported, the
-	// cited issue, or the deployment's measurement — whatever the status.
-	Detail string
-	// Decision is the operator's reason on a decided row, "" otherwise.
-	Decision string
-	// ConfigLine is, on an open row, the legion.yaml line that records a decision:
-	// `capabilities.decided.<name>: "<reason>"`; "" otherwise.
+	Name       Name
+	Status     string
+	Detail     string
+	Decision   string
 	ConfigLine string
-	// Source is, on a deployment row, where its measurement came from; "" on every other row.
-	Source Source
+	Source     Source
 }
 
 // String is the line as the probe prints it, and as the probe pod's log then carries it.
@@ -166,8 +117,6 @@ func (s State) OpenLine() string {
 // satisfies it, decided when legion.yaml records a decision on it, and open otherwise, with the
 // line that records one.
 func (d Deployment) Report() []State {
-	// The renderers run no command, and the walk's context never ends, so no image row is
-	// unanswered.
 	return render(context.Background(), renderer{image: d.image, live: d.live, deployment: d.deployment})
 }
 
@@ -204,8 +153,6 @@ func (d Deployment) Log(log *slog.Logger) {
 	}
 }
 
-// openStates is the open rows of Report, in Table order: a deployment row with no decision, or a
-// live row a live session's check failed; no image or withheld row is ever open.
 func (d Deployment) openStates() []State {
 	var open []State
 	for _, state := range d.Report() {
@@ -216,9 +163,6 @@ func (d Deployment) openStates() []State {
 	return open
 }
 
-// image is one image row's state: present once the probe passed, which checked each; unchecked
-// where nothing has checked — the tmux runtime runs the host's tools, which no probe checks, and a
-// kubernetes daemon's probe may not have reported yet.
 func (d Deployment) image(row Capability) State {
 	switch {
 	case d.Probed:
@@ -230,12 +174,6 @@ func (d Deployment) image(row Capability) State {
 	}
 }
 
-// live is one live row's state from the live sessions' reports. Open when any session's check of
-// it failed: each failing session, in Sessions order, as its label and the fact its check found,
-// the first three then how many more. Present when none failed and at least one proved it: how
-// many did, and the latest measurement — the greatest MeasuredAt, the first in Sessions order on
-// a tie — with its fact. Unchecked when no live session has reported: the citation whose check
-// proves the row, and the summary.
 func (d Deployment) live(row Capability) State {
 	state := State{Name: row.Name}
 	var named []string
@@ -246,8 +184,6 @@ func (d Deployment) live(row Capability) State {
 		case !ok:
 			continue
 		case !measured.OK:
-			// The first three failing sessions are named; the rest are counted, so a swarm's worth
-			// of sessions never fills the line.
 			if failed++; failed <= maxFailingNamed {
 				named = append(named, session.label()+": "+measured.Detail)
 			}
@@ -276,11 +212,8 @@ func (d Deployment) live(row Capability) State {
 	return state
 }
 
-// maxFailingNamed is how many failing sessions an open live row's detail names before it counts
-// the rest.
 const maxFailingNamed = 3
 
-// row is s's measurement of name, and whether its report carries one.
 func (s Session) row(name Name) (Row, bool) {
 	for _, row := range s.Report.Rows {
 		if row.Name == name {
@@ -290,17 +223,12 @@ func (s Session) row(name Name) (Row, bool) {
 	return Row{}, false
 }
 
-// label is how a live row's detail names s: its process (runtime.Locator.Label), then its claim's
-// role and issue.
 func (s Session) label() string {
 	return fmt.Sprintf("%s (%s, %s)", s.Report.Locator.Label(), s.Role, s.Issue)
 }
 
-// withheldDetail is a withheld row's detail as CheckImage renders it: the citation, the summary.
 func withheldDetail(row Capability) string { return row.Citation + ": " + row.Summary }
 
-// deployment is one deployment row: its measurement, and the status that follows. A decision on a
-// row the deployment satisfies is moot — the measurement stands, and the row reads present.
 func (d Deployment) deployment(row Capability) State {
 	satisfied, source, detail := d.measure(row.Name)
 	state := State{Name: row.Name, Detail: detail, Source: source}
@@ -315,20 +243,14 @@ func (d Deployment) deployment(row Capability) State {
 	return state
 }
 
-// configLine is the legion.yaml line that records a decision on name.
 func configLine(name Name) string {
 	return fmt.Sprintf("capabilities.decided.%s: \"<reason>\"", name)
 }
 
-// measure is one deployment row's measurement: whether the deployment satisfies it, where that
-// measurement came from, and the detail that says how.
 func (d Deployment) measure(name Name) (bool, Source, string) {
 	tmux := d.Runtime == "tmux"
 	switch name {
 	case Secrets:
-		// Under kubernetes the broker is always configured: dispatch_url is required there, the
-		// daemon's boot refuses dispatch_url without dispatch_token_broker, and the setting needs
-		// runtime.kubernetes.agent_secrets.exchange_audience. So the row reads the login alone.
 		switch {
 		case tmux:
 			return false, SourceConfiguration, "the tmux runtime enrolls no process with the secrets broker"
@@ -379,18 +301,9 @@ func (d Deployment) measure(name Name) (bool, Source, string) {
 		satisfied, detail := d.cacheRoom()
 		return satisfied, SourceCaches, detail
 	}
-	// Table names no other deployment row; TestEveryDeploymentRowIsMeasured holds it to this switch.
 	return false, "", "no measurement"
 }
 
-// cacheRoom is the repository-cache-room row's measurement, from each cache's last health read.
-// It is satisfied while no cache that reports its room carries a failure for lack of space, and
-// its detail then counts the caches read, those among them of an earlier release, which send no
-// room figures, and those unread, neither of which opens it. A cache of a repository the cache
-// set no longer names counts like any other while it stays. Otherwise its detail names each failing
-// cache (outOfRoom), then where room comes from: growing the claim in place gives that cache room
-// now, and runtime.kubernetes.repository_cache.volume sizes the caches the daemon makes later. The
-// tmux runtime runs no cache, and a Kubernetes deployment with none has nothing to report.
 func (d Deployment) cacheRoom() (bool, string) {
 	if d.Runtime == "tmux" {
 		return true, "the tmux runtime runs no repository cache"
@@ -427,11 +340,6 @@ func (d Deployment) cacheRoom() (bool, string) {
 	return true, "no repository cache reports a failure for lack of space (" + strings.Join(counts, ", ") + ")"
 }
 
-// outOfRoom is how the open repository-cache-room row names c: its repository, its volume's size
-// with its claim and the bytes available, or why the cache could not read them, its clone's bytes,
-// and each step that failed for lack of space with that failure's time. Sizes are in GiB with one
-// decimal and times in RFC 3339 UTC. The statfs error is the cache's own text, so it is cleaned as
-// a session's detail is (cleanDetail): one line, no credential.
 func (c Cache) outOfRoom() string {
 	volume := fmt.Sprintf("on a %s volume (claim %s) with %s available", gib(float64(c.VolumeBytes)), c.Claim, gib(float64(c.AvailableBytes)))
 	if c.VolumeError != "" {
@@ -449,10 +357,8 @@ func (c Cache) outOfRoom() string {
 	return fmt.Sprintf("%s %s, its clone %s; %s", c.Repo, volume, gib(float64(c.Bytes)), strings.Join(steps, " and "))
 }
 
-// gib is bytes in GiB with one decimal, as the repository-cache-room row prints a size.
 func gib(bytes float64) string { return fmt.Sprintf("%.1f GiB", bytes/(1<<30)) }
 
-// counted is n and the words that follow it: one when n is 1, many otherwise.
 func counted(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -491,7 +397,6 @@ func (d Deployment) BurstableLine() string {
 	return line
 }
 
-// joinPods is pods as a list joined by "and", in their order.
 func joinPods(pods []Pod) string {
 	names := make([]string, len(pods))
 	for i, pod := range pods {

@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// attestingTask waits for attestation at its implementing place on an attesting plan, with the rows
-// given. doc.go:653: the settle of the attestations moves it on only where its work stands, which is
-// "once its row completed, or on a reviewer's own approval"; doc.go:16 reads a Completed time of 0 as
-// not completed.
 func attestingTask(rows []workflow.Row) workflow.State {
 	return workflow.State{
 		Issue: "LEG-7", Attests: true,

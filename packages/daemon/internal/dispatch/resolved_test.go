@@ -15,61 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// The files under testdata/resolved are the bodies Dispatch serves for the three reads the daemon
-// takes an issue's priority from (testdata/resolved/README). listing-acme-1549.json and
-// detail-acme-1549.json are real: each is the answer of one GET, read with the
-// deployment's Dispatch token from a Dispatch release that sends `priority` and no
-// `resolved_priority`, <P> being the project's key and <KEY> the issue's in that deployment:
-//
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues?project=<P>&all=true"
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>"
-//
-// This repository is public, so each answer went through a filter before it was kept: the
-// listing's through the first below, which keeps the issue's one row, and the detail's through the
-// second. Both keep the issue's key, project, number, parent, status, rank, own priority, labels,
-// sequence, repository, blockers and claim, with the two fields Dispatch's resolved-priority
-// release adds, which this release does not send, and drop every other field, the title a person
-// wrote among them.
-//
-//	jq '[.[] | select(.key == "<KEY>") | with_entries(select(.key | IN("key", "project", "number",
-//	  "parent", "status", "rank", "priority", "resolved_priority", "priority_from", "labels",
-//	  "last_seq", "resolved_repo", "blocked_by", "claim")))]'
-//	jq 'with_entries(select(.key | IN("key", "project", "number", "parent", "status", "rank",
-//	  "priority", "resolved_priority", "priority_from", "labels", "last_seq", "resolved_repo",
-//	  "blocked_by", "claim")))'
-//
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
-// issue keeps its number, and the repository the issue resolves to became acme/widgets; every
-// other value is as the filter left it, and the files were then formatted with
-// `bunx biome format --write`. patch-acme-1549.json is no capture: it is detail-acme-1549.json with
-// the `advice` key a PATCH answer adds after the issue (patchIssue in
-// packages/envoy/internal/dispatch/api/issue_patch.go answers withAdvice(written.issue,
-// written.advice)).
-//
-// Every file named resolved-<v> was captured on 2026-11-27 from a Dispatch stack of the
-// resolved-priority change, which serves `resolved_priority` and `priority_from` beside `priority`:
-// packages/dispatch's `bun e2e/harness-up.ts`, which seeds nothing, with DISPATCH_URL its server
-// and DISPATCH_TOKEN_FILE holding its shared token. For each <v> the stack's alice, whose
-// browser sign-in holds p0, made two projects, an OTHER-like one and an ACME-like one whose
-// default repository she set to acme/widgets, and filed issues in each, in order, until OTHER-5
-// and ACME-12 existed: OTHER-5 at its own priority <v> (none for null and own), ACME-7 under
-// OTHER-5, ACME-12 under ACME-7 (at its own priority 2 for own), every other issue a root. So
-// OTHER-5 had its priority before ACME-12 was filed. She then moved ACME-12 to todo, and the
-// listing and the detail were read with the two commands above, <P> and <KEY> being the stack's
-// keys. The PATCH body is the answer of the daemon's own status write that came next, under the
-// shared token, fenced on the sequence the detail read:
-//
-//	curl -sS -X PATCH -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") -H 'Content-Type: application/json' \
-//	  --data '{"status":"in_progress","expected_sequence":2,"actor":{"kind":"session","id":"legion-daemon:<P>"}}' "$DISPATCH_URL/api/v1/issues/<KEY>"
-//
-// The listing went through the first filter above, the detail through the second, and the PATCH
-// answer through the second with "advice" added to the keys it keeps. Then, in every string, the
-// stack's two project keys became ACME and OTHER (ACMEP0 and OTHERP0 for resolved-0, ACMEP1 to
-// ACMEP3 and OTHERP1 to OTHERP3 for resolved-1 to resolved-3, ACMENULL and OTHERNULL for
-// resolved-null, ACMEOWN and OTHEROWN for resolved-own), so each issue keeps its number; every
-// other value is as the stack served it, and the files were then formatted with
-// `bunx biome format --write`.
-
 func resolvedBody(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "resolved", name))
@@ -118,9 +63,8 @@ func servedFields(t *testing.T, body []byte) Issue {
 func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) {
 	level := func(n int) *int { return &n }
 	for _, tc := range []struct {
-		name string
-		file string
-		// from and to change the body before it is served, for a value Dispatch writes none of.
+		name     string
+		file     string
 		from, to string
 		want     *ResolvedPriority
 	}{
@@ -251,9 +195,6 @@ func TestAnIssueReadWithADueDateDecodesAsWithoutIt(t *testing.T) {
 	}
 }
 
-// withDueDate is body, an answer of read, with `due_date` written on its issue as day, a nil day
-// leaving the member out: on the one row of a listing, and on the issue a detail read or a PATCH
-// answers. Both forms of a row pass through the same encoding, so they differ in that member alone.
 func withDueDate(t *testing.T, read string, body []byte, day json.RawMessage) []byte {
 	t.Helper()
 	set := func(raw []byte) []byte {
@@ -281,7 +222,6 @@ func withDueDate(t *testing.T, read string, body []byte, day json.RawMessage) []
 	return listing
 }
 
-// listingRow is the one row of body, a listing.
 func listingRow(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var rows []json.RawMessage
@@ -291,11 +231,6 @@ func listingRow(t *testing.T, body []byte) []byte {
 	return rows[0]
 }
 
-// decodedRead is body, served as Dispatch serves read, as the client's own read of it decodes it:
-// the rows ListIssues answers for a listing, the issue IssueRow answers for a detail read, served
-// as the answer of the row read IssueRow makes first, and SetStatusAt for a status write's PATCH.
-// It fails the test unless the read decodes the body's own issue, so no row passes on two reads
-// that both decoded nothing.
 func decodedRead(t *testing.T, read string, body []byte) any {
 	t.Helper()
 	issueBody := body

@@ -75,21 +75,11 @@ type ConflictDelivery struct {
 // it reads such a row. `mergeForward` is this release's field, and a release before this one
 // decodes strictly (DisallowUnknownFields), so it refuses a row that carries it.
 type PhaseEnded struct {
-	Role claim.Role `json:"role"`
-	// Claim is the claim of the worker whose phase ended, the agent that worked Role's step when
-	// the move ended it (workflow's StopForChildren), where it is not Role's own token
-	// (SuperviseClaimNamed). A row that names none is for Role's own token (ClaimOrOwn), as a row
-	// the release before wrote is. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields).
-	Claim  claim.Token `json:"claim,omitempty"`
-	From   phase.Phase `json:"from"`
-	To     phase.Phase `json:"to"`
-	Reason string      `json:"reason"`
-	// MergeForward is the merge forward the move into awaiting_children dropped while it was still
-	// open and not withdrawn (PullRequest.MergeForward, OpenMergeForward), nil where it dropped
-	// none, and nil where the claim the row is for is also the claim of the worker on the step of
-	// the role the merge forward was asked of, one agent on both steps, which a role message tells
-	// of it (workflow's awaitChildren).
+	Role         claim.Role           `json:"role"`
+	Claim        claim.Token          `json:"claim,omitempty"`
+	From         phase.Phase          `json:"from"`
+	To           phase.Phase          `json:"to"`
+	Reason       string               `json:"reason"`
 	MergeForward *DroppedMergeForward `json:"mergeForward,omitempty"`
 }
 
@@ -107,8 +97,6 @@ type DroppedMergeForward struct {
 	Role claim.Role `json:"role"`
 }
 
-// childrenFinished is when a waiting parent's next task comes, in every message of a move into
-// awaiting_children (PhaseEnded.Message, DroppedMergeForward.RoleMessageBody).
 const childrenFinished = "The daemon gives the issue its next task once its children are finished."
 
 // RoleMessageBody is the body of the role message (RoleMessage) the role d was asked of (Role) is
@@ -120,13 +108,6 @@ func (d DroppedMergeForward) RoleMessageBody(issue string) string {
 		issue, phase.AwaitingChildren, d.told(issue), childrenFinished)
 }
 
-// told is what the role d was asked of is told of d, in its phase-ended message
-// (PhaseEnded.Message) or in its role message (RoleMessageBody), by the rule for the implementer:
-// d named, with its base and its head; a role that has begun the
-// merge finishes it, pushes it and does nothing more, and one that has not begun it begins none;
-// and the daemon does not ask for it again, so the role merges the base forward in a later task
-// only once GitHub reads the pull request CONFLICTING, since the tester's merge with the base finds
-// a conflict that is still there and fails its round.
 func (d DroppedMergeForward) told(issue string) string {
 	return fmt.Sprintf("The daemon dropped the merge forward of %[2]s onto head %[3]s that it asked of you for %[1]s:"+
 		" if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none."+
@@ -205,11 +186,7 @@ type HookPrompt struct {
 	Counts      map[string]int `json:"counts"`
 	PullRequest string         `json:"pullRequest,omitempty"`
 	Prompt      string         `json:"prompt"`
-	// Claim is the claim the prompt is for, the agent that works Role's step in the round the move
-	// opened, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a row
-	// a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
-	// this field refuses a row that carries it (DisallowUnknownFields).
-	Claim claim.Token `json:"claim,omitempty"`
+	Claim       claim.Token    `json:"claim,omitempty"`
 }
 
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
@@ -302,8 +279,7 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 // The project release names Claim for the agent of a key on a step of Role, whose topic is its own
 // token's; a release's ask to a role's own claim names none (ClaimOf).
 type UpdateAsk struct {
-	Role claim.Role `json:"role"`
-	// Claim identifies the claim this round asked. An empty value names the role's own claim.
+	Role  claim.Role  `json:"role"`
 	Claim claim.Token `json:"claim,omitempty"`
 	Round string      `json:"round"`
 	Pod   string      `json:"pod,omitempty"`

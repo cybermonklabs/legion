@@ -27,7 +27,6 @@ func envMap(environ []string) map[string]string {
 	return env
 }
 
-// named is how many times environ names variable.
 func named(environ []string, variable string) int {
 	return len(slices.DeleteFunc(slices.Clone(environ), func(pair string) bool { return !strings.HasPrefix(pair, variable+"=") }))
 }
@@ -242,8 +241,6 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 	} {
 		t.Run("a value that is "+name, func(t *testing.T) {
 			dir := t.TempDir()
-			// The working directory a relative value would be made under, were it the shim's to
-			// resolve: nothing of it is the shim's, so nothing lands here.
 			t.Chdir(dir)
 			if err := EnsureScratch(environ); err != nil {
 				t.Fatalf("%q: %v", environ, err)
@@ -284,8 +281,6 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 // would pass blind; and its control sets the bit back on TMPDIR and reads the child mode
 // assertion fire.
 func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t *testing.T) {
-	// childMode is the mode a directory made 0700 directly under dir gets: what a role's own
-	// tool finds when it makes one in its TMPDIR.
 	childMode := func(t *testing.T, dir string) fs.FileMode {
 		t.Helper()
 		child, err := os.MkdirTemp(dir, "child")
@@ -298,8 +293,6 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 		}
 		return info.Mode() &^ fs.ModeDir
 	}
-	// setgidScratch is the issue's scratch as the kubelet leaves it: a directory with the
-	// set-group-ID bit, on a filesystem shown to pass the bit to a directory made under it.
 	setgidScratch := func(t *testing.T) string {
 		t.Helper()
 		scratch := filepath.Join(t.TempDir(), "scratch")
@@ -331,9 +324,7 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 		return info.Sys().(*syscall.Stat_t).Gid
 	}
 	for _, tc := range []struct {
-		name string
-		// retained is the TMPDIR an earlier release made, at its mode, before the role starts;
-		// 0 makes none, as on a new volume.
+		name     string
 		retained fs.FileMode
 		want     fs.FileMode
 	}{
@@ -376,7 +367,6 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 				t.Errorf("TMPDIR's group is %d, want the scratch's %d, unchanged", got, group)
 			}
 
-			// The control: the bit set back on TMPDIR, the child assertion above fires.
 			if err := os.Chmod(tmp, tc.want|fs.ModeSetgid); err != nil {
 				t.Fatal(err)
 			}
@@ -480,9 +470,6 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 				want, others = underStateHome, []string{underHome}
 			case tc.configRoot:
 				configRoot := filepath.Join(dir, "config-root")
-				// Oh My Pi looks for its native module under the config root's `natives` and,
-				// finding none, extracts all of it there, some 125 MiB. PI_NATIVES_DIR, which it
-				// reads before the config root, points it at the copy OMPHome linked under HOME.
 				env = append(env, "OMP_CONFIG_ROOT="+configRoot, "PI_NATIVES_DIR="+filepath.Join(home, ".omp", "natives"))
 				want, others = filepath.Join(configRoot, "profiles", "legion"), []string{underStateHome, underHome}
 			}
@@ -491,9 +478,6 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
 			}
-			// Oh My Pi's logs are the names in want's logs directory that match omp.*.log, read from
-			// the directory rather than with filepath.Glob, whose pattern would hold want's path: a
-			// '\' or a '[' there would change what it matches.
 			entries, err := os.ReadDir(filepath.Join(want, "logs"))
 			var logs []string
 			for _, entry := range entries {
@@ -521,9 +505,6 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 	}
 }
 
-// shippedExtensions is an image's gh extension directory (GhExtensionsDir) under dir holding one
-// extension, gh-hello, whose executable prints "hello <its arguments>", beside a file and a
-// directory no gh extension is named like, which gh reads as no extension and nothing links.
 func shippedExtensions(t *testing.T, dir string) string {
 	t.Helper()
 	shipped := filepath.Join(dir, "opt", "legion", "gh-extensions")
@@ -642,8 +623,6 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	}
 	run := func(data string) (string, error) {
 		cmd := exec.CommandContext(testwait.Context(t), gh, "hello", "stacked")
-		// The extension is gh's child: a second after gh's end or kill, the output it may still
-		// hold is closed, so the run ends with gh.
 		cmd.WaitDelay = time.Second
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_DATA_HOME=" + data, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 			"XDG_STATE_HOME=" + filepath.Join(dir, "state"), "XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),

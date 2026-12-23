@@ -184,7 +184,6 @@ func TestAForgottenMainsWayOutRunsAsPrintedFromAStateDirectoryHoldingASpace(t *t
 	}
 }
 
-// trackRace runs a function once, just before the first `jj bookmark track` it is asked to run.
 type trackRace struct {
 	*recordingRunner
 	before func()
@@ -390,30 +389,21 @@ func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *test
 	}
 }
 
-// commitOf is the commit id rev names in dir's repository, read without a snapshot.
 func commitOf(t *testing.T, dir, rev string) string {
 	t.Helper()
 	return strings.TrimSpace(runSetup(t, dir, "jj", "log", "-r", rev, "--no-graph", "-T", "commit_id", "--ignore-working-copy"))
 }
 
-// pushRemoteBranch pushes one commit adding file to branch on the bare remote, from a clone of its
-// own: on top of the branch when the remote has it, on the remote's default branch otherwise. It
-// returns the commit's id.
 func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
 	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone to "+branch)
 }
 
-// pushRemoteCommit is pushRemoteBranch with the commit's message chosen by the caller, and env
-// added to the environment of the commit alone, not of the clone or the push.
 func pushRemoteCommit(t *testing.T, remote, branch, file, message string, env ...string) string {
 	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
-	// The probe is a git child like any other here, so it names the clone it reads as its own
-	// working directory as well as with -C, and takes the package's fixture environment, the
-	// home every other fixture and the code under test read.
 	probe := exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "origin/"+branch)
 	probe.Dir = other
 	probe.Env = setupEnvironment()
@@ -431,16 +421,11 @@ func pushRemoteCommit(t *testing.T, remote, branch, file, message string, env ..
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
 
-// pushOrphanBranch pushes branch to the bare remote on a root commit of its own, holding file
-// alone: the branch shares no history with the remote's default branch, as an integration branch
-// a repository carries beside main does. It returns the commit's id.
 func pushOrphanBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
-	// --orphan on `git switch` leaves the index and the working copy empty, where `git checkout
-	// --orphan` would stage the default branch's whole tree for the orphan commit to carry.
 	runSetup(t, other, "git", "switch", "--quiet", "--orphan", branch)
 	if err := os.WriteFile(filepath.Join(other, file), []byte("pushed on a history of its own\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -451,8 +436,6 @@ func pushOrphanBranch(t *testing.T, remote, branch, file string) string {
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
 
-// lostWorkspace is an issue whose workspace pushed its work from the shared clone and was then lost,
-// as a tree whose volume went loses it: forgotten, its directory gone, the clone kept.
 type lostWorkspace struct {
 	run    *recordingRunner
 	req    Request
@@ -461,8 +444,6 @@ type lostWorkspace struct {
 	pushed string
 }
 
-// pushedThenLost provisions legion/WIDGETS-42 on the host's path, commits file there, pushes the
-// bookmark from the shared clone, and loses the workspace.
 func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	t.Helper()
 	run := newLocalRunner(t)
@@ -486,8 +467,6 @@ func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	return lostWorkspace{run: run, req: req, first: first, clone: clone, pushed: pushed}
 }
 
-// refusedBeforeAnything provisions the lost workspace's issue and returns the refusal, failing the
-// test when provisioning succeeds or when it added, tracked, created or registered anything first.
 func (l lostWorkspace) refusedBeforeAnything(t *testing.T, attempt int) string {
 	t.Helper()
 	before := len(l.run.Calls())
@@ -499,8 +478,6 @@ func (l lostWorkspace) refusedBeforeAnything(t *testing.T, attempt int) string {
 	return err.Error()
 }
 
-// nothingProvisioned fails the test when a call after the first before ran `jj workspace add` or
-// starts with also, or when workspace's directory or registration exists; what names the attempt.
 func nothingProvisioned(t *testing.T, run *recordingRunner, before int, workspace Workspace, what string, also ...string) {
 	t.Helper()
 	for _, call := range run.Calls()[before:] {
@@ -563,8 +540,6 @@ func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
 func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	// seedRemote's main is one empty commit, so main carries a file of its own here: a
-	// workspace started from main would hold it, and this one must not.
 	onMain := pushRemoteBranch(t, run.remote, "main", "main.txt")
 	orphan := pushOrphanBranch(t, run.remote, "legion/WIDGETS-42", "integration.txt")
 	req := provisionRequest(t)
@@ -584,9 +559,6 @@ func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T)
 	if local := commitOf(t, working.Dir, `bookmarks(exact:"legion/WIDGETS-42")`); local != orphan {
 		t.Errorf("the local legion/WIDGETS-42 is %q, want the remote's %s", local, orphan)
 	}
-	// What the neighbouring test's fixture cannot be: on the remote, main's tip is no
-	// ancestor of the issue branch. That the two share no commit at all is
-	// pushOrphanBranch's root commit.
 	ancestry := exec.Command("git", "--git-dir="+run.remote, "merge-base", "--is-ancestor", onMain, orphan)
 	ancestry.Dir = req.StateDir
 	ancestry.Env = setupEnvironment()
@@ -620,8 +592,6 @@ func TestProvisionAfterTheMergedBranchIsDeletedStartsFromMain(t *testing.T) {
 	}
 }
 
-// codeSpan is the refusal's backticked command that starts with prefix, failing the test when the
-// refusal names none.
 func codeSpan(t *testing.T, refusal, prefix string) string {
 	t.Helper()
 	spans := strings.Split(refusal, "`")
@@ -634,13 +604,8 @@ func codeSpan(t *testing.T, refusal, prefix string) string {
 	return ""
 }
 
-// githubDelete is how a refusal names deleting an acme/widgets branch on GitHub.
 const githubDelete = "gh api -X DELETE repos/acme/widgets/git/refs/heads/"
 
-// runWayOut runs the refusal's backticked command that starts with prefix through sh, exactly as
-// an operator's shell reads it, but for a `<commit>` placeholder, which becomes commit, and returns
-// it: a path a shell would split fails here as it would there. A GitHub deletion is GitHub's side
-// of it: the ref the command names leaves the remote.
 func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) string {
 	t.Helper()
 	command := strings.ReplaceAll(codeSpan(t, refusal, prefix), "<commit>", commit)
@@ -648,9 +613,6 @@ func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) s
 		runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+ref)
 		return command
 	}
-	// A pending change in the shared clone's own working copy, which a snapshot would record: the
-	// way out, run from an operator's shell, must take none (and so runs no filter the tree
-	// planted there).
 	planted := filepath.Join(l.clone, "way-out-pending.txt")
 	if err := os.WriteFile(planted, []byte("pending\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -666,7 +628,6 @@ func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) s
 	return command
 }
 
-// cloneSnapshots is how many operations in the shared clone's log snapshotted its working copy.
 func cloneSnapshots(t *testing.T, clone string) int {
 	t.Helper()
 	log := runSetup(t, clone, "jj", "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", clone)
@@ -740,10 +701,8 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 		return commitOf(t, l.clone, l.first.Bookmark)
 	}
 	for _, diverge := range []struct {
-		name string
-		// diverges the sides of l's bookmark, returning the commit to keep and the refusal's sides
-		sides func(t *testing.T, l lostWorkspace) (string, string)
-		// fromMain is the refusal's commands, in order, that start from main in this state
+		name     string
+		sides    func(t *testing.T, l lostWorkspace) (string, string)
 		fromMain []string
 	}{
 		{"deleted locally, then origin moved", func(t *testing.T, l lostWorkspace) (string, string) {
@@ -823,12 +782,9 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 		branch := scenario.branch
 		localBranch := `bookmarks(exact:"` + branch + `")`
 		for _, tc := range []struct {
-			name string
-			// unresolve leaves the default branch unresolvable in clone and returns the commits the
-			// refusal names.
+			name      string
 			unresolve func(t *testing.T, run *recordingRunner, clone string) []string
-			// wayOut begins the refusal's way out; "" for a refusal that prints none.
-			wayOut string
+			wayOut    string
 		}{
 			{"absent", func(t *testing.T, run *recordingRunner, clone string) []string {
 				runSetup(t, clone, "git", "--git-dir="+run.remote, "update-ref", "-d", "refs/heads/"+branch)
@@ -941,22 +897,16 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		described []bool
-		setAside  bool
-		// mainDeleted deletes main in the shared clone as well, so main does not resolve: the
-		// provisioning is refused before anything is set aside or logged, and, once main is
-		// restored as the refusal prints, the next one sets the move aside.
+		name        string
+		described   []bool
+		setAside    bool
 		mainDeleted bool
 	}{
 		{"an undescribed child adding only an empty file", []bool{false}, true, false},
 		{"a described child", []bool{true}, false, false},
 		{"an undescribed child on a described one", []bool{true, false}, false, false},
 		{"an undescribed child, with main deleted in the shared clone", []bool{false}, true, true},
-		// Logged in the order the move made them, oldest first.
 		{"two undescribed children", []bool{false, false}, true, false},
-		// A move backwards off the last push adds nothing: an empty move is not set aside, and
-		// the ordinary conflict refusal holds.
 		{"a move backwards, adding no commit", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -980,7 +930,6 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 				if described {
 					runSetup(t, l.clone, "jj", "describe", "-m", "implement: record handoff", "-R", l.clone)
 				}
-				// Read with a snapshot, which records the file: commitOf reads without one.
 				moved = append(moved, strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone)))
 			}
 			target := "@"
@@ -1066,7 +1015,6 @@ func TestProvisionReadsAnUndescribedMoveByItsIDsNotARefNamedWithOne(t *testing.T
 			if err := os.WriteFile(filepath.Join(l.clone, "undescribed.txt"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			// Read with a snapshot, which records the file: commitOf reads without one.
 			moved := strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone))
 			runSetup(t, l.clone, "jj", "bookmark", "set", l.first.Bookmark, "-r", "@", "-R", l.clone)
 			runSetup(t, l.clone, "jj", "new", "main", "-R", l.clone)

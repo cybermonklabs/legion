@@ -158,21 +158,13 @@ func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testi
 	}
 }
 
-// lockProbeOutbox is an outbox over pool whose settle is the workflow engine's, as the daemon's
-// is, so a transaction that settles runs the settle a fact runs.
 func lockProbeOutbox(pool *store.Pool, records record.Store) *outbox {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	return &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
-// lingerEndedTree records root as a done root whose linger at generation 1 has ended and member
-// as its testing child, with member's hand-over fence on that linger. With cancelled, a
-// re-admission has since set the root todo again: the root stands at admitted at generation 2
-// with no linger, and the generation-1 fence is cancelled, as that re-admission cancels it in the
-// transaction that moves the root on (admit's readmit and endTreeGeneration).
 func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root, member string, cancelled bool) {
 	t.Helper()
-	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
 	lingered := time.Now().Add(-time.Hour)
 	ended := record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U",
@@ -202,8 +194,6 @@ func lingerEndedTree(t *testing.T, pool *store.Pool, records record.Store, root,
 	}
 }
 
-// holdFactLock takes the lock every fact applies under in a transaction of the test's own, as a
-// long fact holds it, and rolls that transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
 	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
@@ -217,14 +207,10 @@ func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	return fact
 }
 
-// factLockWaited is whether, within ten seconds, a backend of pool's database waits on an
-// advisory lock: the fact lock is the only one the outbox takes, so a waiter is an outbox
-// transaction queued behind the fact that holds it.
 func factLockWaited(pool *store.Pool) bool {
 	return factLockWaitedWithin(pool, 10*time.Second)
 }
 
-// factLockWaitedWithin is factLockWaited within bound.
 func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
 	return testwait.Holds(bound, 10*time.Millisecond, func() bool {
 		var waiting int
@@ -235,7 +221,6 @@ func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
 	})
 }
 
-// fenceOf is issue's hand-over fence as the record holds it, nil when it has none.
 func fenceOf(t *testing.T, pool *store.Pool, records record.Store, issue string) *record.Handover {
 	t.Helper()
 	var fence *record.Handover
@@ -249,7 +234,6 @@ func fenceOf(t *testing.T, pool *store.Pool, records record.Store, issue string)
 	return fence
 }
 
-// noticesOf is how many notice rows are queued for issue.
 func noticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var notices int
@@ -260,7 +244,6 @@ func noticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	return notices
 }
 
-// outboxRowsOfKindAnywhere is how many rows of kind the outbox holds, of every issue.
 func outboxRowsOfKindAnywhere(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
 	t.Helper()
 	var rows int

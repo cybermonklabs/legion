@@ -16,8 +16,6 @@ import (
 
 const codecSeed = 6532
 
-// codecGen draws values of the workflow types from a fixed seed. The first draws of each primitive
-// walk its edges in order, so the values of every type hold each edge its fields can take.
 type codecGen struct {
 	r                  *rand.Rand
 	nums, texts, lists int
@@ -25,7 +23,6 @@ type codecGen struct {
 
 var codecInt64Edges = []int64{0, 1, -1, 127, 128, math.MaxInt64, math.MinInt64}
 
-// A count of 128 or more takes two varint bytes, and one of 16384 or more three.
 var codecStringEdges = []string{"", "a", "step", "LEG-7/tester", "é", "日本語", "#1", strings.Repeat("x", 127),
 	strings.Repeat("é", 64), strings.Repeat("日本", 50), strings.Repeat("ü", 8200)}
 
@@ -40,8 +37,6 @@ func (g *codecGen) num() int64 {
 	return int64(g.r.Uint64())
 }
 
-// text's walk draws the 16400-byte string once; its random draws leave it out, so that a State of a
-// few hundred strings stays a few kilobytes.
 func (g *codecGen) text() string {
 	if g.texts < len(codecStringEdges) {
 		g.texts++
@@ -52,7 +47,6 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -237,7 +231,6 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
-// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
@@ -324,7 +317,6 @@ func (g *codecGen) refusal() workflow.Refusal {
 	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text(), Unspent: g.flag()}
 }
 
-// codecValues is the zero value and then values drawn from the fixed seed.
 func codecValues[T any](some func(*codecGen) T) []T {
 	g := &codecGen{r: rand.New(rand.NewPCG(codecSeed, 0))}
 	values := make([]T, 200)

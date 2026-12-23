@@ -20,8 +20,6 @@ import (
 
 var probeNow = time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 
-// listener is the Envoy listener's role lookup as the probe reaches it: it answers every request
-// with status and body, and records the path and bearer it was asked with.
 type listener struct {
 	status        int
 	body          string
@@ -42,15 +40,11 @@ func (l *listener) serve(t *testing.T) string {
 	return server.URL
 }
 
-// holder is the listener's live-holder answer (roleGetHandler, packages/envoy/cmd/listener/api.go):
-// last_seen in unix milliseconds.
 func holder(session string, lastSeen time.Time) string {
 	return `{"role":"legion-demo-controller","holder":"` + session +
 		`","title":"controller","dir":"/x","machine_id":"m","capabilities":[],"last_seen":` + strconv.FormatInt(lastSeen.UnixMilli(), 10) + `}`
 }
 
-// lapsed is the listener's 404 for a role whose holder is past the live window, in state
-// (writeRoleHolderError, packages/envoy/cmd/listener/api.go).
 func lapsed(state string) string {
 	return `{"error":"role legion-demo-controller holder ses_ctl lapsed; claim retained","reason":"holder_lapsed","holder":"ses_ctl","holder_state":"` +
 		state + `","last_seen":` + strconv.FormatInt(probeNow.Add(-10*time.Minute).UnixMilli(), 10) + `,"claim_released":false}`
@@ -62,9 +56,6 @@ func newTestProber(url, token string, log *bytes.Buffer) *Prober {
 	})
 }
 
-// cutAnswer serves status with half of body under a Content-Length for the whole of it, then
-// closes the connection, as a reset mid-body reads to the client: the headers, part of the body,
-// then an unexpected end.
 func cutAnswer(t *testing.T, status int, body string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,8 +100,6 @@ func TestProbeSendsNoBearerWithoutAToken(t *testing.T) {
 	}
 }
 
-// presenting stands in for the daemon's broker credential (cipherclient.NewTokenTransport): it
-// sets the Authorization every request it carries must have.
 type presenting string
 
 func (p presenting) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -265,7 +254,6 @@ func TestProbeIsUnknown(t *testing.T) {
 	}
 	t.Run("the listener is unreachable", func(t *testing.T) {
 		var log bytes.Buffer
-		// A port the test holds and nothing listens on: every dial to it is refused.
 		url := "http://" + testport.Refused(t)
 		if got := newTestProber(url, "envoy-bearer", &log).Probe(context.Background(), "ses_ctl"); got != Unknown {
 			t.Fatalf("Probe = %s, want unknown", got)
@@ -301,11 +289,9 @@ func TestProbeLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 			if want := `url="` + redact.URL(envoyURL) + `/v1/roles/`; !strings.Contains(log.String(), want) {
 				t.Errorf("%s: the log %q does not name the lookup as %s", name, log.String(), want)
 			}
-			// Both made-up credentials begin with this, so it catches either.
 			if strings.Contains(log.String(), "madeUpEnvoy") {
 				t.Errorf("%s: the log names the credential: %s", name, log.String())
 			}
-			// The quoted userinfo's user name, legion, is no part of the check above.
 			if userName, _, _ := strings.Cut(user, ":"); strings.Contains(log.String(), "://"+userName) {
 				t.Errorf("%s: the log names the URL's user name: %s", name, log.String())
 			}
@@ -319,8 +305,6 @@ func TestProbeLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	if strings.Contains(tailLog.String(), "madeUpEnvoyTail") || !strings.Contains(tailLog.String(), "unreachable") {
 		t.Errorf("a password holding an @: the log %q names the password's tail, or not the unreachable listener", tailLog.String())
 	}
-	// A tail that is not ASCII is dialed by its ASCII form (`xn--…`, its ASCII letters kept and
-	// lower-cased), which the resolver's error names: the error is not printed.
 	var asciiLog bytes.Buffer
 	asciiURL := "http://legion:p" + "@sswmadeuptail0123\u00f6rd.invalid"
 	if got := newTestProber(asciiURL, "envoy-bearer", &asciiLog).Probe(context.Background(), "ses_ctl"); got != Unknown {
@@ -329,8 +313,6 @@ func TestProbeLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	if lower := strings.ToLower(asciiLog.String()); strings.Contains(lower, "madeuptail") || strings.Contains(lower, "xn--") {
 		t.Errorf("a password holding an @ and a tail that is not ASCII: the log %q names the password's tail", asciiLog.String())
 	}
-	// A password whose part after its "@" ends in ":<digits>" leaves them where the port goes, and
-	// the dialer's refusal of an out-of-range port quotes them: the error is not printed.
 	var portLog bytes.Buffer
 	portURL := "http://legion:p" + "@madeuptail0123.invalid:98765432"
 	if got := newTestProber(portURL, "envoy-bearer", &portLog).Probe(context.Background(), "ses_ctl"); got != Unknown {

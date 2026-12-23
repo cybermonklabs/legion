@@ -11,8 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// testPGDiskOptions are goldenOptions for a deployment that serves the pod's own test database,
-// with its disk sized where disk is not "" (runtime.kubernetes.test_postgres_disk).
 func testPGDiskOptions(disk string) Options {
 	opts := goldenOptions()
 	opts.TestPostgres = true
@@ -23,8 +21,6 @@ func testPGDiskOptions(disk string) Options {
 	return opts
 }
 
-// testPGVolumes are the pod's volumes named testpg: one where the pod runs the test database,
-// none where it does not.
 func testPGVolumes(pod corev1.PodSpec) []corev1.Volume {
 	var found []corev1.Volume
 	for _, v := range pod.Volumes {
@@ -35,8 +31,6 @@ func testPGVolumes(pod corev1.PodSpec) []corev1.Volume {
 	return found
 }
 
-// testPGFlags reports whether the roles container's command carries --test-postgres, and
-// whether --test-postgres-disk follows it.
 func testPGFlags(c corev1.Container) (serves, disk bool) {
 	at := slices.Index(c.Command, "--test-postgres")
 	return at >= 0, at >= 0 && at+1 < len(c.Command) && c.Command[at+1] == "--test-postgres-disk"

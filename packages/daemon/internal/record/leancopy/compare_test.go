@@ -26,12 +26,8 @@ func requireLean(tb testing.TB) {
 	}
 }
 
-// closeWaitOf is a Go judge the comparison holds to the close's Lean judge (Rules.closeWaitOf):
-// record.CloseWaitOf, or a planted fault of it.
 type closeWaitOf func(record.CloseFacts) record.CloseWait
 
-// compareWithLean has the Lean judge judge f, and returns an error that names both answers where
-// the Lean wait or its done differs from judge's.
 func compareWithLean(judge closeWaitOf, f record.CloseFacts) (record.CloseWait, error) {
 	facts := EncodeFacts(f)
 	want := judge(f)
@@ -55,8 +51,6 @@ func compareWithLean(judge closeWaitOf, f record.CloseFacts) (record.CloseWait, 
 	return want, nil
 }
 
-// closeCase is a named fact the comparison judges beside the generated ones, with the Go answer
-// that makes it the case it names.
 type closeCase struct {
 	name  string
 	facts record.CloseFacts
@@ -75,8 +69,6 @@ func caseCheck(id, when string, stands dispatch.PassStands, bases ...dispatch.Ch
 	return dispatch.CheckBlock{BlockID: id, When: when, ComparedWith: bases, PassStands: stands}
 }
 
-// caseFacts is an issue merged as m7 into main of o/r, entered in generation 3, read after its entry
-// in that generation with the answer a.
 func caseFacts(a record.CheckReadAnswer, change func(*record.CloseFacts)) record.CloseFacts {
 	f := record.CloseFacts{Repo: "o/r", Merge: caseMerge, Entered: caseEntered, EnteredGeneration: 3, Generation: 3,
 		Read: &record.CheckRead{Issue: "LEG-1", Generation: 3, ReadAt: caseReadAt, Answer: marshal(a)}}
@@ -310,14 +302,6 @@ type genSeedPlan struct {
 	plant    bool
 }
 
-// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION name:
-// cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base from its
-// run's clock and a time to run for (a count, where one is given, reproduces such a run). A run
-// compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION together are
-// an error, as is a duration of zero or less: zero would read as no duration, and a negative one
-// would never end the run.
-// LEANCOMPARE_PLANT=1 compares the first seed against plantedCloseWaitOf, so a run that plants it
-// must report that seed.
 func seedPlan() (genSeedPlan, error) {
 	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
 	plan := genSeedPlan{base: genSeedBase, count: genSeedCount, fixed: !plant, plant: plant}
@@ -351,10 +335,6 @@ func seedPlan() (genSeedPlan, error) {
 	return plan, nil
 }
 
-// plantedCloseWaitOf is record.CloseWaitOf with one difference planted: its read marked the other
-// way, which the copy never answers for the same facts. It is the control of a run that sets
-// LEANCOMPARE_PLANT=1: that run must report the seed it planted it at, or the comparison could not
-// see a difference.
 func plantedCloseWaitOf(f record.CloseFacts) record.CloseWait {
 	w := record.CloseWaitOf(f)
 	w.Unread = !w.Unread
@@ -373,8 +353,6 @@ func recordFailure(path string, seed uint64) error {
 	return cmp.Or(err, f.Close())
 }
 
-// reached names what a judged fact shows of the close's rules, so the fixed seeds can be held to
-// reach each of them.
 func reached(seen map[string]bool, f record.CloseFacts, w record.CloseWait) {
 	mark := func(name string, ok bool) {
 		if ok {
@@ -490,8 +468,6 @@ func TestCloseWaitAgreesWithLean(t *testing.T) {
 			seeds++
 		}
 		t.Logf("compared %d generated facts from seed %d, %d of them done, in %s", seeds, plan.base, done, time.Since(began))
-		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
-		// fixed-seed test).
 		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 		if seeds == 0 {
 			t.Fatal("UNKNOWN: no generated fact was compared")
@@ -511,8 +487,6 @@ func TestCloseWaitAgreesWithLean(t *testing.T) {
 	})
 }
 
-// dropsUnknown is CloseWaitOf with a filter that leaves out each check of unknown state, the Go
-// form of the Lean planted fault Faults/DropsUnknown.
 func dropsUnknown(f record.CloseFacts) record.CloseWait {
 	w := record.CloseWaitOf(f)
 	w.Checks = slices.DeleteFunc(slices.Clone(w.Checks), func(c record.CheckWait) bool { return c.State == record.CheckStateUnknown })
@@ -542,8 +516,6 @@ func TestCloseWaitAgreesWithLean_PlantedFault(t *testing.T) {
 	})
 }
 
-// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzCloseWaitAgreesWithLean holds
-// too.
 var fuzzSeeds = []uint64{6532, 6533, 6534, 6535}
 
 func FuzzCloseWaitAgreesWithLean(f *testing.F) {

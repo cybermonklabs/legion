@@ -30,14 +30,10 @@ type LaunchRead struct {
 
 // StartTotals is what a step's start read of its agent.
 type StartTotals struct {
-	// Generation is the agent claim's generation at the start.
-	Generation uint64 `json:"generation"`
-	// Live says the claim recorded a process at that generation.
-	Live bool `json:"live"`
-	// Read is the read the start used. It is nil for a live launch with no usable read.
-	Read *LaunchRead `json:"read,omitempty"`
-	// FromZero is the first generation whose launch counts from zero (AgentLaunches.StartTotals).
-	FromZero uint64 `json:"fromZero"`
+	Generation uint64      `json:"generation"`
+	Live       bool        `json:"live"`
+	Read       *LaunchRead `json:"read,omitempty"`
+	FromZero   uint64      `json:"fromZero"`
 }
 
 // Launch is one launch row of a claim: its generation, the newest read a step used, the final
@@ -52,13 +48,9 @@ type Launch struct {
 
 // AgentLaunches is what the store holds of one agent claim's launches.
 type AgentLaunches struct {
-	// Generation is the claim's generation now.
 	Generation uint64
-	// Live says the claim records a process now: its row holds a locator.
-	Live bool
-	// Launches is each launch row of the claim the read asked for, by generation: from a generation
-	// on (Postgres.AgentLaunches), or at its generation now alone (Postgres.AgentLaunchNow).
-	Launches []Launch
+	Live       bool
+	Launches   []Launch
 }
 
 // At is the launch row of generation among a's, nil for none.
@@ -119,8 +111,6 @@ func (s *Postgres) AgentLaunchNow(ctx context.Context, tx pgx.Tx, agent claim.To
 	return launches, nil
 }
 
-// agentNow is the claim agent's generation now and whether its row records a process, with no
-// launch row: generation 0 and no process for a claim the store does not hold.
 func agentNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches, error) {
 	var launches AgentLaunches
 	var generation int64
@@ -132,7 +122,6 @@ func agentNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches,
 	return launches, nil
 }
 
-// launchRows is each launch row of agent from generation from to generation to, by generation.
 func launchRows(ctx context.Context, tx pgx.Tx, agent claim.Token, from, to int64) ([]Launch, error) {
 	rows, err := tx.Query(ctx, `select generation, newest, final, coalesce(role_profile, '') from claim_launches
 		where claim = $1 and generation between $2 and $3 order by generation`, string(agent), from, to)
@@ -163,7 +152,6 @@ func launchRows(ctx context.Context, tx pgx.Tx, agent claim.Token, from, to int6
 	return launches, nil
 }
 
-// launchReadOf is the read a launch column holds, nil for SQL null.
 func launchReadOf(column []byte) (*LaunchRead, error) {
 	if column == nil {
 		return nil, nil
@@ -214,10 +202,6 @@ func (s *Postgres) KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, fina
 		where claim_launches.final is null`)
 }
 
-// keepLaunchRead writes read into column of the launch key's row, inserting the row where it is
-// missing with profile as its role profile (null for ""). Where the row stands, onConflict decides
-// whether read replaces what column holds, and its profile stays as the statement that added the
-// row wrote it.
 func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead, profile, column, onConflict string) error {
 	if key.Generation == 0 || key.Generation > math.MaxInt64 {
 		return fmt.Errorf("keep the %s totals of %s: generation %d names no launch", column, key.Claim, key.Generation)

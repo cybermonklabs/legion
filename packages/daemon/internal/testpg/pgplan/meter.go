@@ -89,18 +89,12 @@ func (f Form) String() string {
 
 // Measurement is one measured execution of a statement in one plan form.
 type Measurement struct {
-	Form Form
-	// Plan is the plan's one "Plan" node, analyzed with BUFFERS.
-	Plan json.RawMessage
-	// RowsRead and HeapRowsFetched are the counters' exact counts of the relation (the package
-	// comment).
+	Form                      Form
+	Plan                      json.RawMessage
 	RowsRead, HeapRowsFetched int64
-	// Workers is the workers the execution launched; Isolated whether it ran under the lock with
-	// no backend connected that can move the counters (otherBackends).
-	Workers  int64
-	Isolated bool
-	// ExecutionTime is the plan's Execution Time, in milliseconds.
-	ExecutionTime float64
+	Workers                   int64
+	Isolated                  bool
+	ExecutionTime             float64
 }
 
 // Statement is one statement a store method sent that reads the relation, with the arguments it
@@ -126,26 +120,18 @@ func WritesOn(open func(testing.TB) *pgxpool.Pool) Option {
 // Meter measures each statement that reads its relation. It is a pgx.QueryTracer: set it on a
 // pool's ConnConfig.Tracer before the pool connects, and build the store on that pool.
 type Meter struct {
-	t        testing.TB
-	relation string
-	writesOn func(testing.TB) *pgxpool.Pool
-	// readsPattern and writesPattern match a statement that reads the relation and one that
-	// writes it (reads, writes), compiled once in New.
+	t                           testing.TB
+	relation                    string
+	writesOn                    func(testing.TB) *pgxpool.Pool
 	readsPattern, writesPattern *regexp.Regexp
 
-	mu         sync.Mutex
-	measuring  bool
-	seq        int
-	statements []*Statement
-	// forwarded is each statement the store's open transaction sent so far, which a write's
-	// measurement replays; begin starts it again.
-	forwarded []sentStatement
-	nonHOT    map[string]int
-	// betweenSamples runs between the first sample and the measured execution: pgplan's own tests
-	// connect another backend there.
-	betweenSamples func(context.Context)
-	// afterCacheFilled runs after the plan-only EXPLAIN that fills the plan cache and before the
-	// first sample: pgplan's own tests make the cached plan invalid there.
+	mu               sync.Mutex
+	measuring        bool
+	seq              int
+	statements       []*Statement
+	forwarded        []sentStatement
+	nonHOT           map[string]int
+	betweenSamples   func(context.Context)
 	afterCacheFilled func(context.Context, queryer)
 }
 
@@ -234,9 +220,6 @@ func (m *Meter) NonHOTWrites(token string) int {
 	return m.nonHOT[token]
 }
 
-// reads matches a statement in which the relation is read or written: in a from, join, using or
-// update clause, a comma list of one, or the target of insert into. A longer name that begins with
-// the relation's (claim_sessions, claims_x) does not match.
 func (m *Meter) reads(sql string) bool {
 	return m.readsPattern.MatchString(sql)
 }
@@ -245,8 +228,6 @@ func (m *Meter) writes(sql string) bool {
 	return m.writesPattern.MatchString(sql)
 }
 
-// startsTransaction and endsTransaction match the statements that begin or end the store's
-// transaction, which bound what a write's measurement replays.
 var (
 	startsTransaction = regexp.MustCompile(`(?i)^\s*(begin|start\s+transaction)\b`)
 	endsTransaction   = regexp.MustCompile(`(?i)^\s*(commit|rollback|end|abort)\b`)
@@ -255,7 +236,6 @@ var (
 
 type traceKey struct{}
 
-// pendingWrite is a forwarded write of the relation whose HOT count the Meter reads at its end.
 type pendingWrite struct {
 	token          string
 	updated, hot   int64
@@ -305,7 +285,6 @@ func (m *Meter) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 	m.after(ctx, conn, pending, data.Err)
 }
 
-// before measures sql where it reads the relation and answers what after needs.
 func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, args []any) *pendingWrite {
 	pending := &pendingWrite{sql: sql, args: args, recordForwards: true}
 	switch {
@@ -341,8 +320,6 @@ func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, 
 	for _, form := range []Form{Generic, Custom} {
 		measured, err := m.measureOn(ctx, q, status == 'T', sql, args, form, nil)
 		if err != nil {
-			// The arguments are left out by value: a store call's arguments can carry what a
-			// request's headers gave it, such as a session's secret.
 			m.t.Errorf("pgplan: measure the %s plan of\n%s\nwith %d arguments: %v", form, sql, len(args), err)
 			continue
 		}
@@ -351,8 +328,6 @@ func (m *Meter) before(ctx context.Context, q queryer, status byte, sql string, 
 	return pending
 }
 
-// after records a forwarded statement for a later write's replay and, for a write of the
-// relation, whether it was HOT.
 func (m *Meter) after(ctx context.Context, q queryer, pending *pendingWrite, sent error) {
 	if sent != nil {
 		return
@@ -373,8 +348,6 @@ func (m *Meter) after(ctx context.Context, q queryer, pending *pendingWrite, sen
 	}
 }
 
-// measureWrite measures each plan form of a write of the relation on a copy of the seeded template
-// of its own, in a transaction that first replays what the store's transaction sent so far.
 func (m *Meter) measureWrite(ctx context.Context, statement *Statement) {
 	if m.writesOn == nil {
 		m.t.Errorf("pgplan: a write of %s has nowhere to be measured (WritesOn):\n%s", m.relation, statement.SQL)
@@ -413,16 +386,12 @@ func (m *Meter) measureWriteForm(ctx context.Context, replay []sentStatement, st
 	return m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
 }
 
-// queryer is what a measurement sends its statements through: the store's own connection (in the
-// tracer) or its transaction (Tx).
 type queryer interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// counters is one sample of the relation's counters: this transaction's (xact) and the shared,
-// cumulative ones.
 type counters struct {
 	returned, fetched, searches                   int64
 	sharedReturned, sharedFetched, sharedSearches int64
@@ -451,19 +420,12 @@ func sample(ctx context.Context, q queryer, relation string) (counters, error) {
 	return c, nil
 }
 
-// updateCounts is this transaction's count of updated rows of relation and of those that were HOT.
 func updateCounts(ctx context.Context, q queryer, relation string) (updated, hot int64, err error) {
 	err = q.QueryRow(ctx, "select pg_stat_get_xact_tuples_updated($1::regclass), pg_stat_get_xact_tuples_hot_updated($1::regclass)",
 		relation).Scan(&updated, &hot)
 	return updated, hot, err
 }
 
-// otherBackends names each backend connected to this database but this one and its autovacuum
-// workers, as pg_stat_activity gives it after its snapshot is cleared: each backend that can move
-// the relation's shared counters. A client's backend or a background worker is named. An
-// autovacuum worker is left out: its vacuum and analyze of the relation move none of the counters
-// the Meter reads, and while the Meter holds its access exclusive lock on the relation no
-// autovacuum works on it.
 func otherBackends(ctx context.Context, q queryer) ([]string, error) {
 	if _, err := q.Exec(ctx, "select pg_stat_clear_snapshot()", pgx.QueryExecModeSimpleProtocol); err != nil {
 		return nil, err
@@ -478,7 +440,6 @@ func otherBackends(ctx context.Context, q queryer) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// indexesOf is the name of every index of relation.
 func indexesOf(ctx context.Context, q queryer, relation string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, "select c.relname::text from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = $1::regclass", relation)
 	if err != nil {
@@ -495,10 +456,8 @@ func indexesOf(ctx context.Context, q queryer, relation string) (map[string]bool
 	return indexes, nil
 }
 
-// placeholder matches a statement's parameter.
 var placeholder = regexp.MustCompile(`\$(\d+)`)
 
-// withLiterals is sql with each parameter written as its literal.
 func withLiterals(sql string, literals []string) string {
 	return placeholder.ReplaceAllStringFunc(sql, func(found string) string {
 		n, err := strconv.Atoi(found[1:])
@@ -509,9 +468,6 @@ func withLiterals(sql string, literals []string) string {
 	})
 }
 
-// measureOn measures one plan form of sql with args on q: in a savepoint where q is inside a
-// transaction (inTx), else in a transaction of its own; either is rolled back. Each setting is
-// local to that transaction or savepoint and ends when it is rolled back.
 func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string, args []any, form Form, settings map[string]string) (measured Measurement, err error) {
 	measured.Form = form
 	m.mu.Lock()
@@ -549,13 +505,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 			return measured, fmt.Errorf("set local %s: %w", name, err)
 		}
 	}
-	// A test's planner settings reach every statement of its transaction, so under forced parallel
-	// plans each read of countersSQL would run two Gathers and indexesOf one, each with workers
-	// from the server's one pool, which the measured statement and every other client draw from
-	// too. So every statement but the measured statement's plan and run gets
-	// max_parallel_workers_per_gather = 0, and those two get the value the transaction held, each
-	// local to the measurement like every setting here. SHOW is a utility statement and set_config
-	// is parallel unsafe, so neither of the two statements that do this plans a worker of its own.
 	var perGather string
 	if err := q.QueryRow(ctx, "show max_parallel_workers_per_gather", simple).Scan(&perGather); err != nil {
 		return measured, fmt.Errorf("read max_parallel_workers_per_gather: %w", err)
@@ -566,8 +515,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 		}
 		return nil
 	}
-	// asMeasured runs send, which plans or runs the measured statement, under the transaction's own
-	// max_parallel_workers_per_gather, and the Meter's statements after it serially again.
 	asMeasured := func(send func() error) error {
 		if err := workersPerGather(perGather); err != nil {
 			return err
@@ -602,9 +549,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	if _, err := q.Exec(ctx, "set local stats_fetch_consistency = none", simple); err != nil {
 		return measured, err
 	}
-	// A parallel execution's counts take the shared counters, which count every backend's reads:
-	// where no backend that can move them is connected (otherBackends, which leaves autovacuum
-	// workers out), the lock keeps one that connects later off the relation until the last sample.
 	others, err := otherBackends(ctx, q)
 	if err != nil {
 		return measured, fmt.Errorf("read pg_stat_activity: %w", err)

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// factsGen draws record.CloseFacts from one seed. Its values are few, so that two fields compare
-// equal often: repositories that differ only in case, in a `.git` suffix, in blanks or in a Kelvin
-// sign that folds to k; commits that differ only in case; times around one entry into verifying.
-// Half the facts start from a coherent issue whose close waits for nothing and change up to three
-// of its terms, so that the comparison reaches done waits and each term that holds one. Every Go
-// field the copy does not carry is drawn too, so a read of one would show as a disagreement.
 type factsGen struct{ r *rand.Rand }
 
 func newFactsGen(seed uint64) *factsGen { return &factsGen{r: rand.New(rand.NewPCG(seed, 6532))} }
@@ -189,13 +183,10 @@ func (g *factsGen) defect() record.Defect {
 		CarriedTask: pick(g, genTexts...)}
 }
 
-// told is a told mark of up to two block ids.
 func (g *factsGen) told() []string {
 	return some(g, 2, func() string { return pick(g, "c1", "c2", "c3", "c9") })
 }
 
-// facts draws one CloseFacts: anything the types hold, or a coherent issue with up to three terms
-// changed.
 func (g *factsGen) facts() record.CloseFacts {
 	if g.chance(2) {
 		return g.coherent()
@@ -217,10 +208,6 @@ func (g *factsGen) facts() record.CloseFacts {
 	return f
 }
 
-// coherent is an issue merged as m1 (head h1) into main of o/r, whose newest read after its entry
-// passes an after_merge, a default_branch and a before_merge check, whose approved checks stand,
-// and whose production check of the newest merge closed as recorded, with up to three terms
-// changed.
 func (g *factsGen) coherent() record.CloseFacts {
 	merge := record.Merge{Number: 1, Head: "h1", SHA: "m1", Base: "main", Repo: "o/r", MergedAt: time.Unix(1, 0)}
 	yes := dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r1"}, Commit: "m1"}
@@ -296,13 +283,9 @@ func (g *factsGen) coherent() record.CloseFacts {
 		case 17:
 			readGeneration = uint64(g.r.IntN(3))
 		case 18:
-			// An approved check Dispatch's answer leaves out, the owner told of it or not: the listed
-			// c1 is renamed to a block no version holds.
 			answer.Results.Checks[0].BlockID = "c0"
 			f.Told = pick(g, nil, []string{"c1"}, []string{"c2"})
 		case 19:
-			// A next change followed pull request 1, and pull request 2 merged since: its result-triggered
-			// assessment of 1 is replaced, unless it names another repository or no relook.
 			f.Merge = record.Merge{Number: 2, Head: "h2", SHA: "m2", Base: "main", Repo: "o/r", MergedAt: time.Unix(1, 0)}
 			f.NextChangeFollows, f.NextChangeFollowsRepo = 1, pick(g, "o/r", "O/R", "x/y")
 			for i := range answer.Results.Checks[:2] {
@@ -315,7 +298,6 @@ func (g *factsGen) coherent() record.CloseFacts {
 			f.Production = []record.ProductionCheck{{Repo: "o/r", Number: 2, MergeSHA: "m2", ClosedAt: &closed, Outcome: record.CheckRecorded, Generation: 2},
 				{Repo: pick(g, "o/r", "x/y"), Number: 1, MergeSHA: "m1", Generation: 2, RelookSeq: int64(pick(g, 0, 1))}}
 		case 20:
-			// An open check reason of a check the read lists and passes, or of one it does not list.
 			f.Defects = []record.Defect{{ID: 5, Kind: record.DefectKindCheck, Check: pick(g, "c1", "c9")}}
 		case 21:
 			basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h9", Merged: g.chance(2)}
@@ -331,8 +313,6 @@ func (g *factsGen) coherent() record.CloseFacts {
 	if g.chance(8) {
 		f.Read.ReadAt = g.time()
 	}
-	// A task's passed head that no merged head holds (LEGION 2026-12-18 15:49Z), drawn last so every
-	// earlier draw of a seed is as it was.
 	if g.chance(4) {
 		f.Unmerged = []record.UnmergedHead{{Task: "t", Head: pick(g, "h1", "h2")}}
 	}

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// writeSession writes a session file at path, its parents made, last modified at.
 func writeSession(t *testing.T, path string, at time.Time) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -30,8 +29,6 @@ func writeSession(t *testing.T, path string, at time.Time) {
 	}
 }
 
-// podSession is a session file as a pod records it: under the worker image's home and profile
-// (HOME=/home/legion, OMP_PROFILE=legion), in the folder named for the pod's working directory.
 const podSession = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-acme-widgets-legion-43--/2026-10-20T10-00-00-000Z_ses-abc.jsonl"
 
 // A resume continues the recorded session where it is: the recorded path itself when it is there,
@@ -306,10 +303,6 @@ func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 	})
 
 	t.Run("the recorded path itself, in a folder it may not enter", func(t *testing.T) {
-		// A recorded path this user may not even stat holds no session this user's Oh My Pi
-		// could resume, so it is skipped as a folder it cannot read is and the search goes on
-		// through the folders: a file neither the daemon nor the pane user reads would
-		// otherwise fail every launch of the claim.
 		shut := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--")
 		if err := os.MkdirAll(shut, 0o700); err != nil {
 			t.Fatal(err)
@@ -338,15 +331,10 @@ func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 	})
 }
 
-// denied is how a search's skipped list names path, a folder it may not read or a file it may not
-// check: permission denied.
 func denied(path string) string {
 	return path + ": " + syscall.EACCES.Error()
 }
 
-// unreadable takes every permission off path, a directory or a file, until the test's cleanup
-// gives them back, so the test's temporary directory can still be removed. A test that runs as
-// root opens path all the same, and so would prove nothing: it fails rather than pass on that.
 func unreadable(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Chmod(path, 0); err != nil {
@@ -419,10 +407,8 @@ func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *test
 	})
 }
 
-// errNoHome is why unresolvedSessions resolves no sessions directory.
 var errNoHome = errors.New("no home to resolve under")
 
-// unresolvedSessions is an Oh My Pi launch whose sessions directory cannot be resolved.
 type unresolvedSessions struct{ Launcher }
 
 func (unresolvedSessions) SessionsDir(runtime.SpawnSpec, Host, map[string]string, string) (string, error) {
@@ -475,14 +461,10 @@ func TestThePanesOwnDataDirectories(t *testing.T) {
 	})
 }
 
-// paneDirs is the one sessions directory a launch searches where the pane's own is the only one
-// (resumeDirs.searched): the daemons whose panes never kept sessions anywhere else search it
-// alone.
 func paneDirs(dir string) []paneuser.SearchedDir {
 	return []paneuser.SearchedDir{{Dir: dir, What: thePanesOwnSessions}}
 }
 
-// searchedPaths is the path of each sessions directory a search looked in, in the order searched.
 func searchedPaths(searched []paneuser.SearchedDir) []string {
 	paths := make([]string, len(searched))
 	for i, dir := range searched {

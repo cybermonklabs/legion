@@ -14,33 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// removeTaskCopy removes the working copy of a task that a later version of the plan of the row's
-// issue removed (record.TaskCopyRemove): the jj workspace on the task's branch beside the issue's
-// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Four fences
-// come first.
-//
-// A runtime that provisions each claim's workspace in its pod made the copy on the issue's pod
-// disk, which the daemon does not reach: the row finishes without acting, as removeWorkspace does,
-// and the copy goes with that disk.
-//
-// A task of the plan the issue runs now that holds the branch (record.StoredPlan.TaskOfBranch)
-// works in that copy: a generation gives a name to one task, but a later generation gives the
-// names of an earlier one again, so a late row finishes without acting.
-//
-// The process of the removed task's step may still work in the copy: the row waits while a
-// step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
-// outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
-// issue's later rows back. It waits too while a claim of the issue that is not retired holds a
-// pending delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, and its
-// task offers its role `legion working-copy`, which makes the copy again where it is gone. The
-// claims of the issue are told from the claim each machine last published
-// (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision another issue's
-// claim has in flight holds no removal; only theirs is read whole (supervise.Machine.Claim), which
-// waits out a decision of its own in flight.
-//
-// The removal takes the issue's turn, then the clone's store lock, which a role's `legion
-// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock),
-// as removeWorkspace takes them. A copy that is not there is removed as nothing (workspace.Remove).
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
@@ -67,8 +40,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
 	}
 	if stored != nil {
-		// The copy is of the issue's own repository: GitHub's spelling of it, or the record's own for
-		// a record written before it carried GitHub's, as TaskOfBranch reads the issue's repository.
 		own := issue.GitHubRepo
 		if own == "" {
 			own = issue.Repo

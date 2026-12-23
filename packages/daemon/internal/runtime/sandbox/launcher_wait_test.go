@@ -17,27 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// initializing is a pod's status while workspace-init runs.
 func initializing(p *corev1.Pod) {
 	p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{
 		{Name: initContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
 	}}
 }
 
-// pulling is a pod's status before workspace-init has started: an image pull.
 func pulling(p *corev1.Pod) {
 	p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{
 		{Name: initContainer, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}},
 	}}
 }
 
-// unstartedNode is the node a pod that never started is scheduled on (notReadyToStart).
 const unstartedNode = "ip-192-0-2-9"
 
-// notReadyToStart is a pod's status on a node that has not made it ready to start its containers,
-// as a node that cannot surface the pod's new disk leaves it (FailedMount): scheduled there,
-// PodReadyToStartContainers False, and its init containers waiting, each condition written at
-// reported.
 func notReadyToStart(reported time.Time) func(*corev1.Pod) {
 	return func(p *corev1.Pod) {
 		pulling(p)
@@ -51,9 +44,6 @@ func notReadyToStart(reported time.Time) func(*corev1.Pod) {
 	}
 }
 
-// pendingPod waits, as long as a loaded machine needs, for the pod named name that the launch
-// under test makes, sets its status with status, and returns when it first saw the pod: the wait
-// for the pod's launcher begins once the runtime's store holds it, so no earlier.
 func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 	g.t.Helper()
 	testwait.Eventually(g.t, "the new Pending pod", func() bool { return g.pod(name) != nil })
@@ -110,23 +100,15 @@ func TestAPodNotReadyToStartHasNeverStartedOnceCreatedPastTheBoundAndScheduledPa
 	now := time.Date(2026, 11, 17, 15, 8, 0, 0, time.UTC)
 	bound, short := 10*time.Minute, 90*time.Second
 	waited := 15 * time.Minute
-	// undated stands for a time the pod does not carry: its creation or a condition's, unknown.
 	const undated time.Duration = -1
 	for _, tc := range []struct {
-		name  string
-		phase corev1.PodPhase
-		// bound is the bound the row is judged against, the 10 min one where it is 0.
-		bound time.Duration
-		// created is how long ago the pod was created, scheduledAgo how long ago PodScheduled took
-		// its status, and readyAgo how long ago PodReadyToStartContainers did, each undated where
-		// that time is unknown. scheduled and ready are the two conditions' statuses, "" for a
-		// condition the pod does not carry.
+		name                            string
+		phase                           corev1.PodPhase
+		bound                           time.Duration
 		created, scheduledAgo, readyAgo time.Duration
 		scheduled, ready                corev1.ConditionStatus
-		// unstarted is the pod's age as neverStarted counts it, 0 for a pod it does not judge. The
-		// scheduling age it counts is scheduledAgo for every pod it judges, and 0 for the others.
-		unstarted time.Duration
-		never     bool
+		unstarted                       time.Duration
+		never                           bool
 	}{
 		{name: "a pod with no conditions", created: time.Hour},
 		{name: "a pod not scheduled", created: time.Hour, scheduledAgo: time.Hour, readyAgo: time.Hour,
@@ -225,13 +207,8 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 	const said = neverStartedWarning
 	boot := testOptions().BootTimeout
 	for _, tc := range []struct {
-		name string
-		// reported is how long after the pod appeared its node wrote its conditions, and aged how
-		// far the clock has moved since the pod appeared when the next try starts.
-		reported, aged time.Duration
-		// scheduledBefore, for a pod that waited unscheduled through the first try, is how long
-		// before the next try its node got it and wrote its conditions; 0 for a pod its node got
-		// at once.
+		name            string
+		reported, aged  time.Duration
 		scheduledBefore time.Duration
 		replaces        bool
 	}{
@@ -396,21 +373,14 @@ func TestALaunchCountsItsProvisioningBoundFromTheFirstInitContainer(t *testing.T
 	g.launchProvisioningUntil(clocktest.New(rigNow), workerSpec(t), g.r.bootTimeout, time.Second, 5500*time.Millisecond)
 }
 
-// fakeClockLaunch is a launch started on a goroutine of its own on a rig whose runtime waits on fc,
-// its pod pulling its image: began is the moment its wait for its role launcher began, and result
-// receives what the launch returns.
 type fakeClockLaunch struct {
 	name   string
 	began  time.Time
 	result chan error
 }
 
-// ended reports whether the launch has returned.
 func (l *fakeClockLaunch) ended() bool { return len(l.result) > 0 }
 
-// launchOnFakeClock has g's runtime wait on fc, starts a launch of spec, puts its pod in its image
-// pull, and returns once the launch waits for its role launcher (launcherWaitBegun), given start,
-// the pod's start bound.
 func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, start time.Duration) *fakeClockLaunch {
 	g.t.Helper()
 	g.r.clock = fc
@@ -421,10 +391,6 @@ func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, star
 	return l
 }
 
-// launchProvisioningUntil launches spec on fc (launchOnFakeClock), its pod pulling its image until
-// provisionAt into the launch's wait for its role launcher and in workspace-init from then, and
-// connects the launcher at connectAt: it fails the test unless the launch still waits then and
-// starts the role once the launcher has connected.
 func (g *rig) launchProvisioningUntil(fc *clocktest.Fake, spec runtime.SpawnSpec, start, provisionAt, connectAt time.Duration) {
 	g.t.Helper()
 	l := g.launchOnFakeClock(fc, spec, start)
@@ -440,10 +406,6 @@ func (g *rig) launchProvisioningUntil(fc *clocktest.Fake, spec runtime.SpawnSpec
 	}
 }
 
-// launcherWaitBegun waits until the launch under test is in its wait for its role launcher
-// (awaitRoleLauncher) on fc, the clock its rig's runtime waits on, and returns the moment the wait
-// began: fc stands still until the test moves it, and the wait's backstop (launcherBackstop), given
-// start, the pod's start bound, is the one deadline that far past it.
 func (g *rig) launcherWaitBegun(fc *clocktest.Fake, start time.Duration) time.Time {
 	g.t.Helper()
 	began := fc.Now()
@@ -451,8 +413,6 @@ func (g *rig) launcherWaitBegun(fc *clocktest.Fake, start time.Duration) time.Ti
 	return began
 }
 
-// stepTo moves fc one recheck at a time (step) until it stands at at, or the wait under test is
-// over. at must lie a whole number of rechecks ahead: step moves by recheckInterval only.
 func (g *rig) stepTo(fc *clocktest.Fake, at time.Time, ended func() bool) {
 	g.t.Helper()
 	if ahead := at.Sub(fc.Now()); ahead < 0 || ahead%recheckInterval != 0 {
@@ -463,8 +423,6 @@ func (g *rig) stepTo(fc *clocktest.Fake, at time.Time, ended func() bool) {
 	}
 }
 
-// provisions moves the pod named name into workspace-init and waits until the runtime's store
-// holds it there, so the next check of the launch's wait sees it provisioning.
 func (g *rig) provisions(name string) {
 	g.t.Helper()
 	g.update(g.pod(name), initializing)
@@ -474,9 +432,6 @@ func (g *rig) provisions(name string) {
 	})
 }
 
-// launcherConnects ends provisioning for the pod named name, connects token's launcher, and once
-// the runtime holds the launcher's state nudges the pod, so the launch's wait reads it with fc
-// standing still: the launcher's state wakes no wait, and a recheck comes only when fc moves.
 func (g *rig) launcherConnects(token claim.Token, name string) {
 	g.t.Helper()
 	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
@@ -489,8 +444,6 @@ func (g *rig) launcherConnects(token claim.Token, name string) {
 	g.update(g.pod(name), func(*corev1.Pod) {})
 }
 
-// neverStartedWarning is what a launch logs when it replaces a pod that its node never started
-// (neverStarted).
 const neverStartedWarning = "sandbox runtime: replacing a pod older than its start bound that its node has not made ready to start its containers"
 
 // A pod with a kept volume (keptVolume) can stand Pending on its new node, scheduled and not ready
@@ -522,16 +475,11 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 	t.Parallel()
 	const boot, infraBoot = 120 * time.Second, 600 * time.Second
 	for _, tc := range []struct {
-		name string
-		// boot is the rig's boot timeout, and aged is how long after the pod's creation and
-		// scheduling the next launch reads it.
+		name       string
 		boot, aged time.Duration
-		// kept is whether the pod keeps its volume: LEGION-208's pod does, and the pod of the
-		// canary LEGION-209 runs in gVisor on a volume of its own.
-		kept bool
-		// bound is the pod's start bound, and stuck is whether the pod has never started at aged.
-		bound time.Duration
-		stuck bool
+		kept       bool
+		bound      time.Duration
+		stuck      bool
 	}{
 		{name: "a kept pod 5 minutes after its creation", boot: boot, aged: 5 * time.Minute, kept: true, bound: 7 * time.Minute},
 		{name: "a kept pod 8 minutes after its creation", boot: boot, aged: 8 * time.Minute, kept: true, bound: 7 * time.Minute, stuck: true},
@@ -554,7 +502,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			name := SandboxName(spec.Claim)
 			awaitingItsRoleLauncher(t, g, spec)
 			unstarted := g.pod(name)
-			// The pod's node got it at its creation and has not made it ready to start since.
 			g.update(unstarted, notReadyToStart(unstarted.CreationTimestamp.Time))
 			g.eventually("the store to see the pod on its node", func() bool {
 				pod := g.r.storedPod(name)
@@ -643,12 +590,10 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name string
-		// boot is the rig's boot timeout and kept its kept-volume bound.
+		name       string
 		boot, kept time.Duration
-		// keeps is whether the launch's pod keeps its volume, and want is the start bound it waits.
-		keeps bool
-		want  time.Duration
+		keeps      bool
+		want       time.Duration
 	}{
 		{"a kept pod, the kept-volume bound longer than the boot timeout", time.Second, 3 * time.Second, true, 3 * time.Second},
 		{"a pod with an ephemeral volume, at the same bounds", time.Second, 3 * time.Second, false, time.Second},
@@ -668,8 +613,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			fc := clocktest.New(rigNow)
 			l := g.launchOnFakeClock(fc, spec, tc.want)
 
-			// The wait's checks run one recheck apart on the fake clock, so the launch is still
-			// waiting one recheck short of its start bound and has given up at it.
 			g.stepTo(fc, l.began.Add(tc.want-recheckInterval), l.ended)
 			if l.ended() {
 				t.Fatalf("the launch gave up %s into its wait, want its start bound %s: %v", fc.Now().Sub(l.began), tc.want, <-l.result)
@@ -686,13 +629,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 		})
 	}
 
-	// The start bound is 8 s and ProvisionBound 3 s. The wait first sees the pod provisioning at
-	// 6.5 or 7 s of its own, and from then on its deadline is the boot timeout after the last time
-	// it sees the pod provisioning, up to the boot timeout plus ProvisionBound after the first
-	// (launcherDeadline): 11.5 or 12 s. The launcher connects at 10 s, past the 8 s backstop that
-	// twice the boot timeout would set (2*boot + ProvisionBound + 2*recheckInterval), and before the
-	// 14 s the start bound sets. The wait runs on the rig's fake clock, moved one recheck at a time
-	// once the wait has checked what the stores hold (step), so no step depends on the machine.
 	t.Run("a kept pod first seen provisioning just before its start bound", func(t *testing.T) {
 		const boot, kept, provision = 2 * time.Second, 8 * time.Second, 3 * time.Second
 		g := newRig(t, nil, withOptions(func(o *Options) {
@@ -714,9 +650,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			return sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, func(o *Options) { o.TerminationGrace = grace })
 		}
 		on, off := at(keptMicroVM()), at(testMicroVM())
-		// 6 h 15 min 11 s: launchBound at the default boot timeout and grace over ProvisionBound's 295
-		// minutes, the fetch's whole budget, its attempt on the cache's bucket among its terms, with
-		// the shared clone's bound and the checkout's.
 		if got, want := off.LaunchBound(), launchBound(boot, boot, off.ProvisionBound(), grace, len(claim.Roles)); got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
 			t.Fatalf("LaunchBound with keep_volume off = %s, want %s (6h15m11s)", got, want)
 		}

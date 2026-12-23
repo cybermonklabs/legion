@@ -42,67 +42,36 @@ const (
 
 // Options are a stand-in's settings.
 type Options struct {
-	// Keys are the one key each API takes. A request of an API with a key that carries any other
-	// key is answered 401 with the gateway's refusal. An API with no key takes any.
-	Keys map[API]string
-	// CacheTTL is the prompt-cache window: 5 minutes when zero, no cache when negative.
+	Keys     map[API]string
 	CacheTTL time.Duration
 }
 
 // Rule is one answer a test plans: which requests it answers and the turn it answers them with.
 // Every field that is set must match.
 type Rule struct {
-	// API is the API the request is of; any API when empty.
-	API API
-	// Label matches the tag of the request's base URL when set.
-	Label string
-	// Model matches the request's model when set.
-	Model string
-	// Contains are texts each of which must be in the request's text: its system prompt or
-	// instructions, its messages and its tool results.
+	API      API
+	Label    string
+	Model    string
 	Contains []string
-	// Match matches more where Contains cannot say it.
-	Match func(Request) bool
-	// Once has the rule answer the first request it matches and no other.
-	Once bool
-	// Turn is the answer.
-	Turn Turn
+	Match    func(Request) bool
+	Once     bool
+	Turn     Turn
 }
 
 // Turn is one answer of a model: what it says, the calls it makes, and how its stream ends.
 type Turn struct {
-	// Text is the turn's prose.
-	Text string
-	// Calls are the tool calls the turn makes, in order.
-	Calls []Call
-	// Thinking is Anthropic's signed thinking before the turn's other blocks; on Chat, its text is
-	// the reasoning_content a gateway streams and its signature a Gemini thought signature.
-	Thinking *Thinking
-	// Reasoning are OpenAI Responses reasoning items, in order, each before the call it is
-	// followed by (Reasoning.Follow).
+	Text      string
+	Calls     []Call
+	Thinking  *Thinking
 	Reasoning []Reasoning
-	// Search is Anthropic's server web search, made before the turn's text.
-	Search *Search
-	// Stop is the API's own stop: Anthropic's stop_reason, Responses' "incomplete" or "failed"
-	// (completed when empty), Chat's finish_reason. Empty picks the stop the turn's content takes:
-	// a tool-use stop where it calls a tool, the length stop where it is cut (CutAt), else the
-	// end of a turn.
-	Stop string
-	// CutAt cuts the last call's input, or the text of a turn with no call, after this many
-	// bytes: the turn an output bound ends.
-	CutAt int
-	// Status answers the API's error object with this status in place of a turn, and ErrorBody,
-	// when set, in place of that object.
+	Search    *Search
+	Stop      string
+	CutAt     int
 	Status    int
 	ErrorBody string
-	// Delay is how long the turn waits before it is answered; a streamed turn waits after its
-	// opening events, as a provider that has begun and then stalls.
-	Delay time.Duration
-	// Hold has the turn wait, as Delay does, until Release(Hold), or until the caller gives up.
-	Hold string
-	// Usage is what the turn reports. Input and output tokens the stand-in counts where they are
-	// zero, and cache tokens it takes from its cache unless CacheRead or CacheWrite is set.
-	Usage Usage
+	Delay     time.Duration
+	Hold      string
+	Usage     Usage
 }
 
 // Call is one tool call: the provider's id for it, the tool, and its input as JSON text.
@@ -142,22 +111,15 @@ type Usage struct {
 
 // Request is one model request the stand-in got.
 type Request struct {
-	// Label is the tag of the base URL the request came through, empty without one.
-	Label string
-	// API, Path and Model are the request's API, its path without the tag, and the model it asks.
+	Label       string
 	API         API
 	Path, Model string
-	// Header is the request's headers, each credential redacted.
-	Header http.Header
-	// Body is the request's body, and Text its text (Rule.Contains).
-	Body []byte
-	Text string
-	// Tools are the names of the tools the request offers, in its order.
-	Tools []string
-	// Time is when the request arrived.
-	Time time.Time
-	// Rule is the index, among every rule scripted, of the rule that answered, -1 for none.
-	Rule int
+	Header      http.Header
+	Body        []byte
+	Text        string
+	Tools       []string
+	Time        time.Time
+	Rule        int
 }
 
 // Fake is one stand-in for the model providers.
@@ -169,25 +131,22 @@ type Fake struct {
 	mu       sync.Mutex
 	rules    []*scripted
 	requests []Request
-	missed   []int // indexes into requests of those no rule answered
+	missed   []int
 	cache    []cacheEntry
 	ttl      time.Duration
 	holds    map[string]*hold
 }
 
-// scripted is one rule and whether a Once rule is used up.
 type scripted struct {
 	Rule
 	used bool
 }
 
-// hold is one name turns wait on: closed once released, and how many requests wait on it now.
 type hold struct {
 	released chan struct{}
 	waiting  int
 }
 
-// defaultCacheTTL is the prompt-cache window when Options.CacheTTL is zero.
 const defaultCacheTTL = 5 * time.Minute
 
 // Start starts a stand-in. When the test ends it fails the test naming each request no rule
@@ -290,7 +249,6 @@ func (f *Fake) Held(name string) int {
 	return f.hold(name).waiting
 }
 
-// hold is name's hold, made on first use. The caller holds f.mu.
 func (f *Fake) hold(name string) *hold {
 	h, ok := f.holds[name]
 	if !ok {
@@ -300,15 +258,12 @@ func (f *Fake) hold(name string) *hold {
 	return h
 }
 
-// route is what a request's path names: its tag's label, the path without the tag, the API, and
-// whether it is a model call, a token count or a model listing.
 type route struct {
 	label, path string
 	api         API
 	kind        string
 }
 
-// The kinds of route the stand-in serves; every other request is no route of its.
 const (
 	routeCall   = "call"
 	routeCount  = "count_tokens"
@@ -337,7 +292,6 @@ func routeOf(r *http.Request) route {
 	return ro
 }
 
-// redacted is a request's headers with each credential's value replaced.
 func redacted(header http.Header) http.Header {
 	clone := header.Clone()
 	for _, name := range []string{"Authorization", "X-Api-Key", "Api-Key", "Cookie"} {
@@ -348,8 +302,6 @@ func redacted(header http.Header) http.Header {
 	return clone
 }
 
-// credential is the key a request carries: X-Api-Key on Anthropic, or the bearer of its
-// Authorization.
 func credential(api API, header http.Header) string {
 	if key := header.Get("X-Api-Key"); api == Anthropic && key != "" {
 		return key
@@ -360,8 +312,6 @@ func credential(api API, header http.Header) string {
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	ro := routeOf(r)
-	// The gateway checks the credential before it reads anything of the request
-	// (testdata/captured/README.md), so a key the API does not take is refused on every route.
 	refused := func() bool {
 		key := f.keys[ro.api]
 		return key != "" && credential(ro.api, r.Header) != key
@@ -451,7 +401,6 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.answer(w, r.Context(), ro.api, p, usage, turn)
 }
 
-// matches is whether the rule answers request.
 func (s *scripted) matches(request Request) bool {
 	switch {
 	case s.API != "" && s.API != request.API,
@@ -467,8 +416,6 @@ func (s *scripted) matches(request Request) bool {
 	return s.Match == nil || s.Match(request)
 }
 
-// answer writes turn: its error object, the whole message of an Anthropic request that asked for
-// no stream, or its stream, whose opening goes out before the turn waits (Delay, Hold).
 func (f *Fake) answer(w http.ResponseWriter, ctx context.Context, api API, p parsed, usage Usage, turn Turn) {
 	if turn.Status != 0 {
 		if !f.wait(ctx, turn) {
@@ -495,8 +442,6 @@ func (f *Fake) answer(w http.ResponseWriter, ctx context.Context, api API, p par
 	}
 }
 
-// wait waits out turn's Delay, then its Hold until it is released, and answers false where the
-// caller gave up first.
 func (f *Fake) wait(ctx context.Context, turn Turn) bool {
 	if turn.Delay > 0 {
 		timer := time.NewTimer(turn.Delay)

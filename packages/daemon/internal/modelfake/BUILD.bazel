@@ -18,7 +18,6 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     tags = ["x86_64"],  # keep
-    # TestThePinnedOhMyPiReadsEveryTurn runs the pinned Oh My Pi (testbin.OMP).
     tools = ["omp"],  # keep
     deps = [
         ":modelfake",

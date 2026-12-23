@@ -259,7 +259,6 @@ func requireNoQuotaProducer(t *testing.T, cfg config.Config, o overrides) {
 	}
 }
 
-// A boot that ignores the quota refusal exits cleanly at the API latch instead of hanging the test.
 func quotaBootUntilServing(t *testing.T, cfg config.Config, o overrides) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -300,7 +299,6 @@ func seedQuotaBootRepository(t *testing.T, cfg config.Config) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	// Only the boot's repository backfill can supply the startup peak. The same read later is lower.
 	if tag, err := st.Pool().Exec(ctx, `update issues set github_repo = '' where key = $1`, issue.Key); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed the unnamed repository for boot: %v (%d rows)", err, tag.RowsAffected())
 	}

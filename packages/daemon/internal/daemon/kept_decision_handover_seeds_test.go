@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// keptHandOverSeeds is the seeds of TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild.
 var keptHandOverSeeds = []int64{13, 20, 24}
 
 // A child's decision that an old root's start task already named, and that the task still holds
@@ -25,8 +24,6 @@ var keptHandOverSeeds = []int64{13, 20, 24}
 // they run in keptLongRegressionSeeds.
 func TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild(t *testing.T) {
 	t.Parallel()
-	// Each seed's run has a database, runtime and state directory of its own (newKeptRun), so the
-	// seeds run in parallel, with each other and with the other kept-decision seed tests.
 	for _, seed := range keptHandOverSeeds {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 			t.Parallel()
@@ -36,9 +33,6 @@ func TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild(t *testin
 			run.quiesce()
 			run.held()
 			run.report()
-			// The test names one state: a hand-over between a held task's queue and the
-			// confirmation that tells what it holds. A seed that never reaches it checks nothing
-			// this test is for, and passes with every guard of that window broken.
 			if run.counts.handedBeforeConfirm == 0 {
 				t.Fatalf("seed %d: 0 hand-overs between a held task and its confirmation; the seed does not reach "+
 					"the state this test guards", seed)

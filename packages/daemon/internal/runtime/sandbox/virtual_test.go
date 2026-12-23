@@ -18,13 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testVirtual names the root's issue, LEGION-208, for a virtual workspace on a 64Gi disk, reading
-// the git cache at its default base URL.
 func testVirtual() *Virtual {
 	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
 }
 
-// virtualSandbox is a microVM project whose virtual block is v.
 func virtualSandbox(v *Virtual) SandboxConfig {
 	return SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM(), Virtual: v}
 }

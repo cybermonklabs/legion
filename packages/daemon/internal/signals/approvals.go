@@ -5,12 +5,6 @@ import (
 	"slices"
 )
 
-// The approvals signal counts the asks open that wait on the project's default assignee. This file
-// is the lifecycle of one ask as Dispatch's events turn it, over normalized events (AskEvent), and
-// the state of every ask, each issue's assignee and the project's default assignee, for a caller
-// that applies each event as it comes (ApprovalState). The decoding of an event, its moment and
-// the history a caller keeps of its asks stay with the caller.
-
 // AskEventKind is the kind of an event of an ask, by the part of Dispatch's event type after
 // `ask.`; AskCommented is a comment on an ask (comment.created, comment.answered).
 type AskEventKind string

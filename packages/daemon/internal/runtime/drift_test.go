@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The kinds whose answer the spec names, each in its own direction. Every other declared kind
-// stands where the declarations put it, with the reason beside it.
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
@@ -16,8 +14,6 @@ var (
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftGhNarrowedOwner, DriftEnrollment, DriftExchangeIdentity,
 		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftMergedHeads,
 	}
-	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
-	// they break.
 	startWaitKinds = []DriftKind{DriftRoles}
 )
 

@@ -44,17 +44,14 @@ type Compaction struct {
 // Conn is one agent's connection as a double: it records what was asked of the agent and answers
 // what the test told it to. The zero value is not usable; call NewConn.
 type Conn struct {
-	seq         uint64
-	mu          sync.Mutex
-	prompts     []Prompt
-	compactions []Compaction
-	compactGate chan struct{}
-	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
-	compactsHeld int
-	workReads    []WorkspaceWorkRead
-	work         *runtime.WorkspaceWork
-	// unpushedReads is each read for unpushed work asked (UnpushedReads), and unpushed the reading
-	// SetUnpushedWork gave, nil while none was given.
+	seq           uint64
+	mu            sync.Mutex
+	prompts       []Prompt
+	compactions   []Compaction
+	compactGate   chan struct{}
+	compactsHeld  int
+	workReads     []WorkspaceWorkRead
+	work          *runtime.WorkspaceWork
 	unpushedReads []runtime.UnpushedRead
 	unpushed      *runtime.UnpushedWork
 	enrollments   []string
@@ -78,7 +75,6 @@ func (c *Conn) Sequence() uint64 {
 	return c.seq
 }
 
-// registered stamps the connection with its registration order.
 func (c *Conn) registered(seq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -190,8 +186,6 @@ func (c *Conn) RefuseCompact(reason string) {
 	c.fail("Compact", compactRefusal{reason: reason})
 }
 
-// compactRefusal is the fake agent's `success: false` answer to a compaction, as
-// stream.RefusedError is the real one's.
 type compactRefusal struct{ reason string }
 
 func (r compactRefusal) Error() string         { return "compact: " + r.reason }
@@ -346,8 +340,6 @@ func (c *Conn) RefusePrompt(reason string) {
 	c.fail("Prompt", promptRefusal{reason: reason})
 }
 
-// promptRefusal is the fake agent's `success: false` answer to a prompt, as stream.RefusedError is
-// the real one's.
 type promptRefusal struct{ reason string }
 
 func (r promptRefusal) Error() string         { return r.reason + ": " + runtime.ErrPromptRefused.Error() }
@@ -368,10 +360,8 @@ func (c *Conn) fail(method string, err error) {
 
 // Conns is the connection directory as a double. The zero value is not usable; call NewConns.
 type Conns struct {
-	mu    sync.Mutex
-	conns map[claim.Token]runtime.Conn
-	// registrations numbers the connections in the order they are registered, as the listener
-	// does, so a connection registered later is newer (runtime.Conn.Sequence).
+	mu            sync.Mutex
+	conns         map[claim.Token]runtime.Conn
 	registrations uint64
 }
 

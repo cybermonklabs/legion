@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The repository and branch state of the World's captures (testdata/captured/README.md, "The
-// World's captures"): $R, $S, $P/notes, $H and the file the branch adds.
 const (
 	worldOwner  = "cybermonklabs"
 	worldRepo   = "legion-verdict-scratch"
@@ -35,9 +33,6 @@ const (
 	worldFact   = "The capture of " + worldStamp + " for the stand-in GitHub: FACT-capture-" + worldStamp + ".\n"
 )
 
-// captureWorld is the World in the state of the captured repository: the private repository with the
-// branch that adds the notes file and pull request 1 from it, an App that may write its owner and an
-// App that may only read it.
 func captureWorld(t testing.TB, allowAll bool) *World {
 	t.Helper()
 	return NewWorld(t, WorldSpec{
@@ -57,23 +52,16 @@ func captureWorld(t testing.TB, allowAll bool) *World {
 	})
 }
 
-// worldRow is one capture of the World's: the request the README gives for it, sent with a token of
-// app, and the fields of the answer compared with the capture's.
 type worldRow struct {
 	capture      string
 	app          string
 	method, path string
 	request      map[string]string
-	// literal are the paths (valueAt) whose value is the capture's.
-	literal []string
-	// typed are the paths whose JSON type is the capture's: a value the World holds as its own (an
-	// id, a login, an address).
-	typed []string
-	// content compares the decoded `content` of a file with the capture's.
-	content bool
+	literal      []string
+	typed        []string
+	content      bool
 }
 
-// worldRows are the World's captures, in the order GitHub was sent them.
 var worldRows = []worldRow{
 	{
 		capture: "repo-get-200", app: "legion-implement", method: http.MethodGet, path: "",
@@ -127,8 +115,6 @@ var worldRows = []worldRow{
 	},
 }
 
-// testTheWorldAnswersEachShapeAsGitHubAnswered runs the World's rows of
-// TestTheFakeAnswersEachShapeAsGitHubAnswered, in order, on one World.
 func testTheWorldAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	w := captureWorld(t, false)
 	for _, row := range worldRows {
@@ -136,8 +122,6 @@ func testTheWorldAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	}
 }
 
-// checkWorldRow sends row's request to w with a token of row.app and reports each way its answer
-// differs from the capture to report, naming the route.
 func checkWorldRow(t *testing.T, report func(string, ...any), w *World, row worldRow) {
 	t.Helper()
 	want := readCaptured(t, row.capture)
@@ -181,8 +165,6 @@ func checkWorldRow(t *testing.T, report func(string, ...any), w *World, row worl
 	}
 }
 
-// decodeContent is a contents answer's `content`, base64 with line breaks, decoded; "" for one that
-// is no such string.
 func decodeContent(content any) string {
 	text, ok := content.(string)
 	if !ok {
@@ -195,8 +177,6 @@ func decodeContent(content any) string {
 	return string(decoded)
 }
 
-// sendAs makes one request of the World with token, its request a JSON object, and answers the
-// status and body.
 func sendAs(t *testing.T, method, url, token string, request map[string]string) (int, string) {
 	t.Helper()
 	var payload io.Reader
@@ -224,8 +204,6 @@ func sendAs(t *testing.T, method, url, token string, request map[string]string) 
 	return response.StatusCode, string(answer)
 }
 
-// valueAt is the value at path of the JSON document body: dot-separated keys, `[N]` for an array's
-// element and `#` for an array's length.
 func valueAt(body []byte, path string) (any, bool) {
 	var value any
 	if err := json.Unmarshal(body, &value); err != nil {
@@ -260,8 +238,6 @@ func valueAt(body []byte, path string) (any, bool) {
 	return value, true
 }
 
-// ghConfigDir writes a gh configuration directory as the daemon's gh bundle writes one: hosts.yml
-// holding token, and config.yml.
 func ghConfigDir(t *testing.T, token string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -392,9 +368,6 @@ func TestAChangedRouteFailsItsRow(t *testing.T) {
 	t.Logf("the refusal row on a World with AllowAll: %s", strings.Join(fault, "; "))
 }
 
-// scopeWorld is the World of the token scope rows: the captured repository, and three repositories
-// of acme (widgets and gadgets private, tools public), with the implement App installed on both owners
-// and writing each. ignoreRepositories is the planted fault.
 func scopeWorld(t testing.TB, ignoreRepositories bool) *World {
 	t.Helper()
 	return NewWorld(t, WorldSpec{
@@ -412,11 +385,6 @@ func scopeWorld(t testing.TB, ignoreRepositories bool) *World {
 	})
 }
 
-// checkTokenScope sends the token scope rows to w and reports, naming the row, each answer that
-// differs from GitHub's: a token the World did not mint; acme's token for widgets on the captured
-// repository, another owner's private one; that token on widgets, and on the other repositories of
-// acme, which it does not name; acme's token naming no repository, which reaches every repository of
-// acme and none of another owner's; and a token naming a repository acme does not hold.
 func checkTokenScope(t *testing.T, report func(string, ...any), w *World) {
 	t.Helper()
 	widgets, err := w.Token("legion-implement", "acme", false, "widgets")
@@ -433,7 +401,7 @@ func checkTokenScope(t *testing.T, report func(string, ...any), w *World) {
 		name, token, method, path string
 		request                   map[string]string
 		status                    int
-		message                   string // the refusal's message, "" for an answer that is no refusal
+		message                   string
 	}{
 		{"a token the World did not mint", "ghs_" + strings.Repeat("x", 36), http.MethodGet, captured, nil, http.StatusUnauthorized, "Bad credentials"},
 		{"another owner's token on a private repository", widgets.Token, http.MethodGet, captured, nil, http.StatusNotFound, "Not Found"},
@@ -513,8 +481,6 @@ func TestEachAppAndOwnerHasAnInstallationOfItsOwn(t *testing.T) {
 	}
 }
 
-// failures is a testing.TB that keeps the World's Errorf calls rather than failing the test with
-// them.
 type failures struct {
 	testing.TB
 	mu    sync.Mutex
@@ -527,7 +493,6 @@ func (f *failures) Errorf(format string, args ...any) {
 	f.lines = append(f.lines, fmt.Sprintf(format, args...))
 }
 
-// take is the failures kept since the last take.
 func (f *failures) take() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -554,7 +519,7 @@ func TestAWriteGitHubRefusesFailsTheTest(t *testing.T) {
 	rows := []struct {
 		name, path string
 		request    map[string]string
-		refusal    string // what the failure names as the refused write, "" for a control
+		refusal    string
 	}{
 		{"an APPROVE review with no body", reviews, map[string]string{"event": "APPROVE"}, ""},
 		{"a COMMENT review with no body", reviews, map[string]string{"event": "COMMENT"}, "no body"},
@@ -584,7 +549,6 @@ func TestAWriteGitHubRefusesFailsTheTest(t *testing.T) {
 	}
 }
 
-// collect is a report that keeps each line in lines.
 func collect(lines *[]string) func(string, ...any) {
 	return func(format string, args ...any) { *lines = append(*lines, fmt.Sprintf(format, args...)) }
 }

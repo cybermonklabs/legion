@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// ompOnly is an omp-only daemon's launchers: Oh My Pi on the invocation given, no prefix.
 func ompOnly(invocation string) map[runtime.Backend]Launcher {
 	return map[runtime.Backend]Launcher{runtime.BackendOmp: NewOmpLauncher(nil, invocation)}
 }
@@ -105,11 +104,6 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	}
 }
 
-// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: the
-// shim the pane's shell exec'd, whose argv's NUL-separated words hold the inner command. The
-// harness itself is a descendant, never the pane's pid. Every pane's command holds "omp", if only
-// in `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker),
-// which reads as its Marker once the words are joined (runsAgent).
 const (
 	livePaneOmp = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
 		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-1-architect\x00" +

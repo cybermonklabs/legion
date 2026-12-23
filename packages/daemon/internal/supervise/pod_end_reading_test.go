@@ -1,17 +1,5 @@
 package supervise
 
-// What the daemon charges for a process that ended with its pod, by what the runtime read about
-// the cause of that end (runtime.Observation.EndReading). An end something outside the pod made is
-// the uncharged continue a displacement gets: the role's own session is resumed at once, neither a
-// death nor a launch failure is charged, and the task the role owed is sent again — every time,
-// however many such ends come, whatever the claim's agent was doing and whether it was ready or
-// still starting (endedFromOutside). An end the daemon itself made, and one the runtime read
-// neither way, are charged exactly as they were before the reading existed — which is what keeps
-// these cases from being an amnesty — but where the claim already records that launch's end as
-// one from outside the pod (recordedFromOutside, endedFromOutside) or as displaced's
-// (recordedDisplaced, displaced), over no death died judged first: such a report is that end
-// again, charged nothing.
-
 import (
 	"errors"
 	"log/slog"
@@ -25,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// observePodEnd is the runtime's verdict that the claim's process ended with its pod, carrying
-// what the runtime read about the cause of that end.
 func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.PodEndReading) {
 	h.t.Helper()
 	h.must(RuntimeObservation{Observation: runtime.Observation{
@@ -34,14 +20,8 @@ func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.Po
 	}})
 }
 
-// owedTask is the task every case here hands the claim before its pod ends: unconfirmed, so the
-// claim holds work outstanding when the end arrives, which is the one state chargeDeath charges a
-// death in. Without it "no death charged" would say nothing at all.
 const owedTask = "implement the plan"
 
-// farPastTheLimit is how many ends from outside the pod each never-fails walk below makes: five
-// more than launch_failure_limit, so a charge at any count up to the limit, or a little past it,
-// shows as a death, a launch failure or a failed claim.
 func farPastTheLimit() int { return testLimits().LaunchFailures + 5 }
 
 // A role whose pod something outside it ended — the cluster evicted, preempted or shut that pod
@@ -117,11 +97,6 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 	}
 }
 
-// outsideEndClaims are the two kinds of claim an end from outside the pod is decided for, each
-// with the task it is handed: an issue's role and the project controller. The rule is of the
-// cause of the end and never of the kind of pod, so every walk below runs over both. record is
-// whether the kind's relaunch that finds it holding nothing is given the daemon's own relaunch
-// record at its ready (queueRelaunch): the controller is given none.
 var outsideEndClaims = []struct {
 	name   string
 	claim  func() Claim
@@ -132,9 +107,6 @@ var outsideEndClaims = []struct {
 	{name: "the project controller", claim: controllerClaim, task: "Legion controller start"},
 }
 
-// owingTask brings a claim of kind c to ready and hands it its task, which stays unconfirmed: the
-// claim holds work outstanding when its pod ends, the one state chargeDeath charges a death in,
-// so a walk that finds nothing charged has said something.
 func owingTask(t *testing.T, c Claim, task string) *harness {
 	t.Helper()
 	h := newHarnessOf(t, c)
@@ -145,8 +117,6 @@ func owingTask(t *testing.T, c Claim, task string) *harness {
 	return h
 }
 
-// wantOwed fails unless the claim holds task unconfirmed, so that the next end of its pod finds
-// work outstanding.
 func (h *harness) wantOwed(task string) {
 	h.t.Helper()
 	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
@@ -154,8 +124,6 @@ func (h *harness) wantOwed(task string) {
 	}
 }
 
-// wantNothingCharged fails unless the claim, in memory and in the store, carries no budget spent:
-// no death, no launch failure, no prompt failure.
 func (h *harness) wantNothingCharged(when string) {
 	h.t.Helper()
 	if got, stored := h.budgets(), h.store.load(h.token).Budgets; got != (Budgets{}) || stored != (Budgets{}) {
@@ -267,12 +235,6 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
 	}
 }
 
-// relaunchRecordRuns is what a claim relaunched holding nothing is given at its ready and
-// does with it, for a kind whose relaunch is given the daemon's own relaunch record (record): the
-// record's turn runs to completion — its start confirms the record, its end completes it, and the
-// prompt's result behind that end retires it — so the claim holds nothing again, and the next
-// turn a message starts is a message's. A kind given no record, the controller, holds nothing at
-// all, though what its last let-go ended is still to tell.
 func (h *harness) relaunchRecordRuns(record bool) {
 	h.t.Helper()
 	h.wantState(StateReady)
@@ -287,7 +249,6 @@ func (h *harness) relaunchRecordRuns(record bool) {
 	if p == nil || !p.Relaunch() {
 		h.t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
-	// The agent takes the record's prompt at once, as it takes any prompt sent at its ready.
 	h.must(StreamTurnStart{Claim: h.token})
 	if c := h.claim().Pending; c == nil || c.ID != p.ID || c.ConfirmedAt.IsZero() {
 		h.t.Fatalf("the turn's start left %+v pending, want the record %s confirmed: the turn is the record's", c, p.ID)
@@ -301,9 +262,6 @@ func (h *harness) relaunchRecordRuns(record bool) {
 	}
 }
 
-// messageTurnEndedWithItsPod is a message's turn on the agent, which holds nothing, so the turn
-// confirms nothing, and the end of its pod a minute in, read as reading: from outside the pod
-// (runtime.PodEndNotOurs), or neither way (""), which is the process's own death.
 func (h *harness) messageTurnEndedWithItsPod(reading runtime.PodEndReading) {
 	h.t.Helper()
 	if p := h.claim().Pending; p != nil {
@@ -319,9 +277,6 @@ func (h *harness) messageTurnEndedWithItsPod(reading runtime.PodEndReading) {
 	h.observePodEnd(runtime.Gone, reading)
 }
 
-// startEndedFromOutside is the end of a claim's pod, read as made by something outside it, that
-// finds the claim's agent still starting: its shim connected when shim is true, launching
-// otherwise. Both are a start not yet over (unready).
 func (h *harness) startEndedFromOutside(shim bool) {
 	h.t.Helper()
 	h.wantState(StateLaunching)
@@ -369,10 +324,6 @@ func TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t 
 	}
 }
 
-// startEndsNeverCharged ends the claim's start from outside its pod again and again, far past
-// launch_failure_limit, finding its agent launching and with its shim connected by turns and never
-// letting it come up, and fails unless every end is the uncharged continue: no launch failure, no
-// death, and the claim never failed. Then the agent comes up.
 func (h *harness) startEndsNeverCharged() {
 	h.t.Helper()
 	ends := farPastTheLimit()
@@ -429,9 +380,6 @@ func TestAStartWithNoTaskEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *te
 	}
 }
 
-// The line an end from outside a claim's pod ends in, as an operator and a production check read
-// it: whole, and not as the constant that carries it, so a reword turns this test red rather than
-// leaving a search for what each claim got counting nothing.
 const continuedLine = "supervise: the claim's pod ended from outside it; continued in its own session and charged nothing"
 
 // Each claim of a pod that ended from outside it says, in a line of its own, what it got for that
@@ -450,8 +398,6 @@ func TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod(t *testing.T) {
 			Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs, Detail: detail,
 		}})
 	}
-	// wantLines fails unless the continued line was written lines times, the last of them at Info
-	// carrying starting and the observation's detail.
 	wantLines := func(h *harness, lines int, starting bool) {
 		h.t.Helper()
 		written := h.records.of(continuedLine)
@@ -533,8 +479,6 @@ func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T)
 			}
 			h.wantNothingCharged("the first report")
 
-			// The daemon restarts in the window the refusal left, so the second report is decided
-			// from what the first one wrote and nothing else.
 			h.restart()
 			h.must(RuntimeObservation{Observation: runtime.Observation{
 				Locator: dead, Kind: runtime.Gone, At: h.clock.Now(), EndReading: tc.again,
@@ -752,8 +696,6 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
 				At: h.clock.Now(), EndReading: tc.reading, Displaced: tc.displaced}}
 		}
-		// wantNoTurnBound fails unless the wait for a turn stays disarmed past the RPC wait twice
-		// over and nothing but the end itself is charged, in the claim and in the store.
 		wantNoTurnBound := func(t *testing.T, h *harness, after string) {
 			t.Helper()
 			if h.armed(TimerTurn) {
@@ -775,7 +717,6 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			}
 			sent := waitFor(t, "the send", gated.entered)
 			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			// The send waits at the connection's door, so the report is not waited on behind it.
 			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
 				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
 			}

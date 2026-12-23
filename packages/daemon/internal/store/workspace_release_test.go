@@ -23,15 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
-// the architect by act, with the two notices the daemon writes for it: the architect's notice and
-// the controller's, of kind workspace-no-reader, encoded as the daemon encodes them.
 func noReaderDecline(t *testing.T, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
 	return noReaderDeclineOf(t, rootIssue, pod, at, act)
 }
 
-// noReaderDeclineOf is noReaderDecline of issue's pod pod.
 func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
 	reason := fmt.Sprintf("The daemon keeps the pod %s of %s. No path of the pod can read its workspace.", pod, issue)
@@ -50,16 +46,12 @@ func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodRel
 			Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}
 }
 
-// noReaderNotices is each queued row of rootIssue whose notice is of kind workspace-no-reader, as
-// "<outbox kind> <role or ->", in the order the rows were queued.
 func noReaderNotices(t *testing.T, st *Store) []string {
 	t.Helper()
 	return rowsAsText(t, st, `select kind || ' ' || coalesce(payload->>'role', '-') from outbox
 		where issue = $1 and payload->>'kind' = 'workspace-no-reader' order by id`, rootIssue)
 }
 
-// releaseRecordsOf is rootIssue's records of its pods that no path could read, read as the routes
-// read them.
 func releaseRecordsOf(t *testing.T, st *Store) WorkspaceReleaseRecords {
 	t.Helper()
 	records, err := st.WorkspaceReleaseRecords(context.Background(), "legion", rootIssue)
@@ -69,7 +61,6 @@ func releaseRecordsOf(t *testing.T, st *Store) WorkspaceReleaseRecords {
 	return records
 }
 
-// observedPods is the pod of each observation of records, in the order the read answers them.
 func observedPods(records WorkspaceReleaseRecords) []string {
 	var observed []string
 	for _, o := range records.Observations {
@@ -498,7 +489,6 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 	}
 }
 
-// declineRow is the reason, head and count of commits of rootIssue's decline row.
 func declineRow(t *testing.T, st *Store) (reason, head string, commits int) {
 	t.Helper()
 	if err := st.Pool().QueryRow(context.Background(), `select reason, head, commits from idle_release_declines where issue = $1`,
@@ -580,7 +570,6 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 		t.Fatalf("the confirmations after the refusal = %+v, want none", got)
 	}
 
-	// A confirmation on file at the fence the claims stand on now, as one taken before C was found.
 	var onFile int64
 	if err := st.Pool().QueryRow(ctx, `insert into workspace_release_confirmations
 		(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
@@ -687,7 +676,6 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		t.Fatalf("the confirmation an act reads holds = %t, %v; want it to hold", holds, err)
 	}
 
-	// The implementer's launch starts its process in pod-a after the confirmation.
 	if _, err := st.Pool().Exec(ctx, `update claims set state = 'ready', locator = (select locator from claims where token = $2),
 		last_start_row = (select max(last_start_row) from claims where issue = $3) + 1 where token = $1`,
 		string(implementer), string(architect), rootIssue); err != nil {
@@ -707,9 +695,7 @@ func TestAConfirmationOfAPodAPauseStopCoversRecordsConsentWithWarningMetadata(t 
 	const commitC = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b"
 	naming := func(pod string) *string { return &pod }
 	for _, tc := range []struct {
-		name string
-		// stop is the pod the recorded stop names, "" for a row written with no pod known, and nil
-		// for no stop.
+		name   string
 		stop   *string
 		noRule bool
 		left   bool

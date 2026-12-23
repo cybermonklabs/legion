@@ -16,15 +16,15 @@ import (
 type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
 	Roles                                           []string
-	Seq                                             int64 // the Dispatch event's sequence
+	Seq                                             int64
 }
 
 // HeadStates is what the daemon holds of an issue's checks at one head: the head's set of checks,
 // nil where no event has told it yet and empty where the head has no check, and the newest state of
 // each check it holds one of, by check id.
 type HeadStates struct {
-	Checks []string                  // nil: no set held yet
-	States map[string]HeldCheckState // by check id
+	Checks []string
+	States map[string]HeldCheckState
 }
 
 func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {

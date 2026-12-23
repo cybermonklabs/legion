@@ -1,33 +1,5 @@
 package supervise
 
-// The wake kind the stale-plugin refresh lane parks under (WakePluginRefresh), and what every
-// decision that reads a waiting wake makes of it. The lane's relaunch is a launch in everything
-// it does — it waits at the same gate, it replaces the claim's process at its turn, it marks the
-// claim where it starts the replacement — and the kind exists for one reader, outside the
-// daemon: an operator reading `GET /legion/v1/state` through a plugin wave tells the lane's
-// wakes from the launches that start a tree's work by it, which no reading of the wave of
-// 2026-11-10 could do while the two were one kind (dispatch://INFRA-2712 R4).
-//
-// So these tests come in two halves. The first two say which lane parks which kind: the refresh
-// pass's relaunch parks the lane's own, and the relaunch a stale registration raises keeps the
-// launch kind, because that is one claim's own launch rather than the lane the gate bounds. The
-// rest hold every decision that reads a waiting wake to answering of a parked refresh exactly
-// what the test beside it holds that decision to for a parked launch (StartsProcess,
-// launchWaits): the suspension its turn ends (wakeNow, endHeld), the compaction refused
-// (TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken), the observation and the probe that
-// decide nothing (TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing,
-// TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait) and the parked launch an
-// operator's own task runs where it arrives
-// (TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow). The sixth reader, the pending
-// delivery a waiting launch holds back, is already driven by this lane and names the kind there
-// (TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStarts, sendPending).
-//
-// The negative control for all of the second half is the predicate narrowed to the launch kind
-// (StartsProcess): every one of those decisions then reads a parked refresh as no launch at all
-// — the suspension is not ended at its turn, the compaction is taken, the observation and the
-// probe are acted on, and an operator's task waits out a paced turn — which is what each test
-// below reads.
-
 import (
 	"errors"
 	"testing"
@@ -38,48 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// staleContract is the plugin contract a claim of the release before this daemon's records, and
-// refreshContract the one this daemon speaks: the comparison the lane acts on (refreshPlugin).
 const (
 	staleContract   = PodUpdateContract
 	refreshContract = PodUpdateContract + 1
 )
 
-// refreshParked is the window a plugin wave leaves most of a fleet in: a live claim whose plugin
-// this daemon does not speak, with the lane's relaunch reserved and waiting its paced turn over
-// the process the claim still runs (refreshPlugin, relaunchStale, waitOnMachine). It answers the
-// harness and the wake that waits.
-//
-// The walk to the state asked for spends the limiter's burst, so the relaunch raised after it
-// is one the pacing holds rather than one that runs where it is raised, which is the whole of
-// what these tests are about. The claim keeps the process it records and the state it is in,
-// because the park writes neither (waitOnMachine). PluginRelaunchable is left as the harness leaves
-// it, false: the lane's own pass never reads it — the daemon's pass and the registration path
-// do (refreshStalePlugins, staleRegistration) — so a test that walks a relaunched claim back to
-// ready has its registration accepted rather than refused for a contract this harness gives it
-// no way to speak.
-//
-// rate is the pace it is parked at, which decides when the turn comes: one interval of that
-// rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
-// takes the shipped rate but one, which needs its turn to fall inside another bound of the
-// claim's (refreshWakeRate).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateReady)
 }
 
-// refreshParkedIdle is that same window over a claim whose turn has ended, which is the state
-// the lane's own pass finds most of a fleet in: a claim in a turn is held back for its end
-// (holdStaleRelaunch), so what a sweep posts and the gate admits is mostly idle claims.
 func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
 	return refreshParkedAt(t, wakeRate, StateIdle)
 }
 
-// refreshWakeRate is twice the shipped rate, which puts the turn of a second wake 7.5s out
-// rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
-// holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
-// deadline that would otherwise have run first.
 const refreshWakeRate = 2 * wakeRate
 
 func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWaiting) {
@@ -168,8 +113,6 @@ func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
 	t.Parallel()
 	h, waiting := refreshParkedAt(t, refreshWakeRate, StateReady)
 	stale := h.locator()
-	// A turn of the agent's own is what makes the suspension one the machine holds rather than
-	// one it runs where it arrives (holdSuspension).
 	h.must(StreamTurnStart{Claim: h.token})
 	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator is draining the daemon", By: SuspendedByOperator}); !suspensionHeld(err) {
 		t.Fatalf("the suspend of a claim in a turn answered %v, want the hold for the turn's end", err)
@@ -254,8 +197,6 @@ func TestAnObservationOfTheProcessTheRefreshsRelaunchReplacesDecidesNothing(t *t
 func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
 	t.Parallel()
 	h, waiting := refreshParked(t)
-	// The runtime would answer that it cannot say what became of the pod, which is the answer
-	// that arms the probe interval.
 	h.rt.ScriptProbe(fake.ProbeResult{Err: errors.New("the node the pod ran on is unreachable")})
 
 	h.must(StreamClosed{Claim: h.token})
@@ -280,7 +221,6 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 	h, _ := refreshParked(t)
 	replaced := h.locator()
 
-	// The task arrives part of the way into the wait, as a person's does.
 	h.advance(wakePart)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 
@@ -338,8 +278,6 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 	h, waiting := refreshParked(t)
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
-	// The window the refusal's retry answers: the claim live with no process of its own, which
-	// is where a park that launched nothing leaves one (waitOnMachine).
 	h.m.claim.State, h.m.claim.Locator = StateLaunching, nil
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
@@ -352,11 +290,6 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 		t.Fatalf("the claim after the refused refresh is marked for %d, want no mark: the refusal started no process", got)
 	}
 
-	// The store answers again and the retry runs, with a wave of a daemon's own claims in the
-	// queue ahead of it: the retry is a launch from the top and reserves afresh (launchAfter),
-	// so it waits a turn of its own, which is the wake this case reads the kind of. Without the
-	// queue the limiter has caught up over the probe interval and the retry runs where it is
-	// raised, which is no park at all.
 	store.failing = false
 	queueAhead(h, 4)
 	h.advance(testProbe)
@@ -375,16 +308,6 @@ func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true")
 }
 
-// wantRetryRunsUnderTheLanesKind is the tail both roads to a retry of this lane end in, from the
-// store answering again to the mark the retry that ran wrote. A wave of a daemon's own claims is
-// queued ahead of the retry, so it waits a turn of its own, which is the wake the kind is read
-// off: without the queue the limiter has caught up over the probe interval and the retry runs
-// where it is raised, which is no park at all. That turn starts the process the relaunch owed
-// and marks the claim for this daemon's contract, and the lines this claim's wakes wrote name
-// the lane for both of its turns, the one launch-kind wake being the first launch of the walk to
-// idle.
-//
-// which names the retry, for the lines a failure of either road writes.
 func (h *harness) wantRetryRunsUnderTheLanesKind(which string) {
 	h.t.Helper()
 	queueAhead(h, 4)
@@ -408,21 +331,10 @@ func (h *harness) wantRetryRunsUnderTheLanesKind(which string) {
 	}
 }
 
-// refreshRetryArmed is the opening every road to a retry of this lane takes: the lane's relaunch
-// parked over a stale idle claim, its turn met by a store that takes no claim write, and the
-// retry that failed write arms waiting on the probe interval over a claim recording no process
-// (refreshParkedIdle, launchTries, relaunchLater). That retry holds the intent the launch had
-// already committed, which is what each road below reads at the wake its own retry parks
-// (retryHolding). The write lands again before this returns, so what the retry meets when it
-// runs is each road's own to set up.
-//
-// It answers the harness and the stale process that launch let go, for the road that reads what
-// was stopped.
 func refreshRetryArmed(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h, waiting := refreshParkedIdle(t)
 	stale := h.locator()
-	// From here the store takes no claim write, so the launch the turn runs records nothing.
 	h.store.fail("PutClaim", errBoom)
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
@@ -467,7 +379,6 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 		t.Fatalf("stopped %+v, want the stale process this launch let go, %+v", stops, stale)
 	}
 
-	// The retry that failure armed runs as the lane's own (wantRetryRunsUnderTheLanesKind).
 	h.wantRetryRunsUnderTheLanesKind("the retry that ran")
 }
 
@@ -493,8 +404,6 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *testing.T) {
 	t.Parallel()
 	h, _ := refreshRetryArmed(t)
-	// The tree's cleanup is reserved by the time the retry rechecks the lifecycle, which is the
-	// refusal that suspends the claim for the tree's close.
 	store := &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.m.deps.Store = store
 
@@ -508,8 +417,6 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 		t.Fatalf("the machine holds the relaunch intent %+v after the refused retry, want none: nothing of this lane outlives the decision that held it", *intent)
 	}
 
-	// The cleanup clears and the claim is launched again, by the rule that says it owns its
-	// issue's phase, with a wave in the queue ahead of it so that this launch waits a turn.
 	store.refuse = false
 	queueAhead(h, 4)
 	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
@@ -552,8 +459,6 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testing.T) {
 	t.Parallel()
 	h, _ := refreshRetryArmed(t)
-	// The store cannot answer the lifecycle check the retry makes: the refusal that leaves the
-	// claim as it found it and arms a second retry.
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
 
@@ -571,8 +476,6 @@ func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testin
 		t.Fatalf("the refused retry names wake %+v, want none: a refused launch raises none", held)
 	}
 
-	// The store answers again, and the second retry runs as the lane's own
-	// (wantRetryRunsUnderTheLanesKind).
 	store.failing = false
 	h.wantRetryRunsUnderTheLanesKind("the second retry that ran")
 }
@@ -594,17 +497,12 @@ func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testin
 func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *testing.T) {
 	t.Parallel()
 	h, _ := refreshRetryArmed(t)
-	// A wave of a daemon's own claims is queued ahead of the first retry, so the launch it
-	// raises waits a turn of its own: the refresh wake over a claim recording no process that
-	// this road is driven through (launchAfter, waitOnMachine).
 	queueAhead(h, 4)
 
 	h.advance(testProbe)
 
 	h.wantWaitingWake(WakePluginRefresh)
 
-	// The store cannot answer the lifecycle check that wake's turn makes: the turn starts
-	// nothing and the retry it arms holds the intent the wake carried (runWake, retryHolding).
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
 
@@ -618,9 +516,6 @@ func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *t
 		t.Fatalf("the refused turn armed %v, want its retry on the probe interval", h.m.timers)
 	}
 
-	// That retry puts the intent back and raises the same launch anew from the top, whose own
-	// lifecycle check the store refuses too: the second refusal, which arms the retry this case
-	// reads (launchAfter, relaunchRefused).
 	h.advance(testProbe)
 
 	h.wantStarts(h.token, 1)
@@ -635,8 +530,6 @@ func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *t
 		t.Fatalf("the machine holds the relaunch intent %+v after the second refusal, want none: the retry carries it in a closure of its own", *intent)
 	}
 
-	// The store answers again, and the second retry runs as the lane's own
-	// (wantRetryRunsUnderTheLanesKind).
 	store.failing = false
 	h.wantRetryRunsUnderTheLanesKind("the second retry that ran")
 }

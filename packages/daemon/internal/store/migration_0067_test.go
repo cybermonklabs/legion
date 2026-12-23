@@ -41,8 +41,6 @@ func TestTheAssignmentColumnsArriveEmptyWith0067(t *testing.T) {
 			t.Fatalf("record before 0064: %v", err)
 		}
 	}
-	// The write the daemon makes once it mints assignments, against the schema before the
-	// migration: the row the migration exists for.
 	_, err := store.Pool().Exec(ctx,
 		"update phases set assignment = 'A1' where issue = 'LEGION-208' and role = 'tester'")
 	if err == nil || !strings.Contains(err.Error(), "assignment") {
@@ -93,8 +91,6 @@ func TestTheAssignmentColumnsArriveEmptyWith0067(t *testing.T) {
 	}
 	t.Logf("after the migration all three columns take and keep an assignment")
 
-	// The columns refuse null, so no row can be left with an assignment that is neither a value nor
-	// the empty string the comparison reads as nothing to compare.
 	for _, statement := range []string{
 		"update phases set assignment = null where issue = 'LEGION-208'",
 		"update claims set serving_assignment = null where token = 'legion-LEGION-208-tester'",

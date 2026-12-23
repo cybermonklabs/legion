@@ -101,14 +101,10 @@ type CheckRead struct {
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
 	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task`
 
-// openDefect selects a defect that still holds: no withdrawal ended it and no merged change
-// carried it.
 const openDefect = `withdrawn_at is null and merged_at is null`
 
-// liveUnmergedHead selects a head that still needs proof, whether or not its change has merged.
 const liveUnmergedHead = `kind = 'unmerged_head' and withdrawn_at is null and unmerged_head_proved_at is null`
 
-// pendingUnmergedHeadProof selects a carried head whose merge receipt is not yet proof of containment.
 const pendingUnmergedHeadProof = liveUnmergedHead + ` and merged_at is not null`
 
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
@@ -140,8 +136,6 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	return id, nil
 }
 
-// queryDefects is every defect query answers, in its order, an empty read as []Defect{}; describe
-// names the read in an error.
 func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Defect, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {

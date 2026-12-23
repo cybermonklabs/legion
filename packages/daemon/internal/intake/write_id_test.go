@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// capturedWriteID is the UUID of the marked status write of testdata/dispatch-resolved/write-id.json,
-// and capturedWriter the person who made each of its events (the header of resolved_decode_test.go
-// says how the log was captured).
 const capturedWriteID = "d9e0bd5c-a681-40bf-9f41-f18232c0e366"
 
 var capturedWriter = dispatch.Actor{Kind: "user", ID: "alice"}
 
-// withEventType is raw, one event of a log, with its type written as typ.
 func withEventType(t *testing.T, raw json.RawMessage, typ string) json.RawMessage {
 	t.Helper()
 	var event map[string]json.RawMessage
@@ -121,8 +117,6 @@ func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	}
 
 	unreadable := json.RawMessage(`{not json`)
-	// undecodable is an issue.updated at 5 whose payload is no object, so StatusChangeOf cannot
-	// read it while its sequence decodes.
 	undecodable := json.RawMessage(`{"id":5,"issue_key":"ACME-1","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"notify":true,"payload":"todo"}`)
 	for _, tc := range []struct {
 		name  string

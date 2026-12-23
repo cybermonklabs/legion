@@ -19,31 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The stop fence at the record of a replacement (store.PauseStopFence): the record is the daemon's
-// last write before the runtime acts, and it reads the store's stopped rows in its own transaction,
-// after the issue's pause lock. A stop whose record commits after the replacement's last reading of
-// the stops and before the record refuses the record over any read but the clean read of every head
-// of the pod's disk: no record is written and the runtime is asked for no deletion. Each case holds
-// a pause's stop transaction open on a connection of its own, as the stop transaction takes its
-// locks (projectPause.stopTx: the issue's release mark for share, then the issue's pause lock, then
-// the stop's row), so the replacement's readings before the record find no stop and the record
-// waits for that lock; the stop then commits. Over a drift that breaks the pod, a contract below
-// the floor (floorDrift), no hold and no stop covers P before the stop, so the round reads P's disk
-// through its launcher's ordinary read.
-
-// recordFenceOtherPod is a pod Q of the issue other than P, which a control's stop names.
 const recordFenceOtherPod = "5c2a9e7b-3d14-4f6a-8b0c-1e9d7f3a2c64"
 
-// heldStop is a pause's stop transaction of the issue's reviewer on a connection of its own: the
-// issue's release mark for share and the issue's pause lock taken, and the stop's row naming a pod
-// written and not committed, under a pause of LEGION that has ended.
 type heldStop struct {
 	t  *testing.T
 	tx pgx.Tx
 }
 
-// holdStopIn opens a held stop of the reviewer in pod (heldStop). The test's cleanup rolls back
-// whatever it did not commit.
 func holdStopIn(t *testing.T, rig *podUpdateRig, pod string) *heldStop {
 	t.Helper()
 	ctx := context.Background()
@@ -73,7 +55,6 @@ func holdStopIn(t *testing.T, rig *podUpdateRig, pod string) *heldStop {
 	return &heldStop{t: t, tx: tx}
 }
 
-// commit commits the held stop.
 func (h *heldStop) commit() {
 	h.t.Helper()
 	if err := h.tx.Commit(context.Background()); err != nil {
@@ -81,8 +62,6 @@ func (h *heldStop) commit() {
 	}
 }
 
-// awaitRecordWaitsOnTheStop waits until a session waits on the issue's pause lock that the held
-// stop holds: the replacement's record, which takes that lock before it reads the stops.
 func (r *podUpdateRig) awaitRecordWaitsOnTheStop() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the record of the replacement to wait on the issue's pause lock the held stop holds", func() bool {
@@ -303,8 +282,6 @@ func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.parkLaunch(parked)
 
-			// The hook runs on the launching machine's goroutine, inside its decision and under the
-			// pod's launch turn, so it fails nothing itself: it hands what went wrong to the test.
 			m, token, ctx := rig.machineOf(parked), rig.tokens[parked], rig.worker()
 			stopped, hooked := make(chan error, 1), make(chan error, 1)
 			rig.rt.OnWorkspaceWork(func() {

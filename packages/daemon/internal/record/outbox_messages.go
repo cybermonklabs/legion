@@ -55,8 +55,6 @@ const MaxMessageArtifactBytes = 1 << 20
 
 func (MessagePost) OutboxKind() OutboxKind { return OutboxKindDispatchMessage }
 
-// The outbox marker closes every message the runner posts. It names the row, so a retried row
-// finds the post it already made instead of posting twice.
 const (
 	messageSeparator   = "\n\n"
 	messageMarkerOpen  = "<!-- legion-outbox:"
@@ -68,7 +66,6 @@ func MessageMarker(id int64) string {
 	return messageMarkerOpen + strconv.FormatInt(id, 10) + messageMarkerClose
 }
 
-// outboxKeyPrefix begins the dedupe key the runner publishes a row under.
 const outboxKeyPrefix = "legion-outbox:"
 
 // OutboxKey is the key of outbox row id within its own store, which the daemon keeps its own marks
@@ -104,14 +101,10 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
 	return parseRowAt(rest)
 }
 
-// rowAt is the part of a key that names a row and its created_at:
-// <row>:<createdAt in integer microseconds since the epoch> (OutboxPublishKey, UpdateAskKey).
 func rowAt(row int64, createdAt time.Time) string {
 	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }
 
-// parseRowAt is the row and the created_at, in UTC, of the part rowAt writes, and the row alone,
-// with the zero time, of a part that names no created_at, the form of a release before rowAt.
 func parseRowAt(part string) (row int64, createdAt time.Time, ok bool) {
 	digits, micros, timed := strings.Cut(part, ":")
 	if row, ok = keyNumber(digits); !ok {

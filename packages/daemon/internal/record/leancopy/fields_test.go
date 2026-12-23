@@ -8,21 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// copiedFields is each field of record.CloseFacts that Cores/Close/Rules.lean's Facts carries, in
-// Go's order: the inputs the close's judge reads. Guarantee 7b's third statement rests on it: none
-// of them is the issue's own status, so a person's close of the issue is no input of the judge.
 var copiedFields = []string{"Repo", "Merge", "Merges", "Renames", "Entered", "EnteredGeneration", "Beneath", "OpenChildren",
 	"PullRequests", "Read", "Generation", "Production", "ProductionOn", "Defects", "OpenChange", "NextChangeFollows",
 	"NextChangeFollowsRepo", "Told", "Unmerged"}
 
-// judgeFields is copiedFields as the judge's Facts names them: Issue.NextChangeFollows and its
-// repository are Rules.Facts' followsNumber and followsRepo.
 var judgeFields = []string{"Repo", "Merge", "Merges", "Renames", "Entered", "EnteredGeneration", "Beneath", "OpenChildren",
 	"PullRequests", "Read", "Generation", "Production", "ProductionOn", "Defects", "OpenChange", "FollowsNumber",
 	"FollowsRepo", "Told", "Unmerged"}
 
-// uncopied is each field of typ, in order, that want does not name, and whether its fields are want
-// in order.
 func uncopied(typ reflect.Type, want []string) ([]string, bool) {
 	var names, extra []string
 	for i := range typ.NumField() {

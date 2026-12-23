@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// unansweredStart is a release's store whose start answers only once its context ends, with that
-// context's error. The store's own start also runs until its context ends while its write does not
-// commit, and then answers the last run's error (store.StartProjectRelease).
 type unansweredStart struct{ *releaseRecord }
 
 func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {

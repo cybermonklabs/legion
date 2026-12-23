@@ -11,12 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// workspaceNoReaderVersion is the version of the migration this file tests, so the test can name
-// the store of the release before it whatever lands beside it.
 const workspaceNoReaderVersion = 20261207034849
 
-// workspaceNoReaderRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const workspaceNoReaderRelease = "the release that keeps a pod no path can read until a person confirms"
 
 // The way back of the release that keeps a pod no path can read until a person confirms, run as

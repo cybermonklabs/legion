@@ -16,19 +16,11 @@ import (
 // transactions does (storeTx).
 type Tx interface {
 	Exec(ctx context.Context, s Statement) (CommandTag, error)
-	// Query sends s and returns its rows, which hold the transaction's connection until they close.
 	Query(ctx context.Context, s Statement) (Rows, error)
-	// QueryRow sends s and returns its first row. A refusal is returned from Scan.
 	QueryRow(ctx context.Context, s Statement) Row
-	// SendBatch sends b in one round trip. A refusal is returned from each read of the results.
 	SendBatch(ctx context.Context, b *Batch) BatchResults
-	// CopyFrom copies src into table's columns: a statement of class Copy.
 	CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error)
-	// Savepoint runs fn under a savepoint of the transaction. A fn that fails is rolled back to the
-	// savepoint, and the hooks it registered with OnCommit are cut; one that succeeds releases it.
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
-	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
-	// transaction refuses all operations and reports false.
 	ReadOnly() bool
 }
 
@@ -84,8 +76,6 @@ func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx 
 	})
 }
 
-// begins is p as TransactRaw's pool: it begins on p (Pool.BeginRaw), and it is p to a join
-// (samePool) and to the log (logOf).
 type begins struct{ pool *Pool }
 
 func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -111,15 +101,12 @@ func FromRaw(tx pgx.Tx, class Class) Tx {
 	return &typedTx{raw: tx, readOnly: own.readOnly}
 }
 
-// typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
-// FromRaw was given that this layer did not open, which refuses every statement and savepoint.
 type typedTx struct {
 	raw          pgx.Tx
 	readOnly     bool
 	unrecognized bool
 }
 
-// admit is the one rule a statement, a batch and a copy pass before anything of them is sent.
 func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	switch {
 	case t.unrecognized:
@@ -184,10 +171,6 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
 
-// typedRows is pgx's rows of a typed statement, which give no connection: a statement sent on one
-// would pass none of the typed transaction's rules, and a commit sent there ends the transaction.
-// The rows are an unexported field, not an embedded one, so that reflection over the value reaches
-// no connection either; every other method of pgx.Rows is forwarded.
 type typedRows struct{ rows pgx.Rows }
 
 func (typedRows) Conn() *pgx.Conn { return nil }
@@ -209,8 +192,6 @@ func connless(rows pgx.Rows) Rows {
 	return typedRows{rows}
 }
 
-// typedResults is pgx's results of a typed batch, whose rows give no connection (typedRows), in an
-// unexported field for the same reason.
 type typedResults struct{ results pgx.BatchResults }
 
 func (r typedResults) Query() (Rows, error) {
@@ -223,8 +204,6 @@ func (r typedResults) QueryRow() Row             { return r.results.QueryRow() }
 func (r typedResults) Close() error              { return r.results.Close() }
 func (r typedResults) Tx() pgx.Tx                { return r.results.Tx() }
 
-// errBatch carries a batch's refusal to each read of its results, as errRow carries a row's: no
-// statement of the batch was sent.
 type errBatch struct{ err error }
 
 func (r errBatch) Exec() (CommandTag, error) { return CommandTag{}, r.err }
@@ -238,7 +217,6 @@ func (r errBatch) Close() error { return r.err }
 // Tx is nil: the refused batch began no transaction.
 func (r errBatch) Tx() pgx.Tx { return nil }
 
-// errRows is a closed result set for a query refused before it was sent.
 type errRows struct{ err error }
 
 func (r errRows) Close()                                {}

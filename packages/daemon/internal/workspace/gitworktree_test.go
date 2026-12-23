@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unreadableOwnEntry lays out a workspace whose .git names its own worktree entry, and that entry
-// with a gitdir naming the workspace that this process may not open: case C of
-// gitWorktreeEntries' table, whose cause is the open's own permission denied. It answers the
-// workspace, the entry, and the error lockGitWorktree and removeGitWorktree answer for it.
 func unreadableOwnEntry(t *testing.T) (located Workspace, entry, want string) {
 	t.Helper()
 	located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
@@ -116,9 +112,6 @@ func TestRestoreGitWorktreeAnswersAPointerThatIsAFifo(t *testing.T) {
 	}
 }
 
-// worktreesToFifo is a runner for restoreGitWorktree alone: jj answers a working-copy parent, and
-// `git read-tree` swaps the shared clone's .git/worktrees for a fifo, as a role working the clone
-// can, and fails, which sends the restore down its cleanup of the temporary entry it built there.
 type worktreesToFifo struct {
 	worktrees string
 }
@@ -176,9 +169,6 @@ func TestRestoreGitWorktreeAnswersWorktreesSwappedForAFifo(t *testing.T) {
 	}
 }
 
-// gitDirAway is a runner for restoreGitWorktree alone: jj answers a working-copy parent, after
-// swapping the shared clone's .git for a symlink to away when away is set, as a role working the
-// clone can while jj runs; `git read-tree` succeeds and writes nothing.
 type gitDirAway struct {
 	clone, away string
 }
@@ -264,8 +254,6 @@ func TestRestoreGitWorktreeRefusesAGitDirectorySymlinkedAway(t *testing.T) {
 			if want := gitDir + " is a symlink"; err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("restoreGitWorktree answered %v, want a refusal saying %q", err, want)
 			}
-			// What was under away before the restore: away itself and, when the link was planted
-			// first, the worktrees directory it holds. Anything else the restore made there.
 			planted := []string{away}
 			if !row.whileJJ {
 				planted = append(planted, filepath.Join(away, "worktrees"))
@@ -286,8 +274,6 @@ func TestRestoreGitWorktreeRefusesAGitDirectorySymlinkedAway(t *testing.T) {
 	}
 }
 
-// excludeClone lays out the git directory of a shared clone down to .git/info, which
-// excludeCodegraphDirectory writes under, and answers the clone and its exclude file.
 func excludeClone(t *testing.T) (clone, exclude string) {
 	t.Helper()
 	clone = filepath.Join(t.TempDir(), "widgets")
@@ -297,10 +283,6 @@ func excludeClone(t *testing.T) (clone, exclude string) {
 	return clone, filepath.Join(clone, ".git", "info", "exclude")
 }
 
-// excludeWithin runs excludeCodegraphDirectory on clone and answers its error, waited for with
-// testwait.Receive: the call holds the repository's store lock under the tmux runtime, so a call
-// that waits on a fifo holds every later provision of the repository, and fails the row by name
-// before the test binary's deadline, while a call that is merely slow passes.
 func excludeWithin(t *testing.T, clone string) error {
 	t.Helper()
 	done := make(chan error, 1)

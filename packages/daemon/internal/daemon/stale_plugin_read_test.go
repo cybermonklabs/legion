@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stalePassReadFailed is the line the stale-plugin pass writes for a claim whose read of whether
-// its launch installs a plugin failed (refreshStalePlugins).
 const stalePassReadFailed = "supervise: the stale-plugin pass could not read whether this claim's launch installs a plugin, so it decides nothing for the claim; the next sweep reads it again"
 
-// staleProbers are n stale idle probers, each of an issue of its own, with a recorded session and
-// a locator: claims the stale-plugin pass reads the plan of under Kubernetes, since prober is none
-// of Legion's roles.
 func staleProbers(t *testing.T, n int) []supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken("legion")
@@ -41,9 +36,6 @@ func staleProbers(t *testing.T, n int) []supervise.Claim {
 	return claims
 }
 
-// stalePassSupervision is a supervision over a bare supervisor (newPluginSupervisor) of a
-// Kubernetes daemon that cannot relaunch onto a plugin, logging to logs, whose read of a claim's
-// harness is read (supervision.backends).
 func stalePassSupervision(t *testing.T, logs *syncBuffer, read roleBackend) *supervision {
 	t.Helper()
 	sup, _ := newPluginSupervisor(t, api.DaemonAPIVersion(), false)

@@ -28,8 +28,6 @@ go_library(
     ],
 )
 
-# container_test.go's row, which tests the container half itself: it starts a server through the
-# image helper and runs only in testnats_container_test.
 _CONTAINER_TESTS = [
     "TestAnNkeyServerAdmitsItsUserAlone",
 ]
@@ -41,9 +39,6 @@ go_test(
         "nats_test.go",
         "serverlock_test.go",
     ],
-    # Its pool rows (URL in nats_test.go) take the target's nats_jetstream service, so it runs in
-    # the sandbox and reaches no server of the job; the container row runs in
-    # testnats_container_test.
     args = [
         "-test.skip",
         anchored(_CONTAINER_TESTS),
@@ -59,9 +54,6 @@ go_test(
     ],
 )
 
-# The container row loads the image for testnats.Release, which the image helper starts by
-# its loaded tag (LEGION_TEST_NATS_IMAGE_2_15_4). It runs in the sandbox and Bazel can reuse
-# its result. The two URLs are empty, so the test cannot take a NATS server it did not start.
 go_test_part(
     name = "testnats_container_test",
     of = "testnats_test",

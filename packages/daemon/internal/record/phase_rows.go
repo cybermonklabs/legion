@@ -56,9 +56,6 @@ func RunPlaceAt(role claim.Role, task string, at TaskPlace, steps []PlanStep, me
 	return placed.StepPlace(task), true
 }
 
-// roleTaskPlace is role's place in task where the task stands (rolePlace, at at, or for a task at
-// no act the place of standsIn on the task's line), and true; false for a task that gives the
-// role no place and for no task.
 func roleTaskPlace(role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) (TaskPlace, bool) {
 	if task == "" {
 		return TaskPlace{}, false
@@ -115,7 +112,6 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
-// reviewOwner validates the stored identity without inferring a claim from its role.
 func reviewOwner(project string, row PhaseRow) (claim.Token, error) {
 	of, valid := row.Claim.Project()
 	issue, _ := row.Claim.IssueKey()
@@ -191,7 +187,6 @@ func AnotherAgentsReview(project string, rows []PhaseRow, row PhaseRow) (string,
 	return newest.Head, err
 }
 
-// reviewsOnTask visits explicit records on row's task and role, with row replacing its snapshot.
 func reviewsOnTask(project string, rows []PhaseRow, row PhaseRow, visit func(claim.Token, ReviewRead)) error {
 	for _, other := range rows {
 		if other.Issue != row.Issue || other.Role != row.Role || other.StepTask != row.StepTask || other.StepPlace == row.StepPlace {
@@ -218,11 +213,6 @@ func reviewsAtPlace(project string, row PhaseRow, visit func(claim.Token, Review
 	return nil
 }
 
-// rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
-// steps are steps: its steps, and where merges is true the retro, the implementer's, and the
-// merge, the merger's (PlaceRole); its position from 1 for a step, 0 for the retro and the merge
-// (PhaseRow.StepPlace). ok is false, and the place the zero one, where the task gives the role no
-// place.
 func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (TaskPlace, bool) {
 	near := nearest{rank: at.Rank()}
 	for _, step := range steps {

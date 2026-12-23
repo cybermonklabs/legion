@@ -40,11 +40,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		issue.Project, issue.Phase, issue.Parent = project, phase.Reviewing, nil
 		return issue
 	}
-	// Of LEGION-401 the reviewer's row now carries the wait, beside an older row that carries one
-	// too; of RVW-402 only older rows of the reviewer carry one. LEGION-403's implementer's row now
-	// holds its commit beside an older row that holds another.
 	issues := []Issue{reviewing("LEGION-401", "LEGION"), reviewing("RVW-402", "RVW"), issueFixture("LEGION-403")}
-	// lines is the role of each step of task a, the one task of each issue's plan, in order.
 	lines := map[string][]claim.Role{
 		"LEGION-401": {claim.RoleReviewer, claim.RoleReviewer, claim.RoleTester, claim.RoleTester, claim.RoleReviewer},
 		"RVW-402":    {claim.RoleReviewer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer},
@@ -61,9 +57,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-1", StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"},
 		{Issue: "LEGION-403", Role: claim.RoleImplementer, Claim: "i403-a-2", StepTask: "a", StepPlace: 2},
 	}
-	// raised is each run of each issue's role, in the order they start, with the entry each start
-	// raised, one above the one before it: the last is the role's entry now, at a place before
-	// one the role ran earlier.
 	raised := []struct {
 		issue string
 		place int
@@ -82,9 +75,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		for _, row := range rows {
 			must(t, records.PutPhase(ctx, tx, row))
 		}
-		// Each start ends the open run of its issue, as the settle of the move to its step does,
-		// and raises its entry on the run it opens (workflow's enter, RunStart.Entry), under the
-		// claim of its step's row.
 		for i, run := range raised {
 			token := rows[slices.IndexFunc(rows, func(row PhaseRow) bool { return row.Issue == run.issue && row.StepPlace == run.place })].Claim
 			startEntryRun(t, tx, seeded[run.issue], stepOf("a", run.place), token, run.entry, at.Add(time.Duration(i-len(raised))*time.Minute))
@@ -94,8 +84,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.EntryRuns(ctx, tx, []string{"LEGION-401", "RVW-402", "LEGION-403"})
 		must(t, err)
-		// The row now of each role, as RoleRowNowRun picks it over the rows Phases reads back and the
-		// issue's runs: the fixture's own claim, so the rows stand as this test says.
 		now := map[string]PhaseRow{}
 		for _, want := range []struct {
 			issue string
@@ -126,7 +114,6 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		}
 
 		completedBy := at.Add(time.Hour)
-		// claims is the claim of each of rows, which names the row among the fixture's.
 		claims := func(rows []PhaseRow) []claim.Token {
 			named := make([]claim.Token, len(rows))
 			for i, row := range rows {

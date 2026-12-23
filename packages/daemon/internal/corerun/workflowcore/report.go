@@ -29,7 +29,6 @@ func ReportOf(key string, fact intake.HandoffComplete) workflow.Report {
 	return r
 }
 
-// inputsOf is heads, a map of task to head, as the core's list of inputs in key order; nil for none.
 func inputsOf(heads map[string]string) []workflow.Input {
 	var inputs []workflow.Input
 	for key, head := range heads {

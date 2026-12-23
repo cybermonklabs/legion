@@ -38,7 +38,6 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Written after the migration, as the earlier release's daemon of another project writes them.
 	idle := earlierBootClaim(project, running, "LEGION-941", "ses_941", supervise.StateIdle, 1)
 	ready := earlierBootClaim(project, unrecorded, "LEGION-942", "ses_942", supervise.StateReady, 2)
 	ready.Locator = nil
@@ -67,7 +66,6 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	if got := stored(running); got != "" {
 		t.Errorf("%s, idle with its agent up, is stored with start failure %q after the boot; want none", running, got)
 	}
-	// Its relaunch may record a start failure of its own; the earlier one is gone.
 	if got := d.claim(unrecorded); got.LastStartFailure == refusal {
 		t.Errorf("%s, stored ready with no process, is listed %s with the start failure from before its agent came up; want it gone", unrecorded, got.State)
 	}

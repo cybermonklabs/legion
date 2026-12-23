@@ -10,9 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// renameFixture records issue key of project on repo, with pull request number on prRepo and
-// branch, a production check on repo and a repository note resolved to repo: one row in each table
-// whose columns hold a repository name.
 func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, repo, prRepo, branch string, number int) {
 	t.Helper()
 	records := NewStore()
@@ -27,7 +24,6 @@ func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, r
 	must(t, records.PutRepoNote(ctx, tx, RepoNote{Issue: key, ResolvedRepo: repo, Note: "kept", PostedAt: opened}))
 }
 
-// storedNames is each column of key's rows that holds a repository name, by table and column.
 func storedNames(t *testing.T, ctx context.Context, tx pgx.Tx, key string) map[string]string {
 	t.Helper()
 	names := map[string]string{}
@@ -51,9 +47,6 @@ func storedNames(t *testing.T, ctx context.Context, tx pgx.Tx, key string) map[s
 	return names
 }
 
-// renameLeft is how many rows of each table of project's issues still name from, as the rename
-// pass counts them once it has run: the rows of the whole project's candidates
-// (RenameCandidates with no keys), summed by table, every table named.
 func renameLeft(t *testing.T, ctx context.Context, tx pgx.Tx, project, from string) map[RenameTable]int {
 	t.Helper()
 	candidates, err := RenameCandidates(ctx, tx, project, from, nil)
@@ -99,8 +92,6 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 				cleared.repo, cleared.issue)
 			must(t, err)
 		}
-		// LEGION-1's merge of #7 is its snapshot and the merge its next change follows; LEGION-3's
-		// next change follows the merge of a linked pull request on the old name.
 		written, err := NewStore().PutMergeSnapshot(ctx, tx, "LEGION-1", Merge{Number: 7, SHA: "merge-7", Repo: "Sjawhar/legion"})
 		if err != nil || !written {
 			t.Fatalf("record LEGION-1's merge = %t, %v; want it written", written, err)
@@ -470,8 +461,6 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
 	applied := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	records := NewStore()
-	// LEGION-1's #42 is cleared under the old name with the later clock and the earlier clear, and
-	// LEGION-2's under the new name with the earlier clock and the later clear.
 	for _, seed := range []struct {
 		key, repo        string
 		clock, clearedAt time.Time
@@ -487,8 +476,6 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			must(t, err)
-			// The clear stamps its row with its transaction's moment; the seed places each clear
-			// at its own moment, the later of the two being LEGION-2's.
 			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)
 		})
@@ -618,8 +605,6 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 	})
 }
 
-// settledPullRequest is key's open pull request number of repo on branch, remembering one settled
-// head.
 func settledPullRequest(key, repo string, number int, branch string) PullRequest {
 	return PullRequest{Issue: key, Repo: repo, Number: number, Branch: branch, HeadSHA: "h1", Failing: []string{}, State: PullRequestOpen,
 		SettledHeads: []Settlement{settledEntry("h1", 1)}}

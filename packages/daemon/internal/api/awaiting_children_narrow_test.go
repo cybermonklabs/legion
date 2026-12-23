@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// awaitingChildrenState is a state holding a parent in awaiting_children, held under that word,
-// beside an issue at work and a held row of a word every reader of `admission.held` knows.
 func awaitingChildrenState() State {
 	return State{
 		Issues: map[string]Issue{
@@ -26,8 +24,6 @@ func awaitingChildrenState() State {
 	}
 }
 
-// phasesAndHeldWords is what a state body carries of the two words gateBasisContract added:
-// each issue's `phase`, by key, and each held row's `reason`, by the issue it names.
 func phasesAndHeldWords(t *testing.T, body []byte) (phases, reasons map[string]string) {
 	t.Helper()
 	var served struct {

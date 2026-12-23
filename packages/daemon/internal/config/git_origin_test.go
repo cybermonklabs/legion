@@ -16,9 +16,8 @@ func TestTheGitOriginIsAnHTTPSBaseWithItsOptionalBundle(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, lines string
-		// want is the origin, where the configuration file's directory stands for {dir}.
-		want    workspace.GitOrigin
-		refused string
+		want        workspace.GitOrigin
+		refused     string
 	}{
 		{name: "neither"},
 		{name: "a base alone", lines: "git_base_url: https://git.example.test/\n", want: workspace.GitOrigin{Base: "https://git.example.test"}},

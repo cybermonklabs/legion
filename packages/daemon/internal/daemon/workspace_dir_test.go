@@ -52,9 +52,8 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	virtual := &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: &config.VirtualConfig{Issues: []string{issue.Key}}}}
 	const branchAlone = "Working copy: branch legion/LEGION-208."
 	for name, tc := range map[string]struct {
-		cfg  config.Config
-		want string
-		// unnamed is the working copy line of a send to a process whose launch named no repository.
+		cfg     config.Config
+		want    string
 		unnamed string
 	}{
 		"kubernetes": {config.Config{Runtime: config.Runtime{Name: "kubernetes"}, StateDir: stateDir}, pod, branchAlone},

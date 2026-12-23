@@ -4,9 +4,6 @@ import (
 	"testing"
 )
 
-// framesThrough is each frame the bridge writes for a replayed stream, up to and with the nth frame
-// of type last. Pane summaries and names of models are included. The gate is open, so the replay
-// writes its last line too.
 func framesThrough(r *rig, n int, last string) []map[string]any {
 	r.t.Helper()
 	r.open()
@@ -21,8 +18,6 @@ func framesThrough(r *rig, n int, last string) []map[string]any {
 	return frames
 }
 
-// setModelsOf is the models that the legion_set_model frames among frames name, as provider/id.
-// before is whether the first of them comes before every message_end.
 func setModelsOf(frames []map[string]any) (models []string, before bool) {
 	ended := false
 	for _, frame := range frames {
@@ -41,8 +36,6 @@ func setModelsOf(frames []map[string]any) (models []string, before bool) {
 	return models, before
 }
 
-// answersOf is the models that the message_end frames among frames name, as provider/model, one for
-// each frame that names a model.
 func answersOf(frames []map[string]any) []string {
 	var models []string
 	for _, frame := range frames {
@@ -57,7 +50,6 @@ func answersOf(frames []map[string]any) []string {
 	return models
 }
 
-// holdsSetModel fails t unless frames name one set model, want, before any message_end.
 func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 	t.Helper()
 	models, before := setModelsOf(frames)

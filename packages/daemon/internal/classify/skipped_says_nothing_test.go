@@ -9,24 +9,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// skippedHead is the head every settlement below is of, the pull request's head.
 const skippedHead = "h1"
 
-// skippedRun is a run of name that GitHub concluded skipped, as a settlement reports it: the
-// settlement's skipped group names it (record.RunSkipped) and GitHub's word for it is skipped.
 func skippedRun(name string, id int64) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"}
 }
 
-// wordedRun is a run of name with GitHub's word for it and no conclusion, as a settlement reports a
-// run whose conclusion its lists give (stampedRuns).
 func wordedRun(name string, id int64, word string) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, GitHubConclusion: word}
 }
 
-// settled is the pull request each settlement leaves, applied in turn as the daemon applies them as
-// they arrive (ApplyCheckSettlement), each numbered one generation above the one before it, to a
-// pull request whose head is skippedHead and that has settled nothing yet.
 func settled(t *testing.T, settlements ...SettlementCandidate) []record.PullRequest {
 	t.Helper()
 	pr := record.PullRequest{HeadSHA: skippedHead, Failing: []string{}, Cancelled: []string{}}
@@ -43,7 +35,6 @@ func settled(t *testing.T, settlements ...SettlementCandidate) []record.PullRequ
 	return left
 }
 
-// listsOf is the failing and cancelled names pr reports, each sorted, an empty list for none.
 func listsOf(pr record.PullRequest) CiOutcome {
 	sorted := func(names []string) []string {
 		out := append([]string{}, names...)
@@ -53,10 +44,6 @@ func listsOf(pr record.PullRequest) CiOutcome {
 	return CiOutcome{Failing: sorted(pr.Failing), Cancelled: sorted(pr.Cancelled)}
 }
 
-// mergeGateReads requires that what the merge gate reads of daemon-go is its skipped run, whatever
-// the lists the roles read say: the fence keeps that run as the name's newest, still skipped, and
-// GreenContexts takes daemon-go green on the head, as GitHub's branch protection takes a skipped
-// required check (dispatch://INFRA-4135 R2).
 func mergeGateReads(t *testing.T, pr record.PullRequest, skippedID int64) {
 	t.Helper()
 	i := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "daemon-go" })
@@ -201,9 +188,6 @@ func TestAnOlderRunThanTheVerdictOfACheckDecidesNothing(t *testing.T) {
 	}
 }
 
-// failedAt200, skippedAt300 and olderPassAt100 are the settlements of a failure of daemon-go at
-// run 200, a newer run of it at 300 that GitHub skipped, and an older run of it at 100 that passed,
-// reported beside a newer run of lint, so that its settlement is newer for lint and is applied.
 var (
 	failedAt200 = SettlementCandidate{CheckRuns: []record.AttemptRun{wordedRun("daemon-go", 200, "failure"), wordedRun("lint", 11, "success")},
 		Failing: []string{"daemon-go"}}
@@ -351,8 +335,6 @@ func TestASkippedRunSaysNothingOfItsNameInTheRolesLists(t *testing.T) {
 		decide decide
 		silent func() CiOutcome
 	}{
-		// The lists name ci failing and lint cancelled, and the fence's newest run of each is the
-		// run under test.
 		{"concludedBy", func(conclusion record.RunConclusion, word string) CiOutcome {
 			return concludedBy([]record.AttemptRun{
 				{Name: "ci", ID: 2, Head: skippedHead, Conclusion: conclusion, GitHubConclusion: word},
@@ -362,8 +344,6 @@ func TestASkippedRunSaysNothingOfItsNameInTheRolesLists(t *testing.T) {
 			return concludedBy([]record.AttemptRun{{Name: "ci", ID: 2, Head: skippedHead}, {Name: "lint", ID: 3, Head: skippedHead}},
 				CiOutcome{Failing: []string{"ci"}, Cancelled: []string{"lint"}})
 		}},
-		// The pull request keeps ci failing and e2e cancelled, and the settlement reports a new run
-		// of ci and nothing of e2e.
 		{"EffectiveOutcome", func(conclusion record.RunConclusion, word string) CiOutcome {
 			return EffectiveOutcome(record.PullRequest{Failing: []string{"ci"}, Cancelled: []string{"e2e"}},
 				SettlementCandidate{Head: skippedHead, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 2, Conclusion: conclusion, GitHubConclusion: word}}})

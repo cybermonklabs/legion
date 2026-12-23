@@ -21,17 +21,6 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	// A hang guard, not the subject: the row counts the review handler's runs and the processed
-	// events, and AckWait bounds the one store read each review's handling makes before either,
-	// whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait).
-	// Any fixed window loses to a store slow enough: at consumerSpec's 200 ms a read a loaded
-	// runner made slower was cut and its delivery naked, so the row's acknowledgements waited on
-	// the machine, and at one minute a read of 61 s was cut and naked the same way. The window,
-	// and the row's wait for each acknowledgement (waitAcknowledged), are testwait.Remaining, so a
-	// read a loaded machine makes slow is waited out and only one that outlasts the window fails
-	// the row, by name, before the binary's own timeout. The progress keeper reports nothing: it
-	// ticks at a third of the window (spec.AckWait/3 in consume.go), and each handling
-	// acknowledges long before that.
 	spec.AckWait = testwait.Remaining(t)
 	spec.ReviewPermission = func(context.Context, PullRequestReview) (bool, error) { return true, nil }
 	stop := startConsume(t, js, spec, pool, writeHandler("review", nil))
@@ -43,7 +32,6 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	if bytes.Equal(delivery, captured) {
 		t.Fatal("review.json carries no review body to mention the trigger in")
 	}
-	// The listener's publication order: the most specific mention topic, the repository's, the review's.
 	topics := []string{
 		"notifications.github.sjawhar.legion.pr.42.mention",
 		"notifications.github.sjawhar.legion.mention",
@@ -87,7 +75,6 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	applied(2)
 }
 
-// reenveloped is the Envoy envelope data with each of fields set to its value.
 func reenveloped(t *testing.T, data []byte, fields map[string]string) []byte {
 	t.Helper()
 	var envelope map[string]any

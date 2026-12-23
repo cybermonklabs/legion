@@ -21,43 +21,10 @@ type LeakCheckSource interface {
 	Get(ctx context.Context, tag string) (leakguard.Served, error)
 }
 
-// leakCheckDir is the directory under the daemon's state directory installLeakCheck installs the
-// check into, beside the answers' own directories (Host.StateDir).
 const leakCheckDir = "leak-check"
 
-// leakCheckBuildDir is the daemon's private 0700 build directory under its state directory,
-// separate from leakCheckDir. The installer runs its own copy there and removes it after use.
 const leakCheckBuildDir = "leak-check-build"
 
-// installLeakCheck installs the shared public leak check source serves at tag into
-// <stateDir>/leak-check, for the guard of a Kubernetes daemon's own gh tool (LeakCheck.Install),
-// and answers the installed path and the bytecode pair its install built, formatted as a
-// leakguard.BytecodeCheckerVar environment entry ("" where it built none). The worker image
-// carries the pin, LEGION_LEAK_CHECK_TAG, not the check or any of the places the guard resolves
-// one from (leakguard's Resolve). So the daemon installs its own copy with the launcher's
-// installer (leakguard.InstallServed): unpack into staging, record the tag, verify with --help,
-// build the optional bytecode pair where that help names --build-bytecode, put that pair into
-// staging, then rename over the installed directory. Both runs use the installer's private copy
-// under <stateDir>/leak-check-build (leakCheckBuildDir), never staging or the installed directory.
-// The read-back (leakguard.Installed) and every call's guard (LeakChecker, Answer.guardEnv) are
-// told that install's pair, as a pod's launcher tells its roles (internal/launcher's
-// bytecodeCheckerEnv). The daemon reaps no child it did not start, so the install's runs start
-// with procgroup.NoReaper. log takes the one line of an install that replaced what the directory
-// held: the install of an earlier boot, at its tag.
-//
-// manifest is the deployment's manifest digest (leakguard.Setting.ManifestSHA256), which the
-// install is held to as the install of a pod built under the setting is. What source served must
-// be of it (leakguard.Served's ManifestSHA256), as the daemon pushes a pod built under the setting
-// no check of another digest (runtime/sandbox's serveLeakCheck), or nothing is installed; and the
-// install reads back under it as leakguard.CheckerVar, as a role's shim reads its pod's install, so
-// its four files on disk hash to it too.
-//
-// An error is the read's own (source's), as it came; or the cause sentence a pod's start is
-// refused with (leakguard.Cause), which names the failure: a served check of another digest, a
-// build directory that could not be made, or an install of what source served that failed
-// (leakguard.InstallServed); or the setup failure a role's shim would refuse to start with where
-// the install does not read back as tag's and manifest's, holding the pair it built
-// (leakguard.Installed).
 func installLeakCheck(ctx context.Context, source LeakCheckSource, tag, manifest, stateDir string, log *slog.Logger) (path, bytecodeEnv string, err error) {
 	served, err := source.Get(ctx, tag)
 	if err != nil {
@@ -113,10 +80,8 @@ type LeakChecker interface {
 type LeakCheck struct {
 	tag, manifest string
 
-	mu        sync.Mutex
-	installed string
-	// bytecodeEnv is this install's pair as an environment entry ("" for none), written and read
-	// with installed under mu so no call mixes installs. It is formatted once at installation.
+	mu          sync.Mutex
+	installed   string
 	bytecodeEnv string
 	failure     error
 	stopped     bool

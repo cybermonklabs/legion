@@ -36,7 +36,6 @@ func TestTheCloseNeverClosesOverAnUnmergedHead(t *testing.T) {
 			t.Errorf("with no read the wait is done %v and holds %v unmerged, want held on t@h1", wait.Done(), wait.Unmerged)
 		}
 	})
-	// Control: the same facts with t's head merged close, before the rule and after.
 	t.Run("merged_closes", func(t *testing.T) {
 		t.Parallel()
 		if wait := CloseWaitOf(mainGate(t, nil)); !wait.Done() {

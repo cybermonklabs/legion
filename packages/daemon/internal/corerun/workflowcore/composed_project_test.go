@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// twoConcurrentIssues creates two genuine report obligations on distinct
-// issues of one project, using concurrent applies.
 func twoConcurrentIssues(t *testing.T) (*rig, string) {
 	t.Helper()
 	r, first := planned(t)
@@ -114,8 +112,6 @@ func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
 		t.Fatalf("obligation subjects = %d, want one per issue", n)
 	}
 
-	// The work point is at 120s; the outage point is at 2010s under the
-	// default limits (120 + 3600/2 + 60 + 3*10 seconds).
 	r.clock.Advance(2010 * time.Second)
 	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 6 {
 		t.Fatalf("after restart, Sweep = %d, %v; want six project points", n, err)

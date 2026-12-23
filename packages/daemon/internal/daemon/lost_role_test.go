@@ -85,15 +85,11 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 		if notices := r.waitArchitectNotices(stopped.key, "task-stopped", 1); notices[0].Payload != said {
 			t.Fatalf("%s's owner was told %q, want %q", stopped.key, notices[0].Payload, said)
 		}
-		// The notice rides the outbox: a second one would land after the first.
 		time.Sleep(liveSettle)
 		if notices := r.architectNotices(stopped.key, "task-stopped"); len(notices) != 1 {
 			t.Fatalf("%s's owner was told %d task-stopped notices, want one", stopped.key, len(notices))
 		}
 	}
-	// The checker was in its turn when its task stopped, and a suspension of a claim in a turn is
-	// held for that turn's end (supervise's holdSuspension): the daemon's suspension is held, and
-	// once the checker's agent ends its turn the claim is suspended, its session kept.
 	r.on(running)
 	checker := r.worker(deploymentChecker)
 	var got api.OperatorClaim
@@ -116,7 +112,6 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	}
 
 	r.on(byDefault)
-	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	planner.ownTurn()
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.implement()
@@ -136,8 +131,6 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	})
 }
 
-// taskStoppedHolds waits for the walk's issue to stand held task-stopped from from, its task a
-// stopped with why in the daemon's store, and answers what does not hold once the wait runs out.
 func (r *deploymentRolesRig) taskStoppedHolds(from phase.Phase, why string) error {
 	r.t.Helper()
 	var last error

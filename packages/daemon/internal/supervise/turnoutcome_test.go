@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// report is one turn's outcome as its producer reports it, at the claim's current generation, for
-// a turn the daemon's prompt ran: the report is not marked unprompted, so that prompt's result,
-// and never the report, judges the turn (turnOutcome).
 func (h *harness) report(sequence uint64, refused bool, message string) {
 	h.t.Helper()
 	h.must(RequestTurnOutcome{
@@ -53,19 +50,12 @@ func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 	}
 }
 
-// refusedTurn ends the turn the claim is working as an Oh My Pi worker's refused turn ends: its
-// producer reports the turn refused (turnOutcome), and the result of the prompt the turn ran names
-// the status the provider answered, which alone decides what the error does (providerErrored).
 func (h *harness) refusedTurn(sequence uint64, status int, message string) {
 	h.t.Helper()
 	h.report(sequence, true, message)
 	h.errorTurn(StreamPromptResult{Error: message, HTTPStatus: status})
 }
 
-// refusedUntilA400 is a working claim whose provider refused launch_failure_limit turns in a row:
-// each but the last with a 529, which can clear, so the ladder sends the task again after it, and
-// the last with a 400, which cannot clear and fails the claim. It answers the claim's harness and
-// that limit.
 func refusedUntilA400(t *testing.T) (*harness, int) {
 	t.Helper()
 	h := workingClaim(t)
@@ -118,7 +108,6 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	}
 	h.wantCalls("Spawn", spawns)
 	h.wantCalls("Resume", resumes)
-	// The run is counted up to the launch failure limit, which is what each report is answered with.
 	h.wantRefusedRun(testLimits().LaunchFailures)
 	if got := h.claim().ProviderErrorRun; got != turns {
 		t.Errorf("the run of provider errors is %d, want %d: the notice bounds nothing", got, turns)
@@ -152,8 +141,6 @@ func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 		t.Errorf("the stored claim is %s with failure %q, want the failure persisted", stored.State, stored.Failure)
 	}
 	h.wantRefusedRun(limit)
-	// The task and the 529s' sends of it, one each; the 400 sends nothing again, however long the
-	// claim waits.
 	h.advance(promptRetryMax)
 	h.wantPrompts(limit)
 }

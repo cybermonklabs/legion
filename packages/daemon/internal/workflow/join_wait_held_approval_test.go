@@ -60,8 +60,6 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	if z := later["z"]; z.State != record.TaskWaiting {
 		t.Errorf("Z, which needs C, after A passed again = state %s; want it waiting", z.State)
 	}
-	// C's join ends, its reviewer starts on the new join and reports at head-c: the held approval decides the
-	// round on that report.
 	joinEnds(t, f.pool, f.engine, key, "c")
 	joined := tasksOf(t, f.pool, f.engine, key)
 	row = reviewerRowOf(t, f.pool, key, "c")

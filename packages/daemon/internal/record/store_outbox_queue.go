@@ -101,15 +101,9 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 	return nil
 }
 
-// outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
-// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
-// are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
-// enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
-// now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
@@ -162,14 +156,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
-// supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
-// already queued for the issue, task and generation of row, a task_branch row about to be
-// inserted. The new row joins the needs as they stand when it runs and applies what that join
-// found (intake.TaskJoined), so an older row that runs after it must join them as they stand too:
-// heads it read before the new row was queued would write a stale join's conflicts over the new
-// one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
-// until it commits: a checkpoint of one of them (store.CheckpointTaskBranch) that runs meanwhile
-// waits for the lock, then reads row and keeps nothing.
 func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
 		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
@@ -179,22 +165,8 @@ func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) err
 	return nil
 }
 
-// pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
-// names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
-// refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
-// one of per wait, or one for each role of a join, whose starts stand side by side (EnqueueStart),
-// so it is what EnqueueStart takes out. The slot mark alone cannot do that work: the start of an
-// unbound issue in accepting, retro or merging carries none.
-//
-// The issue's other supervise starts name no phase or carry no task — a root's architect's
-// (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
-// reviveArchitect), the roles brought back beside a member's phase worker (admit's
-// startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
-// release — and each of them is a start of its own that must still run. None of them is ever
-// taken out here.
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
-// phaseStartRow recognises a phase worker's queued start without selecting its issue.
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
@@ -367,10 +339,6 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
-	// The row taken out is one that waits for what row waits for, read from the payload the
-	// caller hands over rather than asked of the caller again: a payload that names no mark
-	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
-	// waits for no slot.
 	if _, err := tx.Exec(ctx, `with owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
@@ -510,14 +478,9 @@ func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check 
 }
 
 func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {
-	// The window's lock first, held to the end of tx: a transaction that finds no window and
-	// opens one commits before the next look at the same window runs, so two finishes never both
-	// find none.
 	if err := pg.TakeLock(ctx, tx, pg.KeyHookPromptsMessage, issue, string(role)); err != nil {
 		return time.Time{}, false, fmt.Errorf("lock the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
-	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that
-	// leased the row while this waited for it leaves it out.
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and payload->'hook_prompts'->>'role' = $3
 			and attempts = 0 and created_at > $5
@@ -542,8 +505,6 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("read the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
-	// The query took a message row whose payload names role's undelivered prompts, so the payload
-	// is such a message.
 	prompts := *payload.(MessagePost).HookPrompts
 	prompts.Paragraphs = append(prompts.Paragraphs, paragraph)
 	joined, err := NewOutboxRow(issue, prompts.Message(issue), row.NextAt)

@@ -41,20 +41,11 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, pr := range []record.PullRequest{
-			// The pull request LEGION-1 left open on Acme/Widgets, in GitHub's spelling, when its
-			// record moved to acme/gadgets.
 			{Issue: "LEGION-1", Repo: "Acme/Widgets", Number: 86, State: record.PullRequestOpen},
-			// Another it left there, whose row spells the repository in lowercase: the spelling
-			// with a capital is kept, whichever the read lists last.
 			{Issue: "LEGION-1", Repo: "acme/widgets", Number: 93, State: record.PullRequestOpen},
-			// One it left on acme/finished that GitHub closed: nothing of it is news any more.
 			{Issue: "LEGION-1", Repo: "acme/finished", Number: 87, State: record.PullRequestClosed},
-			// One it left on acme/reopenable whose close was written while LEGION-1 worked on
-			// acme/gadgets: GitHub's reopen of it is still news.
 			{Issue: "LEGION-1", Repo: "acme/reopenable", Number: 92, State: record.PullRequestClosed},
-			// LEGION-2's own pull request, on the repository its record names in GitHub's spelling.
 			{Issue: "LEGION-2", Repo: "acme/tools", Number: 88, State: record.PullRequestOpen},
-			// Another project's open pull request, which that project's daemon hears.
 			{Issue: "OTHER-1", Repo: "acme/other", Number: 89, State: record.PullRequestOpen},
 		} {
 			pr.Branch, pr.HeadSHA, pr.Failing = "legion/"+pr.Issue, "head", []string{}
@@ -81,8 +72,6 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 	}
 }
 
-// listedRepositories is a record store whose open pull requests name the repositories names, in
-// that order, as record.Store.OpenPullRequestRepositories lists them; nothing else of it is read.
 type listedRepositories struct {
 	record.Store
 	names []string

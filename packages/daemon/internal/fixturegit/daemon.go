@@ -28,7 +28,6 @@ import (
 // the test ends: the listener closes, and each daemon still running after ten seconds is killed
 // with its process group.
 type GitDaemon struct {
-	// Root is the directory whose bare repositories the daemon serves.
 	Root string
 
 	address string
@@ -101,8 +100,6 @@ func ServeGitDaemon(tb testing.TB, git string) *GitDaemon {
 	return d
 }
 
-// serve runs one `git daemon --inetd` on conn, its standard input and output the connection
-// itself, and closes this process's copies of it once the daemon has started.
 func (d *GitDaemon) serve(tb testing.TB, conn net.Conn, log *os.File) {
 	defer conn.Close()
 	file, err := conn.(*net.TCPConn).File()

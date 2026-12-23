@@ -72,9 +72,6 @@ func TestSpawnPersistsTheBootTokenHashBeforeItLaunches(t *testing.T) {
 	if spec.ResumeSessionFile != "" || spec.Env["LEGION_ISSUE"] != "LEGION-209" {
 		t.Errorf("spawned %+v, want a fresh launch with the specs' environment", spec)
 	}
-	// The launch's first write follows the claim's admission (Store.AdmitClaim), which binds its
-	// tree epoch before anything launches. The history also holds the harness's own write, made
-	// before onPut was set.
 	history := h.store.history()
 	first := slices.IndexFunc(history, func(c Claim) bool { return c.State == StateLaunching })
 	before := len(history) - len(spawnsAtPut)
@@ -168,7 +165,7 @@ func TestAnotherSessionIsRefusedTheClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.observe(runtime.Gone) // relaunch: the same session is expected back
+	h.observe(runtime.Gone)
 
 	err := h.handle(RequestRegister{Claim: testToken, Generation: 2, Session: "ses_intruder", SessionFile: "/x.jsonl"})
 	if !errors.Is(err, claim.SameAgentRefusal) {
@@ -306,9 +303,6 @@ func TestABootIntervalWithADeadProcessCountsOneLaunchFailure(t *testing.T) {
 	}
 }
 
-// deathCharged is what one death charges a claim reach walked to state: a launch failure, and a
-// death as well when its agent had work outstanding, which of those states only working has (idle
-// has finished its task).
 func deathCharged(state ClaimState) Budgets {
 	if state == StateWorking {
 		return Budgets{LaunchFailures: 1, Deaths: 1}
@@ -533,8 +527,6 @@ func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 func TestADeliveryToASuspendedClaimResumesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// The agent's session reports at its turn's end that nothing of its own runs, as Oh My Pi's
-	// does, so the suspension ends no work and the task goes as it was queued (recordEnd).
 	h.reach(StateIdle)
 	h.reportActivity()
 	h.reach(StateSuspended)
@@ -599,7 +591,6 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 	})
 }
 
-// wantReleasedAt is one Release of token at its process loc.
 func wantReleasedAt(t *testing.T, h *harness, token claim.Token, loc runtime.Locator) {
 	t.Helper()
 	released := h.wantCalls("Release", 1)[0].Released
@@ -608,7 +599,6 @@ func wantReleasedAt(t *testing.T, h *harness, token claim.Token, loc runtime.Loc
 	}
 }
 
-// wantReleasedWithNoLocator is one Release of token that carried no locator.
 func wantReleasedWithNoLocator(t *testing.T, h *harness, token claim.Token) {
 	t.Helper()
 	released := h.wantCalls("Release", 1)[0].Released
@@ -757,11 +747,6 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 	}
 }
 
-// Astra's cases, verbatim from dispatch://LEGION-208/spec, section "Testing": "supervision
-// state-machine tests against a fake runtime and clock, including Astra's cases (stale incarnation
-// after a generation change; suspension not yet complete; duplicate observations; crash between
-// turn start and delivery persistence; a `failed` claim stays failed across a restart)".
-
 func TestAstraStaleIncarnationAfterAGenerationChange(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -832,7 +817,6 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	}
 	h.wantState(StateLaunching)
 
-	// What the suspended process says on its way out changes nothing about the resumed one.
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: suspending, Kind: runtime.Gone, At: h.clock.Now()}})
 	h.wantCalls("Resume", 1)
@@ -1009,7 +993,6 @@ func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
 			c.LastTurnStart, c.LastTurnEnd, firstStart, ended)
 	}
 
-	// A second turn moves the start and leaves the end where the first turn put it, until it ends.
 	h.advance(5 * time.Minute)
 	h.must(StreamTurnStart{Claim: testToken})
 	secondStart := h.clock.Now()

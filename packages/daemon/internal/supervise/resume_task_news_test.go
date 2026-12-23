@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// resumeText is the resume task the fake Deps.RootTask writes from the answered wait at each send,
-// as the daemon's rootTask writes it from the record (resumeTaskNow).
 const resumeText = "A person answered the wait on your spec: version 5 is approved. Carry on from it."
 
 // A resume task of a root a person answered (Delivery.Resume) is queued with no text of its own,
@@ -21,8 +19,7 @@ const resumeText = "A person answered the wait on your spec: version 5 is approv
 func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// stands is whether the news still stands at the send.
+		name   string
 		stands bool
 	}{
 		{name: "its news still stands", stands: true},
@@ -35,9 +32,6 @@ func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
 			var renders int
 			h.deps.DesignNews = func(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
 				renders++
-				// The one render over the start text the delivery carries: the news alone, or
-				// nothing at all where it no longer stands, as the daemon's designNews answers a
-				// task whose start text is empty.
 				if !tc.stands {
 					return "", nil, nil
 				}
@@ -76,7 +70,6 @@ func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
 			if renders != 0 {
 				t.Fatalf("the news alone was rendered %d times at the resume's send, want none: the resume's own answer renders it", renders)
 			}
-			// A resume retired at its send leaves the claim holding nothing, which pending fails on.
 			p := h.pending()
 			if !strings.Contains(sent.Message, resumeText) {
 				t.Fatalf("the prompt %q does not carry the resume written at the send, %q", sent.Message, resumeText)

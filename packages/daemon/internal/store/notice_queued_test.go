@@ -39,7 +39,6 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 	}
 	errAfterInsert := errors.New("the write fails after its insert")
 
-	// rowsOf is how many outbox rows of the issue st holds committed.
 	rowsOf := func(t *testing.T, st *Store) int {
 		t.Helper()
 		var n int
@@ -58,9 +57,6 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 			if err := record.NewStore().Enqueue(ctx, tx, row); err != nil {
 				return 0, err
 			}
-			// Enqueue answers no id, so the row's id is read in the same transaction: the newest
-			// row of its kind and issue, which only this transaction writes. Its created_at is read
-			// beside it, and is the row's own, not the transaction's now().
 			var id int64
 			var createdAt time.Time
 			if err := tx.QueryRow(ctx, `select id, created_at from outbox
@@ -97,7 +93,6 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 				if n := logged(log, queued); n != 1 {
 					t.Fatalf("the log holds %d lines %q, want one for the committed row", n, queued)
 				}
-				// The row's field ends at the space before the next field, so row=1 does not match row=12.
 				fields := []string{"level=INFO", "row=" + strconv.FormatInt(id, 10) + " ", "kind=" + string(notice.Kind), "issue=" + issue}
 				if logged(log, `msg="`+queued+`"`, fields...) != 1 {
 					t.Fatalf("the line %q does not carry each of %q", queued, fields)
@@ -136,7 +131,6 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 				if n := logged(log, queued); n != 0 {
 					t.Errorf("the log holds %d lines %q, want none for a %s row", n, queued, copied.Kind)
 				}
-				// The row committed, so the line's absence is the kind's and not a write's that failed.
 				if n := rowsOf(t, st); n != 1 {
 					t.Errorf("the outbox holds %d rows of %s, want the one %s row", n, issue, copied.Kind)
 				}

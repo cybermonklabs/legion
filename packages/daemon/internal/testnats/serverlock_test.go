@@ -42,7 +42,6 @@ func TestALinkAtTheLockPathLeavesItsTargetAlone(t *testing.T) {
 	}
 }
 
-// requireMode fails t unless the file at path has the permission bits mode.
 func requireMode(t *testing.T, path string, mode fs.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)

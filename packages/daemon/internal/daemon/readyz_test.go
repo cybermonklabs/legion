@@ -1,9 +1,5 @@
 package daemon
 
-// The daemon saying when it is serving (INFRA-3169, R5): a whole daemon over a pool of one
-// connection, read on real HTTP at the two moments that decide the probe — while it serves HTTP
-// and has not latched, and once it has.
-
 import (
 	"context"
 	"io"
@@ -50,8 +46,6 @@ import (
 // (`{"error":"no route"}`): the mux has no /readyz at all.
 func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	t.Parallel()
-	// A database of this test's own and a pool of its own on it: the lock below and the reads of
-	// pg_stat_activity go over a connection the daemon neither owns nor can wait for.
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
@@ -74,10 +68,6 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 		t.Fatalf("GET /readyz while the daemon has not latched = %d %s, want 503 naming the serving it waits for", status, body)
 	}
 
-	// The build of the indexes of claims ends before the lock is taken: its own connection would
-	// otherwise wait on the lock as well, and be counted with the daemon's one connection below.
-	// Its first line after the start is its end, a retry or a refusal; only the end lets the test
-	// go on, and any other names what the build hit.
 	built := testwait.Until(t, "the daemon's build of the indexes of claims to end", func() (map[string]any, bool) {
 		for _, message := range []string{claimIndexBuildEnded, claimIndexBuildRetried, claimIndexBuildRefused} {
 			if lines := loggedMessages(t, logged.String(), message); len(lines) != 0 {
@@ -90,9 +80,6 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 		t.Fatalf("the daemon's build of the indexes of claims did not end before the test's lock: %v", built)
 	}
 
-	// The daemon's one connection is made busy and held there, before the latch is released: the
-	// lock is taken first, then the state request, which the lock stops inside the route's own
-	// transaction.
 	begun, cancelBegun := replyContext(t)
 	defer cancelBegun()
 	tx, err := pool.BeginTx(begun, pgx.TxOptions{})
@@ -131,8 +118,6 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 		t.Fatalf("%d of the daemon's backends wait on the test's lock after the readiness read, want its one connection still held", waiting)
 	}
 
-	// The lock goes, and the request that held the connection finishes: nothing of this test is
-	// left waiting on the daemon when it stops.
 	committed, cancelCommitted := replyContext(t)
 	defer cancelCommitted()
 	if err := tx.Commit(committed); err != nil {
@@ -143,15 +128,11 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	}
 }
 
-// getStatus is the status of one GET of path, and 0 for a request that never answered: it runs on
-// a goroutine of the test's, which may fail nothing itself, and what the caller reads is whether
-// the request is still in flight at all.
 func getStatus(ctx context.Context, d *daemon, path string) int {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+path, nil)
 	if err != nil {
 		return 0
 	}
-	// The operator's bearer, which a state read needs and the readiness route ignores.
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	response, err := d.client.Do(request)
 	if err != nil {
@@ -162,15 +143,8 @@ func getStatus(ctx context.Context, d *daemon, path string) int {
 	return response.StatusCode
 }
 
-// readyzBound is how long the test waits for /readyz to answer 200 once the latch is released, and
-// how long one read of it may take. The route reads only the latch, so a correct daemon answers at
-// once; a route that read the pool would wait on the test's lock until the test ends, and the bound
-// fails it by name instead.
 const readyzBound = 10 * time.Second
 
-// readyz is one GET /readyz, its status and its body, under a context of its own that ends
-// readyzBound after the read is sent. Each read takes a fresh one, so no earlier wait of the test
-// spends it, and a read the route holds on the daemon's pool fails the test by its error.
 func readyz(t *testing.T, d *daemon) (int, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, readyzBound, time.Second))

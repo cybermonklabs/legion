@@ -23,7 +23,6 @@ func Words(d time.Duration) string {
 	}
 }
 
-// count is n of unit, the unit plural for every n but 1.
 func count(n int64, unit string) string {
 	if n == 1 {
 		return fmt.Sprintf("1 %s", unit)

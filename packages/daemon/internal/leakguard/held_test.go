@@ -49,7 +49,6 @@ func TestACommitARehearsalHoldsIsReadAtThePushToTheDestination(t *testing.T) {
 			if tc.pushURL {
 				fixture.Run(repo, "git", "remote", "set-url", "--push", "origin", rehearsal)
 			} else {
-				// Recent git refuses to add a nested remote by name, but still reads it from config.
 				fixture.Run(repo, "git", "config", "remote.origin/rehearsal.url", rehearsal)
 				fixture.Run(repo, "git", "config", "remote.origin/rehearsal.fetch", "+refs/heads/*:refs/remotes/origin/rehearsal/*")
 			}
@@ -279,7 +278,6 @@ func TestTheReadOfWhatTheDestinationHoldsReadsNoConfigurationButItsCommandLine(t
 				fixture.Run(filepath.Dir(path), "git", "config", "--file", path, key, req.URL)
 				return path
 			}
-			// Without the fixture's global override, Git reads the files under HOME and XDG_CONFIG_HOME.
 			env := slices.DeleteFunc(slices.Clone(fixture.Env), func(entry string) bool {
 				return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=")
 			})
@@ -363,9 +361,6 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 		httpLower            = "http://proxy.internal.example:3131"
 	)
 	proxyNames := []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
-	// proxies is the caller's proxy variables: HTTPS_PROXY, https_proxy, HTTP_PROXY and http_proxy
-	// as the arguments name them, and the same ALL_PROXY, all_proxy, NO_PROXY and no_proxy in
-	// every case.
 	proxies := func(https, httpsLowercase, http, httpLowercase string) map[string]string {
 		return map[string]string{
 			"HTTPS_PROXY": https, "https_proxy": httpsLowercase, "HTTP_PROXY": http, "http_proxy": httpLowercase,
@@ -373,14 +368,11 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 			"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc",
 		}
 	}
-	// trust is the trust stores, the switch of git's certificate check and the TLS key log, which
-	// no case keeps.
 	trust := []string{
 		"SSL_CERT_FILE=/invented/airlock-bundle.pem", "SSL_CERT_DIR=/invented/certs", "CURL_CA_BUNDLE=/invented/airlock-bundle.pem",
 		"GIT_SSL_CAINFO=/invented/airlock-bundle.pem", "GIT_SSL_CAPATH=/invented/certs", "GIT_SSL_NO_VERIFY=1",
 		"SSLKEYLOGFILE=/invented/keys",
 	}
-	// configuration is the GIT_CONFIG* entries, which no case keeps.
 	configuration := []string{
 		"GIT_CONFIG=/invented/config", "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=/invented/gitconfig",
 		"GIT_CONFIG_GLOBAL=/invented/global", "GIT_CONFIG_COUNT=1",
@@ -388,9 +380,7 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 		"GIT_CONFIG_PARAMETERS=" + shQuote("credential.helper") + "=" + shQuote("!invented git-credential"),
 	}
 	for _, tc := range []struct {
-		name string
-		// proxies holds the caller's proxies. dropped names the ones git must not see.
-		// token is the caller's GH_TOKEN or GITHUB_TOKEN entry.
+		name    string
 		proxies map[string]string
 		dropped []string
 		token   string
@@ -514,10 +504,6 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 	}
 }
 
-// heldURLUserinfo is a user and a token a URL can carry, theToken the invented one of
-// visibility_transport_test.go, and heldCredentialedURL theURL carrying them. The userinfo is built
-// apart from the URL, as push_test.go builds its token URL, so no line of this file is a URL with a
-// credential, which the shared check refuses at the push.
 const heldURLUser = "invented-user"
 
 const heldURLUserinfo = heldURLUser + ":" + theToken
@@ -669,7 +655,6 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			promisor := destinationAt(t, fixture, seed, "main")
 			fixture.Run(promisor, "git", "config", "uploadpack.allowFilter", "true")
 			fixture.Run(promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
-			// The clone and its lazy fetch both use file transport, which the fixture allows.
 			fixture.Run(root, "git", "clone", "--quiet", "--filter=blob:none", "file://"+promisor, repo)
 			noAutoMaintenance(fixture, "git", repo)
 			later := commitHeldFile(t, fixture, seed, "README.md", "one\ntwo\n")
@@ -701,7 +686,6 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			if after := objects(); after != before {
 				t.Errorf("the read of the push changed the clone's objects from %q to %q", before, after)
 			}
-			// If the guard left the commit missing, this read must reach the recorder.
 			fixture.Run(repo, "git", "cat-file", "-e", later)
 			if missingAfter && countLines(t, log) <= calls {
 				t.Error("the control read fetched the later commit but did not invoke the recording upload-pack")
@@ -736,7 +720,6 @@ func TestAnUpdatesRemoteSideHoldsWhatTheCloneHas(t *testing.T) {
 	}
 }
 
-// destinationAt seeds a bare by path so the push writes no remote-tracking refs in repo.
 func destinationAt(t *testing.T, fixture fixturegit.Runner, repo string, refspecs ...string) string {
 	t.Helper()
 	bare := filepath.Join(t.TempDir(), "destination.git")
@@ -748,7 +731,6 @@ func destinationAt(t *testing.T, fixture fixturegit.Runner, repo string, refspec
 	return bare
 }
 
-// commitHeldFile commits one file and returns its commit ID.
 func commitHeldFile(t *testing.T, fixture fixturegit.Runner, repo, name, content string) string {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -759,8 +741,6 @@ func commitHeldFile(t *testing.T, fixture fixturegit.Runner, repo, name, content
 	return fixture.Run(repo, "git", "rev-parse", "HEAD")
 }
 
-// pushOverHeldBase builds a push whose destination holds main at the base, but not the commit
-// with the line the rules refuse.
 func pushOverHeldBase(t *testing.T) (fixturegit.Runner, PushRequest) {
 	t.Helper()
 	seed := aPushOf(t, map[string]string{"README.md": "one\n"})
@@ -771,14 +751,11 @@ func pushOverHeldBase(t *testing.T) (fixturegit.Runner, PushRequest) {
 	return fixture, mainPush(repo, base, head, "origin", seed.req.URL)
 }
 
-// mainPush describes an update of main from base to head.
 func mainPush(repo, base, head, remote, url string) PushRequest {
 	return PushRequest{Dir: repo, Remote: remote, URL: url,
 		Updates: []Update{{LocalRef: heldMain, LocalSHA: head, RemoteRef: heldMain, RemoteSHA: base}}}
 }
 
-// wantReport checks that the push passes with no want, or is refused with exactly the
-// requested report otherwise.
 func wantReport(t *testing.T, err error, want ...string) {
 	t.Helper()
 	if len(want) > 0 {
@@ -788,7 +765,6 @@ func wantReport(t *testing.T, err error, want ...string) {
 	}
 }
 
-// wantSetupFailure checks the destination-read error and returns it for further checks.
 func wantSetupFailure(t *testing.T, err error, remote, cause string) *SetupFailure {
 	t.Helper()
 	failed := setupFailure(t, err)
@@ -799,7 +775,6 @@ func wantSetupFailure(t *testing.T, err error, remote, cause string) *SetupFailu
 	return failed
 }
 
-// wantNoHeldCredential checks that both error layers omit the fixture's URL credential.
 func wantNoHeldCredential(t *testing.T, failed *SetupFailure) {
 	t.Helper()
 	if failed.Err == nil {

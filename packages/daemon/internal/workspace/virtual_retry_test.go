@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// An init retry of a virtual provision ends where a first provision of the same refs would: these
-// cases each stop a first attempt partway, change the world it left, and hold the retry to the
-// answer an ordinary checkout gives, which is the control.
-
-// failAt is a runner whose first command that matches fails as a process failure would, after
-// which it runs every command: one interrupted init attempt.
 type failAt struct {
 	Runner
 	matches func(Command) bool

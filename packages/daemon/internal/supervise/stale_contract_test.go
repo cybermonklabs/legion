@@ -148,8 +148,6 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
-	// behind it: what holds that task back here is the turn, not a round.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 	h.m.deps.PluginContract = PodUpdateContract
@@ -159,8 +157,6 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	}
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	sent := len(h.prompts())
-	// The claim's process registers again, at this daemon's own contract, while its turn runs, so
-	// the relaunch the turn's end re-decides has nothing left to do.
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract,
@@ -204,8 +200,6 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 			h.m.deps.PluginContract = PodUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true
 			h.m.deps.NoPluginInstall = func(context.Context, Claim) (bool, error) { return true, nil }
-			// The mark a relaunch of this claim already left, which is what turns the next
-			// stale registration into the charged path (relaunchAfterFailure).
 			h.m.claim.PluginRelaunchFor = h.m.deps.PluginContract
 
 			h.must(RequestRegister{

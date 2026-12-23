@@ -6,14 +6,10 @@ import (
 	"testing"
 )
 
-// memoryFile is minimalFile with block as DEMO's `memory` value and extra appended at the top
-// level, so a case names only what it is about.
 func memoryFile(block, extra string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {memory: "+block+"}\n", 1) + extra
 }
 
-// kubernetesMemoryFile is kubernetesFile with block as LEGSMOKE's `memory` value and the rolePod
-// mounts, which every role's pod and the image probe carry.
 func kubernetesMemoryFile(block string) string {
 	return strings.Replace(kubernetesFile, "  LEGSMOKE: {}\n", "  LEGSMOKE: {memory: "+block+"}\n", 1) + rolePod
 }

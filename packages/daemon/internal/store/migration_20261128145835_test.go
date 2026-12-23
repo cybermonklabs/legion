@@ -42,7 +42,6 @@ func TestOldAndNewBackstopWritersShareTheMigratedTable(t *testing.T) {
 	}
 }
 
-// legacyArm is the previous release's insert, with no claim column.
 func legacyArm(t *testing.T, st *Store, role claim.Role) {
 	t.Helper()
 	tag, err := st.Pool().Exec(t.Context(), `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)

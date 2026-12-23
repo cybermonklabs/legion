@@ -21,20 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// syncBuffer is a log sink a daemon writes while the test reads it.
 type syncBuffer = testlog.Buffer
 
-// notRegisteredLine is what the daemon logs, at most once per worker boot timeout, while no live
-// controller holds the project's controller record. It is the whole line under `controller:
-// operator` and the leading phrase of the line under `controller: daemon`, so one log query on it
-// counts either mode.
 const notRegisteredLine = "controller not registered; run legion controller start"
 
-// noHolderLine is the Prober's line, once per sweep in either mode, while the Envoy role registry
-// holds the controller role for nobody.
 const noHolderLine = "controller liveness: the controller role has no live holder; the controller is gone"
 
-// loggedLines decodes each line of the daemon's JSON log that holds text.
 func loggedLines(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -51,7 +43,6 @@ func loggedLines(t *testing.T, logs, text string) []map[string]any {
 	return lines
 }
 
-// loggedMessages is every line of the daemon's JSON log whose message starts with msg, decoded.
 func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedLines(t, logs, msg), func(entry map[string]any) bool {
@@ -60,15 +51,10 @@ func loggedMessages(t *testing.T, logs, msg string) []map[string]any {
 	})
 }
 
-// envoyRoleRegistry answers the controller role lookup: session holds the role, seen now, when
-// alive is true, and nobody does otherwise. It counts the lookups, one per sweep that reads a
-// registered controller.
 func envoyRoleRegistry(t *testing.T, session string, alive bool) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var lookups atomic.Int64
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The listener's own refusal of a role nobody holds (listenerwire.RoleRefusal): only that
-		// body reads as gone (controller.Prober, dispatch://INFRA-2045 R5).
 		code, body := http.StatusNotFound, any(map[string]any{"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
 		if alive {
 			code, body = http.StatusOK, map[string]any{"holder": session, "last_seen": time.Now().UnixMilli()}
@@ -113,10 +99,6 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.orphanSweep = 20 * time.Millisecond
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
-			// The first sweep runs as the daemon starts serving, and a due line comes from it. The
-			// count then waits out further sweeps, where a second line would show: a registered
-			// controller is looked up in the role registry on every sweep, so three more lookups are
-			// three more sweeps; with none registered nothing is looked up, and ten intervals pass.
 			if tc.want > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
@@ -140,10 +122,6 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 	}
 }
 
-// checkDaemonModeLine fails the test unless line is the not-registered line of a daemon that launches
-// its own controller: the operator's text leading this mode's remedy, the mode, and the state of the
-// controller's claim as the store holds it, which is never a live controller's (empty before the
-// daemon has created the claim).
 func checkDaemonModeLine(t *testing.T, line map[string]any) {
 	t.Helper()
 	msg, _ := line["msg"].(string)
@@ -168,13 +146,9 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 	t.Parallel()
 	const session = "ses_controller"
 	for _, tc := range []struct {
-		name string
-		// recorded is session registered before this boot, as a launch an earlier boot ran leaves
-		// the record.
-		recorded bool
-		// alive is the Envoy role registry holding the role for session.
-		alive bool
-		// register is this boot's launch registering as session, as a resumed controller does.
+		name         string
+		recorded     bool
+		alive        bool
 		register     bool
 		wantWarn     int
 		wantNoHolder bool
@@ -203,23 +177,15 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			launch := controllerLaunched(t, rt, claim.ControllerToken(project))
 			if tc.register {
-				// Before the launch registers, sweeps read the recorded session alive and say nothing.
 				testwait.Eventually(t, "three sweeps before the launch registers", func() bool { return lookups.Load() >= 3 })
 				if got := strings.Count(logs.String(), notRegisteredLine); got != 0 {
 					t.Fatalf("%q was logged %d times while the recorded session held the role, want 0\n%s", notRegisteredLine, got, logs.String())
 				}
 				registeredLaunch(t, d, &record, launch, session)
-				// The registration writes the record in two statements, a fresh capability and then
-				// the session, so a sweep that reads it between them says once that none is
-				// registered. Two more lookups put a whole sweep after the registration; the count
-				// starts there, and a sweep reading the registered session alive has cleared the
-				// once-per-boot-timeout wait, so a wrong verdict after it would show at once.
 				seen := lookups.Load()
 				testwait.Eventually(t, "a whole sweep after the registration", func() bool { return lookups.Load() >= seen+2 })
 				logs.Reset()
 			}
-			// As above: a due line comes from the first sweep, and the count waits out further
-			// sweeps where a second would show.
 			if tc.wantWarn > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
@@ -250,9 +216,6 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 	}
 }
 
-// stalledLaunches is a runtime whose launches of the controller do not return until release closes,
-// as a launch whose Sandbox never shows its pod waits out its bound, holding the controller's
-// machine all the while. started is set once such a launch has begun.
 type stalledLaunches struct {
 	*fake.Runtime
 	started *atomic.Bool
@@ -287,8 +250,6 @@ func TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs(t *testing
 	o.orphanSweep = 20 * time.Millisecond
 	logs := &syncBuffer{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
-	// Registered after the daemon's own cleanup, so it runs first and the launch returns before the
-	// daemon is stopped.
 	t.Cleanup(func() { close(stalled.release) })
 	testwait.Eventually(t, "the controller's launch to begin", stalled.started.Load)
 	mark := len(logs.String())

@@ -150,8 +150,6 @@ func TestAStackedCarryReadFoundWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.
 	}
 }
 
-// claimRow is a lane's claim of row id (ClaimRow) on a connection of its own, which waits at most
-// a second for the row's lock: whether it claimed the row, and the claim's error.
 func claimRow(st *store.Store, id int64) (bool, error) {
 	var claimed bool
 	err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -165,8 +163,6 @@ func claimRow(st *store.Store, id int64) (bool, error) {
 	return claimed, err
 }
 
-// claimHeldBy fails the test unless a lane's claim of row id waits for the row's lock, which
-// holder holds, until the lock's timeout refuses it (SQLSTATE 55P03).
 func claimHeldBy(t *testing.T, st *store.Store, id int64, holder string) {
 	t.Helper()
 	claimed, err := claimRow(st, id)

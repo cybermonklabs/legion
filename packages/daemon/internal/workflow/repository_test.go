@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// fixedRepositories is a project's repositories as the daemon would hold them: each repository an
-// issue is recorded on by its default branch, and every repository GitHub leaves out with its
-// reason. A repository neither names is one no preparation has read GitHub for, which the daemon
-// answers as unread (its lookup).
 type fixedRepositories struct {
 	served  map[string]string
 	leftOut map[string]string
@@ -38,15 +34,11 @@ func (r fixedRepositories) ResolveRepository(resolved string) (Resolution, error
 	return Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// testRepositories serves every repository the workflow tests record issues on, and leaves out
-// acme/gadgets, whose review App is not installed.
 var testRepositories = fixedRepositories{
 	served:  map[string]string{"sjawhar/legion": "main", "acme/widgets": "main", "acme/tools": "release/v7.1"},
 	leftOut: map[string]string{"acme/gadgets": "the review App is not installed on acme/gadgets"},
 }
 
-// openTree seeds a running root with an open gate, under which a todo child is recorded: in
-// planning (seedAt).
 func openTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
@@ -58,10 +50,6 @@ func childTodo(seq int64, resolved string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: "LEGION-209", Seq: seq, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V", ResolvedRepo: resolved}
 }
 
-// readAt is fact carrying the read the daemon's preparation made of GitHub for the repository a
-// recorded issue's resolution moves it onto (intake.DispatchIssue.RepositoryRead): GitHub's own
-// name for it and its default branch, both role Apps answered installed. A correction writes
-// that read and nothing the daemon keeps (correctionResolution).
 func readAt(fact intake.DispatchIssue, name, branch string) intake.DispatchIssue {
 	fact.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(name), DefaultBranch: branch}
 	return fact
@@ -76,7 +64,6 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("child-todo", childTodo(1, "acme/tools"))
-	// The release records the child; the waiting line is what starts its first phase.
 	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	child := issueRecord(t, pool, "LEGION-209")
 	if child == nil || child.Repo != "acme/tools" || child.DefaultBranch != "release/v7.1" || child.Phase != phase.Planning {
@@ -268,8 +255,6 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
-	// The record store refuses to write a record with no repository, so the row is made the way
-	// the migration that added the columns left every earlier row: empty.
 	if _, err := pool.Exec(t.Context(), "update issues set repo = '', default_branch = '', github_repo = '' where key = 'LEGION-209'"); err != nil {
 		t.Fatalf("empty the repository of LEGION-209: %v", err)
 	}

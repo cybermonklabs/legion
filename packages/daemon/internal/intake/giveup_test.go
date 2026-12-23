@@ -47,21 +47,14 @@ func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	}
 }
 
-// fakeDelivery is one delivery of a stored message as a durable consumer hands it to
-// consumeMessage: a fake is the only way to choose JetStream's delivery count, to make one
-// termination fail, or to read the record at the moment the message is terminated. It keeps what
-// consumeMessage asked of JetStream, and every call it does not define fails the row by the call's
-// name (unexpectedMessage).
 type fakeDelivery struct {
 	unexpectedMessage
-	subject  string
-	data     []byte
-	headers  nats.Header
-	metadata jetstream.MsgMetadata
-	// termFails is how many terminations fail before one is taken.
+	subject   string
+	data      []byte
+	headers   nats.Header
+	metadata  jetstream.MsgMetadata
 	termFails int
-	// onTerm runs at each termination, before it is answered.
-	onTerm func()
+	onTerm    func()
 
 	mu    sync.Mutex
 	acks  int
@@ -71,8 +64,6 @@ type fakeDelivery struct {
 
 var _ jetstream.Msg = (*fakeDelivery)(nil)
 
-// newDelivery is the first delivery by consumer, to the row t runs, of the message stored at
-// stored as stream sequence seq.
 func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
 	return &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: data, metadata: jetstream.MsgMetadata{
 		Sequence: jetstream.SequencePair{Stream: seq, Consumer: seq}, NumDelivered: 1, Consumer: consumer,
@@ -80,8 +71,6 @@ func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64
 	}}
 }
 
-// deliveredAgain is the same message delivered for the n-th time to the same row, with nothing
-// asked of it yet.
 func (d *fakeDelivery) deliveredAgain(n uint64) *fakeDelivery {
 	again := &fakeDelivery{unexpectedMessage: d.unexpectedMessage, subject: d.subject, data: d.data, headers: d.headers,
 		metadata: d.metadata, onTerm: d.onTerm}
@@ -127,16 +116,12 @@ func (d *fakeDelivery) Term() error {
 	return nil
 }
 
-// asked is what consumeMessage asked of JetStream for d: how many acknowledgements and
-// terminations it took, and the delay of each nak.
 func (d *fakeDelivery) asked() (acks, terms int, naks []time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.acks, d.terms, append([]time.Duration(nil), d.naks...)
 }
 
-// consumeDelivery runs consumeMessage on d as consumeConsumer does: d's metadata parsed once and
-// handed on with it.
 func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, handlers ...Handler) bool {
 	metadata, _ := d.Metadata()
 	return consumeMessage(ctx, d, metadata, run, handlers)
@@ -154,10 +139,6 @@ func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Cl
 		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 }
 
-// notificationStreamMaxAge is how long production's notification stream keeps a message, its
-// MaxAge: Envoy sets it to the stream's 72-hour duplicate window, streamDuplicateWindow in
-// packages/envoy/internal/bus/stream.go, which this module cannot import. The daemon reads the
-// stream's own MaxAge at OpenConsumers; the production schedule is held to this copy of it.
 const notificationStreamMaxAge = 72 * time.Hour
 
 // The delay before a failed message's next delivery doubles from NakDelay with each delivery and
@@ -236,28 +217,19 @@ func TestTheGiveUpRule(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	captured := capturedIssueUpdatedEnvelope(t)
-	// The fake Dispatch each row's fact is read back from.
 	feed := capturedFeed(t)
 	retained := notificationStreamMaxAge - 30*time.Second
 	for i, row := range []struct {
-		name      string
-		delivered uint64
-		// seeded is whether the deliveries before this one left an open failure: its first failure
-		// firstAgo before now, and ended the last delivery that ended in a recorded failure.
-		seeded   bool
-		firstAgo time.Duration
-		ended    int
-		// storedAgo is how long before now the stream stored the message.
-		storedAgo time.Duration
-		// retryLater is the wait the handler's failure names, 0 for none.
+		name       string
+		delivered  uint64
+		seeded     bool
+		firstAgo   time.Duration
+		ended      int
+		storedAgo  time.Duration
 		retryLater time.Duration
-		// stop is a daemon stop ending the delivery: the consumer's context is done when the
-		// handler returns.
-		stop bool
-		// succeeds is a handler that applies the fact; every other row's fails.
-		succeeds bool
-		// held is a handler whose failure is a kept review's failed read holding its recording back.
-		held bool
+		stop       bool
+		succeeds   bool
+		held       bool
 
 		handled bool
 		nak     time.Duration
@@ -283,8 +255,6 @@ func TestTheGiveUpRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			seq := uint64(100 + i)
 			stored := now.Add(-row.storedAgo)
-			// Each row's fact is an event of its own, so the one that applies is no duplicate of
-			// another row's.
 			id := int64(4100 + i)
 			eventID := fmt.Sprintf("dispatch-%d", id)
 			data := feed.renumbered(t, captured, id)
@@ -369,9 +339,6 @@ func TestTheGiveUpRule(t *testing.T) {
 	}
 }
 
-// seedFailure writes the open failure the deliveries before this one left of message: its first
-// failure at first, the last delivery that ended in a recorded failure ended, and delivered the
-// count the last of them saw.
 func seedFailure(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, ended int, delivered uint64, first time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -390,8 +357,6 @@ func seedFailure(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage,
 	}
 }
 
-// envelopeWithID is the Envoy envelope data with its event id and dedupe key both id, which the
-// fact it decodes to is applied under (envoyEnvelope.factID): the same event made another one.
 func envelopeWithID(t *testing.T, data []byte, id string) []byte {
 	t.Helper()
 	var envelope map[string]any
@@ -406,9 +371,6 @@ func envelopeWithID(t *testing.T, data []byte, id string) []byte {
 	return out
 }
 
-// boundRun is productionRun with the bound at its least: the first failed delivery reaches the
-// count, and no hour is waited. A test sets the zero hour after normalizedSpec, whose zero is the
-// production hour.
 func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
 	run := productionRun(t, pool, logs, clock)
@@ -416,7 +378,6 @@ func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) 
 	return run
 }
 
-// failingHandler is a handler whose every application fails, counting them in calls.
 func failingHandler(calls *int) Handler {
 	return handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		*calls++
@@ -424,8 +385,6 @@ func failingHandler(calls *int) Handler {
 	})
 }
 
-// registerCaptureController records CAPTURE's controller as registered, as `legion controller
-// start` and its session's registration leave the row ControllerSession reads.
 func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	token, err := claim.ProjectToken("CAPTURE")
@@ -438,8 +397,6 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// giveUpNotices is how many intake-gave-up notices the outbox holds and the count the highest
-// of them carries.
 func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max((payload->>'count')::int), 0) from outbox
@@ -458,7 +415,6 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
-	// The fake Dispatch each row's fact is read back from.
 	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name      string
@@ -497,17 +453,14 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
-	// The fake Dispatch each row's fact is read back from.
 	feed := capturedFeed(t)
 	for i, row := range []struct {
-		name string
-		data []byte
-		// production runs at the production bound, which a first failure does not reach.
+		name       string
+		data       []byte
 		production bool
 		storedAgo  time.Duration
-		// stopFirst ends the first delivery with a daemon stop, and the second is the one decided.
-		stopFirst bool
-		reason    record.IntakeGiveUpReason
+		stopFirst  bool
+		reason     record.IntakeGiveUpReason
 	}{
 		{name: "a give-up at the bound", reason: record.GiveUpBound},
 		{name: "a give-up before the handler, after a delivery that did not end", stopFirst: true, reason: record.GiveUpDidNotEnd},
@@ -760,9 +713,8 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 	t.Parallel()
 	captured := capturedIssueUpdatedEnvelope(t)
 	for _, row := range []struct {
-		subject string
-		data    []byte
-		// fails is a decode that answers an error; neither, one that names a name in neither form.
+		subject        string
+		data           []byte
 		fails, neither bool
 	}{
 		{subject: "notifications.dispatch.issue.LEGION-7.issue.updated", data: []byte(`{`)},

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// workingCopyAnswer is what a test's Deps.WorkingCopy answers at a send, as the daemon's answer
-// gives it (workingCopy): the directory the runtime gives the repository the claim's process
-// works, or the error the answer fails with, and every delivery the send asked about.
 type workingCopyAnswer struct {
 	mu    sync.Mutex
 	dir   string
@@ -23,8 +20,6 @@ type workingCopyAnswer struct {
 	asked []string
 }
 
-// directoryClause is the directory a task's working copy line names, which the answer writes again:
-// the line ends with a full stop before the line break that ends it.
 var directoryClause = regexp.MustCompile(`, directory [^ \n]+\.`)
 
 func (r *workingCopyAnswer) answer(_ context.Context, _ Claim, d Delivery) (string, []byte, error) {
@@ -37,8 +32,6 @@ func (r *workingCopyAnswer) answer(_ context.Context, _ Claim, d Delivery) (stri
 	return directoryClause.ReplaceAllLiteralString(d.Task, ", directory "+r.dir+"."), d.News, nil
 }
 
-// moves is the answer naming another directory from here on, as it does once the claim's process
-// is launched in another repository's workspace, or failing.
 func (r *workingCopyAnswer) moves(dir string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -51,8 +44,6 @@ func (r *workingCopyAnswer) askedAbout() []string {
 	return append([]string(nil), r.asked...)
 }
 
-// workingCopyTask is a phase worker's task whose working copy line names dir, on a line of its own
-// before the continue line, as the workflow composes one.
 func workingCopyTask(dir string) string {
 	return "Working copy: branch legion/LEGION-209, directory " + dir +
 		".\nContinue Workflow. Issue: LEGION-209. Phase: implementing. Implement the plan."
@@ -169,7 +160,6 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	})
 }
 
-// repositoryText is a claim's working repository as a failure names it.
 func repositoryText(repository *ghrepo.Repository) string {
 	switch {
 	case repository == nil:

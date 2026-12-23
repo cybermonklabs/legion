@@ -239,65 +239,21 @@ type Question struct {
 
 // Request is one question to answer.
 type Request struct {
-	Agent Agent
-	Store Store
-	// ChangeNote is what has changed on the agent's issue since it stopped (its Dispatch status,
-	// its phase, its pull request's state and head), as the daemon writes it.
-	ChangeNote string
-	Question   Question
-	// MayAskNothing is a decision message, a reply in a comment thread or an agent's Envoy message,
-	// which may carry a question or not: only then may the agent reply None.
-	MayAskNothing bool
-	// Again has the engine read, before anything is asked of the model, what the session holds of
-	// the question from earlier runs (the restart read, restart.go): the reply an earlier run's
-	// model made, which answers with no model call, else the turn a run was cut off in, which the
-	// model finishes. The loop sets it on every answer, reading the session first each time, since
-	// the question's row alone does not say whether a run began it; the read finds nothing of a
-	// question no run began, which is then asked as a first question is.
-	Again bool
-	// Earlier are the tool calls the earlier runs of this question already made (Again), in seq
-	// order, each with its tool and its result as the daemon recorded them. New calls are numbered
-	// after them, and each tool's bound counts its own among them; the next prompt gives the model
-	// every one of them, with what the daemon recorded of it (recordedCallsText).
-	Earlier []store.AnswerToolCall
-	// FallbackChains are the asking agent's configured retry.fallbackChains and raw merged
-	// modelRoles record, as omp config list --json prints both from one settings snapshot,
-	// parsed by ParseFallbackChains from two ordered JSON objects. A chain key is a role, model
-	// selector (`<provider>/<model>`) or provider wildcard (`<provider>/*`); its values are the
-	// fallback selectors. The engine writes both objects into the answer's own settings in key
-	// order, each role entry unchanged, null included (settings). The answering Oh My Pi
-	// normalizes roles (Settings.getModelRoles and modelRoleValueFromUnknown in config/settings.ts
-	// at the pin): it keeps a string, joins an all-string array with commas and drops other values.
-	// A dropped value still replaces the same project-layer key below the answer's overlay, as
-	// in the agent's run. Oh My Pi expands default chains onto assigned roles without their own
-	// chain (getRetryFallbackChains in session/retry-fallback-chains.ts at the pin). Callers need
-	// not expand chains or normalize roles in Go. Each chain keeps its selector order.
-	// The engine's judge assignment replaces the request's, and judge's chain stays empty.
-	// The answer starts on the session's recorded model. The daemon's wiring fills these objects
-	// from the agent's settings; nothing in this tree fills them yet. The zero value carries
-	// neither. A project chain whose key the overlay does not name can still apply when Oh My Pi
-	// resumes into the agent's working copy; with no applicable chain, a refused call ends the
-	// answer (ProviderError).
+	Agent          Agent
+	Store          Store
+	ChangeNote     string
+	Question       Question
+	MayAskNothing  bool
+	Again          bool
+	Earlier        []store.AnswerToolCall
 	FallbackChains FallbackChains
-	// GH runs the gh tool's calls.
-	GH GH
-	// Dispatch runs the dispatch tool's calls; nil is a daemon that found no dispatch command,
-	// whose model is offered no dispatch tool.
-	Dispatch Dispatch
-	// WebSearch runs the web_search tool's calls; nil is a daemon whose answers configures no
-	// web_search tool (config.Answers.WebSearchOff), whose model is offered none.
-	WebSearch WebSearch
-	// Paused says whether the project is paused; nil is never paused. It is read before each gh
-	// and dispatch call: while the project is paused a call that writes does not run, and answers
-	// a refusal naming the pause (pausedRefusal). The system prompt says the project is paused when
-	// it is as the answer starts.
-	Paused func() bool
-	// Log takes the answer's `answers: answered` line and the engine's warnings; the engine's own
-	// logger when nil.
-	Log *slog.Logger
+	GH             GH
+	Dispatch       Dispatch
+	WebSearch      WebSearch
+	Paused         func() bool
+	Log            *slog.Logger
 }
 
-// paused is whether req's project is paused (Request.Paused).
 func (req Request) paused() bool { return req.Paused != nil && req.Paused() }
 
 // Usage is what an answer's model calls used, summed from each assistant message the process
@@ -312,7 +268,6 @@ type Usage struct {
 	ReasoningTokens  int64
 }
 
-// plus is u with v added.
 func (u Usage) plus(v Usage) Usage {
 	return Usage{
 		InputTokens: u.InputTokens + v.InputTokens, OutputTokens: u.OutputTokens + v.OutputTokens,
@@ -323,23 +278,12 @@ func (u Usage) plus(v Usage) Usage {
 
 // Reply is the agent's reply to a question and what it cost.
 type Reply struct {
-	// Kind, Text and Needs are the agent's reply in its form: Needs is what the agent would need,
-	// for NotAnswered and NeedsWork. A reply with a Fault has Kind NotAnswered and no text.
-	Kind  Kind
-	Text  string
-	Needs string
-	// Fault is why the model gave no answer, "" when it replied in the form; Detail says more (the
-	// provider's error, the reply's refusal, the process's stderr), for the daemon's log.
-	Fault  Fault
-	Detail string
-	// Model is the session's model, `<provider>/<model>`, as answers.prices keys it, which the answer
-	// starts on; "" where the answer ended before get_state named it.
-	Model string
-	// Calls is how many model calls the answer made, its assistant messages, on any model; Usage
-	// their tokens summed with those of the calls the `auto` thinking classifier made for its prompt
-	// (run.judge); WebSearches the searches its web_search calls made and WebSearchUSD what those
-	// cost; and CostUSD every cost: each model call's at the answers.prices price of the model that
-	// made it (run.count), the classifier's at its model's, and the web searches'.
+	Kind         Kind
+	Text         string
+	Needs        string
+	Fault        Fault
+	Detail       string
+	Model        string
 	Calls        int
 	Usage        Usage
 	WebSearches  int
@@ -374,21 +318,14 @@ type Engine struct {
 	environ []string
 	start   procgroup.Starter
 	log     *slog.Logger
-	// keyDir is the empty directory every provider's key command runs in (keyCommand), kept between
-	// answers; the engine writes nothing into it.
-	keyDir string
+	keyDir  string
 
-	// configMu holds one write of the configuration directory at a time.
 	configMu sync.Mutex
-	// mu guards running, the answer running now on each session, so one session has one answer at
-	// a time, and closed, set once Close began, after which no answer starts.
-	mu      sync.Mutex
-	running map[string]*answering
-	closed  bool
+	mu       sync.Mutex
+	running  map[string]*answering
+	closed   bool
 }
 
-// answering is one answer running: end ends it, with its cause (errEnded, errClosed), and done is
-// closed once it has returned, its process reaped.
 type answering struct {
 	end  context.CancelCauseFunc
 	done chan struct{}
@@ -436,8 +373,6 @@ func New(cfg Config) (*Engine, error) {
 	return e, nil
 }
 
-// agentDir is Oh My Pi's agent directory under the engine's home, which holds the routes and the
-// settings.
 func (e *Engine) agentDir() string { return filepath.Join(e.home, ".omp", "agent") }
 
 // Answer answers req's question. Every outcome the question has is a Reply: an answer, the agent's
@@ -510,9 +445,6 @@ func (e *Engine) Close() {
 	}
 }
 
-// claim marks session as answered now, under a context of ctx's that End and Close end, refusing a
-// session another answer is running on (one session has one writer) and any answer once the
-// engine is closed.
 func (e *Engine) claim(ctx context.Context, session string) (context.Context, *answering, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -528,7 +460,6 @@ func (e *Engine) claim(ctx context.Context, session string) (context.Context, *a
 	return ctx, running, nil
 }
 
-// release ends session's claim, running, and tells End and Close it has returned.
 func (e *Engine) release(session string, running *answering) {
 	running.end(nil)
 	e.mu.Lock()
@@ -568,33 +499,24 @@ func (req Request) validate() error {
 	return nil
 }
 
-// rowOf is whether key, a session table's key, is a row of the session id session: its last
-// element, what follows its last `/`, ends in `_<session>.jsonl`, the suffix ompsessions.FindByID
-// matches. A key ending in a `/`, whose last element is empty, is none, nor is a subagent's file
-// under the session's own (`<…>_<session>/0-scout.jsonl`).
 func rowOf(key, session string) bool {
 	_, name := filepath.Split(key)
 	return strings.HasSuffix(name, "_"+session+".jsonl")
 }
 
-// costOf is usage's USD at price, each USD per million tokens.
 func costOf(usage Usage, price config.AnswerPrice) float64 {
 	const perToken = 1e-6
 	return (float64(usage.InputTokens)*price.Input + float64(usage.OutputTokens)*price.Output +
 		float64(usage.CacheWriteTokens)*price.CacheWrite + float64(usage.CacheReadTokens)*price.CacheRead) * perToken
 }
 
-// errAnswerSeconds is the cause the answer's own timer ends its context with.
 var errAnswerSeconds = errors.New("the answer_seconds bound")
 
-// The causes the daemon ends an answer's context with: End's and Close's.
 var (
 	errEnded  = errors.New("the daemon ended the answer (Engine.End)")
 	errClosed = errors.New("the daemon stopped (Engine.Close)")
 )
 
-// boundedContext is ctx ended at the answer's time bound by the engine's own timer, whose end's
-// cause is errAnswerSeconds.
 func boundedContext(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, bound, errAnswerSeconds)
 }

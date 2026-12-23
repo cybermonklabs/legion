@@ -29,12 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
-// value names: "frames", "exits", "held", "chunks" or "stubborn".
 const peerVariable = "LEGION_OMPRPC_TEST_PEER"
 
-// descriptorsVariable makes the test binary start a client with descriptors left for one pipe
-// alone (TestMain, startShortOfDescriptors).
 const descriptorsVariable = "LEGION_OMPRPC_TEST_DESCRIPTORS"
 
 func TestMain(m *testing.M) {
@@ -48,12 +44,7 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and
-// not two, and starts a client, which fails for want of its second pipe; then it makes a pipe,
-// which only a descriptor Start left open can keep it from. It writes what went wrong on stderr
-// and answers 1, or answers 0.
 func startShortOfDescriptors() int {
-	// The first pipe opens the poller's descriptors too, which every later pipe shares.
 	r, w, err := os.Pipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -88,18 +79,6 @@ func startShortOfDescriptors() int {
 	return 0
 }
 
-// peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
-//   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
-//     writes the type of each command it reads on stderr (`command <type>`); answers `slow` only
-//     after the next command, get_messages_page with the two pages of pagedMessages (the second
-//     for the cursor the first names; an error for a page of any other limit than messagesPage),
-//     and every other command at once, echoing its type; exits on stdin's end.
-//   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
-//   - held: writes on stderr the line the pin writes as it stops a session another process writes,
-//     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
-//   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
-//     waits to be killed.
-//   - unready: writes nothing, reads nothing, and waits until a signal ends it.
 func peer(mode string) {
 	out := bufio.NewWriter(os.Stdout)
 	write := func(line string) {
@@ -127,7 +106,6 @@ func peer(mode string) {
 		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
 		os.Exit(1)
 	case "chunks":
-		// Frame "a" in two lines, cut after its first by frame "b" in one, then a notice.
 		chunk := func(id string, index, count int, frame, part string) string {
 			return fmt.Sprintf(`{"type":"rpc_chunk","chunkId":%q,"index":%d,"count":%d,"byteLength":%d,"data":%q}`,
 				id, index, count, len(frame), base64.StdEncoding.EncodeToString([]byte(part)))
@@ -186,14 +164,12 @@ func peer(mode string) {
 	}
 }
 
-// pagedMessages are the messages the frames peer's get_messages_page answers, over two pages.
 var pagedMessages = []string{
 	`{"role":"user","content":"first"}`,
 	`{"role":"assistant","content":[{"type":"text","text":"second"}]}`,
 	`{"role":"user","content":[{"type":"text","text":"third"}]}`,
 }
 
-// startPeer starts the stand-in peer in mode.
 func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger) *Client {
 	t.Helper()
 	self, err := os.Executable()
@@ -214,7 +190,6 @@ func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger)
 	return c
 }
 
-// lockedBuffer is a log sink safe for the client's goroutines.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

@@ -54,11 +54,10 @@ type Host struct {
 // question, where the loop posts its reply (Place), and the empty HOME and the state directory a
 // call runs with. Close removes it.
 type Answer struct {
-	host     Host
-	session  string
-	question string
-	place    Place
-	// dir is <state_dir>/answers/<question>/dispatch, everything below it the answer's own.
+	host             Host
+	session          string
+	question         string
+	place            Place
 	dir, home, state string
 }
 
@@ -167,7 +166,6 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	if result.Ran {
 		exit = &result.Exit
 	}
-	// The call ran: its record is finished whatever the answer's own deadline did meanwhile.
 	if err := a.host.Calls.FinishAnswerToolCall(context.WithoutCancel(ctx), a.question, call.Seq, result.Output, exit, a.host.Now()); err != nil {
 		a.host.Log.Error("answers: dispatch call not finished in its record", "question", a.question, "seq", call.Seq, "error", err)
 	}
@@ -175,14 +173,6 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	return result
 }
 
-// env is the whole environment a call's dispatch runs with, and nothing of the daemon's own: the
-// five DISPATCH variables, which make the CLI act as the agent's session (DISPATCH_HOST and
-// DISPATCH_SESSION_ID) on the daemon's Dispatch with the token the daemon gives the agent's pane
-// or pod (DISPATCH_URL and DISPATCH_TOKEN_FILE) and keep its session state in the answer's own
-// directory (DISPATCH_STATE_DIR); HOME, the answer's empty directory, so no personal Dispatch
-// token or configuration of the daemon's host takes part; and PATH. PATH is the shim's need and no
-// access: the worker image's dispatch is a /bin/sh script that runs dirname and starts bun by
-// name, so it holds bun's directory and /bin and nothing else.
 func (a *Answer) env() []string {
 	path := a.host.BunDir
 	if path != "/bin" {
@@ -199,8 +189,6 @@ func (a *Answer) env() []string {
 	}
 }
 
-// runDispatch runs dispatch with argv under the call's environment, in the answer's empty HOME,
-// stdin its standard input, bounded as a gh call is (ghtool.RunCapped).
 func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) Result {
 	cmd := exec.CommandContext(ctx, a.host.Dispatch, argv...)
 	cmd.Env, cmd.Dir = a.env(), a.home
@@ -208,27 +196,16 @@ func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) R
 	return ghtool.RunCapped(ctx, cmd, "dispatch", a.host.Bounds)
 }
 
-// refuse records and logs a call refused before dispatch ran it, and answers its refusal, cut at
-// the host's gh_output_chars (ghtool.RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, seq int, argv []string, started time.Time, why string) Result {
 	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, argv, started), why, a.host.Bounds.GHOutputChars), Exit: -1}
 	a.log(seq, argv, result)
 	return result
 }
 
-// record is the row a call starts with: the dispatch tool's, run as no GitHub App and with no
-// owner's gh directory.
 func (a *Answer) record(seq int, argv []string, started time.Time) store.AnswerToolCall {
 	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolDispatch, Args: argv, StartedAt: started}
 }
 
-// log is the call's one line: the question and seq, the session it ran as, its command and its
-// arguments as run, its exit (-1 when dispatch never ran), whether it ran, and whether it ran a
-// write (write): true for a call dispatch ran that writes (writes: one of WriteCommands, asking
-// for neither help nor a dry run), whatever its exit, so a reader of the line need not judge the
-// arguments itself, and reads exit beside it for a write the CLI or the server then refused; and
-// for a refused call its refusal. The token is in no argument and no line: the CLI reads it
-// from the file DISPATCH_TOKEN_FILE names.
 func (a *Answer) log(seq int, argv []string, result Result) {
 	command := ""
 	if len(argv) > 0 {

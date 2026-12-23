@@ -33,10 +33,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// testBucket is the bucket the tests' objects live in.
 const testBucket = "example-legion-packs"
 
-// packPrefix is the repository prefix the tests' packs live under.
 const packPrefix = "acme/widgets/objects/pack/"
 
 // TestCloudStorageResponseFixtures drives the double through real HTTP and holds its answers to
@@ -53,7 +51,6 @@ func TestCloudStorageResponseFixtures(t *testing.T) {
 
 	t.Run("metadata email", func(t *testing.T) {
 		status, header, body := call(t, http.MethodGet, base+metadataPrefix+"instance/service-accounts/default/email", http.Header{"Metadata-Flavor": {"Google"}}, nil)
-		// DefaultEmail is the fixture's placeholder address, so the whole answer is the fixture's.
 		if want := fixture(t, "metadata-email.txt"); status != http.StatusOK || !bytes.Equal(body, want) || bytes.ContainsAny(want, "\r\n") {
 			t.Fatalf("the metadata server's email answered %d %q, not 200 and testdata/metadata-email.txt's %q, one line with no line feed", status, body, want)
 		}
@@ -292,9 +289,6 @@ func TestCloudStorageV4Conformance(t *testing.T) {
 	})
 }
 
-// startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testport.ListenLoopback, the module's listener for a fake a client dials), and stops it
-// when the test ends.
 func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	t.Helper()
 	if opts.Root == "" {
@@ -313,7 +307,6 @@ func startDouble(t *testing.T, opts Options) (*Server, *Running) {
 	return double, running
 }
 
-// put makes an object of the double hold content, failing the test where it cannot.
 func put(t *testing.T, double *Server, name string, content []byte) {
 	t.Helper()
 	if _, err := double.Put(testBucket, name, bytes.NewReader(content), nil); err != nil {
@@ -321,8 +314,6 @@ func put(t *testing.T, double *Server, name string, content []byte) {
 	}
 }
 
-// answer is what one request a test sent was answered: its status and body, or the error that
-// kept it from an answer.
 type answer struct {
 	status int
 	header http.Header
@@ -330,8 +321,6 @@ type answer struct {
 	err    error
 }
 
-// send sends req with a client that carries no credential and reads its whole answer; it fails no
-// test, so a goroutine may run it.
 func send(req *http.Request) answer {
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -342,8 +331,6 @@ func send(req *http.Request) answer {
 	return answer{status: resp.StatusCode, header: resp.Header, body: body, err: err}
 }
 
-// call sends one request with header and body (either may be nil) and answers its status, headers
-// and body, failing the test where no answer came.
 func call(t *testing.T, method, target string, header http.Header, body io.Reader) (int, http.Header, []byte) {
 	t.Helper()
 	var content []byte
@@ -366,8 +353,6 @@ func call(t *testing.T, method, target string, header http.Header, body io.Reade
 	return got.status, got.header, got.body
 }
 
-// signBlobCall asks the double's signBlob to sign payload as email, with token as its bearer where
-// token is not empty.
 func signBlobCall(t *testing.T, base, email, token string, payload []byte) (int, http.Header, []byte) {
 	t.Helper()
 	header := http.Header{"Content-Type": {"application/json"}}
@@ -381,9 +366,6 @@ func signBlobCall(t *testing.T, base, email, token string, payload []byte) (int,
 	return call(t, http.MethodPost, base+"/v1/projects/-/serviceAccounts/"+email+":signBlob", header, bytes.NewReader(body))
 }
 
-// signBlobVia is a storage.SignedURLOptions.SignBytes that signs through the double's signBlob over
-// HTTP with token as its bearer, as the cache's IAM request does; it fails no test, since the client
-// calls it.
 func signBlobVia(base, email, token string) func([]byte) ([]byte, error) {
 	return func(toSign []byte) ([]byte, error) {
 		body, err := json.Marshal(signBlobRequest{Payload: base64.StdEncoding.EncodeToString(toSign)})
@@ -410,7 +392,6 @@ func signBlobVia(base, email, token string) func([]byte) ([]byte, error) {
 	}
 }
 
-// metadataToken reads the token the double's metadata server issues, as a client on GCE does.
 func metadataToken(t *testing.T, base string) string {
 	t.Helper()
 	status, _, body := call(t, http.MethodGet, base+metadataPrefix+"instance/service-accounts/default/token", http.Header{"Metadata-Flavor": {"Google"}}, nil)
@@ -420,8 +401,6 @@ func metadataToken(t *testing.T, base string) string {
 	return decode[tokenAnswer](t, body).AccessToken
 }
 
-// requireDownloadRefused fails the test unless the double answers a GET of target with 403 and the
-// XML error code.
 func requireDownloadRefused(t *testing.T, target, code string) {
 	t.Helper()
 	status, _, body := call(t, http.MethodGet, target, nil, nil)
@@ -430,7 +409,6 @@ func requireDownloadRefused(t *testing.T, target, code string) {
 	}
 }
 
-// refusalCode is the Code of Cloud Storage's XML error in body.
 func refusalCode(t *testing.T, body []byte) string {
 	t.Helper()
 	var refusal xmlError
@@ -440,7 +418,6 @@ func refusalCode(t *testing.T, body []byte) string {
 	return refusal.Code
 }
 
-// fixture reads testdata/name.
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -450,7 +427,6 @@ func fixture(t *testing.T, name string) []byte {
 	return data
 }
 
-// decode decodes body's JSON as a T, failing the test where it is not one.
 func decode[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var v T
@@ -460,9 +436,6 @@ func decode[T any](t *testing.T, body []byte) T {
 	return v
 }
 
-// requireFixtureShape fails the test unless status is want and body has the shape of
-// testdata/name: the same keys at every level, the same nesting and the same JSON types, with no
-// value compared.
 func requireFixtureShape(t *testing.T, name string, status, want int, body []byte) {
 	t.Helper()
 	if status != want {
@@ -477,8 +450,6 @@ func requireFixtureShape(t *testing.T, name string, status, want int, body []byt
 	}
 }
 
-// jsonShape is the shape of a decoded JSON value: an object's keys, each with its value's shape; an
-// array's distinct element shapes; and otherwise the JSON type's name.
 func jsonShape(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
@@ -508,8 +479,6 @@ func jsonShape(v any) any {
 	return fmt.Sprintf("%T", v)
 }
 
-// vector is one signingV4Tests row of the pinned Storage module's v4_signatures.json, in the
-// fields this test reads.
 type vector struct {
 	Description              string            `json:"description"`
 	Bucket                   string            `json:"bucket"`
@@ -524,7 +493,6 @@ type vector struct {
 	ExpectedStringToSign     string            `json:"expectedStringToSign"`
 }
 
-// readVectors reads the conformance file's signingV4Tests rows, by description.
 func readVectors(t *testing.T, path string) map[string]vector {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -544,16 +512,12 @@ func readVectors(t *testing.T, path string) map[string]vector {
 	return rows
 }
 
-// dummyAccount is the conformance file's signer: the inactive dummy service account the pinned
-// Storage module publishes, which the module states is fine to be public, as its JSON key file
-// holds it.
 type dummyAccount struct {
 	email string
 	pem   []byte
 	key   *rsa.PrivateKey
 }
 
-// readDummyAccount reads the dummy service account's key file the Storage module publishes.
 func readDummyAccount(t *testing.T, path string) dummyAccount {
 	t.Helper()
 	var file struct {
@@ -575,7 +539,6 @@ func readDummyAccount(t *testing.T, path string) dummyAccount {
 	return dummyAccount{email: file.ClientEmail, pem: []byte(file.PrivateKey), key: key}
 }
 
-// fixtureAt reads a file outside testdata, failing the test where it cannot.
 func fixtureAt(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -585,9 +548,6 @@ func fixtureAt(t *testing.T, path string) []byte {
 	return data
 }
 
-// storageConformanceFiles names the pinned Storage module's signing vectors and dummy account.
-// Under Bazel, the target supplies their declared runfile paths; a missing or invalid input fails
-// without looking in the host's module cache. Native go test keeps its module lookup.
 func storageConformanceFiles(t *testing.T) (vectors, account string) {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
@@ -623,9 +583,6 @@ func storageConformanceFiles(t *testing.T) (vectors, account string) {
 	return filepath.Join(conformance, "v4_signatures.json"), filepath.Join(conformance, "service-account")
 }
 
-// requireKnownAnswer fails the test unless the canonical request and the string to sign the
-// verifier builds for row's address are the row's, and a verifier at the row's time takes the
-// address as the row's bucket and object.
 func requireKnownAnswer(t *testing.T, known Verifier, row vector) {
 	t.Helper()
 	u := mustURL(t, row.ExpectedURL)
@@ -648,7 +605,6 @@ func requireKnownAnswer(t *testing.T, known Verifier, row vector) {
 	}
 }
 
-// requireRefused fails the test unless v refuses a GET of u with code.
 func requireRefused(t *testing.T, v Verifier, u *url.URL, code string) {
 	t.Helper()
 	_, _, err := v.Verify(http.MethodGet, u.Host, u)
@@ -658,7 +614,6 @@ func requireRefused(t *testing.T, v Verifier, u *url.URL, code string) {
 	}
 }
 
-// setQuery is a change of an address that sets its query parameter name to value.
 func setQuery(name, value string) func(u *url.URL) {
 	return func(u *url.URL) {
 		query := u.Query()
@@ -667,7 +622,6 @@ func setQuery(name, value string) func(u *url.URL) {
 	}
 }
 
-// mustURL parses raw, failing the test where it is no URL.
 func mustURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(raw)
@@ -677,7 +631,6 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	return u
 }
 
-// mustTime parses an RFC 3339 time, failing the test where it is none.
 func mustTime(t *testing.T, raw string) time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, raw)
@@ -687,7 +640,6 @@ func mustTime(t *testing.T, raw string) time.Time {
 	return at
 }
 
-// newKey is a fresh RSA key no signer of the tests holds.
 func newKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -697,7 +649,6 @@ func newKey(t *testing.T) *rsa.PrivateKey {
 	return key
 }
 
-// randomBytes is n random bytes, the content of a pack whose bytes a test compares.
 func randomBytes(t *testing.T, n int) []byte {
 	t.Helper()
 	content := make([]byte, n)
@@ -707,7 +658,6 @@ func randomBytes(t *testing.T, n int) []byte {
 	return content
 }
 
-// testClock is a clock a test sets, which Options.Now reads.
 type testClock struct{ at atomic.Int64 }
 
 // Now is the time last set.

@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The answers.web_search pieces a table row assembles: a block for the priced Anthropic model, and
-// the two reasons the loop offers no web_search tool, in Answers.WebSearchOff's words.
 const (
 	opusSearch             = "  web_search: {model: anthropic/claude-opus-5-5, price_per_search: 0.01}\n"
 	webSearchOffNoBlock    = "no answers.web_search block (set its model and price_per_search)"
@@ -121,9 +119,6 @@ func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.
 			if err != nil {
 				t.Fatalf("LoadForValidation without the block: %v", err)
 			}
-			// Each file is written to a directory of its own, so each api_key_file and the routes
-			// file resolve apart: the providers are compared by their base URLs, the routes files by
-			// their names, and the rest of the block whole.
 			got, want := *cfg.Answers, *without.Answers
 			for provider, endpoint := range want.Providers {
 				if got.Providers[provider].BaseURL != endpoint.BaseURL {

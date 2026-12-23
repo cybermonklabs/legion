@@ -276,8 +276,6 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 	return ended, nil
 }
 
-// startEntryRun opens a run of the stored task at place under token, raising entry at at, with
-// kept as the record its start keeps, under the workflow's id of that run (stepID).
 func startEntryRun(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID, place record.TaskPlace, token claim.Token,
 	kept record.StepRecord, entry record.RunEntry, at time.Time,
 ) (record.Run, error) {
@@ -288,7 +286,6 @@ func startEntryRun(ctx context.Context, tx pgx.Tx, records record.Store, task re
 		}})
 }
 
-// placeRun is the run of the place a seed puts a task at: none, open, or ended.
 type placeRun int
 
 const (
@@ -297,9 +294,6 @@ const (
 	endedRun
 )
 
-// standing is where SeedAt stands an issue at a phase: the phase whose place its task stands at
-// ("" for no act), the task's state and hold reason there, the run of that place, the issue's own
-// state, the hold of its copy, and whether a generation with no plan rows takes the default plan.
 type standing struct {
 	from    phase.Phase
 	state   record.TaskState
@@ -310,7 +304,6 @@ type standing struct {
 	planned bool
 }
 
-// standingAt is where issue stands at at (standing), or why no rows put it there.
 func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 	if issue.Awaiting != nil && at != phase.AwaitingPerson {
 		return standing{}, errors.New("it waits on a person (Awaiting), which stands it in awaiting_person, and the record holds that wait in no other phase")
@@ -333,8 +326,6 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 			return standing{}, errors.New("it names no hold (Hold)")
 		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == record.HoldTaskStopped {
-			// A task stopped before its first act stands stopped at no act, no step of it ran, and
-			// the issue keeps the state of its own its admission wrote.
 			return standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
 		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: openRun, hold: issue.Hold, planned: true}
@@ -358,9 +349,6 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 	return s, nil
 }
 
-// placeTasks puts the tasks of issue's plan where s says, with their runs (SeedAt): the default
-// plan written first where the generation has none and s stands on plan rows. It answers issue with
-// the owner of its wait on the children named (ownedWait), before any task is placed.
 func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase, s standing) (record.Issue, error) {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -400,12 +388,6 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	return issue, err
 }
 
-// ownedWait is issue with the owner of its wait on its open children named (record.ChildrenWait.Owner),
-// stored being the plan of its generation, nil for none, and at the phase it is seeded at, or why
-// no rows hold that wait (SeedAt): a wait holds the start of a task of the plan, so a generation
-// with no plan rows holds none; the one task of a plan of one is its owner where the wait names
-// none, and stands the issue in awaiting_children alone; and a plan of several tasks holds the
-// owner the test named, read from the store (TaskOf).
 func ownedWait(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (record.Issue, error) {
 	wait := issue.ChildrenWait
 	switch {
@@ -429,7 +411,6 @@ func ownedWait(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (r
 	return issue, nil
 }
 
-// placeTask puts the one task of stored, issue's plan, where s says, with its runs (SeedAt).
 func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored *record.StoredPlan, s standing) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
@@ -444,9 +425,6 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		}
 	}
 	if task.Place == place && task.State == s.state && task.HoldReason == s.reason {
-		// A task that already stands there is left as it stands, but for each open run of the
-		// generation that s keeps none of: a wait on the children that holds the start of the place
-		// the task runs at ends the open run it had there, as the settle of the move does.
 		var keep record.StepPlace
 		if s.run == openRun {
 			keep = place.StepPlace(task.Task)
@@ -456,8 +434,6 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	moved := s.state
 	if moved == record.TaskHeld || moved == record.TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
 		moved = record.TaskRunning
 		if !place.Started() {
 			moved = record.TaskWaiting
@@ -486,10 +462,6 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
 
-// placeRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
-// says (SeedAt): each open run of the generation ended but the open run of place where s keeps one,
-// an ended run of each place before place and of every place for a done task, an ended run of
-// place for a stop, and an open run of place where s opens one and none stands.
 func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.TaskID, steps []record.PlanStep, merges bool,
 	place record.TaskPlace, s standing,
 ) error {
@@ -532,8 +504,6 @@ func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	return nil
 }
 
-// endOpenRuns ends each open run of issue's generation but one at keep (the zero StepPlace keeps
-// none), and answers whether it kept one.
 func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, keep record.StepPlace) (bool, error) {
 	open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -555,7 +525,6 @@ func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 	return kept, nil
 }
 
-// projectToken uses the issue's configured project, or the project its key names.
 func projectToken(issue record.Issue) (string, error) {
 	project := issue.Project
 	if project == "" {
@@ -564,7 +533,6 @@ func projectToken(issue record.Issue) (string, error) {
 	return claim.ProjectToken(project)
 }
 
-// endIfOpen ends an already-read open run, leaving an ended or missing run alone.
 func endIfOpen(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run) error {
 	if run.Mark != record.RunOpen {
 		return nil
@@ -573,8 +541,6 @@ func endIfOpen(ctx context.Context, tx pgx.Tx, records record.Store, run record.
 	return err
 }
 
-// endedRunAt writes an ended run of place of task (startRun, then record.Store.EndRun) where the
-// place has no run at issue's generation.
 func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, project string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time,
 ) error {
@@ -590,15 +556,6 @@ func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	return err
 }
 
-// startRun opens the run of place of task, a task of issue whose steps are steps, as its start
-// opens it (record.Store.StartRun) at started, under the claim of the role that works the place
-// (record.PlaceRole) in the project whose claim token is project, with no entry, and with the record
-// the start keeps: the workflow's id of that run (stepID) and its identity, whose role is the step's
-// as the workflow's stepOfWalk names it: the plan step's role at a step place, so the owner's
-// acceptance records acceptance under the architect's claim, the implementer at the retro and the
-// merger at the merge. A run of the place still open, which can only be an earlier generation's
-// (placeRuns ends the generation's own first), is ended first, as a start settles the run of its
-// own place (workflow's settleStart): the store holds one open run of a place.
 func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, project string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time, latest *record.Run,
 ) (record.Run, error) {
@@ -626,10 +583,6 @@ func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record
 	return startEntryRun(ctx, tx, records, task, place, token, kept, record.RunEntry{}, started)
 }
 
-// putDefaultPlan writes issue's generation the plan of one task a run whose owner gave none walks,
-// as the first step of the run writes it (workflow's defaultRows): version 0 of the source default,
-// the task default waiting at no act, and today's steps (record.TodaysSteps), each named for its
-// role (record.NameAgents); and answers it as the store reads it.
 func putDefaultPlan(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) (*record.StoredPlan, error) {
 	steps := slices.Clone(record.TodaysSteps)
 	for i := range steps {
@@ -645,12 +598,8 @@ func putDefaultPlan(ctx context.Context, tx pgx.Tx, records record.Store, issue 
 	return records.Plan(ctx, tx, issue.Key, issue.Generation)
 }
 
-// stepRecordNamespace is the namespace of every step record's id (workflow's stepRecordNamespace).
 var stepRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
-// stepID is the id of the record of one run of one step as the workflow writes it (workflow.StepID),
-// so the record a seeded run keeps is the one the workflow's end of that run writes. This package
-// cannot import the workflow, which imports intake, whose tests seed here.
 func stepID(issue string, generation uint64, place record.StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()

@@ -49,8 +49,6 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}
-		// The control: the pass does hold the records of the other tree, so a walk that reads
-		// them reaches the issue waiting for its merge.
 		if _, carried := facts.Parents[doneMember]; !carried {
 			t.Fatalf("the pass's facts hold no record of %s, the done parent of %s in the other tree: this test proves nothing", doneMember, root)
 		}

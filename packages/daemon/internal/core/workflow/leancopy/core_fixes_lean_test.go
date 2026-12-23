@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
 
-// retroLine is a task line whose retro runs on the implementer's agent, as in the busy-retro
-// tests (busy_reentry_hold_test.go, busy_entry_told_record_test.go).
 func retroLine() []workflow.LineStep {
 	return []workflow.LineStep{
 		{Phase: workflow.Planning, Role: workflow.Planner, Claim: "LEG-7/planner"},
@@ -21,8 +19,6 @@ func retroLine() []workflow.LineStep {
 	}
 }
 
-// retroState is task a at testing, its retro next on the implementer's agent, which task m holds
-// while busy; told is a's record of retro holds already told.
 func retroState(busy bool, told []string) workflow.State {
 	other := workflow.TaskDone
 	if busy {
@@ -65,10 +61,8 @@ func testerPass() workflow.Report {
 func TestCoreFixesAgreeWithLean(t *testing.T) {
 	requireLean(t)
 	type run struct {
-		start  workflow.State
-		events []workflow.Event
-		// between, where not nil, changes the state Go reaches after the first event, and the second
-		// run starts there.
+		start   workflow.State
+		events  []workflow.Event
 		between func(*workflow.State)
 		check   func(t *testing.T, s workflow.State, effects []workflow.Effect)
 	}

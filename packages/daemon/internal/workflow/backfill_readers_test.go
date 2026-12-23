@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// backfillCompletionTimes runs the statements of migrations.PhaseCompletedAtBackfill on pool, as
-// the migration runs them.
 func backfillCompletionTimes(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	all, err := migrations.All()
@@ -35,8 +33,6 @@ func backfillCompletionTimes(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// writtenBeforeTheTime makes role's rows of key as a daemon older than 0026 left them: the
-// completion they hold at the zero time, the role's entry raised at raised.
 func writtenBeforeTheTime(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, raised time.Time) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update phases set completed_at = '0001-01-01 00:00:00+00', entry_raised_at = $3

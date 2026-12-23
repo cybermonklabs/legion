@@ -67,9 +67,6 @@ func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string,
 	return nil
 }
 
-// projectRecordsIssue is whether project $4 records issue $1 (issues.project, the Dispatch key the
-// project's token lowercases), which is what makes the record of the disks of the issue's pods that
-// project's daemon's to write (StartKeptPod).
 const projectRecordsIssue = `exists (select 1 from issues i where i.key = $1 and lower(i.project) = $4)`
 
 // PodHoldsEarlierWork is whether the store marks the pod of podUID of issue as a pod whose disk

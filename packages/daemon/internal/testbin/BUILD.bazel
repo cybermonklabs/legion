@@ -27,8 +27,6 @@ go_test(
         "dispatchjs_test.go",
         "gh_test.go",
     ],
-    # TestDispatchJSIsTheDispatchCommand runs the dispatch command's bundle (DispatchJS) with the
-    # declared Bun.
     data = ["//packages/envoy-client:dispatch_js"],  # keep
     deadline = 900,  # keep
     embed = [":testbin"],

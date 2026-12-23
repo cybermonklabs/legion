@@ -67,14 +67,6 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	return role, agent, found, nil
 }
 
-// firstMessageWake queues the first-message start of token's role (record.SuperviseRequest.
-// FirstMessage) on a wake the listener raised once it stored a message for a role this daemon holds
-// no claim of (listenerWake, intake.ListenerWake.Kept): the taskless start that brings the role up
-// so that its kept message is the first thing it reads. It queues nothing for a token that is no
-// claim of an issue of this daemon's project (claim.Token.Issue, claim.KeyOfProject), for an issue
-// the record does not hold, for a token no live task's step runs on (FirstMessageWorker), for a
-// role that has a claim already, and for one whose start is already queued, so a repeated report of
-// the same message, or a second message before the role came up, starts it once.
 func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.Token) error {
 	key, ok := token.Issue()
 	if !ok || !claim.KeyOfProject(e.cfg.Project, key) {

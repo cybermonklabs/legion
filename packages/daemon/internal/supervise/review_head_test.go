@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// recordedHead is the head of the issue's pull request as a test's record holds it, which the
-// machine reads through Deps.ReviewHead: a test moves it, and the machine's goroutines read it.
 type recordedHead struct {
 	mu   sync.Mutex
 	head string
@@ -50,8 +48,6 @@ func (r *recordedHead) answer(context.Context, string, claim.Role, claim.Token) 
 	return r.head, r.err
 }
 
-// newReviewerHarness is a machine over a queued reviewer's claim whose record holds head, and
-// whose launches give the reviewer head (testSpecs.setReviewHead) until the test moves both.
 func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 	t.Helper()
 	h := newBareHarness(t)
@@ -83,7 +79,6 @@ func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 		t.Fatalf("a task at the head the process was launched at relaunched it: %+v", resumes)
 	}
 
-	// The implementer pushes, and the reviewer's next round is handed to it.
 	recorded.set("head-2")
 	h.specs.setReviewHead("head-2")
 	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
@@ -223,7 +218,6 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		if lines := h.logs.lines("its launch gave it another", "head=head-2"); len(lines) != 1 {
 			t.Fatalf("the refusal logged %q, want one line naming head-2", lines)
 		}
-		// The record moves on, and the spec builder now gives the reviewer that head.
 		recorded.set("head-3")
 		h.specs.setReviewHead("head-3")
 		h.observe(runtime.Alive)
@@ -254,8 +248,6 @@ func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
 	recorded.set("head-2")
 	h.specs.setReviewHead("head-2")
 
-	// A message the daemon holds for the reviewer raises the relaunch, and the decision of the
-	// relaunch fails at its settle.
 	h.store.fail("RetireDelivery", errBoom)
 	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
 		t.Fatalf("ReviewHeadHolds = %t, %v; want the message held while the relaunch runs", holds, err)
@@ -266,7 +258,6 @@ func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
 		t.Fatalf("the failed relaunch logged %q, want one line naming the store's error", lines)
 	}
 
-	// The store takes writes again, and the reviewer's next round is handed to it.
 	h.store.fail("RetireDelivery", nil)
 	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -372,7 +363,6 @@ func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testi
 	h.reach(StateIdle)
 	h.wantPrompts(1)
 
-	// The merge forward lands, and the merger's request starts a turn of the agent's own.
 	recorded.set(merged)
 	h.specs.setReviewHead(merged)
 	h.must(StreamTurnStart{Claim: h.token})
@@ -556,9 +546,6 @@ func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 	}
 }
 
-// planCriticHarness is a machine over a queued claim of the critic, whose definition is the role
-// read gives of the issue's plan over deployment's (Deps.RoleCommits), and whose record and
-// launches hold head-1 until the test moves them. The machine is started.
 func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(context.Context, string, claim.Role) (plan.PlanRole, bool, error)) (*harness, *recordedHead) {
 	t.Helper()
 	h := newBareHarness(t)

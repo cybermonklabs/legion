@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// backgroundSinceVersion is the migration that adds claims.activity_background_since.
 const backgroundSinceVersion = 20261220044941
 
 // A session reports at the end of every turn and on each change of what it reads, so the newest
@@ -47,8 +46,6 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 			t.Fatalf("PutClaimActivity at minute %d, running %t = %t, %v", minute, running, known, err)
 		}
 	}
-	// stretch holds every reader to one answer: whether background work runs and since when, the
-	// zero time for no stretch.
 	stretch := func(when string, background bool, since time.Time) {
 		t.Helper()
 		claims, err := everyStoredClaim(ctx, st)
@@ -86,16 +83,9 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	report(20, true)
 	report(30, true)
 	stretch("after two more reports of the same work", true, at(10))
-	// Readings taken before the last one, which arrive last. One from before the stretch began
-	// says nothing runs, and one from inside it says work runs: both are dropped, and the stretch
-	// stands.
 	report(5, false)
 	report(25, true)
 	stretch("after stale reports from before the stretch and of running work", true, at(10))
-	// One from inside the stretch says nothing runs. It is dropped, but it ends the stretch it
-	// falls inside: the work the newest report names began after it, and the store holds no
-	// running report between the two but the newest, so the stretch starts there. The report
-	// itself stands as it was.
 	report(27, false)
 	stretch("after a stale report that nothing runs", true, at(30))
 	if gotAt, background, kinds, _ := storedActivity(t, st, c.Token); !gotAt.Equal(at(30)) || !background || kinds != "async-job" {
@@ -106,7 +96,6 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	stretch("after a report that nothing runs", false, time.Time{})
 	report(50, true)
 	stretch("after work began again", true, at(50))
-	// The same reading sent twice is written again and keeps its stretch.
 	report(50, true)
 	stretch("after the same report again", true, at(50))
 

@@ -61,10 +61,6 @@ func TestTheDesignGateLogsItsRegistrationAndEachOpenOrClose(t *testing.T) {
 		fact intake.Fact
 		want []string
 	}{
-		// The registration writes the first row of the one gated step, which takes the tree's work
-		// from released to held: a registration moves the standing gate as an artifact event does,
-		// and every write of a row that can is told (putGateTold). The telling comes before the
-		// log line of the registration itself, since the row is written first.
 		{"registration", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 2},
 			[]string{
 				`msg="workflow: the design gate moved and every phase worker of the tree and the root's architect are told" issue=LEGION-1 tree=LEGION-1 step=spec version=2 open=false told=1`,
@@ -82,33 +78,22 @@ func TestTheDesignGateLogsItsRegistrationAndEachOpenOrClose(t *testing.T) {
 		{"a version after the approval", intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "art-1", Kind: intake.DispatchArtifactVersion, Version: 4},
 			[]string{
 				`msg="workflow: design gate closed" issue=LEGION-1 artifact=art-1 event=version version=4 seq=0`,
-				// The root is still admitted: an approval opens the gate and the waiting line
-				// starts the first phase at its slot (StartFirstPhase), which this test's
-				// admission stub does not do, so the architect is the one holder there is.
 				`msg="workflow: the design gate moved and every phase worker of the tree and the root's architect are told" issue=LEGION-1 tree=LEGION-1 step=spec version=4 open=false told=1`,
 			}},
-		// The registration of the closed step whose read carries the person's approval of version 4
-		// opens it: its line is the record of the opening. Its read began at the approval's own
-		// sequence (Since), as register_gate fills it.
 		{"a registration that reads a person's approval of the closed step", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 4,
 			DispatchVersion: 4, ApprovedVersion: 4, ApprovedMark: record.EventMark{Seq: 9}, ReviewedBy: person, Since: record.EventMark{Seq: 9}},
 			[]string{
 				`msg="workflow: the design gate moved and every phase worker of the tree and the root's architect are told" issue=LEGION-1 tree=LEGION-1 step=spec version=4 open=true told=0`,
 				`msg="workflow: design gate registered" issue=LEGION-1 artifact=art-1 step=spec version=4 open=true was_open=false seq=9 changes_requested=false gated_steps=[spec]`,
 			}},
-		// The live event of that approval finds the step open, and writes no opened line.
 		{"the live approval the registration read", intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 4,
 			Actor: person, Mark: record.EventMark{Seq: 9}},
 			nil},
-		// The same document registered again while the step is open, by a read that began past the
-		// review the gate holds, so it is not one a newer review turns back.
 		{"a second registration of the open step's document", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 4,
 			DispatchVersion: 4, ApprovedVersion: 4, ApprovedMark: record.EventMark{Seq: 9}, ReviewedBy: person, Since: record.EventMark{Seq: 10}},
 			[]string{
 				`msg="workflow: design gate registered" issue=LEGION-1 artifact=art-1 step=spec version=4 open=true was_open=true seq=9 changes_requested=false gated_steps=[spec]`,
 			}},
-		// Another document registered on the same step while it is open on the first: the held
-		// row names the first document, and it was open.
 		{"a registration of another document on the open step", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-2", Version: 2,
 			DispatchVersion: 2, ApprovedVersion: 2, ApprovedMark: record.EventMark{Seq: 11}, ReviewedBy: person, Since: record.EventMark{Seq: 11}},
 			[]string{

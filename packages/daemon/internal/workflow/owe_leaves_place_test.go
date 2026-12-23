@@ -16,16 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// LEGION's decision of 2026-12-19 04:37:14Z, with Main's option (iii) (INFRA-6532, #10082 design
-// row 3): a step whose role or model the deployment lost fails to start, and the workflow core's
-// owe of it stays open with no run (Engine.refuseLostStart). A report read against a run below a
-// start the core owes its task at that place and role is refused 409 HANDOFF_RUN_SUPERSEDED,
-// unspent; and a completion of a task's step it no longer stands at is refused 409
-// HANDOFF_NOT_CURRENT_STEP, unspent, whatever another task's start (rule 9a). These tests walk the
-// two paths of #10082 on which a restart that loses a role reaches such an owe, with real facts.
-
-// lostCheckerKeepingLinter is an engine whose deployment defines the roles these tests name but the
-// checker: a restart under it loses the checker and keeps the linter.
 func lostCheckerKeepingLinter() *Engine {
 	engine := deploymentEngine()
 	roles := deploymentRoles().Roles
@@ -34,16 +24,12 @@ func lostCheckerKeepingLinter() *Engine {
 	return engine
 }
 
-// openStepSubjects is the subject of each step obligation the workflow core holds open for key
-// (core_live_obligations), sorted: <issue>/<task>/<place>/<role>/<entry>.
 func openStepSubjects(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, `select subject from core_live_obligations where core = '`+workflowcore.Name+
 		`' and issue = $1 and kind = 'step' order by subject`, key)
 }
 
-// olStanding is what a refused completion must leave as it found: the issue, its tasks, the step
-// obligations the core holds open for it, and the number of outbox rows.
 type olStanding struct {
 	issue  record.Issue
 	tasks  map[string]record.PlanTask
@@ -57,10 +43,6 @@ func olStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 		owed: openStepSubjects(t, pool, key), outbox: outboxRows(t, pool)}
 }
 
-// stepDone is role's completion of task's step of key at generation 1 on claim, of entry, with
-// verdict and summary at stepHead, naming returnTo (0 for none), as the route hands it to the
-// engine: the route gives a completion the task of its claim's open run, else its latest run
-// (internal/api's completingTask).
 func stepDone(key string, role claim.Role, by claim.Token, task string, entry int64, verdict, summary string, returnTo int) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: by, Task: task, Entry: entry, Summary: summary,
 		Commit: stepHead, Verdict: verdict, HandoffVersion: 1, ReturnTo: returnTo}
@@ -101,7 +83,6 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 				stepDone(key, deploymentChecker, checkerClaim, "a", first, "pass", "Checked.", 0)))
 			assertWalksAt(t, pool, defined, key, phase.Step, stepPlace(3))
 
-			// The restart: a boot under the deployment of the new process.
 			engine := deploymentEngine()
 			if lost {
 				engine = lostCheckerKeepingLinter()
@@ -137,9 +118,6 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 				t.Fatalf("the open step obligations after the return = %q, want the checker's start of entry %d alone, %q", owed, second, owedAt2)
 			}
 
-			// The checker's claim completes again: in the lost case its only run at step 2 is of entry
-			// 1, the run the owed start of entry 2 supersedes; in the control its current run is of
-			// entry 2.
 			entry := first
 			if !lost {
 				entry = second
@@ -208,7 +186,6 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 		tasks := tasksOf(t, pool, defined, key)
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
-		// Each run's claim is the claim the route reads a completion's task by (record.Store.RunOfClaim).
 		aRun, bRun := taskRoleRun(t, pool, defined, key, "a", deploymentChecker), taskRoleRun(t, pool, defined, key, "b", deploymentChecker)
 		aChecker, bChecker, aFirst, bFirst := aRun.Claim, bRun.Claim, aRun.Entry.Entry, bRun.Entry.Entry
 		if aChecker == "" || aChecker == bChecker || aFirst == 0 || bFirst == 0 {
@@ -220,7 +197,6 @@ func TestACompletionOfAStepBehindItsTaskIsRefusedBesideALostRolesStart(t *testin
 		assertWaits(t, tasks, "a", stepPlace(2), record.StepWaitNone)
 		assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
 
-		// The restart: a boot under a deployment that no longer defines the checker.
 		engine := lostCheckerKeepingLinter()
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})

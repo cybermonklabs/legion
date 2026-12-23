@@ -1,10 +1,5 @@
 package record
 
-// news_holders.go is the one rule for who holds an agent's news of the approved design: the claim
-// of the member's running step that agent works (NewsClaims.HolderOf), what the record holds of
-// that claim (ReadOwedHolders), and whether a news-only start reaches it (NewsClaimTakes), so the
-// daemon's reconcile, its start and its send read the rule from one place.
-
 import (
 	"context"
 	"fmt"
@@ -105,9 +100,6 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 	return NewsHolder{}, false, nil
 }
 
-// newsAgent is the name whose record keeps the news of step: the agent of its stored run's claim,
-// or the assigned name before a run starts. A step with no assigned issue agent keeps the issue's
-// own record, including the key owner's acceptance and retro.
 func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 	if step.RunsAsAgent != "" && open {
 		_, agent, _ := run.Claim.Cut()
@@ -210,7 +202,6 @@ func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key s
 	return issue, nil
 }
 
-// readRuns reads a member's open runs once for every agent whose news is being read.
 func (c *NewsClaims) readRuns(ctx context.Context, tx pgx.Tx, records Store, issue string) ([]Run, error) {
 	if runs, read := c.openRuns[issue]; read {
 		return runs, nil
@@ -272,10 +263,6 @@ func (c *NewsClaims) HolderOf(ctx context.Context, tx pgx.Tx, records Store, mem
 	return NewsHolder{Issue: owner, Role: claim.RoleArchitect, Phase: phase.Accepting, Task: accepting.Task, Token: token}, true, nil
 }
 
-// acceptingStepOf is the running step of member at accepting whose news agent is agent (newsAgent
-// over member's open runs), and whether member runs one. A step that the member's hold or its own
-// task's holds is none, as such a step of a phase worker takes no work (TakesWork): no claim holds
-// it until the hold ends.
 func (c *NewsClaims) acceptingStepOf(ctx context.Context, tx pgx.Tx, records Store, member Issue, agent claim.Agent) (RunningStep, bool, error) {
 	steps := member.RunningAt(phase.Accepting)
 	if member.Hold != nil || len(steps) == 0 {
@@ -326,13 +313,6 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
-// owningIssue is the key of the issue whose architect owns member now: the owner walk from the
-// member itself (OwningIssue), built once for c's tree in the caller's transaction. The walk climbs
-// through the member's parents, so it reads every issue of the tree: c holds every one or none
-// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. A reader in
-// a transaction weighs the architect claims the store records (ArchitectRuns); the daemon's
-// outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox routes a
-// notice.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil

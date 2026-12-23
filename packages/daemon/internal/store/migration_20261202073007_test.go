@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// holdsDecisionVersion is 20261202073007_answer_questions_holds_decision, the migration that adds
-// answer_questions.holds_decision and answer_questions.decision_relayed.
 const holdsDecisionVersion = 20261202073007
 
 // A question records, where it is received, whether it holds a person's decision for its agent's

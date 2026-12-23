@@ -1,9 +1,5 @@
 package store
 
-// A transaction opened inside an open one, a read-only transaction, the rollback after a caller's
-// cancel and the outcome read's own transaction, measured against the PostgreSQL
-// LEGION_TEST_PG_DSN names, through the fault proxy where a commit's reply is held or cut.
-
 import (
 	"context"
 	"errors"
@@ -24,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// joinedHooks records the order the hooks of a transaction ran in.
 type joinedHooks struct {
 	mu  sync.Mutex
 	ran []string
@@ -44,7 +39,6 @@ func (h *joinedHooks) order() []string {
 	return slices.Clone(h.ran)
 }
 
-// insertProbe inserts id into commit_probe and answers the transaction's id.
 func insertProbe(ctx context.Context, tx pgx.Tx, id int) (string, error) {
 	if _, err := tx.Exec(ctx, "insert into commit_probe values ($1)", id); err != nil {
 		return "", err
@@ -54,7 +48,6 @@ func insertProbe(ctx context.Context, tx pgx.Tx, id int) (string, error) {
 	return xid, err
 }
 
-// probeIDs is every id of commit_probe the observer sees committed.
 func (r *commitRig) probeIDs(t *testing.T) []int {
 	t.Helper()
 	rows, err := r.observer.Query(context.Background(), "select id from commit_probe order by id")
@@ -320,10 +313,6 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *tes
 	}
 }
 
-// heldSavepoints is a pool whose savepoints each hold one statement, their rollback or, with
-// release set, their release, until that statement's context has ended, then hand it to the
-// driver: a statement whose goroutine was delayed past its grace before pgconn could send it, so
-// pgconn sends none and answers the ended context.
 type heldSavepoints struct {
 	pool    TxPool
 	t       *testing.T
@@ -589,7 +578,6 @@ func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
 	}
 }
 
-// idReads is a pool whose transactions count the reads of their own id.
 type idReads struct {
 	pool  TxPool
 	reads atomic.Int32

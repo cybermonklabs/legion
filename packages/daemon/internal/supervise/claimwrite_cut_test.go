@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// begunCut is a write the bound cut after the database answered BEGIN.
 type begunCut struct{ err error }
 
 var _ pg.BegunWriteError = begunCut{}
@@ -19,7 +18,6 @@ func (c begunCut) Error() string  { return c.err.Error() }
 func (c begunCut) Unwrap() error  { return c.err }
 func (begunCut) WriteBegun() bool { return true }
 
-// A cut after BEGIN carries pg.BegunWriteError; a cut before BEGIN carries no mark.
 var (
 	cutAfterTheBegin  error = begunCut{fmt.Errorf("put claim: %w", context.DeadlineExceeded)}
 	cutBeforeTheBegin       = fmt.Errorf("put claim: %w", context.DeadlineExceeded)

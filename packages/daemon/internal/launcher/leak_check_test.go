@@ -32,13 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// leakCheckPin is the pin these tests give the launcher's environment, spelled as the worker
-// image spells one.
 const leakCheckPin = "leak-check-v15"
 
-// pinLeakCheck gives the launcher a test starts after it the pin tag in its own environment,
-// which fixtureenv takes out of the test process, and holds that the environment names no gh
-// directory and no GitHub token: the launcher installs only what the daemon pushes it.
 func pinLeakCheck(t *testing.T, tag string) {
 	t.Helper()
 	t.Setenv(leakguard.TagVariable, tag)
@@ -49,12 +44,6 @@ func pinLeakCheck(t *testing.T, tag string) {
 	}
 }
 
-// packedLeakCheck is what the daemon serves of the check's repository: a tarball shaped as
-// GitHub's (every member under one `<owner>-<repo>-<sha>` directory, the check's own under its
-// leak-check directory, one file of the repository outside it), whose check is launcher, with
-// every other file of its manifest beside it (the python file, the README and the must-pass lines)
-// and a fixture of incompressible bytes large enough that the packed body takes two slices,
-// packed as the daemon packs it (leakguard.PackTarballManifest).
 func packedLeakCheck(t *testing.T, launcher string) []byte {
 	t.Helper()
 	fixture := make([]byte, shimwire.LauncherSlicePayloadBytes+4096)
@@ -76,7 +65,6 @@ func packedLeakCheck(t *testing.T, launcher string) []byte {
 	return body
 }
 
-// packedFiles is how many regular files the packed body holds.
 func packedFiles(t *testing.T, body []byte) int {
 	t.Helper()
 	zipped, err := gzip.NewReader(bytes.NewReader(body))
@@ -99,7 +87,6 @@ func packedFiles(t *testing.T, body []byte) int {
 	}
 }
 
-// slicedLeakCheck is the launcher_leak_check sequence the daemon pushes of body at tag.
 func slicedLeakCheck(t *testing.T, tag string, body []byte) []shimwire.LauncherLeakCheck {
 	t.Helper()
 	frames, err := shimwire.SplitLeakCheck(tag, body)
@@ -112,15 +99,11 @@ func slicedLeakCheck(t *testing.T, tag string, body []byte) []shimwire.LauncherL
 	return frames
 }
 
-// servedLeakCheck is the sequence of a check that answers its --help, counting each run in the
-// file runs, packed and sliced at tag.
 func servedLeakCheck(t *testing.T, tag, runs string) []shimwire.LauncherLeakCheck {
 	t.Helper()
 	return slicedLeakCheck(t, tag, packedLeakCheck(t, leakguardtest.AnswersHelp(runs)))
 }
 
-// pushLeakCheck sends every slice of frames on conn and answers the launcher's result for each,
-// in order, each answering the slice it was sent for.
 func pushLeakCheck(t *testing.T, conn *roleConn, frames []shimwire.LauncherLeakCheck) []shimwire.LauncherLeakCheckResult {
 	t.Helper()
 	results := make([]shimwire.LauncherLeakCheckResult, 0, len(frames))
@@ -140,8 +123,6 @@ func pushLeakCheck(t *testing.T, conn *roleConn, frames []shimwire.LauncherLeakC
 	return results
 }
 
-// requireInstalled holds that a whole sequence was installed at its last slice: every slice
-// before it taken, and the last answered Installed.
 func requireInstalled(t *testing.T, results []shimwire.LauncherLeakCheckResult, log string) {
 	t.Helper()
 	for index, got := range results {
@@ -152,7 +133,6 @@ func requireInstalled(t *testing.T, results []shimwire.LauncherLeakCheckResult, 
 	}
 }
 
-// requireRefused holds that result refuses its slice with the pod's cause sentence, and answers it.
 func requireRefused(t *testing.T, got shimwire.LauncherLeakCheckResult) string {
 	t.Helper()
 	if got.OK || got.Installed || !strings.HasPrefix(got.Error, leakguard.RefusalPrefix) || strings.Contains(got.Error, "\n") {
@@ -161,7 +141,6 @@ func requireRefused(t *testing.T, got shimwire.LauncherLeakCheckResult) string {
 	return got.Error
 }
 
-// helpRuns is how many times a check of leakguardtest.AnswersHelp ran: one line in runs each.
 func helpRuns(t *testing.T, runs string) int {
 	t.Helper()
 	body, err := os.ReadFile(runs)
@@ -174,14 +153,11 @@ func helpRuns(t *testing.T, runs string) int {
 	return strings.Count(string(body), "\n")
 }
 
-// installedLine is the one line the launcher logs of an install, the line the production check
-// of a pod reads.
 func installedLine(dir string, frames []shimwire.LauncherLeakCheck) string {
 	return fmt.Sprintf("launcher: installed the shared public leak check %s at %s, served by the daemon (sha256 %s)",
 		frames[0].Tag, dir, frames[0].SHA256[:12])
 }
 
-// installLines is every line of log that says the launcher installed the check.
 func installLines(log string) []string {
 	var lines []string
 	for _, line := range strings.Split(log, "\n") {
@@ -192,11 +168,6 @@ func installLines(log string) []string {
 	return lines
 }
 
-// requireInstalledAt holds that dir holds the check of pin, read the way every role's shim reads it
-// under a deployment that runs a shared leak check: with the pin and the deployment's manifest
-// digest (leakguard.CheckerVar) in its environment. The digest is the install's own: this test is
-// of the install landing whole at its pin, and the comparison itself, with every file of the
-// manifest spoiled in turn, is leakguard's (TestInstalledAnswersTheCheckOfThePinAlone).
 func requireInstalledAt(t *testing.T, dir, pin string) {
 	t.Helper()
 	recorded, err := os.ReadFile(filepath.Join(dir, ".installed-tag"))
@@ -213,8 +184,6 @@ func requireInstalledAt(t *testing.T, dir, pin string) {
 	}
 }
 
-// tree is every entry under root with its mode and, for a file, its bytes, so a test reads
-// whether a refused install left the directory and its parent as they were.
 func tree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	entries := map[string]string{}
@@ -471,9 +440,6 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 	}
 }
 
-// buildsBytecode is a stand-in check whose --help names --build-bytecode, and whose
-// --build-bytecode writes a pair of the cache tag standin-1 beside the module, as the check's own
-// does: some bytecode, and the hash file of the module and of that bytecode, two sha256sum lines.
 const buildsBytecode = `here=$(dirname "$0")
 if [ "$1" = --build-bytecode ]; then
   mkdir "$here/__pycache__" &&
@@ -677,9 +643,6 @@ func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
 	}
 }
 
-// testerRolesDir is an issue pod's roles directory holding one role, the tester, with its
-// launcher token, which newManagers reads for each role it is given, and the role homes volume's
-// directory (RoleHomesDir), where the launcher builds the shared check's bytecode.
 func testerRolesDir(t *testing.T) string {
 	t.Helper()
 	rolesDir := shortTempDir(t)
@@ -695,26 +658,6 @@ func testerRolesDir(t *testing.T) string {
 	return rolesDir
 }
 
-// relentlessReaper runs PID 1's reaper (reapOrphans) over managers and guard with a SIGCHLD always
-// waiting, so it starts a new pass as soon as it ends one, until the stop it answers. Before the
-// reaper starts it starts a child of the test process that exits at once and that the reaper must
-// take. stop ends the reaper, waits for it, and fails t unless the reaper took that child, which
-// the child's own wait says by answering ECHILD or ESRCH (reapedByAnother): a reaper that took
-// nothing raced nothing. The wait is the child's own rather than a probe of its pid, which another
-// process may have taken by then. The reaper takes every exited child of the test process, so a
-// test that runs it is not parallel, and runs its own commands through guard or while the reaper
-// is stopped.
-//
-// passed waits until a whole pass of the reaper that began after the call has ended, and reports
-// whether one did. The signals channel holds one SIGCHLD, so a send completes only once the reaper
-// has taken the one before it, and the reaper takes the next only once its pass is over. When
-// passed is called, n sends are counted: send n+2 completes after the call (the count of send n+1
-// had not been made, and the sender counts each send before it makes the next), so the pass that
-// takes it begins after the call, and send n+4 completes only once the reaper has taken send n+3,
-// after that pass ended.
-//
-// Neither waits on the reaper past reaperBound: a pass that never ends fails t by name there, in
-// stop, or answers false from passed, rather than hold the test until Go's alarm.
 func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool) {
 	t.Helper()
 	orphan := exec.Command("/bin/sh", "-c", "exit 0")
@@ -759,27 +702,10 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	return stop, passed
 }
 
-// reaperBound is how long a wait on PID 1's reaper that begins now may last: testwait.DefaultSpan,
-// or until 30 s before the test binary's deadline where that is sooner. The waits on the reaper run
-// in a PID 1 helper, whose deadline is reentrySpan from its start (runAsPIDOne), so every such wait
-// in a row gives up at the same moment, 30 s before that deadline, however many there are, and the
-// failure and the row's cleanups still run before Go's alarm.
 func reaperBound(t *testing.T) time.Duration {
 	return testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
 }
 
-// metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
-// end before that wait reads the command's exit: once start has started the command, the answer
-// waits for the command to exit and then for a whole pass of the reaper that began after it
-// (passed). By then a command the guard holds is still its own wait's, and any other's exit is
-// the reaper's, so its own wait answers ECHILD. A row whose control left the race to the machine
-// needed a pass to land between an unguarded command's exit and its wait, and failed whenever none
-// did (TestPutBacksUnderThePodsReaperKeepTheirExitStatus in CI's daemon-go, 2026-11-21: "none of 5
-// put-backs with no guard lost an exit to the reaper"). A command that never exits, or a reaper
-// that never finishes a pass, fails t by name at the end of reaperBound, naming how long the wait
-// took. A start that begins once the test binary's deadline less 30 s has passed waits for
-// nothing: the first such start in t says so, once (deadlinePassed), since the row then ran out of
-// time, whatever the reaper did.
 func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		done, err := start(cmd)
@@ -810,8 +736,6 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 	}
 }
 
-// deadlinePassed holds, for each test, whether metTheReaper has said that the test binary's
-// deadline less 30 s passed before a command started.
 var deadlinePassed sync.Map
 
 // While the install's verification runs — the served check's `--help`, a child of the launcher,
@@ -839,10 +763,8 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 		err  error
 	}
 	read := make(chan reading, 1)
-	// The bound is read here, on the test's goroutine: waitBound fails t when no time is left.
 	bound := waitBound(t)
 	go func() {
-		// The check is let go on every path, so the install the test waits on below ends.
 		defer func() { _ = os.WriteFile(release, nil, 0o600) }()
 		var pid int
 		if !testwait.Holds(bound, 10*time.Millisecond, func() bool {
@@ -877,9 +799,6 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 	}
 }
 
-// installsUnderReaper is how many installs TestLeakCheckInstallPIDOneHelper makes through the
-// guard, and controlInstalls how many it makes with no guard. Every run of the check meets the
-// reaper (metTheReaper), so each install is a race the reaper has run, not a chance at one.
 const (
 	installsUnderReaper = 5
 	controlInstalls     = 5
@@ -923,9 +842,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	frames := slicedLeakCheck(t, leakCheckPin, body)
 	installs, build := t.TempDir(), t.TempDir()
 	rolesDir := testerRolesDir(t)
-	// The managers whose generations the reaper skips, which run none here. A failed pass of a
-	// namespaced manager's reaper is logged rather than thrown, and the log is read below: a
-	// reaper whose passes failed raced nothing.
 	reaperLog := &lockedBuffer{}
 	guard := &pidGuard{}
 	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}, guard)
@@ -933,12 +849,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, passed := relentlessReaper(t, managers, guard)
-	// Each install runs in a goroutine of its own and is waited for until 15 s after reaperBound's
-	// end: this helper's deadline is reentrySpan from its start (runAsPIDOne), so every wait on the
-	// reaper gives up 30 s before it and this wait 15 s before it. A pass that never ends while it
-	// holds the guard's lock holds every guarded start with it, and the row then fails here, by
-	// name, with how long it waited. A message of metTheReaper's before it says whether the reaper
-	// finished its passes; without one, the install itself was slow.
 	install := func(what string, run func() error) error {
 		got := make(chan error, 1)
 		go func() { got <- run() }()
@@ -960,7 +870,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 			stop()
 			t.Fatal(err)
 		}
-		// The start newManagers gave the install, the guard's, meeting the reaper on every run.
 		installers[0].check.start = metTheReaper(t, installers[0].check.start, passed)
 		var last shimwire.LauncherLeakCheckResult
 		_ = install(fmt.Sprintf("install %d", index), func() error {

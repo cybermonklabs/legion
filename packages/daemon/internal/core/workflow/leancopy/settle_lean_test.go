@@ -356,8 +356,6 @@ func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
 	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.control")
 }
 
-// LEGION's ruling of 2026-12-19 11:30:16Z, option (a) (ClassifyJoinWait's case (iii)): once its inputs pass again, the
-// settle rejoins, its join carried, a task that implements nothing and waits for attestation before its first join.
 var firstJoinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.FirstJoinRules",
 	"Workflow.FirstJoinRules.unjoined_in", "Workflow.FirstJoinRules.fj_rejoins",
 	"Workflow.FirstJoinRules.fj_settle_rejoins", "Workflow.FirstJoinRules.joined_waits",

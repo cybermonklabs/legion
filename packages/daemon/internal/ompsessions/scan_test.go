@@ -29,8 +29,6 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	if released.RoleClaim != "" {
 		t.Errorf("after a hand-back the role claim = %q, want none", released.RoleClaim)
 	}
-	// Only an envoy-role-claim entry names the role: another custom entry whose text holds that
-	// name does not clear it.
 	other := Describe([]byte(describedSession + `{"type":"custom","customType":"note","data":{"text":"envoy-role-claim","role":null},"id":"a3","parentId":"a2"}` + "\n"))
 	if other.RoleClaim != want.RoleClaim {
 		t.Errorf("after another custom entry the role claim = %q, want %q", other.RoleClaim, want.RoleClaim)
@@ -103,8 +101,6 @@ func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
 	conn, _ := connect(t)
 	ctx := context.Background()
 	const path = "/s/long-head.jsonl"
-	// The row ends one byte before the limit. The part starts with the newline of the
-	// first line, so there is no room left for the header.
 	prefix := strings.Repeat("é", headBytes/2-1) + "x"
 	part := "\n" + `{"type":"session","id":"0001"}` + "\n"
 	now := time.Now()

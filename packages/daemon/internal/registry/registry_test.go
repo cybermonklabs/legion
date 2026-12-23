@@ -31,8 +31,6 @@ func entry(team string, pid int) Entry {
 	}
 }
 
-// mustClaim records an entry the way `legion start` does, and fails the test if the team is held:
-// a fixture that could not be written is not a premise a test may carry on from.
 func mustClaim(t *testing.T, path string, e Entry) {
 	t.Helper()
 	held, ok, err := Claim(path, e)
@@ -276,8 +274,6 @@ func TestAliveIsFalseForAReapedPid(t *testing.T) {
 }
 
 func TestAliveIsTrueForARunningLegion(t *testing.T) {
-	// A process named legion, which is what the registry's pids point at: the binary the proof
-	// script builds to `$work/legion` and the one `legion restart` re-execs.
 	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
 	if !Alive(pid) {
 		t.Fatalf("pid %d is reported dead while the legion runs", pid)
@@ -304,17 +300,6 @@ func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	}
 }
 
-// startProbe runs a long-lived process at exactly the path given — a copy of `sleep`, because
-// what Alive reads is argv[0], and a `#!/bin/sh` script's argv[0] is the shell, not the script.
-// It returns the pid once the probe's own command line shows: argv[0] is path. A command line
-// that is merely not empty is not that fact. os/exec starts the child with CLONE_VFORK|CLONE_VM,
-// so until its exec replaces the child's memory, /proc/<pid>/cmdline reads this test binary's
-// command line; and Start returns once the child's close-on-exec status pipe closes. Since Linux
-// commit e780259b54e6 ("exec: do_close_on_exec() before taking exec_update_lock"; in 6.12.113
-// and Ubuntu's 7.0.0-1020 too) the kernel closes that pipe before exec_mmap switches the memory,
-// so a reading right after Start can be the parent's. A probe returned then is no legion yet:
-// Alive reads it as dead until the exec ends, so a second contender can take the team over it,
-// the likeliest cause of the two winners of round 0 the contention row saw in CI on such a kernel.
 func startProbe(t *testing.T, path string) int {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")

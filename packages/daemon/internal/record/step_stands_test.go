@@ -39,8 +39,6 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 		return got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing, as the entry into testing opens it, and
-		// ended the implementer's run before it.
 		seeded := seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			name       string
@@ -95,7 +93,6 @@ func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
 		"legion-legion-legion-209-reviewer"
 	issue := issueFixture("LEGION-209")
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing and ended the implementer's before it.
 		seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			token claim.Token

@@ -44,18 +44,13 @@ import (
 
 var cacheRepo = ghrepo.MustParse("acme/widgets")
 
-// longRepo is a repository whose owner/name is 80 characters: longer than a label value may be.
 var longRepo = ghrepo.MustParse(strings.Repeat("o", 39) + "/" + strings.Repeat("r", 40))
 
-// bareRuntime is a runtime configured from testOptions and started on nothing: enough to build a
-// manifest a test then stores as the API would hold it.
 func bareRuntime(t *testing.T) *Runtime {
 	t.Helper()
 	return configuredRuntime(t, func(*Options) {})
 }
 
-// configuredRuntime is bareRuntime configured from testOptions as edit leaves them: the runtime
-// whose manifests an earlier configuration of the daemon wrote.
 func configuredRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -67,15 +62,11 @@ func configuredRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	return r
 }
 
-// cacheObject is repo's cache Sandbox as the API would hold it after the runtime made it, with uid,
-// in mode, annotated with annotated's repository (repo's own unless the test names another).
 func cacheObject(t *testing.T, repo ghrepo.Repository, uid, mode, annotated string) *unstructured.Unstructured {
 	t.Helper()
 	return cacheObjectOf(t, bareRuntime(t), repo, uid, mode, annotated)
 }
 
-// cacheObjectOf is cacheObject as the runtime r made it: its pod template is the one r writes, so a
-// test that configures r writes the Sandbox an earlier configuration left.
 func cacheObjectOf(t *testing.T, r *Runtime, repo ghrepo.Repository, uid, mode, annotated string) *unstructured.Unstructured {
 	t.Helper()
 	s := r.cacheManifest(repo)
@@ -92,8 +83,6 @@ func cacheObjectOf(t *testing.T, r *Runtime, repo ghrepo.Repository, uid, mode, 
 	return u
 }
 
-// cachePod is the pod of the cache Sandbox with ownerUID, running image, in phase. A cache pod
-// mounts no providers Secret, so its spec holds the cache container alone.
 func cachePod(repo ghrepo.Repository, uid, ownerUID, image string, phase corev1.PodPhase) *corev1.Pod {
 	name := CacheSandboxName(testProject, repo)
 	pod := podObject(name, uid, ownerUID, map[string]string{labelProject: testProject, labelCache: cacheMarker}, corev1.PodStatus{Phase: phase})
@@ -101,17 +90,14 @@ func cachePod(repo ghrepo.Repository, uid, ownerUID, image string, phase corev1.
 	return pod
 }
 
-// logBuffer is a log the runtime writes while a test reads it.
 type logBuffer = testlog.Buffer
 
-// withLog has the runtime log at info and above to buffer.
 func withLog(buffer *logBuffer) rigOption {
 	return withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(buffer, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})
 }
 
-// sandboxWrites are the writes to Sandboxes and Secrets, in order, as "verb resource name".
 func (g *rig) sandboxWrites() []string {
 	var out []string
 	for _, w := range g.writes() {
@@ -122,7 +108,6 @@ func (g *rig) sandboxWrites() []string {
 	return out
 }
 
-// templatePatch is the pod template a JSON patch body sets, nil when it sets none.
 func templatePatch(t *testing.T, body string) *podTemplate {
 	t.Helper()
 	if isMergePatch(body) {
@@ -508,7 +493,6 @@ func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(
 		if s == nil || s.UID != uid {
 			return false
 		}
-		// The Running patch preserves this condition but advances the Sandbox generation.
 		c := meta.FindStatusCondition(s.Status.Conditions, conditionSuspended)
 		return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == suspendedGeneration
 	}
@@ -589,8 +573,6 @@ func TestEnsureRepositoryCacheWaitsForSuspensionBeforeRetemplatingAfterEviction(
 	})
 }
 
-// reserveCacheCPU is the cache Sandbox u with its pod template's cache container reserving cpu,
-// request and limit: a template written under another runtime.kubernetes.repository_cache.
 func reserveCacheCPU(t *testing.T, u *unstructured.Unstructured, cpu string) *unstructured.Unstructured {
 	t.Helper()
 	s, err := decodeSandbox(u)
@@ -732,8 +714,6 @@ func TestRefreshCacheTokensRewritesALostOrForeignSecret(t *testing.T) {
 	}
 }
 
-// cacheStored waits for both informers. If a test waits only for the pod, the cache sweep can
-// miss its Sandbox and leave it unmarked.
 func cacheStored(g *rig, repo ghrepo.Repository) {
 	g.t.Helper()
 	name := CacheSandboxName(testProject, repo)
@@ -757,8 +737,6 @@ func TestRepositoryCacheReadsReadiness(t *testing.T) {
 		}
 	}
 	name := CacheSandboxName(testProject, cacheRepo)
-	// RepositoryCache reads the Sandbox store, so the test waits for both caches' Sandboxes and
-	// pods in the runtime's stores (cacheStored).
 	for _, repo := range []ghrepo.Repository{cacheRepo, longRepo} {
 		cacheStored(g, repo)
 	}
@@ -788,7 +766,6 @@ func TestRepositoryCacheReadsReadiness(t *testing.T) {
 	}
 }
 
-// crashLooping is pod with its cache container waiting to restart after failing four times.
 func crashLooping(pod *corev1.Pod) *corev1.Pod {
 	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 		Name: cacheContainer, RestartCount: 4,
@@ -841,7 +818,6 @@ func TestRepositoryCacheReadsItsState(t *testing.T) {
 		}, cacheStarting, ""},
 	} {
 		g.update(g.pod(name), tc.edit)
-		// Two steps in a row are failing: the step is the store's once its reason is the step's too.
 		g.eventually(fmt.Sprintf("the cache %s, saying %q", tc.state, tc.reason), func() bool {
 			got, reason := state()
 			return got == tc.state && reason == tc.reason
@@ -930,7 +906,6 @@ func TestBootOrphanReconciliationDoesNotCreateRepositoryCaches(t *testing.T) {
 	if writes := g.sandboxWrites(); slices.Contains(writes, create) {
 		t.Errorf("boot orphan reconciliation created the repository cache: %v", writes)
 	}
-	// An explicit ensure still works through the same runtime and cache writer.
 	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
 		t.Fatalf("ensure the repository cache: %v", err)
 	}
@@ -939,8 +914,6 @@ func TestBootOrphanReconciliationDoesNotCreateRepositoryCaches(t *testing.T) {
 	}
 }
 
-// cacheSweeper takes the same optional interface the daemon uses. The cache-remake
-// driver's base arm also compiles these tests with the merge base's sandbox sources.
 func cacheSweeper(t *testing.T, rt runtime.Runtime) runtime.RepositoryCacheSweeper {
 	t.Helper()
 	sweeper, ok := rt.(runtime.RepositoryCacheSweeper)
@@ -999,8 +972,6 @@ func TestRepositoryCacheSweepReachesTheNextRepositoryAfterATimeout(t *testing.T)
 			}), func(g *rig, _ *Options) {
 				if tc.terminating {
 					g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-						// The second GET is the first check waiting for deletion. Keep returning
-						// the real fixture, but put that check at the sweep's deadline.
 						if a.(k8stesting.GetAction).GetName() == firstName && reads.Add(1) == 2 {
 							fc.Advance(bound)
 						}
@@ -1011,7 +982,6 @@ func TestRepositoryCacheSweepReachesTheNextRepositoryAfterATimeout(t *testing.T)
 						if a.(k8stesting.PatchAction).GetName() != firstName {
 							return false, nil, nil
 						}
-						// The API leaves the retention mark unchanged when the write times out.
 						fc.Advance(bound)
 						return true, nil, context.DeadlineExceeded
 					})
@@ -1175,8 +1145,6 @@ func TestSweepRepositoryCachesKeepsACacheInTheSetAndRetiresOneOutsideIt(t *testi
 // repository a live record still names is kept.
 func TestSweepRepositoryCachesKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *testing.T) {
 	t.Parallel()
-	// A live record names acme/widgets throughout; stranger/tools is named by a live record until
-	// its issue is done.
 	recorded := ghrepo.MustParse("stranger/tools")
 	var live atomic.Bool
 	live.Store(true)
@@ -1442,9 +1410,6 @@ func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 	}
 }
 
-// stuckBeforeItStarts is pod, made and placed on a node two days before the rig's time, that the
-// node has not made ready to start its containers since, so its init containers have no status:
-// the pod neverStarted reads as stuck, whatever the start bound.
 func stuckBeforeItStarts(pod *corev1.Pod) *corev1.Pod {
 	placed := metav1.NewTime(rigNow.Add(-48 * time.Hour))
 	pod.CreationTimestamp = placed
@@ -1456,10 +1421,6 @@ func stuckBeforeItStarts(pod *corev1.Pod) *corev1.Pod {
 	return pod
 }
 
-// collected is the end of name's foreground deletion, which the fake API leaves to the test, since
-// it runs no garbage collector: the cache Sandbox's pod goes, as the deletion takes it before the
-// Sandbox, and the runtime's stores hold neither. The fake controller makes no pod for a Sandbox
-// made again at the name while the old pod stands, so a sweep that makes the cache again needs it.
 func collected(g *rig, name string) {
 	g.t.Helper()
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
@@ -1556,8 +1517,6 @@ func TestACacheMarkedUnderTheOldAnnotationRetiresOneRetentionAfterItsFirstMark(t
 	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	halfway, expired := rigNow.Add(-retain/2), rigNow.Add(-retain-retain/2)
 	earlier, later := rigNow.Add(-24*time.Hour), rigNow.Add(-time.Hour)
-	// caches are the five cases, in order: each one's repository, the marks an earlier release left
-	// on its cache, and the words its INFO line holds besides the cache, repository and old value.
 	caches := []struct {
 		repo  ghrepo.Repository
 		marks map[string]string
@@ -1613,8 +1572,6 @@ func TestACacheMarkedUnderTheOldAnnotationRetiresOneRetentionAfterItsFirstMark(t
 			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
-	// marked answers case i+1's cache as the first pass left it, failing the test when it is gone
-	// or still carries the old annotation.
 	marked := func(i int) *sandbox {
 		t.Helper()
 		s := g.sandbox(names[i])
@@ -1711,10 +1668,6 @@ func TestACacheMarkedUnderTheOldAnnotationRetiresOneRetentionAfterItsFirstMark(t
 func TestEnsureRepositoryCacheReplacesACachePodRunningAnotherServiceAccount(t *testing.T) {
 	t.Parallel()
 	name := CacheSandboxName(testProject, cacheRepo)
-	// cacheOn is a rig configured to run its pods as otherAccount, holding a Running cache
-	// Sandbox whose pod template that configuration wrote, so the template binds the account the
-	// rig is configured with and only the pod can drift, and a live pod of it on podAccount, whose
-	// /healthz counts serving streams when the case gives it any.
 	cacheOn := func(t *testing.T, podAccount string, serving int) (*rig, *logBuffer) {
 		t.Helper()
 		live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
@@ -1794,20 +1747,13 @@ func TestEnsureRepositoryCacheReplacesACachePodRunningAnotherServiceAccount(t *t
 	})
 }
 
-// testBucket and cacheAccount are the Cloud Storage bucket a cache keeps its packs in and the
-// ServiceAccount the cache pods alone run as (runtime.kubernetes.repository_cache.bucket and
-// service_account): an example bucket, and an account that is neither otherAccount nor the
-// namespace's default.
 const (
 	testBucket   = "example-legion-packs"
 	cacheAccount = "legion-cache"
 )
 
-// sharedAccount configures every pod to run as otherAccount, with the cache's bucket off.
 func sharedAccount(o *Options) { o.Pod.ServiceAccount = otherAccount }
 
-// withBucket is sharedAccount with the cache's bucket on: the cache pods alone run as account and
-// are told bucket.
 func withBucket(bucket, account string) func(*Options) {
 	return func(o *Options) {
 		sharedAccount(o)
@@ -1815,8 +1761,6 @@ func withBucket(bucket, account string) func(*Options) {
 	}
 }
 
-// cacheBinding is the bucket a cache pod's spec tells its cache container (repocache.BucketEnv),
-// "" where it tells none, and the ServiceAccount the pod runs as, `default` where it names none.
 func cacheBinding(t *testing.T, spec corev1.PodSpec) (bucket, account string) {
 	t.Helper()
 	return envOf(containerNamed(t, spec, cacheContainer))[repocache.BucketEnv], serviceAccountOr(spec.ServiceAccountName)
@@ -1847,7 +1791,6 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 			t.Fatalf("EnsureRepositoryCache: %v", err)
 		}
 	}
-	// podWrites are the ensure's writes to the cache's Sandbox and pods.
 	podWrites := func(g *rig) []string {
 		var out []string
 		for _, w := range g.writes() {
@@ -1857,8 +1800,6 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 		}
 		return out
 	}
-	// replaced is whether the ensure suspended the cache's Sandbox and then set it Running with a
-	// pod template, which is how a cache pod is made again.
 	replaced := func(t *testing.T, g *rig) bool {
 		t.Helper()
 		var suspended, running bool
@@ -1921,14 +1862,9 @@ func TestRepositoryCacheBucketAccountReconciliation(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name string
-		// written is the configuration the Sandbox's pod template was written under, and runs
-		// the account its live pod runs as: "" for a Sandbox with no pod. Its controller
-		// acknowledges suspension but does not create pods.
-		written func(*Options)
-		runs    string
-		// configured is the configuration the ensure runs under, and replaced whether it makes
-		// the pod again, told bucket and running as account.
+		name            string
+		written         func(*Options)
+		runs            string
 		configured      func(*Options)
 		replaced        bool
 		bucket, account string
@@ -2096,29 +2032,18 @@ func TestRepositoryCacheGoldens(t *testing.T) {
 func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *testing.T) {
 	t.Parallel()
 	name := CacheSandboxName(testProject, cacheRepo)
-	// poolLabel is the retired Legion pool's node label and the key of its taint, written out so
-	// the test holds this key and not whatever the runtime's constant names.
 	const poolLabel = "legion.dev/pool"
-	// placement is where a cache's pod template puts its pod. Each one the test builds is fresh,
-	// sharing no map or slice with the rig's configuration or with another case.
 	type placement struct {
 		runtimeClass string
 		selector     map[string]string
 		tolerations  []corev1.Toleration
 	}
-	// dedicated is the toleration of the operator's dedicated taint.
 	dedicated := func() corev1.Toleration {
 		return corev1.Toleration{Key: "example.com/dedicated", Operator: corev1.TolerationOpEqual, Value: "builds", Effect: corev1.TaintEffectNoSchedule}
 	}
-	// current is where cachePodTemplate places a cache's pod under the rig's scheduling: gVisor,
-	// on the amd64 nodes, tolerating the dedicated taint.
 	current := func() placement {
 		return placement{gvisor, map[string]string{"kubernetes.io/arch": "amd64"}, []corev1.Toleration{dedicated()}}
 	}
-	// cacheOn is a rig whose operator's scheduling selects the amd64 nodes and tolerates the
-	// dedicated taint, holding a Running cache Sandbox whose pod template is placed at template,
-	// and a live pod of it on the runtime's image and account, whose /healthz counts serving
-	// streams when the case gives it any.
 	cacheOn := func(t *testing.T, template placement, serving int) (*rig, *logBuffer) {
 		t.Helper()
 		s, err := decodeSandbox(cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""))
@@ -2155,8 +2080,6 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 		g.clearActions()
 		return g, logs
 	}
-	// retired is the placement an earlier release wrote: the operator's scheduling with the Legion
-	// pool's label selected and its taint tolerated.
 	retired := func() placement {
 		p := current()
 		p.selector[poolLabel] = "legion"
@@ -2293,7 +2216,6 @@ func TestGitHubRefreshSkipsCachePods(t *testing.T) {
 	}
 }
 
-// initEnv is workspace-init's environment in the pod template of the Sandbox name.
 func (g *rig) initEnv(name string) map[string]string {
 	env := map[string]string{}
 	for _, c := range g.sandbox(name).Spec.PodTemplate.Spec.InitContainers {
@@ -2317,8 +2239,6 @@ func (g *rig) initEnv(name string) map[string]string {
 // alone, and an issue pod holds no grant on the bucket.
 func TestAnIssuePodsWorkspaceInitIsToldItsRepositorysCacheAndTokens(t *testing.T) {
 	t.Parallel()
-	// launched is what a launch gave an issue pod's workspace-init: its container and the
-	// provisioning volume its tokens come from.
 	type launched struct {
 		init         corev1.Container
 		provisioning corev1.Volume
@@ -2489,10 +2409,6 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 		t.Errorf("the Ready cache's health is %+v, want its room on its volume and its repack's failure for lack of space as /healthz answered them", room)
 	}
 
-	// The cache's pod stops answering: its address now refuses every dial, for the rest of the
-	// test (testport.Refused). Closing served instead freed its port for any process on the machine
-	// to take. In CI run 45807890690 the read then got `connection reset by peer`, which no closed
-	// port answers, only a listener that took the port; the refusal is the failure this test causes.
 	network.route("10.0.0.5:8418", testport.Refused(t))
 	g.r.readCacheHealth(g.ctx)
 	if widgets := g.r.RepositoryCaches()[1]; widgets.Health != nil || !strings.Contains(widgets.HealthError, "connection refused") {
@@ -2500,10 +2416,6 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 	}
 }
 
-// podNetwork is a cacheDial for a daemon outside the cluster: it reaches pod addresses, each
-// served by the listener routes names, and resolves no name at all, as a host with no cluster DNS
-// does. It records every address dialed. route changes where an address leads while dials run, so
-// routes is read and written under mu.
 type podNetwork struct {
 	routes map[string]string
 	mu     sync.Mutex
@@ -2530,7 +2442,6 @@ func (n *podNetwork) dial(ctx context.Context, network, address string) (net.Con
 	return (&net.Dialer{}).DialContext(ctx, network, to)
 }
 
-// route has address lead to the address to from the next dial on.
 func (n *podNetwork) route(address, to string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -2543,8 +2454,6 @@ func (n *podNetwork) addresses() []string {
 	return slices.Clone(n.dialed)
 }
 
-// healthServer is a cache's /healthz at an httptest listener, naming repo and recording the
-// Authorization header of every request it answers.
 func healthServer(t *testing.T, repo string) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -2564,7 +2473,6 @@ func healthServer(t *testing.T, repo string) (*httptest.Server, func() []string)
 	}
 }
 
-// readyCache makes cacheRepo's cache and marks its pod Ready at podIP, returning the Sandbox's name.
 func readyCache(t *testing.T, g *rig, podIP string) string {
 	t.Helper()
 	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
@@ -2589,8 +2497,6 @@ func TestTheHealthReadAsksThePodAddressWithNoCredential(t *testing.T) {
 	t.Parallel()
 	served, credentials := healthServer(t, cacheRepo.String())
 	network := &podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}
-	// The test counts the health reads; the rig's runtime runs no refresher tick of its own
-	// (testOptions), which would read once more.
 	g := newRig(t, nil, withCacheDial(network.dial))
 	name := readyCache(t, g, "10.0.0.5")
 
@@ -2620,7 +2526,6 @@ func TestTheHealthReadAsksThePodAddressWithNoCredential(t *testing.T) {
 func TestAStrangerAtTheCachePodsAddressGetsNoCredential(t *testing.T) {
 	t.Parallel()
 	stranger, credentials := healthServer(t, "acme/gadgets")
-	// The test counts the stranger's requests; the rig's runtime runs no refresher tick of its own.
 	g := newRig(t, nil, withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": stranger.Listener.Addr().String()}}).dial))
 	readyCache(t, g, "10.0.0.5")
 
@@ -2635,8 +2540,6 @@ func TestAStrangerAtTheCachePodsAddressGetsNoCredential(t *testing.T) {
 	}
 }
 
-// cacheService is the headless Service the Agent Sandbox controller makes for the cache Sandbox
-// name with uid: controlled by it, and selecting its pod by the controller's hash of its name.
 func cacheService(name string, uid types.UID) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2739,10 +2642,6 @@ func TestNoServiceIsTrustedWhileTheServiceWatchFails(t *testing.T) {
 
 	start := time.Now()
 	_, err := g.r.Spawn(g.ctx, spec)
-	// Remove the two-second bound and the launch waits on the stale Service store to the test
-	// deadline, then refuses with the same message: this row passes vacuously after about 210 s. The
-	// guard fails it by name instead; one minute is far above the single bounded wait and far below
-	// the deadline.
 	if elapsed := time.Since(start); elapsed > time.Minute {
 		t.Fatalf("Spawn took %s, want it bounded by the two-second boot timeout", elapsed)
 	}

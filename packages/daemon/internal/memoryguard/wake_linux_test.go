@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// panickingReader is an inotify descriptor whose read panics.
 type panickingReader struct{}
 
 func (panickingReader) Read([]byte) (int, error) { panic("a test's read panics") }

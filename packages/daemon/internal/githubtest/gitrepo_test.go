@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// serveRepo is a fake GitHub that answers what g answers and fails the test on any other request.
 func serveRepo(t *testing.T, g *GitRepo) string {
 	t.Helper()
 	return Server(t, Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +26,6 @@ func serveRepo(t *testing.T, g *GitRepo) string {
 	}})
 }
 
-// send makes one request of the fake and answers its status and body.
 func send(t *testing.T, method, url string, body any) (int, string) {
 	t.Helper()
 	var payload io.Reader
@@ -54,20 +52,16 @@ func send(t *testing.T, method, url string, body any) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
-// gitIn runs git in the bare repository dir and answers its output, trimmed.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	return fixturegit.Isolated(t, t.TempDir()).Run(dir, append([]string{"git"}, args...)...)
 }
 
-// captured is one of GitHub's answers in testdata/captured (README.md there): its status, and its
-// body, nil where GitHub sent none.
 type captured struct {
 	Status int             `json:"status"`
 	Body   json.RawMessage `json:"body"`
 }
 
-// readCaptured is the answer testdata/captured/<name>.json holds.
 func readCaptured(t *testing.T, name string) captured {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "captured", name+".json"))
@@ -81,7 +75,6 @@ func readCaptured(t *testing.T, name string) captured {
 	return answer
 }
 
-// fieldOf is the value of the top-level field name of the JSON object body, nil where it has none.
 func fieldOf(t *testing.T, body []byte, name string) any {
 	t.Helper()
 	var object map[string]any
@@ -91,8 +84,6 @@ func fieldOf(t *testing.T, body []byte, name string) any {
 	return object[name]
 }
 
-// capturePrefix is the prefix of the branches GitHub's answers in testdata/captured were captured
-// on, the README's $P.
 const capturePrefix = "legion-capture/20261128T185413Z"
 
 // The fake answers each request of testdata/captured as GitHub answered it. The test replays the
@@ -111,7 +102,6 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	main := g.Head(t, "main")
 	names := strings.NewReplacer("$M", main, "$P", capturePrefix)
 	var a, b string
-	// branches gives the branches the commits they held at the merges and compares.
 	branches := func(t *testing.T) {
 		a = g.Commit(t, capturePrefix+"/a", map[string]string{"capture-20261128T185413Z/x.txt": "a"}, "a")
 		b = g.Commit(t, capturePrefix+"/b", map[string]string{"capture-20261128T185413Z/y.txt": "b"}, "b")
@@ -122,17 +112,12 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	refused := []string{"message"}
 
 	for _, row := range []struct {
-		capture string
-		// before puts the repository in the capture's branch state, where the rows before it
-		// have not.
-		before func(t *testing.T)
-		// method, path and request are the capture's command, $M and $P as the README names them.
+		capture      string
+		before       func(t *testing.T)
 		method, path string
 		request      map[string]string
-		// literal are the fields of the answer whose value is the capture's.
-		literal []string
-		// relation checks the fields of the answer that name the fake's own commits.
-		relation func(t *testing.T, body []byte)
+		literal      []string
+		relation     func(t *testing.T, body []byte)
 	}{
 		{
 			capture: "ref-create-201", method: http.MethodPost, path: "/git/refs",
@@ -202,7 +187,6 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 			if row.before != nil {
 				row.before(t)
 			}
-			// A GET sends no body: request stays a nil any, which send reads as none.
 			var request any
 			if row.request != nil {
 				filled := map[string]string{}
@@ -348,7 +332,6 @@ func TestTheFakeAnswersAConflictWith409(t *testing.T) {
 	}
 }
 
-// comparison is the part of GitHub's compare of two commits a test reads.
 type comparison struct {
 	Status          string `json:"status"`
 	AheadBy         int    `json:"ahead_by"`
@@ -362,8 +345,6 @@ type comparison struct {
 	} `json:"files"`
 }
 
-// compare is the fake's compare of base with head, each escaped as a path segment
-// (url.PathEscape), and its status.
 func compare(t *testing.T, api, base, head string) (int, comparison) {
 	t.Helper()
 	status, body := send(t, http.MethodGet, api+"/repos/acme/widgets/compare/"+url.PathEscape(base)+"..."+url.PathEscape(head)+"?per_page=1", nil)
@@ -487,7 +468,6 @@ func TestTheFakeRefusesARefOrShaThatIsNoNameGitHubTakes(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// A GET sends no body: request stays a nil any, which send reads as none.
 			var request any
 			if row.request != nil {
 				request = row.request

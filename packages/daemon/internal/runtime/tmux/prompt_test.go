@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// writeLaunchPrompt writes spec's composed system prompt to the claim's prompt file under host's
-// state directory, as launch does before the pane opens, and returns its path, for a test that runs
-// a launcher's command itself: Oh My Pi handed a path it cannot open would take the path's text for
-// its prompt.
 func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	t.Helper()
 	prompt, err := runtime.ComposePrompt(spec.Prompt)

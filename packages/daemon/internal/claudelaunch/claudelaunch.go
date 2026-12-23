@@ -39,18 +39,6 @@ type Paths struct {
 // tools in Claude Code: `mcp__legion__legion`, `mcp__legion__envoy_publish`, …
 const MCPServer = "legion"
 
-// rolePlugins are the plugins claude-envoy's build writes for each row of the role skill table,
-// each in a directory of its own named for the plugin, under `legion/roles/<row>/`
-// (packages/claude-envoy/scripts/build.ts, buildLegionPlugin). `legion` is Legion's own: the
-// row's Legion skills, the task agents and the phase reminder's hooks. Each other is a community
-// package Legion pins, under the plugin name that package gives itself, holding the row's skills
-// of that package and its LICENSE and no other file of it: a community skill calls its siblings
-// by that name (`superpowers:writing-plans`), so each must load under it. A plugin holds the
-// skills of its row alone, since Claude Code loads a plugin's skills whole and a permission rule
-// can deny a skill but not hide it. The build writes every one for every row, so the launch needs
-// no table of which row has which; the release's check of a build
-// (.github/scripts/release-push.sh check-built) and the image probe
-// (capabilities.ClaudePluginFiles) hold a build to this same list.
 var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
 // RolePluginDirs selects the role's plugins under legion/roles/<row>, one per source.
@@ -153,8 +141,6 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
 	} else if claim.IsDeploymentRole(args.Role) {
-		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
-		// phase hooks and task agents without loading another role's community skills.
 		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
@@ -218,14 +204,10 @@ func NewSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// sessionID is the form of a Claude Code session id, a lowercase uuid.
 const sessionID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
-// transcript is the name of a transcript Claude Code writes, `<session>.jsonl`, its one group the
-// session id.
 var transcript = regexp.MustCompile(`^(` + sessionID + `)\.jsonl$`)
 
-// isSessionID matches the whole of a session id, and nothing longer.
 var isSessionID = regexp.MustCompile(`^` + sessionID + `$`)
 
 // IsSessionID reports whether id is a Claude Code session id, by the rule a transcript's name

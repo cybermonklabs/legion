@@ -35,9 +35,6 @@ import (
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-reviewer-wait.sh", "Reviewer wait proof", nil)
 	issue := firstMessageIssue(t, r, "Reviewer wait proof", true)
-	// A second issue, whose reviewer waits for a pull request until the issue leaves the
-	// workflow (subtest leaves-workflow). Both are seeded before the boot, so the stand-in
-	// Dispatch the daemon reads holds both (rig_live_test.go, rigOptions.dispatch).
 	issue2 := firstMessageIssue(t, r, "Reviewer wait leaves-workflow", true)
 	implementer := r.token(issue, claim.RoleImplementer)
 	reviewer := r.token(issue, claim.RoleReviewer)
@@ -49,7 +46,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	seedFirstMessagePlan(t, r, issue2, implementer2)
 	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
 
-	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
 	assertNoFirstMessageClaim(t, r, reviewer2)
 	r.boot()
@@ -58,7 +54,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	assertNoFirstMessageClaim(t, r, reviewer)
 	assertNoFirstMessageClaim(t, r, reviewer2)
 
-	// The reviewer's first message, sent while no pull request is recorded.
 	text := "REVIEWER-FIRST-MESSAGE-" + issue
 	r.step("event", func() {
 		r.front.blockRole(reviewer)
@@ -72,8 +67,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
-		// The launch is tried again at most 30 seconds apart, each try logged: the first try and at
-		// least one timer's retry.
 		waits := func() []loggedRecord {
 			return r.daemon.matching(func(rec loggedRecord) bool {
 				return strings.HasPrefix(rec.Message, "supervise: the launch waits for what its spec reads") &&
@@ -92,7 +85,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	})
 
 	r.step("in-keep", func() {
-		// Record the pull request within the message's keep: the next try starts the reviewer.
 		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 		r.front.unblockRole(reviewer)
 		firstMessageAwaitInput(t, r, reviewer, text)
@@ -104,8 +96,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	})
 
 	r.step("leaves-workflow", func() {
-		// The second issue's reviewer is sent its first message while no pull request exists,
-		// then the issue leaves the workflow before one is recorded.
 		text2 := "REVIEWER-LEAVES-" + issue2
 		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer2), text2, nil, "reviewer-leaves-"+issue2, rigLaunchSession); err != nil {
 			t.Fatal(err)
@@ -115,9 +105,6 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
-		// A person moves the issue to backlog: the stand-in Dispatch the daemon reads moves, and
-		// Dispatch's own issue.updated event reaches the daemon's intake, as the other live
-		// proofs drive a status change (admission_issues_live_test.go, publishStatus).
 		r.board.place(issue2, "backlog", "", true)
 		r.publishDispatch("notifications.dispatch.issue."+issue2+".issue.updated", map[string]any{
 			"issue_key": issue2, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
@@ -128,16 +115,9 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
-		// The second issue is its tree's root, and this rig's linger is zero, so the tree's cleanup
-		// retires its claims at once, the waiting reviewer's among them: it is released, retired
-		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer
-		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
-		// A launch refused for want of a recorded pull request would end failed, which this refuses.
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
 			return r.d.claim(reviewer2).State == string(supervise.StateRetired)
 		})
-		// No process starts after the waiting launch's next try, at most 30 seconds later
-		// (reviewPullRequestRetry).
 		time.Sleep(35 * time.Second)
 		if view := r.d.claim(reviewer2); view.State != string(supervise.StateRetired) {
 			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still retired", view)

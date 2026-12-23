@@ -29,39 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// imageOmp is an `omp` that passes the image's three probes as a working image's Oh My Pi does:
-// pi.agents is there, the Envoy and Legion plugins handed to it as its two explicit extensions
-// beside its discovery load from those roots, pi-envoy publishing the interface pi-legion speaks
-// from the one module instance, and Oh My Pi finds every task agent and skill Legion's prompts
-// name; and the session-storage setting refuses a value it does not know, naming the variable.
-// Each of the three fails, as an image that fails it does, under a switch of its own: under
-// $LEGION_TEST_AGENTS_MISSING the pi.agents probe's run (`models --no-extensions --extension *
-// --json`) answers LEGION_OMP_AGENTS=missing; under $LEGION_TEST_LOAD_NO the pod's load probe (its
-// three --extension) answers LEGION_PLUGIN_LOADED=no alone, a plugin Oh My Pi did not load; and
-// under $LEGION_TEST_SESSION_ACCEPTS the session storage probe's run (`--mode rpc --no-session
-// --no-extensions --no-skills --no-rules --no-lsp --no-tools`) exits 0, as a build that predates
-// the setting does.
-// Asked for task agents, it resolves their models too, unless told to skip them. It answers the
-// capability check's two commands as this pod's omp does: `setup python --check --json` says
-// Python is available when python3 is on its PATH and $LEGION_TEST_NO_PYTHON is unset, else
-// `available: false` and exit 1; `config get retry.modelFallback --json` refuses an overlay whose
-// path holds `malformed` at once, with Oh My Pi's parse error, sleeps (`exec sleep 30`) under one
-// whose path holds `slow`, so only a stop ends it, and under one whose path holds `refuses-late`
-// answers like a refusal (`malformed overlay` on stderr, exit 1) once a SIGTERM reaches it, as the
-// probe's deadline sends one; otherwise it says the setting is false, or true under
-// $LEGION_TEST_FALLBACK_ON, or fails with a message on stderr and exit 1 under
-// $LEGION_TEST_FALLBACK_FAIL. `--version` prints omp/18.18.6 on its first line, or fails under
-// $LEGION_TEST_VERSION_FAIL, or sleeps (`exec sleep 30`) under $LEGION_TEST_VERSION_SLOW, so only
-// a stop ends it; `--help` prints a flags table that lists --session-id and --resume-in-cwd, or,
-// under $LEGION_TEST_NO_SESSION_ID or $LEGION_TEST_NO_RESUME_IN_CWD, one that lists no such flag
-// but mentions it in a description, or fails under $LEGION_TEST_HELP_FAIL, or sleeps the same way
-// under $LEGION_TEST_HELP_SLOW. With $LEGION_TEST_WAITING set, each run that waits appends there
-// what it is once it waits, after its trap is set where it has one: `config get <overlay>` for a
-// read under a `slow` or `refuses-late` overlay, `omp --version` and `omp --help` for the slow
-// ones. With $LEGION_TEST_SEEN set, each run appends the environment it saw there:
-// PI_CONFIG_FILES, whether the first overlay it names exists, and OMP_SESSION_STORAGE; with
-// $LEGION_TEST_KEY_SEEN, the provider key TEST_PROVIDER_KEY. With $LEGION_TEST_CALLS set, each run
-// appends its arguments there ($*), one line a run, before it answers, whichever command they are.
 func imageOmp(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "omp")
@@ -140,20 +107,14 @@ esac
 	return path
 }
 
-// thisBinarysContract is the daemon API contract this binary speaks, as a manifest writes it.
 var thisBinarysContract = strconv.Itoa(api.DaemonAPIVersion())
 
-// image is the worker image's two plugin roots, which every probe-image run is given, the
-// claude-envoy root and Claude Code pin the Claude lane and the claude-code row check, its bin of
-// stubbed binaries, first on PATH, and its profile's plugin lock.
 type image struct{ legion, envoy, claude, pin, bin, lock string }
 
-// flags are the run's two root flags and its two Claude flags, then extra.
 func (i image) flags(extra ...string) []string {
 	return append([]string{"--plugin-root", i.legion, "--envoy-plugin-root", i.envoy, "--claude-root", i.claude, "--claude-code-pin", i.pin}, extra...)
 }
 
-// without removes a stubbed binary from the image's PATH.
 func (i image) without(t *testing.T, name string) {
 	t.Helper()
 	if err := os.Remove(filepath.Join(i.bin, name)); err != nil {
@@ -161,7 +122,6 @@ func (i image) without(t *testing.T, name string) {
 	}
 }
 
-// install writes an executable stub over one of the image's stubbed binaries.
 func (i image) install(t *testing.T, name, script string) {
 	t.Helper()
 	if err := execfile.Write(filepath.Join(i.bin, name), []byte(script), 0o755); err != nil {
@@ -169,15 +129,6 @@ func (i image) install(t *testing.T, name, script string) {
 	}
 }
 
-// inImage sets this process's environment to the worker image's: a HOME whose `legion` profile
-// links neither plugin (a pod names both as explicit extensions, and a linked one would load
-// twice) and whose plugin lock enables the CodeGraph plugin, the Legion manifest and the
-// claude-envoy manifest declaring contract, the Claude Code pin, LEGION_OMP_PATH set to omp, and a
-// PATH that is one bin alone, stubbing every binary the capability check's image rows look for —
-// alone, not ahead of the process's PATH, since a runner's own python3 behind the stubs would
-// answer for one a test removed. No `claude` is among them: the image carries none. The `sh` the
-// probes run their scripts with, and the `sleep` a stand-in that must be stopped runs, are linked
-// into that bin from the ones on the process's PATH.
 func inImage(t *testing.T, contract, omp string) image {
 	t.Helper()
 	home := t.TempDir()
@@ -217,20 +168,14 @@ func inImage(t *testing.T, contract, omp string) image {
 	return roots
 }
 
-// ompMarks are the OK line's omp-version, omp-session-id and omp-resume-in-cwd marks under a
-// stubbed image whose omp prints omp/18.18.6 for --version and lists both flags in its help.
 const ompMarks = " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken"
 
-// capabilityMarks are the OK line's marks after agent-models under a stubbed image whose omp
-// says model fallback is off, with ompMarks after them.
 const capabilityMarks = " capabilities=checked model-fallback=off" + ompMarks + " daemon-api-version="
 
-// okLineOf is the OK line of a run that passes over the stubbed image, session-storage in state.
 func okLineOf(omp, state string) string {
 	return "probe-image: OK (" + omp + ") session-storage=" + state + " extensions=discovered agent-models=resolved" + capabilityMarks + thisBinarysContract + "\n"
 }
 
-// probeImage runs `legion probe-image` with args and answers its exit code, stdout and stderr.
 func probeImage(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), append([]string{"legion", "probe-image"}, args...), &stdout, &stderr)
@@ -262,8 +207,6 @@ func TestProbeImageRefusesANegativeProbeBudget(t *testing.T) {
 	}
 }
 
-// tableLines are stdout's lines before the NATS user line and the OK line: the capability table.
-// Each is one row of capabilities.Table, rendered by its Line, so stdout is split on the row shape.
 func tableLines(stdout string) []string {
 	var lines []string
 	for line := range strings.Lines(stdout) {
@@ -330,9 +273,6 @@ func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
 	}
 }
 
-// lastContractWithoutDefaultBranch is the last daemon API contract whose pod `workspace-init
-// provision` took no `--default-branch`: the `legion` of an image built at it exits 2 on the flag
-// every issue pod's init container now passes.
 const lastContractWithoutDefaultBranch = 25
 
 // An image built before the init container named the repository's default branch carries a
@@ -353,11 +293,6 @@ func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testi
 	}
 }
 
-// lastContractWithoutGhBundles is the last daemon API contract whose image carries no `gh`
-// wrapper at /opt/legion/bin/gh and whose `legion` has no `gh` or `git-credential` command: 29,
-// main's contract when this work took the number above it (pi-legion v10.5.0 declares it). A
-// role of an image built at it runs the real gh on one owner's files, and its clone's
-// `legion git-credential` helper exits 2.
 const lastContractWithoutGhBundles = 29
 
 // An image built before per-owner gh bundles carries a pi-legion declaring that older contract, so
@@ -378,8 +313,6 @@ func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
 	}
 }
 
-// lastContractWithoutRepositoryCache is the last daemon API contract whose image's `legion` has no
-// `workspace-init cache`, which every repository cache pod runs: 31, the issue repository's.
 const lastContractWithoutRepositoryCache = 31
 
 // An image built before the repository cache carries a pi-legion declaring that older contract, so
@@ -460,9 +393,6 @@ func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
 		}
 	}
 
-	// The other boundary that runs the OMP path: the role overlay read (--role-config-files,
-	// capabilities.CheckOverlays), with the omp and the role's overlay under one directory whose
-	// name holds a space, a quote and a '?'.
 	t.Run("the role overlays under x y'q?x", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "x y'q?x")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -477,8 +407,6 @@ func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
 		}
 		seen := filepath.Join(t.TempDir(), "seen")
 		t.Setenv("LEGION_TEST_SEEN", seen)
-		// No PI_CONFIG_FILES of the operator's: the caller's own (a dev box's omp config) would be
-		// the role's list's head, and Oh My Pi would read the role's file alone only once.
 		t.Setenv("PI_CONFIG_FILES", "")
 
 		code, stdout, stderr := probeImage(inImage(t, thisBinarysContract, "/nonexistent/omp").flags("--omp", omp, "--pod-safety", "--role-config-files", "implementer="+overlay)...)
@@ -490,8 +418,6 @@ func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// With no PI_CONFIG_FILES of the operator's (emptied above), the role's whole list is its
-		// one file, so Oh My Pi reads it twice: alone, and as the whole list.
 		if got := len(regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(overlay)+` written file$`).FindAllString(string(raw), -1)); got != 2 {
 			t.Errorf("Oh My Pi ran %d times on the implementer's overlay %s, want twice (alone and as the whole list): %q", got, overlay, raw)
 		}
@@ -590,8 +516,6 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
-	// A read's failure names the omp as probe-image launches it, one shell word (shellprefix.Word):
-	// a path holding a space, a quote or a '?' is quoted there.
 	launch := shellprefix.Word(omp)
 	for _, tc := range []struct {
 		name     string
@@ -791,8 +715,6 @@ func TestProbeImageWithPodSafetyProbesOnThePodsBaseline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
-	// The operator's overlay, at a path nothing on this machine holds, so "absent" is the probe's
-	// doing and not the machine's.
 	operator := filepath.Join(t.TempDir(), "operator.yml")
 	t.Setenv("PI_CONFIG_FILES", operator)
 	for name, tc := range map[string]struct {
@@ -820,9 +742,6 @@ func TestProbeImageWithPodSafetyProbesOnThePodsBaseline(t *testing.T) {
 			}
 			sessions := map[string]int{}
 			for _, run := range runs {
-				// The record is PI_CONFIG_FILES, whether its first overlay exists, and
-				// OMP_SESSION_STORAGE, a space apart: the overlays are paths, which hold a space
-				// wherever the test's temporary directory does, so the record is read from its end.
 				last := strings.LastIndexByte(run, ' ')
 				if last < 0 || strings.LastIndexByte(run[:last], ' ') < 0 || !tc.overlays.MatchString(run[:last]) {
 					t.Errorf("a probe ran Oh My Pi with %q, want %s", run, tc.overlays)
@@ -907,18 +826,8 @@ func TestProbeImageReadsEachRolesOwnOverlaysAsTheRoleStarts(t *testing.T) {
 	}
 }
 
-// unreachedProbeBudget is the --probe-budget of a test that cuts a probe: a length no machine's
-// load reaches, so the probe's budget context (context.WithTimeout in runProbeImage) ends only when
-// its parent does, at the moment probeImageCutOnceLogged passes that parent's deadline.
 const unreachedProbeBudget = "1h"
 
-// probeImageCutOnceLogged runs `legion probe-image` with args under a parent context whose deadline
-// passes once the file at log holds line, the line a stand-in writes once it has started and waits
-// (passedDeadline, passed_deadline_test.go), and answers its exit code, stdout and stderr. Before
-// that stand-in runs, the probe starts Oh My Pi and the image's commands several times, each a
-// process a loaded machine can start late, so a deadline counted from the probe's start could pass
-// before the stand-in began, and cut a step other than the one the test means to cut. Each
-// stand-in that waits ends on its own within a minute, so a line that never comes ends the run.
 func probeImageCutOnceLogged(log, line string, args ...string) (int, string, string) {
 	deadline := newPassedDeadline()
 	returned, watched := make(chan struct{}), make(chan struct{})
@@ -966,15 +875,11 @@ func TestProbeImageJudgesEachStepByTheDeadlineAsItReturns(t *testing.T) {
 	}
 	slow, late := overlay("slow.yml"), overlay("refuses-late.yml")
 	for _, tc := range []struct {
-		name string
-		args []string
-		// setup readies the image of the row, and waits is the line the step the deadline cuts
-		// writes once it waits.
-		setup func(t *testing.T, img image)
-		waits string
-		code  int
-		// noVerdict are what the no-verdict line holds, empty where the line must not be printed,
-		// and missing the capability stderr must name missing, empty where none is.
+		name      string
+		args      []string
+		setup     func(t *testing.T, img image)
+		waits     string
+		code      int
 		noVerdict []string
 		missing   string
 	}{
@@ -1038,13 +943,10 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
-	// A read the deadline cuts names the omp as probe-image launches it, one shell word
-	// (shellprefix.Word): a path holding a space, a quote or a '?' is quoted there.
 	launch := shellprefix.Word(omp)
 	for _, tc := range []struct {
 		name, env, waits string
-		// noVerdict are what the no-verdict line holds.
-		noVerdict []string
+		noVerdict        []string
 	}{
 		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + launch + " --help", "omp-resume-in-cwd: " + launch + " --help"}},
 		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + launch + " --version", "omp-session-id: ", "omp-resume-in-cwd: "}},
@@ -1334,8 +1236,6 @@ func TestProbeImageChecksTheImagesClaudePathsUnlessToldOthers(t *testing.T) {
 
 	code, stdout, stderr := probeImage("--plugin-root", img.legion, "--envoy-plugin-root", img.envoy)
 
-	// The machine running the test may itself be a worker image, which carries the root and passes;
-	// either way the run names the image's root, in the row or in the refusal.
 	if !strings.Contains(stdout+stderr, "/opt/legion/claude-envoy") {
 		t.Errorf("probe-image with no Claude flag = %d %q %q, want it to have checked /opt/legion/claude-envoy", code, stdout, stderr)
 	}
@@ -1352,7 +1252,6 @@ func TestProbeImageChecksTheImagesClaudePathsUnlessToldOthers(t *testing.T) {
 	}
 }
 
-// directoryFor replaces the file at path with an empty directory of the same name.
 func directoryFor(t *testing.T, path string) {
 	t.Helper()
 	remove(t, path)
@@ -1361,9 +1260,6 @@ func directoryFor(t *testing.T, path string) {
 	}
 }
 
-// agentsProbeCall and sessionStorageProbeCall are the lines imageOmp appends to $LEGION_TEST_CALLS
-// for a run of the pi.agents probe, which names its probe extension in a temporary directory of
-// its own (internal/daemon's writeProbe), and for a run of the session storage probe.
 var (
 	agentsProbeCall         = regexp.MustCompile(`(?m)^models --no-extensions --extension .*/legion-omp-probe-[^/]+/probe\.mjs --json$`)
 	sessionStorageProbeCall = regexp.MustCompile(`(?m)^--mode rpc --no-session --no-extensions --no-skills --no-rules --no-lsp --no-tools$`)
@@ -1389,33 +1285,21 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 	if err := os.WriteFile(malformed, []byte("retry:\n  modelFallback: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// probed and skipped begin the OK line in each session-storage state, after the line before it.
 	probed, skipped := "\nprobe-image: OK ("+omp+") session-storage=probed ", "\nprobe-image: OK ("+omp+") session-storage=skipped "
-	// outcome is what one run of a row answers: its exit code, and texts its stdout or stderr
-	// holds; where after is set, stdout is the whole capability table, then after, and nothing else.
 	type outcome struct {
 		code  int
 		holds []string
 		after string
 	}
-	// exits is the outcome of a run that exits code, its stdout or stderr holding each of holds.
 	exits := func(code int, holds ...string) outcome { return outcome{code: code, holds: holds} }
-	// withoutState takes the session-storage mark out of a run's stdout.
 	withoutState := strings.NewReplacer(" session-storage=probed", "", " session-storage=skipped", "")
 	for _, tc := range []struct {
-		name string
-		// setup breaks the row's one check over img and answers the command's arguments.
-		setup func(t *testing.T, img image) []string
-		// cut, where set, is the line the stand-in writes once the step the probe's deadline cuts
-		// waits, and each run's deadline passes then (probeImageCutOnceLogged).
-		cut string
-		// unset and boot are what the run with the variable unset and the run with boot answer.
+		name        string
+		setup       func(t *testing.T, img image) []string
+		cut         string
 		unset, boot outcome
-		// same: the boot run answers as the unset run, and the row sets no boot.
-		same bool
-		// once marks the row that runs once, with the variable unset, and holds that its run made
-		// the pi.agents and the session storage probes (its LEGION_TEST_CALLS file).
-		once bool
+		same        bool
+		once        bool
 	}{
 		{name: "an argument", setup: func(t *testing.T, img image) []string { return img.flags("extra") },
 			unset: exits(2, "unexpected argument"), same: true},
@@ -1430,7 +1314,6 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 		{name: "a negative --probe-budget", setup: func(t *testing.T, img image) []string { return img.flags("--probe-budget", "-1s") },
 			unset: exits(1, "--probe-budget must not be negative"), same: true},
 		{name: "the role namespaces", setup: func(t *testing.T, img image) []string {
-			// The layout cannot be made where a file stands (TestProbeImageRefusesWhenTheRoleNamespaceCheckFails).
 			file := filepath.Join(t.TempDir(), "not-a-directory")
 			if err := os.WriteFile(file, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -1438,7 +1321,6 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 			return img.flags("--role-namespaces", file)
 		}, unset: exits(1, "role namespaces"), same: true},
 		{name: "the pod's own test database", setup: func(t *testing.T, img image) []string {
-			// The image's PATH, its stubbed bin alone, holds no legion-testpg.
 			return img.flags("--test-postgres", t.TempDir())
 		}, unset: exits(1, "the pod's own test database"), same: true},
 		{name: "--role-references it cannot decode", setup: func(t *testing.T, img image) []string {
@@ -1505,7 +1387,6 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 			return img.flags()
 		}, unset: exits(0, "omp-session-id=unread", "omp-resume-in-cwd=unread"), same: true},
 		{name: "a role's overlays", setup: func(t *testing.T, img image) []string {
-			// No PI_CONFIG_FILES of the caller's ahead of the merger's own file.
 			t.Setenv("PI_CONFIG_FILES", "")
 			return img.flags("--role-config-files", "merger="+malformed)
 		}, unset: exits(1, bootprobe.RoleOverlaysRefusedLine("merger", "Oh My Pi refuses "+malformed+": error: Failed to parse config overlay "+malformed+": SyntaxError: YAML Parse error")+"\n"), same: true},
@@ -1542,7 +1423,6 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 			}
 			stdouts := map[string]string{}
 			for _, v := range values {
-				// Files of this run's own, so no line of the first run stands in the second's.
 				calls, waiting := filepath.Join(t.TempDir(), "calls"), filepath.Join(t.TempDir(), "waiting")
 				t.Setenv("LEGION_TEST_CALLS", calls)
 				t.Setenv("LEGION_TEST_WAITING", waiting)
@@ -1604,8 +1484,6 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv, inImage); it changes the whole process's working directory (inImage).
 	img := inImage(t, thisBinarysContract, imageOmp(t))
-	// A file, where the role namespaces check must make its layout, so that check refuses naming
-	// itself (TestProbeImageRefusesWhenTheRoleNamespaceCheckFails) if it runs.
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1619,7 +1497,6 @@ func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
 
 			code, stdout, stderr := probeImage(img.flags("--role-namespaces", file)...)
 
-			// The value as %q writes it.
 			want := "legion probe-image: LEGION_IMAGE_PROBE_RUN is " + strconv.Quote(value) + ": it takes only boot, which the daemon's probe Sandbox sets, or no value\n"
 			if code != 2 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "role namespaces") {
 				t.Errorf("probe-image under LEGION_IMAGE_PROBE_RUN=%q = %d, stdout %q, stderr %q; want exit 2 and %q, and no role namespaces check", value, code, stdout, stderr, want)
@@ -1643,17 +1520,11 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv, inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
-	// The pod's load probe names the Envoy root, the Legion root, then its own probe extension.
 	podLoadCall := regexp.MustCompile(`(?m)^models --extension ` + regexp.QuoteMeta(img.envoy) + ` --extension ` + regexp.QuoteMeta(img.legion) + ` --extension .*/legion-plugin-probe-[^/]+/probe\.mjs --json$`)
 	for _, tc := range []struct {
-		name string
-		// unset runs the command with the variable not set at all, and value is the variable's
-		// value otherwise.
-		unset bool
-		value string
-		// agents, sessions and loads are how many runs of the pi.agents probe, the session storage
-		// probe and the pod's load probe Oh My Pi answers, and state is the OK line's
-		// session-storage mark.
+		name                    string
+		unset                   bool
+		value                   string
 		agents, sessions, loads int
 		state                   string
 	}{

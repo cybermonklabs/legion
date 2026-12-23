@@ -1,10 +1,5 @@
 package supervise
 
-// The daemon logs each cause of a gap between the due time a paced
-// launch was given and the moment it ran. The test reads the lines by the fields they carry, never
-// by their words: the words are for a person and may change, and the fields are what each line
-// must carry.
-
 import (
 	"context"
 	"errors"
@@ -22,16 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// joinFields are the fields that tell the line a launch writes as it begins to wait in the pacing
-// (wakeQueued), and dropFields those that tell the line of a waiting launch dropped instead of run
-// (dropLoggedWake).
 var (
 	joinFields = []string{"queue", "turnsAhead", "due", "passes", "messageQueue", "otherQueue"}
 	dropFields = []string{"due", "waited", "cause"}
 )
 
-// linesOf is every record the harness's machines wrote for token that carries each of fields, in
-// the order they were written.
 func (h *harness) linesOf(token claim.Token, fields ...string) []loggedRecord {
 	h.records.mu.Lock()
 	defer h.records.mu.Unlock()
@@ -54,7 +44,6 @@ func (h *harness) linesOf(token claim.Token, fields ...string) []loggedRecord {
 	return matched
 }
 
-// oneLineOf is the one record of token that carries each of fields, which the test names what.
 func (h *harness) oneLineOf(token claim.Token, what string, fields ...string) loggedRecord {
 	h.t.Helper()
 	lines := h.linesOf(token, fields...)
@@ -64,7 +53,6 @@ func (h *harness) oneLineOf(token claim.Token, what string, fields ...string) lo
 	return lines[0]
 }
 
-// ranLinesOf is every wake ran line of token (WakeRanMessage), in the order they were written.
 func (h *harness) ranLinesOf(token claim.Token) []loggedRecord {
 	var lines []loggedRecord
 	for _, r := range h.records.of(WakeRanMessage) {
@@ -75,7 +63,6 @@ func (h *harness) ranLinesOf(token claim.Token) []loggedRecord {
 	return lines
 }
 
-// ranLineOf is the one wake ran line of token (WakeRanMessage).
 func (h *harness) ranLineOf(token claim.Token) loggedRecord {
 	h.t.Helper()
 	lines := h.ranLinesOf(token)
@@ -85,7 +72,6 @@ func (h *harness) ranLineOf(token claim.Token) loggedRecord {
 	return lines[0]
 }
 
-// field is the value r carries under key, failing the test where r carries none.
 func field(t *testing.T, r loggedRecord, key string) slog.Value {
 	t.Helper()
 	v, ok := r.attr(key)
@@ -109,7 +95,6 @@ func wantTime(t *testing.T, r loggedRecord, key string, want time.Time) {
 	}
 }
 
-// wantCause fails the test unless the drop line r names want as its cause (wakeDropCause).
 func wantCause(t *testing.T, r loggedRecord, want string) {
 	t.Helper()
 	if got := field(t, r, "cause").String(); got != want {
@@ -117,8 +102,6 @@ func wantCause(t *testing.T, r loggedRecord, want string) {
 	}
 }
 
-// waitingAt is the due time m's view names for the wake m holds (WakeWaiting), the estimate an
-// operator reads.
 func waitingAt(t *testing.T, m *Machine) time.Time {
 	t.Helper()
 	held := m.View().WakeWaiting
@@ -128,10 +111,6 @@ func waitingAt(t *testing.T, m *Machine) time.Time {
 	return held.At
 }
 
-// wantJoinLine is the one line m's launch wrote as it began to wait: the claim (the machine's
-// logger carries it), its queue, the turns ahead of it, the due time its claim's view names right
-// after the join, how many waiting wakes it went ahead of, and both queues' lengths. It answers the
-// line.
 func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, messageQueue, otherQueue int64) loggedRecord {
 	h.t.Helper()
 	token := m.View().Claim.Token
@@ -181,8 +160,6 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 		pause                    = 7
 		turnHeld                 = 2 * wakeInterval
 	)
-	// hold is how long the pacer's timer holds back the turn it arms next past the moment the
-	// limiter reserved for it: a timer that fires late, as a busy daemon's can.
 	var hold atomic.Int64
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
@@ -192,11 +169,9 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 		})
 		d.Paused = flag.Paused
 	})
-	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 
-	// A waiting launch the project pause's stop drops.
 	paused := h.machineFor(wakeClaim(pausedToken, StateQueued))
 	h.mustPostTo(paused, RequestSpawn{Claim: pausedToken})
 	pausedJoin := h.wantJoinLine(paused, "other", 0, 0, 0, 1)
@@ -207,7 +182,6 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	wantTime(t, dropped, "due", field(t, pausedJoin, "due").Time())
 	wantCause(t, dropped, string(onSuspend))
 
-	// A waiting launch whose turn meets a refusal of the tree's lifecycle.
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
 	h.mustPostTo(refused, RequestSpawn{Claim: refusedToken})
 	refusedJoin := h.wantJoinLine(refused, "other", 0, 0, 0, 1)
@@ -222,7 +196,6 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 			cause, treelifecycle.ErrCleanupReserved, dropped.attrs)
 	}
 
-	// The other queue's launch joins; two of the message queue join after it, each passing it.
 	other := h.machineFor(wakeClaim(otherToken, StateQueued))
 	h.mustPostTo(other, RequestSpawn{Claim: otherToken})
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
@@ -240,11 +213,8 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	h.mustPostTo(behind, RequestSpawn{Claim: behindToken})
 	h.wantJoinLine(behind, "other", 3, 0, 2, 2)
 
-	// The first message wake, ahead of the other queue's under the share rule, leaves.
 	h.mustPostTo(first, RequestSuspend{Claim: firstMessage, Reason: "the operator drains it", By: SuspendedByOperator})
 
-	// The next turn is the second message wake's, and the one after it the other queue's, whose
-	// timer arms the turn behind it held back.
 	h.clock.Advance(waitingAt(t, second).Sub(h.clock.Now()))
 	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(nextMessage, 1)
@@ -269,7 +239,6 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 		t.Fatalf("the launch that ran wrote drop lines %+v, want none", lines)
 	}
 
-	// The turn behind it comes two intervals after the moment the limiter reserved for it.
 	reserved := waitingAt(t, behind)
 	h.clock.Advance(reserved.Sub(h.clock.Now()))
 	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
@@ -288,17 +257,6 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	t.Run("a pause's let-out let out before its bind", func(t *testing.T) { aLaunchLetOutBeforeItsBindLogsItsJoin(t, true) })
 }
 
-// aLaunchLetOutBeforeItsBindLogsItsJoin is the case of TestAPacedWakeLogsEachCauseOfItsWait where
-// the turn a launch's place reserved runs before the machine binds its release: here the timer
-// the Join arms runs on the
-// joining goroutine, at its moment, as a timer that fires before the joiner is scheduled again
-// does. The place waited a turn, so the launch writes its join line, naming the due time its join
-// was given (wakepace.Place.Joined), and its wake ran line names that due time and how much later
-// than it the launch ran. held is whether the launch is the pause's let-out (letOutHeldLaunch)
-// rather than the wake gate's (reserveWake).
-//
-// The negative control is a place already let out at its bind read as a burst release: the launch
-// then writes no join line and its run line no dueAtJoin.
 func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	const (
 		token claim.Token = "legion-LEGION-209-let-out-before-bind"
@@ -322,8 +280,6 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 		})
 		d.Paused = flag.Paused
 	})
-	// The first claim's launch takes the burst's one turn at once, so the next launch's join
-	// reserves a turn of its own: an interval and the jitter's part after now.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 	turn := h.clock.Now().Add(wakeInterval + wakePart)
@@ -378,9 +334,6 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 		lateToken    claim.Token = "legion-LEGION-209-late"
 		decisionLate             = 2 * wakeInterval
 	)
-	// slowDecision marks the context of the one machine whose next timer decision begins
-	// decisionLate after its timer fired, as a machine whose lock another decision holds begins
-	// it (Deps.Worker, fire); late arms it once.
 	type slowDecision struct{}
 	var late atomic.Bool
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
@@ -394,7 +347,6 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 			return ctx
 		}
 	})
-	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 
@@ -413,7 +365,6 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 		t.Fatalf("the launch an operator ran wrote drop lines %+v, want none", lines)
 	}
 
-	// The pending turn the pulled launch's join reserved still comes, and lets this one out.
 	slow := h.machineUnder(context.WithValue(h.ctx, slowDecision{}, true), wakeClaim(lateToken, StateQueued))
 	h.mustPostTo(slow, RequestSpawn{Claim: lateToken})
 	slowDue := field(t, h.wantJoinLine(slow, "other", 0, 0, 0, 1), "due").Time()
@@ -464,7 +415,6 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	)
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
-	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 
@@ -484,7 +434,6 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
 	wantCause(t, dropped, string(onPauseTimer))
 
-	// The store refuses the one write the park makes, the claim written launching (waitOnMachine).
 	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
 	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
@@ -578,7 +527,6 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	)
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
-	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 	ranOnce := func(token claim.Token, join loggedRecord) {
@@ -639,9 +587,6 @@ func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
 	h.observe(runtime.Gone)
 	h.restart()
 	pacer := h.deps.WakePace.Pacer
-	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
-	// wait: one that leaves while the relaunch waits at the boot's place, the boot's place itself,
-	// and three the boot's pass took for other deaths, which the report's relaunch joins behind.
 	queueAhead(h, 1)
 	leaving := pacer.Join(wakepace.First)
 	boot := pacer.Join(wakepace.First)

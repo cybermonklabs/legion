@@ -69,8 +69,6 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	} {
 		exec(releaseBeforesClaim, c[0], c[1], c[2])
 	}
-	// The queued rows of the release before: a start whose claim the start itself makes,
-	// LEGION-213's, and starts and a suspend of claims that stand.
 	const keyStart = `{"op":"start","tree":"LEGION-213","role":"implementer","claim":"legion-legion-legion-213-implementer","generation":1,"phase":"implementing","entry":1,"task":"Build it."}`
 	for _, row := range [][2]string{
 		{"LEGION-213", keyStart},
@@ -114,13 +112,6 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	}
 	recorded("after the migration")
 
-	// A rollback past this migration runs the way back of each migration above it first, newest
-	// first: the round counts' (20261217084908), which adds back the round columns the step runs
-	// copy, the sign-off moment's (20261217084900), which drops its column of step_sign_offs, the
-	// generation bounds' (20261215102522), which puts back the step runs' check on step_starts, the
-	// legacy reviewer runs' (20261210084214), which deletes its version row alone, then the step
-	// runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
-	// migration's own way back and its roll forward read.
 	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))

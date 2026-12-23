@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// This file is the take of a wake under the issue's release mark: the take a workflow wake and a
-// test make (Store.TakePodWake, PodRecords.TakePodWake), the outbox's delivery wake
-// (Store.TakeDeliveryWake), the queued-start reads (StartQueued, StartQueuedTx, SignOffStartQueued,
-// wakeStartQueued), the mark's lock that orders them against a release's record and cancel
-// (lockReleaseMark), the rule of which pause holds a wake (PodRecords.PauseOfWake), and the close of
-// a resume whose pod went away (PodRecords.ClosePodGoneResume). The rest of a wake's records — the
-// released claims, the backstops, the resumes and the listener's report — are in wake.go.
-
 // TakePodWake takes one wake in a transaction of its own: PodRecords.TakePodWake, for a caller
 // outside any transaction, with the pause that holds the wake read by PodRecords.PauseOfWake.
 // Like a workflow wake, it takes the wake while a release of the pod still stands. The outbox's
@@ -53,36 +45,10 @@ func (s *Store) TakePodWake(ctx context.Context, project, issue string, token cl
 // DeliveryWake is what one delivery wake did (Store.TakeDeliveryWake): whether it took the wake,
 // and, where it took none, why the row waits.
 type DeliveryWake struct {
-	// Taken is whether this call took the wake.
-	Taken bool
-	// InRelease is a release mark of the issue that stands: the call takes nothing until the
-	// release ends.
-	InRelease bool
-	// StartQueued is a start that brings the role back (StartQueued), or a marked merger start
-	// (SignOffStartQueued): the call takes nothing and waits for that start.
-	StartQueued bool
-	// NotReleased is a claim whose row the record does not hold as suspended by a release: the
-	// call took nothing, since something already brought the role back or took the claim over.
-	NotReleased bool
-	// OpenResumePause and WakeStartQueued say, where the role's open resume refused the take, what
-	// that resume is, as the take read it in its own transaction, after the refusal and under the
-	// lock it holds on the claim's row (openPodResume). The caller logs the refusal from them and
-	// reads nothing itself (internal/daemon's logRefusedByOpenResume).
-	//
-	// OpenResumePause is the project pause that held that resume (pod_resumes.pause_id): the
-	// resume is then that pause's held wake (decision 15 of dispatch://INFRA-3759). It is 0 for a
-	// resume that no pause held.
-	//
-	// WakeStartQueued is that a wake's own start of the role is queued (wakeStartRow): the start
-	// of the wake that took that resume, which has not run yet. The open resume is then a wake on
-	// its way, not a fault: the start of a workflow wake taken while a release stood runs only
-	// once the release's teardown row leaves the outbox (record's outboxInOrder), and a pause's
-	// held wake runs its start at the pause's resume. The caller logs such a refusal at debug.
-	//
-	// Both are zero only where the take was not refused by an open resume: it took the wake, or it
-	// answered InRelease, StartQueued or NotReleased before it tried. A resume another wake of the
-	// role took while this take waited for the claim's row is in them, since the read comes after
-	// the refusal that resume made.
+	Taken           bool
+	InRelease       bool
+	StartQueued     bool
+	NotReleased     bool
 	OpenResumePause int64
 	WakeStartQueued bool
 }
@@ -224,11 +190,6 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, token, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
 			return err
 		}
-		// The take was refused, and the role's open resume is what refuses it. The read above was
-		// made before this transaction locked the claim's row, so a resume another wake of the
-		// role took while this one waited for that lock is not in it. Read it again here, under
-		// the lock and after the refusal, so the caller names the wake that refused this one
-		// rather than a resume with nothing behind it (logRefusedByOpenResume).
 		_, pause, open, err := openPodResume(ctx, tx, project, issue, token)
 		if err != nil || !open {
 			return err
@@ -240,58 +201,21 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 	return wake, err
 }
 
-// resumeStartRow is the shape of an outbox `start` that names no phase and waits for no admission
-// slot, over the outer table `outbox`, unaliased. Six rows have that shape: the row a wake queues
-// (workflow's wakeRow), the row a cancelled release queues for each claim it suspended
-// (CancelIssueRelease), a root architect's entry start, a production check's look, an architect's
-// start queued for news of the approved design alone (record.SuperviseRequest.News), which names
-// no phase for an architect (the daemon's settleNews), and the start a declared wait queues when
-// its time comes for a claim no release took (workflow's waitDue, record.SuperviseRequest.WaitID).
-// StartQueued reads each of them but the look and the start of news alone.
 const resumeStartRow = `outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'
 	and coalesce(outbox.payload->>'phase', '') = '' and coalesce(outbox.payload->>'needsSlot', '') <> 'true'`
 
-// wakeStartRow is the shape of a wake's own start: a resumeStartRow that carries the wake's kind
-// (record.SuperviseRequest.WakeKind). Only a wake's start carries one (workflow's wakeRow and
-// PauseWakeRow). A root architect's entry start and a production check's look have the shape of
-// resumeStartRow and carry no kind: they are work the pod is given, not a wake. Four reads of the
-// wakes taken while a release stands read this shape. The teardown passes over a wake's own start
-// of a role the release recorded (IssueRelease). A cancel deletes that start
-// (dropWakesUnderRelease). The release's record and a cancel rewrite its task
-// (retellWakesUnderRelease, retellWakesOf). One more read is the delivery wake's, which tells an
-// open resume whose start has not run from one with no start behind it (wakeStartQueued).
 const wakeStartRow = resumeStartRow + ` and coalesce(outbox.payload->>'wakeKind', '') <> ''`
 
-// ownTokenSQL is the role's own token (record.ClaimOrOwn, claim.NewToken), as an SQL expression
-// over the row that holds the issue, the project token and the role: a reader that cannot name the
-// token in Go (its role is a column) builds it the way the claims table holds it. project is
-// already a project token.
 func ownTokenSQL(project, issue, role string) string {
 	return `'legion-' || ` + project + ` || '-' || lower(` + issue + `) || '-' || ` + role
 }
 
-// startNamesClaim is the one SQL condition, over an outbox start `outbox`, that the start is for the
-// claim token names (an SQL expression): the claim its payload names (record.SuperviseRequest.Claim),
-// or, for a start that names no claim, the own token of the start's own role
-// (record.SuperviseRequest.ClaimOf), and only it, so a start that names none is read by its role's
-// own claim alone — not a second claim of that role, two of which an issue can hold, nor a claim of
-// another role. The own token is built from the start's own row the way the claims table holds it
-// (its project is the issue's, ownTokenSQL), so no caller passes it: a reader that read the own
-// token from a row of its own rather than the start's would read a no-claim start of one role as
-// another's.
 func startNamesClaim(token string) string {
 	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + string(startOwnTokenSQL) + `))`
 }
 
-// startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built once at init
-// from the start's own row `outbox` the way the claims table holds it (ownTokenSQL over the
-// start's issue, project and role columns): the claim a start that names none is read by, which
-// startNamesClaim and startNamesClaimIn share so the two read one token.
 var startOwnTokenSQL = builtSQL(ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')"))
 
-// startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
-// start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
-// its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
 	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
 		and ` + string(startOwnTokenSQL) + ` = any(` + tokens + `)))`
@@ -351,9 +275,6 @@ func SignOffStartQueued(ctx context.Context, tx pgx.Tx, issue string, token clai
 	return queued, nil
 }
 
-// wakeStartQueued is whether the outbox holds a wake's own start (wakeStartRow) that brings issue's
-// role back at generation, through tx: the delivery wake reads it for a role whose open resume
-// refused its take (Store.TakeDeliveryWake, DeliveryWake.WakeStartQueued).
 func wakeStartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+wakeStartRow+`
@@ -364,10 +285,6 @@ func wakeStartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.T
 	return queued, nil
 }
 
-// lockReleaseMark locks issue's release mark, its issue_releases row, `for share`, and answers
-// whether the mark stands. It is a wake's half of the lock order PodRecords.TakePodWake gives: a
-// release's record and its cancel lock the same row `for update`, so each side waits for the
-// other to commit. With no mark there is no row, and nothing is locked.
 func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	var one int
 	err := tx.QueryRow(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for share`,
@@ -533,7 +450,6 @@ func (p *PodRecords) PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, t
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return 0, 0, err
 	}
-	// open is the zero Pause, whose id is 0, while the project runs (scanOpenPause).
 	open, _, err := LockOpenPauseByTokenTx(ctx, tx, p.project)
 	if err != nil {
 		return 0, 0, err
@@ -547,10 +463,6 @@ func (p *PodRecords) PauseOfWake(ctx context.Context, tx pgx.Tx, issue string, t
 	return cmp.Or(open.ID, mark, stopping), stopping, nil
 }
 
-// lockStandingPausePodHold locks the pause hold that stands on issue's pod, if one does, `for
-// share` in tx: the third of a wake's ordering locks, which TakePodWake's account of the lock
-// order gives with its reason. A hold's project is the pause's Dispatch key, which project, the
-// token, lowercases.
 func lockStandingPausePodHold(ctx context.Context, tx pgx.Tx, project, issue string) error {
 	if _, err := tx.Exec(ctx, `select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2
 		and ended_at is null for share`, project, issue); err != nil {

@@ -1,26 +1,5 @@
 package supervise
 
-// The task a stale claim is owed waits for the process the refresh lane's relaunch starts
-// (sendPending's staleRefusesClaim, dispatch://INFRA-2712 R2). The window these tests drive is
-// the one a plugin wave leaves the whole fleet in: every live claim records the contract of the
-// daemon before this one, the gate lets the lane relaunch only K of them a minute, and until a
-// claim's own relaunch has run the daemon answers that claim's every `legion` route 409
-// (internal/api's staleClaim). A task sent into that window reaches an agent that can read it
-// and do nothing with it, and the turn it starts is what postpones the relaunch the claim is
-// waiting for (refreshPlugin's holdStaleRelaunch).
-//
-// The hold is exactly the set internal/api refuses, so the two claims that set leaves out hold
-// nothing back and are sent their task where it arrives: a Claude Code role's claim in a pod,
-// whose plugin is the image's own and which no relaunch of this deployment moves, and every
-// claim of a daemon that can relaunch onto no plugin at all (LEGION-164's degraded Kubernetes
-// mode), where no relaunch is coming for any of them and a held task would wait for a process
-// nobody is going to start.
-//
-// The negative controls are the terms of that predicate, one test each: the hold reverted in
-// sendPending for the first, and for the other two the term that excuses the claim dropped from
-// staleRefusesClaim (its NoPluginInstall branch, its PluginRelaunchable term), which holds a
-// task that must go now.
-
 import (
 	"context"
 	"testing"
@@ -40,11 +19,7 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
-	// The walk to idle delivers a phase task and works it, so one prompt is already sent.
 	sent := len(h.prompts())
-	// The daemon this claim's process registered with is gone; this one speaks the next
-	// contract, and can relaunch onto its plugin. The harness's own register() walk records the
-	// daemon's contract, so the replacement below comes up current.
 	h.deps.PluginContract, h.m.deps.PluginContract = refreshContract, refreshContract
 	h.m.deps.PluginRelaunchable = true
 
@@ -60,8 +35,6 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 			p, next)
 	}
 
-	// The lane's credit comes, the relaunch waits its paced turn, and the turn replaces the
-	// process. The task is still the claim's own through all of it.
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: h.m.deps.RefreshGate.Admit()})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.advance(waiting.At.Sub(h.clock.Now()))
@@ -77,9 +50,6 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 	if got := h.claim(); got.PluginContract != refreshContract {
 		t.Fatalf("the relaunched claim records contract %d, want this daemon's %d", got.PluginContract, refreshContract)
 	}
-	// The stale process left no report the daemon took (a stale plugin's report is refused), so
-	// the relaunch recorded its background work as unknown, and the task carries that sentence in
-	// front of it (dispatch://INFRA-3276 R3).
 	ended := h.claim().EndedWork
 	if ended.Cause != endStalePlugin || ended.Reported || !ended.Tells() {
 		t.Fatalf("the relaunch recorded %+v, want an untold, unreported end of the stale plugin's process", ended)
@@ -137,8 +107,6 @@ func TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask(t *testing
 	h.reach(StateIdle)
 	sent := len(h.prompts())
 	h.m.deps.PluginContract = refreshContract
-	// PluginRelaunchable is left as the harness leaves it, false: this daemon knows no plugin
-	// versions to relaunch anything onto.
 
 	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 

@@ -200,8 +200,6 @@ func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing
 	}
 }
 
-// dropBeforeRead is a transaction whose first read (a select) runs only after drop, a delete in a
-// transaction of its own that commits: so the row an insert of it yielded to is gone by that read.
 type dropBeforeRead struct {
 	pgx.Tx
 	drop    func()

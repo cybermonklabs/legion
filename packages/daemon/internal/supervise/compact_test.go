@@ -11,16 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// compactInstructions stands for what the API sends with every compaction: the instructions
-// keep the reviewer's entry in Oh My Pi's handoff document, and Machine.Compact refuses a
-// compaction that carries none.
 const testCompactInstructions = "Write the summary as text."
 
-// ladderStuck is the claim the provider-errors notice names, idle between the ladder's sends:
-// six turns of it in a row ended in a provider error, so the notice at providerErrorRunTold has
-// gone once, the task it owes is unconfirmed on the claim, and the ladder's next step is ten
-// minutes away. ladderSends is how many prompts the connection has seen by then. set, when it is
-// given, changes the dependencies before the machine is built, as workingClaim's own does.
 const ladderSends = providerErrorRunTold
 
 func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
@@ -118,8 +110,6 @@ func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
 	h.wantPrompts(sent + 1)
 }
 
-// runtimeRefusalReason is the words the far side refused with, as runtime.RefusalReason reads
-// them; it is spelled here so this file needs no import for one call.
 func runtimeRefusalReason(err error) string {
 	var refusal interface{ RefusalReason() string }
 	if errors.As(err, &refusal) {
@@ -163,10 +153,6 @@ func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
 	}
 }
 
-// waitForCompacting waits until the machine reports the claim being compacted and the compaction
-// has reached the connection held: the machine reports the claim compacting as it takes it,
-// before it asks Oh My Pi (Machine.Compact), so a test that moves the claim at that report alone
-// can move it before the ask and read the answer of a compaction that never began.
 func waitForCompacting(t *testing.T, h *harness) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -179,11 +165,6 @@ func waitForCompacting(t *testing.T, h *harness) {
 	t.Fatal("the claim never reported itself being compacted with the compaction held at its connection")
 }
 
-// compactOverAnOwedTake runs a compaction whose take the rule owes: the take's write fails with a
-// broken connection, the claim is taken all the same and Oh My Pi is asked, and the store takes
-// writes again before the compaction ends, so the end's decision makes the owed write at its head
-// (repair). before is called once the compaction is held at the connection, with the take still
-// unwritten. It answers what Machine.Compact did.
 func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 	t.Helper()
 	release := h.conn.HoldCompact()
@@ -313,8 +294,6 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 			t.Fatalf("Oh My Pi was asked for %d compactions, want none: the claim was never taken", got)
 		}
 		h.store.fail("PutClaim", nil)
-		// The next compaction comes a probe interval on, past the window in which no claim write of
-		// the refused claim reaches the store.
 		h.advance(testProbe)
 
 		if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
@@ -399,8 +378,6 @@ func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(StreamTurnStart{Claim: h.token})
-		// A displacement cuts the turn off without dating its end, and the relaunched agent
-		// stands ready with that turn still open.
 		h.observeDisplaced(runtime.Gone)
 		h.relaunched()
 		before := h.claim()
@@ -557,8 +534,6 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -625,8 +600,6 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	// The store cannot answer the lifecycle recheck when the launch's turn comes, which is the
-	// refusal that keeps the process and clears by itself (unansweredCheckLaunchStore).
 	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
@@ -670,8 +643,6 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 	t.Parallel()
 	verdicts := []struct {
 		name string
-		// find is the running verdict over the claim the gone report left working over kept,
-		// the process it records, with its relaunch waiting as waiting.
 		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator)
 	}{
 		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, _ runtime.Locator) {
@@ -700,8 +671,6 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 				release, compacted := h.compactHeld()
 				kept, generation, started := h.locator(), h.generation(), h.starts(h.token)
 
-				// A claim of the wave takes the turn the limiter had saved, so the relaunch this
-				// death charges waits for the next one rather than running where it is raised.
 				queueAhead(h, 1)
 				h.observe(runtime.Gone)
 				waiting := h.wantWaitingWake(WakeLaunch)
@@ -769,8 +738,6 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 	owed := h.pending().ID
 	release, compacted := h.compactHeld()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -824,8 +791,6 @@ func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHold
 	owed := h.pending().ID
 	release, compacted := h.compactHeld()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -885,8 +850,6 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	release, compacted := h.compactHeld()
 	kept := h.locator()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	refuseParkedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
@@ -924,9 +887,6 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	}
 }
 
-// refuseParkedRelaunch runs the turn of the parked relaunch waiting with the store unable to
-// answer its lifecycle recheck, so the relaunch is refused and the claim keeps kept, its process,
-// stored working with no wake left (runWake, relaunchRefused).
 func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
 	t.Helper()
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -960,8 +920,6 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	release, compacted := h.compactHeld()
 	h.must(StreamTurnStart{Claim: h.token})
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -1001,9 +959,6 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 	t.Parallel()
 	verdicts := []struct {
 		name string
-		// find brings the running verdict over the claim the gone report left working over kept,
-		// with its relaunch waiting as waiting, and answers the fault the verdict's decision
-		// answered or logged.
 		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error
 	}{
 		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, kept runtime.Locator) error {
@@ -1024,7 +979,6 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 				t.Fatalf("premise: after the uncertain probe the claim is %s, want it still working", got)
 			}
 			h.advance(testProbe)
-			// A timer's decision answers no caller: its fault is logged (fire).
 			if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
 				return fmt.Errorf("the probe timer's decision logged %v", lines)
 			}
@@ -1085,8 +1039,6 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this
-	// displacement raises waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observeDisplaced(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -1136,8 +1088,6 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch the stale
-	// address raises waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -1355,8 +1305,6 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	// The turn's end is where that hold lands, and the claim is suspended with the task still
-	// owed: what the compaction answered is what became of it.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateSuspended)
@@ -1415,26 +1363,11 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 			got.SuspensionHeld, got.SuspensionHeldBy, got.Compacting)
 	}
 
-	// The hold's own retry is what the claim was left waiting for, and it lands.
 	h.advance(testProbe)
 
 	h.wantState(StateSuspended)
 }
 
-// restartedMidCompaction is the daemon that stopped while one of its claims was being compacted,
-// and the one its operator started again: the claim is taken, Oh My Pi is still writing the
-// summary (the compaction is held and never let go), and a new machine is built over the store
-// as a restart builds one.
-//
-// What the new machine has of the compaction is nothing. It is memory only (compacting), the
-// claim records only the working the take wrote (compactStart), and the shim carries no event of
-// a compaction either: Oh My Pi answers the `handoff` request, and that answer goes to the
-// connection of the daemon that asked (shimwire.Handoff). So the restored claim is the shape
-// every other restored working claim is, and its recovery is that shape's: the daemon asks the
-// agent whether the turn an earlier daemon saw start is still running (askTurnOver).
-//
-// The machine the stop left is dropped where it stands, as a stopped daemon's machines are. Its
-// Compact waits on the held connection until the harness's context ends with the test.
 func restartedMidCompaction(t *testing.T) *harness {
 	t.Helper()
 	notices := 0
@@ -1474,15 +1407,12 @@ func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	// Oh My Pi is done and the turn the agent reported ends.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
 }
 
-// wantOwedSentNext is the check that the next send after the restart's ladder carries owed, the
-// task the restored claim owes.
 func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	t.Helper()
 	prompts := h.wantPrompts(ladderSends + 1)

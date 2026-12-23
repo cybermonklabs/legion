@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// mergeHoldsChangedVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const mergeHoldsChangedVersion = 20261126110259
 
 // A merge-holds change is the row that told the merger of an issue in merging that the project's

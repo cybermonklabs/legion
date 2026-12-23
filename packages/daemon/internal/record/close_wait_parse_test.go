@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// closeWaitReadOf is what ParseCloseWaitDocument reads back of wait as CloseWaitDocument renders
-// it: the change it names open, with its generation, since when and each reason's kind and id,
-// which a version that says the close does not render; the change that ended; and each
-// withdrawal whole, under the defects' heading first, a defect stored with no kind (a release
-// before the field) read as a defect.
 func closeWaitReadOf(wait StoredWait) CloseWaitVersion {
 	var read CloseWaitVersion
 	if change := wait.NextChange; change != nil && wait.Closed == nil {

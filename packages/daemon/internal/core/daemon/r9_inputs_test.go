@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// r9RoutedInputs are the inputs of R9's list that the composed step takes through the workflow core,
-// each as the routed comparison's fixed cases and seeds must reach it (INFRA-6532 spec R9 and R10):
-// each event the core takes (a Dispatch issue event's settle, a session that starts or stops as the
-// agent's word, GitHub's pull request events), the closes and withdrawals those core events make
-// reach the table ("close started ends its entry" is the agent's word that a start began, not the
-// start's own work point), and late or repeated results and points.
 var r9RoutedInputs = []string{
 	"core event report", "core event delivered", "core event pull_request", "core event work_point",
 	"core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
@@ -133,11 +127,6 @@ func TestFixedSeedsReachEveryRoutedR9Input(t *testing.T) {
 	}
 }
 
-// r9TableInputs are the table's inputs of R9's list beyond everyInput: a close and a withdrawal of a
-// start obligation (the kind the workflow core opens for a busy agent, R7's "an issue is ready to
-// start"), each point's event exactly at its point, late past the deadline (a point that passed
-// while the runner was down, R8's recovery) and repeated after its act (a retry after a refused
-// commit), and an alert or outage point's event before its point.
 var r9TableInputs = []string{
 	"close of an open start entry", "moot of an open start entry",
 	"work point event at its point", "alert point event at its point", "outage point event at its point",

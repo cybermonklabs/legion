@@ -11,34 +11,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// testExchangeAudience is the audience production's broker trades a pod's identity at: deployment
-// shared/broker.ExchangeAudience, which the broker sets as BROKER_EXCHANGE_K8S_AUDIENCE
-// (dispatch://INFRA-748's R1) and legion.yaml renders as agent_secrets.exchange_audience.
 const testExchangeAudience = "legion-broker-exchange"
 
-// The two variables a pod's broker clients read to decide which identity the machine proves and
-// where its token is (packages/cipher-client/src/environment.ts, IDENTITY_VAR and
-// MACHINE_TOKEN_FILE_VAR).
 const (
 	identityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
 	tokenFileVariable = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
 )
 
-// rootEnrolled is the enrollment an agent_secrets block that names only url and token_file settles
-// on: the loader's default audience, `cipher`, and its default hour (config's
-// TestKubernetesAudienceDefaultsToCipher). The root-enrolled golden pins its pod.
 func rootEnrolled() *AgentSecrets {
 	return &AgentSecrets{URL: testBrokerURL, Audience: "cipher", TokenExpiry: time.Hour}
 }
 
-// exchangeEnrolled is rootEnrolled with the exchange identity turned on.
 func exchangeEnrolled() *AgentSecrets {
 	enrolled := rootEnrolled()
 	enrolled.ExchangeAudience = testExchangeAudience
 	return enrolled
 }
 
-// exchangeTokenVolumes are the pod's volumes that project a ServiceAccount token for audience.
 func exchangeTokenVolumes(pod corev1.PodSpec, audience string) []corev1.Volume {
 	var found []corev1.Volume
 	for _, v := range pod.Volumes {
@@ -204,10 +193,6 @@ func TestAKeptPodWithoutTheExchangeTokenIsToldNoIdentity(t *testing.T) {
 	}
 }
 
-// exchangeDeployments are the three ways a deployment can stand to the exchange identity: no
-// agent_secrets block, a block that names no exchange_audience — every deployment before the key
-// existed is one of these two — and a block that names one. exchanges is whether the exchange
-// identity's names are Legion's: only in the third.
 var exchangeDeployments = []struct {
 	name         string
 	agentSecrets func() *AgentSecrets

@@ -62,7 +62,6 @@ type Feed struct {
 	events map[feedKey]json.RawMessage
 }
 
-// feedKey is the issue key and the id an event of a Feed is stored under.
 type feedKey struct {
 	key string
 	id  int64
@@ -124,7 +123,6 @@ func LeavingOut(t testing.TB, body []byte, ids ...string) []byte {
 	})
 }
 
-// changedAnswer is body, a JSON object, with change made to it.
 func changedAnswer(t testing.TB, body []byte, change func(answer map[string]any)) []byte {
 	t.Helper()
 	var answer map[string]any

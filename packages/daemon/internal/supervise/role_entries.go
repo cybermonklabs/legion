@@ -27,7 +27,6 @@ type RoleEntry struct {
 // nothing writes into it in place.
 type RoleEntries map[claim.Role]RoleEntry
 
-// with is e with role's entries set to entry, as a new map.
 func (e RoleEntries) with(role claim.Role, entry RoleEntry) RoleEntries {
 	next := maps.Clone(e)
 	if next == nil {
@@ -66,8 +65,6 @@ func (c Claim) GivenEntryOf(role claim.Role) int64 {
 	return GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
-// otherRole is role where it is a role other than c's own (OwnRole), and "" where it is c's own:
-// the role a delivery of a request of role records (Delivery.Role).
 func (c Claim) otherRole(role claim.Role) claim.Role {
 	if OwnRole(c.Role, role) {
 		return ""
@@ -75,8 +72,6 @@ func (c Claim) otherRole(role claim.Role) claim.Role {
 	return role
 }
 
-// servedEntryOf reads role's retired entry: ServedEntry for the claim's own role, and
-// RoleEntries[role].Served for another. A role with no recorded entry reads 0.
 func (c Claim) servedEntryOf(role claim.Role) int64 {
 	if other := c.otherRole(role); other != "" {
 		return c.RoleEntries[other].Served
@@ -84,8 +79,6 @@ func (c Claim) servedEntryOf(role claim.Role) int64 {
 	return c.ServedEntry
 }
 
-// pendingOf reads c.Pending only when it belongs to role. A task of another role carries no
-// entry for role, even when its entry number is the same.
 func (c Claim) pendingOf(role claim.Role) *Delivery {
 	if p := c.Pending; p != nil && p.Role == c.otherRole(role) {
 		return p

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// claimOf is the claim the mirror holds for key: its holder and the sequence it was seen at.
 func claimOf(t *testing.T, rows []record.DispatchIssueRow, key string) (string, int64) {
 	t.Helper()
 	for _, row := range rows {

@@ -44,10 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// rolesLiveSettings is the legion.yaml the driver loads: the smallest file the loader takes, with
-// the deployment's roles checker and prober, each beside its prompt file. The daemon boots on the
-// roles its load answers; every other value of the daemon's settings is the run's own
-// (workflowConfig).
 const rolesLiveSettings = `project: DEMO
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -67,8 +63,6 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
-// rolesLive is one run of the proof: the rig over the run's issues, the person's CLI over the same
-// rig, and the directory of the settings file.
 type rolesLive struct {
 	*deploymentRolesRig
 	reads    *stepRecordsLive
@@ -126,12 +120,6 @@ func TestRolesLive(t *testing.T) {
 	})
 }
 
-// checkerDefined writes the settings file with `roles: {checker: {type: testing, prompt_file:
-// checker.md, model: checker-model}, prober: {type: testing, prompt_file: prober.md}}` and reads it
-// in the driver's own process with config.Load, the loader the daemon's boot reads its file with:
-// RoleOf answers checker with its type, its prompt file resolved beside the file, its model and the
-// review App, the App of a role whose block names none. It answers the roles the load read, which
-// the daemon boots on.
 func (l *rolesLive) checkerDefined(t *testing.T) []config.Role {
 	t.Helper()
 	loaded := l.loadSettings(t, "checker", "prober")
@@ -140,13 +128,10 @@ func (l *rolesLive) checkerDefined(t *testing.T) []config.Role {
 	if !ok || got != want {
 		t.Fatalf("the settings load in the driver's process answers RoleOf(checker) = %+v, %v; want %+v", got, ok, want)
 	}
-	// The rig, whose note this would be, is built on the roles this load answers.
 	fmt.Printf("   the settings load in the driver's process (config.Load of %s): RoleOf(checker) = %+v\n", filepath.Join(l.settings, "legion.yaml"), got)
 	return loaded.Roles
 }
 
-// loadSettings writes the settings file defining the roles named, of checker and prober, beside
-// their prompt files, and answers what config.Load reads of it.
 func (l *rolesLive) loadSettings(t *testing.T, named ...string) config.Config {
 	t.Helper()
 	blocks := map[string]string{
@@ -175,7 +160,6 @@ func (l *rolesLive) loadSettings(t *testing.T, named ...string) config.Config {
 	return loaded
 }
 
-// roleNames is the name of each role of roles, in order.
 func roleNames(roles []config.Role) []claim.Role {
 	names := make([]claim.Role, len(roles))
 	for i, role := range roles {
@@ -184,10 +168,6 @@ func roleNames(roles []config.Role) []claim.Role {
 	return names
 }
 
-// planRegistered is the owner giving Legion version 1 of plan.md, one task a whose steps are the
-// implementer and then the checker, before the issue's gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and checker.
 func (l *rolesLive) planRegistered() {
 	t := l.t
 	t.Helper()
@@ -206,9 +186,6 @@ func (l *rolesLive) planRegistered() {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of plan.md (%s) on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
 }
 
-// walkProber walks the plan `implementer prober` on the walk's issue: its gate opens at
-// implementing, the implementer works its step, the prober launches with no model in its spawn spec
-// and passes, and the retro and the merge walk it to done.
 func (l *rolesLive) walkProber() {
 	t := l.t
 	t.Helper()
@@ -228,15 +205,11 @@ func (l *rolesLive) walkProber() {
 	l.note("%s walked implementing, step (prober, its spawn spec naming no model) and merging, with its retro beside the merge, to done", l.key)
 }
 
-// stepRead runs `dispatch steps --issue <KEY>` as the person and holds that it prints step 2 of task
-// a, of role and typ, attempt 1, with an agent, the model that answered and the result passed, then
-// the retro and the merge, each ended passed.
 func (l *rolesLive) stepRead(step int, role, typ, model string) {
 	t := l.t
 	t.Helper()
 	var out string
 	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		out, code = l.reads.steps()
@@ -256,9 +229,6 @@ func (l *rolesLive) stepRead(step int, role, typ, model string) {
 	}
 }
 
-// rolesLinesHold says whether out, what `dispatch steps --issue <issue>` printed, holds step of task
-// a, of role and typ, attempt 1, with an agent, the model model and the result passed, and the retro
-// and the merge of task a, each ended passed.
 func rolesLinesHold(issue, out string, step int, role, typ, model string) error {
 	printed, err := parseSteps(issue, out)
 	if err != nil {
@@ -285,10 +255,6 @@ func rolesLinesHold(issue, out string, step int, role, typ, model string) error 
 	return nil
 }
 
-// ownerListsChecker reads the launch spec of the walk's issue's architect as the fake runtime
-// recorded it (fake.Runtime.CallsOf("Spawn")), composed as a live launch composes it
-// (runtime.ComposePrompt): the text holds `checker (testing)`, the name and the type the
-// deployment's settings give its role. The note prints the line that names it.
 func (l *rolesLive) ownerListsChecker() {
 	t := l.t
 	t.Helper()
@@ -315,11 +281,6 @@ func (l *rolesLive) ownerListsChecker() {
 	l.note("the architect's launch spec of %s (Spawn of %s), composed: %s", l.key, architect, line)
 }
 
-// retroRated holds the rating the retro of the walk's issue gave the plan: the record of its retro,
-// as GET /api/v1/issues/{key}/steps answers the read `dispatch steps` makes, names rating 4 and the
-// reason "The plan fit the work." (waitDeploymentSteps), and `dispatch plans --project <PROJECT>`
-// run as the person prints the issue with the owner's plan of one task, `implementer checker`, and
-// that one rating with its reason.
 func (l *rolesLive) retroRated() {
 	t := l.t
 	t.Helper()
@@ -332,8 +293,6 @@ func (l *rolesLive) retroRated() {
 	l.note("GET /api/v1/issues/%s/steps: the retro of task a names rating %d and the reason %q", l.key, deploymentRating, deploymentReason)
 	var out string
 	var err error
-	// The close and the rating ride the outbox, so the read by project lists the issue a moment
-	// after its walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		if out, code = l.reads.cli("plans", "--project", l.cfg.Project); code != 0 {
@@ -352,9 +311,6 @@ func (l *rolesLive) retroRated() {
 	}
 }
 
-// ratedLineHolds says whether out, what `dispatch plans --project <PROJECT>` printed, lists the walk's
-// issue with the owner's plan of one task, `implementer checker`, and the one rating 4/5 with its
-// reason.
 func (l *rolesLive) ratedLineHolds(out string) error {
 	lines, err := parsePlans(l.cfg.Project, out)
 	if err != nil {

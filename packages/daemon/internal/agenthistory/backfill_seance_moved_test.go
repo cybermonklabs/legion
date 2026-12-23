@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// movedSeanceSession is a seance consult of the session sourceID at sourcePath after it followed
-// its parent session's lease loss under SQL storage, as the pinned Oh My Pi writes it
-// (session-manager.ts at v18.18.6-sami.20261127-055727, #runParentMoveFollow and
-// #moveOffSessionFile): when the parent session parentID does not go on in this process — an
-// OMP_SESSION_EXCLUSIVE=1 parent, which every Legion resume is, stops instead of moving off
-// (#stopExclusive), and its holder lookup may take 2 s against the follow's 1 s wait — the
-// consult forks to a session of its own beside the parent's file, with a new id and parentSession
-// naming the parent, and carries the rest of its header, the consulted session's title and
-// seanceSource among them, and every entry it held, the consulted session's envoy-role-claim
-// among them.
 func movedSeanceSession(id, parentID, sourceID, sourcePath, title, claimed string) string {
 	header := fmt.Sprintf(`{"type":"session","id":%q,"timestamp":%q,"parentSession":%q,"version":3,"cwd":"/work","title":%q,"titleSource":"auto","seanceSource":%q}`,
 		id, headerTime.Add(72*time.Hour).Format("2006-01-02T15:04:05.000Z"), parentID, title, sourcePath)

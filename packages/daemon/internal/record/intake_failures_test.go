@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// failureOf is the intake_failures row id as the table holds it, read whole, and false when the
-// table holds none.
 func failureOf(t *testing.T, st *store.Store, id int64) (IntakeFailure, bool) {
 	t.Helper()
 	var failure IntakeFailure
@@ -32,7 +30,6 @@ func failureOf(t *testing.T, st *store.Store, id int64) (IntakeFailure, bool) {
 	return failure, found
 }
 
-// holds fails the test unless the table holds want, field for field, at want.ID.
 func holds(t *testing.T, st *store.Store, statement string, want IntakeFailure) {
 	t.Helper()
 	got, found := failureOf(t, st, want.ID)
@@ -44,9 +41,6 @@ func holds(t *testing.T, st *store.Store, statement string, want IntakeFailure) 
 	}
 }
 
-// wholeMessage is a failing message whose subject, payload and header value each hold a NUL and a
-// byte that is no UTF-8, which the record keeps byte for byte: the columns are bytea, so neither
-// the store's text rule nor any encoding touches them.
 func wholeMessage(project string, seq uint64) IntakeMessage {
 	message := failingMessage(project, seq)
 	message.Subject += "\x00\xff"
@@ -55,16 +49,11 @@ func wholeMessage(project string, seq uint64) IntakeMessage {
 	return message
 }
 
-// asAnswered is failure as every statement but the replay's claim answers it: without its header
-// block and payload, which those statements do not read back (intakeGiveUpColumns).
 func asAnswered(failure IntakeFailure) IntakeFailure {
 	failure.Headers, failure.Payload = nil, nil
 	return failure
 }
 
-// noteFailureAt records, in a transaction of its own, that delivery delivered of message failed at
-// now (NoteFailure), and answers the row as the table holds it after, read whole. It fails the
-// test unless NoteFailure answered that row without the message's bytes.
 func noteFailureAt(t *testing.T, st *store.Store, message IntakeMessage, delivered int, lastError string, now time.Time) IntakeFailure {
 	t.Helper()
 	var answered IntakeFailure
@@ -90,12 +79,10 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 	later := at.Add(5 * time.Minute)
 	const failure = "apply the fact: the database refused the write"
 
-	// opened is message's open failure as NoteFailure writes it at delivery delivered, read whole.
 	opened := func(t *testing.T, st *store.Store, message IntakeMessage, delivered int, now time.Time) IntakeFailure {
 		t.Helper()
 		return noteFailureAt(t, st, message, delivered, failure, now)
 	}
-	// givenUp is message failed at at and given up at the bound at at, read whole.
 	givenUp := func(t *testing.T, st *store.Store, message IntakeMessage) IntakeFailure {
 		t.Helper()
 		return giveUpAt(t, st, message, at)
@@ -232,7 +219,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 				t.Fatalf("RecordUndecodable answered %#v, want %#v", got, want)
 			}
 			holds(t, st, "RecordUndecodable", want)
-			// The message comes back when its termination was lost: no second record, no change.
 			inTx(t, st, func(tx pgx.Tx) {
 				if _, ok, err := records.RecordUndecodable(ctx, tx, message, 2, decode, later); err != nil || ok {
 					t.Fatalf("RecordUndecodable of a message it recorded = %t, %v; want nothing recorded again", ok, err)

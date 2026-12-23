@@ -6,12 +6,8 @@ import (
 	"unicode"
 )
 
-// runeSpan is how many runes one call of the copy answers.
 const runeSpan = 4096
 
-// compareRunes has the copy answer every rune, 0 to unicode.MaxRune, in spans, under kind, and
-// returns the first rune whose answer is not Go's unicode.ToLower, unicode.ToUpper,
-// unicode.SimpleFold and unicode.IsSpace, with how many runes were compared.
 func compareRunes(kind uint32) (int, error) {
 	compared := 0
 	for start := rune(0); start <= unicode.MaxRune; start += runeSpan {

@@ -13,32 +13,17 @@ import (
 	"time"
 )
 
-// childTest is the test a child run of this package's test binary runs, and childCaseVar names,
-// in that run's environment, the case of children it runs. A parent starts the child with a
-// -test.timeout of the case's own, so each case reads the deadline and the span it is about.
 const (
 	childTest    = "TestAChildRunOfOneCase"
 	childCaseVar = "TESTWAIT_CHILD_CASE"
 )
 
-// childBound is the most a parent waits for its child run. Each case ends within seconds; a wait
-// that ignored its span would run on to its child's deadline less the margin, minutes later, so
-// the parent stops the child here and fails within this bound rather than holding its own run.
 const childBound = time.Minute
 
-// childEnd is what a passing case logs as its last step, so its parent can tell a case that ran
-// every step from a run that ran none of them.
 const childEnd = "the child case ran to its end"
 
-// pastSpanGrace is longer than the second after a span's end within which the watch's cleanup
-// still prints the goroutine stacks under a span (packages/envoy/testwait's spanGrace). The bound
-// of Context and of Remaining is watched as no span, so the cleanup prints them however long after
-// the bound's end it runs.
 const pastSpanGrace = 1500 * time.Millisecond
 
-// The texts a child's give-up prints: what its waits wait for, and the lines that begin and end
-// the goroutine stacks, as the give-up prints them after its failure (shared.Fail) and as the
-// watch's cleanup prints them (shared.Watch).
 const (
 	neverComes   = "a fact that never comes"
 	neverHolds   = "a reading that never holds"
@@ -49,15 +34,12 @@ const (
 	stacksEnd    = "testwait: " + childTest + ": end of the goroutine stacks: "
 )
 
-// child is one case a child run runs: the child's -test.timeout, the defaultSpan it sets before
-// its body runs (zero keeps DefaultSpan), and its body.
 type child struct {
 	timeout string
 	span    time.Duration
 	run     func(t *testing.T)
 }
 
-// children are the cases a child run runs, by the name its parent gives in childCaseVar.
 var children = map[string]child{
 	"span/eventually": {timeout: "10m", span: 2 * time.Second, run: func(t *testing.T) {
 		Eventually(t, neverComes, func() bool { return false })
@@ -195,13 +177,11 @@ func TestAChildRunOfOneCase(t *testing.T) {
 	c.run(t)
 }
 
-// after is a fact that comes once span has passed since after was called, read off the clock.
 func after(span time.Duration) func() bool {
 	began := time.Now()
 	return func() bool { return time.Since(began) >= span }
 }
 
-// sendAfter is a channel that receives value once span has passed, read off the clock.
 func sendAfter(span time.Duration, value int) <-chan int {
 	ch := make(chan int, 1)
 	came := after(span)
@@ -212,16 +192,11 @@ func sendAfter(span time.Duration, value int) <-chan int {
 	return ch
 }
 
-// waitPast waits until span has passed from the call, read off the clock, under a bound of its own
-// rather than one of the waits these tests are about.
 func waitPast(t *testing.T, span time.Duration) {
 	t.Helper()
 	WithinPolling(t, span+childBound, Poll, span.String()+" to pass", after(span))
 }
 
-// slowFacts runs Eventually, Until, Receive, Returns and a call under Context, each on a fact that
-// comes once passes has passed since it began, giving each call spans, and fails t where a wait
-// does not return what its fact gave or the context ends first.
 func slowFacts(t *testing.T, passes time.Duration, spans ...Span) {
 	t.Helper()
 	Eventually(t, "a slow fact", after(passes), spans...)
@@ -247,8 +222,6 @@ func slowFacts(t *testing.T, passes time.Duration, spans ...Span) {
 	}
 }
 
-// requireTeardownsEndAtTheSpan fails t unless TeardownContext's deadline and TeardownDeadline are
-// each the end of the span from its call.
 func requireTeardownsEndAtTheSpan(t *testing.T) {
 	t.Helper()
 	for _, teardown := range []struct {
@@ -272,7 +245,6 @@ func requireTeardownsEndAtTheSpan(t *testing.T) {
 	}
 }
 
-// childRun is what one child run wrote, how it exited, and how long it ran on its parent's clock.
 type childRun struct {
 	name           string
 	code           int
@@ -285,9 +257,6 @@ func (r childRun) String() string {
 		r.name, r.code, r.wall.Round(time.Millisecond), r.stdout, r.stderr)
 }
 
-// runChild runs the case of children named name in a child run of this test binary, under the
-// case's -test.timeout, and stops it at childBound. It fails t where the child did not end within
-// that bound, ran into its own binary's alarm, or ran no test.
 func runChild(t *testing.T, name string) childRun {
 	t.Helper()
 	c, ok := children[name]
@@ -321,9 +290,6 @@ func runChild(t *testing.T, name string) childRun {
 	return run
 }
 
-// childEnviron is this process's environment without the test filter Bazel gives a test binary
-// (TESTBRIDGE_TEST_ONLY), whose skip patterns would apply to the child run too, and without a case
-// of its own.
 func childEnviron() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -334,7 +300,6 @@ func childEnviron() []string {
 	return env
 }
 
-// requirePassed fails t unless run passed and ran its case to its end.
 func requirePassed(t *testing.T, run childRun) {
 	t.Helper()
 	if run.code != 0 || !strings.Contains(run.stdout, "--- PASS: "+childTest+" (") || !strings.Contains(run.stdout, childEnd+"\n") {
@@ -342,8 +307,6 @@ func requirePassed(t *testing.T, run childRun) {
 	}
 }
 
-// requireFailedOnce fails t unless run failed with line, once in its stdout as the test's failure,
-// and returns what its stdout holds after that line.
 func requireFailedOnce(t *testing.T, run childRun, line string) string {
 	t.Helper()
 	if run.code != 1 || strings.Contains(run.stdout, childEnd) || strings.Count(run.stdout, line+"\n") != 1 {
@@ -353,11 +316,8 @@ func requireFailedOnce(t *testing.T, run childRun, line string) string {
 	return below
 }
 
-// goroutineTrace begins the trace of one goroutine in a dump of the goroutine stacks.
 var goroutineTrace = regexp.MustCompile(`(?m)^[\t ]*goroutine [0-9]+ \[`)
 
-// requireStacks fails t unless below holds the goroutine stacks: a line that begins with header
-// and holds inHeader, at least one goroutine's trace, and the line that ends them.
 func requireStacks(t *testing.T, run childRun, below, header, inHeader string) {
 	t.Helper()
 	_, stacks, found := strings.Cut(below, header)
@@ -368,8 +328,6 @@ func requireStacks(t *testing.T, run childRun, below, header, inHeader string) {
 	}
 }
 
-// requireGaveUp fails t unless run gave up with line: once in its stderr, as the wait gave up,
-// and once in its stdout, as the test's failure, with the goroutine stacks after it.
 func requireGaveUp(t *testing.T, run childRun, line string) {
 	t.Helper()
 	if strings.Count(run.stderr, line+"\n") != 1 {
@@ -378,14 +336,11 @@ func requireGaveUp(t *testing.T, run childRun, line string) {
 	requireStacks(t, run, requireFailedOnce(t, run, line), failStacks, "")
 }
 
-// requireWatched fails t unless run failed with line and the watch's cleanup then printed the
-// goroutine stacks under bound, the length and member of the bound as its header names them.
 func requireWatched(t *testing.T, run childRun, line, bound string) {
 	t.Helper()
 	requireStacks(t, run, requireFailedOnce(t, run, line), watchStacks, "after the end of the bound of "+bound+" gave at ")
 }
 
-// requireLasted fails t unless run ran for at least least.
 func requireLasted(t *testing.T, run childRun, least time.Duration) {
 	t.Helper()
 	if run.wall < least {
@@ -393,13 +348,10 @@ func requireLasted(t *testing.T, run childRun, least time.Duration) {
 	}
 }
 
-// spanGaveUp is the give-up of an Eventually or Until in the child whose span ended it.
 func spanGaveUp(what string, span time.Duration) string {
 	return fmt.Sprintf("testwait: %s: gave up waiting for %s after its span of %s", childTest, what, span)
 }
 
-// receiveGaveUp is the give-up of a Receive or a Returns waiting for what in run's stderr whose end
-// reads ended, and how long it says the wait waited. It fails t where run's stderr has no such line.
 func receiveGaveUp(t *testing.T, run childRun, what, ended string) (string, time.Duration) {
 	t.Helper()
 	pattern := regexp.MustCompile(`(?m)^testwait: ` + childTest + `: gave up waiting for ` + what +

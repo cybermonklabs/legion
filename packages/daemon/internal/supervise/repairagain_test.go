@@ -20,8 +20,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
-	// The store is still refusing claim writes. The task's own write is of the delivery, which
-	// the outage is not on, so this decision has work it can finish.
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 	if h.m.owedWrite == nil {

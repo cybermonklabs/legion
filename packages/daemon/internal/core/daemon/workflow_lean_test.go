@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// The fixed seeds of the routed step's comparison: the ci depth compares the same events on every
-// run, and FuzzWorkflowStepAgreesWithLean starts from them.
 const (
 	wfSeedBase  uint64 = 6532
 	wfSeedCount        = 48
@@ -32,8 +30,6 @@ const (
 
 type wfStepFunc func(daemon.Limits, daemon.WorkflowState, daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect)
 
-// wfDisagreement is the first event after which Go and the copy answer differently, and the first
-// field of the next state, or else of an effect, where they do.
 type wfDisagreement struct {
 	event     int
 	part      daemon.Part
@@ -55,10 +51,6 @@ func wfEventKind(e daemon.WorkflowEvent) string {
 	return string(e.Workflow.Kind)
 }
 
-// wfCompare applies evs from start to step and to lean under l, and answers the first event after
-// which their encodings differ, or nil. answered, where not nil, is given each event both agree on with
-// Go's answer. The whole comparison runs as one leanlink.Batch: a hand-off to the Lean thread per
-// event made the fixed-seed tests wait on the scheduler for most of their time under load.
 func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start daemon.WorkflowState,
 	evs []daemon.WorkflowEvent,
 	answered func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect),
@@ -99,13 +91,8 @@ func wfCompareInPlace(lean leanlink.Module, step wfStepFunc, l daemon.Limits, st
 	return nil, nil
 }
 
-// wfSeedsPerBatch is how many seeds the seed loop compares in one leanlink.Batch: enough that the
-// hand-off to the Lean thread costs little beside the comparisons, few enough that another test's
-// Lean call waits on one batch for a fraction of a second.
 const wfSeedsPerBatch = 32
 
-// stepDiffer decodes Go's answer and the copy's with decode and walks the two, the next state as state
-// and then the effects, to the first field where they differ.
 func stepDiffer[S, E any](decode func([]byte) (S, []E, error), state string, goBytes, leanBytes []byte) (wfDisagreement, error) {
 	goState, goEffects, err := decode(goBytes)
 	if err != nil {
@@ -124,8 +111,6 @@ func stepDiffer[S, E any](decode func([]byte) (S, []E, error), state string, goB
 	return wfDisagreement{field: "the encoding", goValue: fmt.Sprintf("%x", goBytes), leanValue: fmt.Sprintf("%x", leanBytes)}, nil
 }
 
-// wfFirstDifference walks two decoded values field by field, so a list Go answers nil and the copy
-// empty differs in no element, as their encodings do not.
 func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 	switch g.Kind() {
 	case reflect.Struct:
@@ -155,19 +140,6 @@ func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 	return wfDisagreement{}, false
 }
 
-// The generator of the routed step's sequences. Each draws limits, a start of up to three issues whose
-// tasks stand at a place they reached, with the table holding the obligation of each task they owe,
-// and events drawn against the state Go's step leaves: reports of the steps' workers (most of them
-// taken, some broken in one field), deliveries, point events of the table's entries at and around
-// their points, restarts of a core, and the events the route refuses or holds no part for, the words
-// of a carried notice and of a table restart among them. On a stream of its own, so those draws stay
-// as they were, it draws what the runner loads of a busy agent's held start and of the runs the
-// record holds open (wfGen.agentWaits), and the core events of both: the engine's hand-off of a
-// start its busy agent holds, the agent's word that it may be free, and the settles after a fact
-// and before a start (wfGen.agentEvent). On a third stream it draws what the loader reads of work on
-// main: each task's own pull request and passed head on main, and an issue whose one merge waits at
-// its gate for a task whose work may be on main (wfOnMain).
-
 var (
 	wfIssueKeys = []string{"LEG-7", "LEG-8", "LEG-9"}
 	wfOwners    = []string{"LEG-1/architect", "LEG-2/architect"}
@@ -175,10 +147,6 @@ var (
 	wfBodies    = []string{`{"head":"h2"}`, `{"verdict":"pass"}`, `{"note":"é"}`}
 )
 
-// wfLineOf is one of the lines a task runs, its claims the issue's: the default steps; a first step
-// that implements nothing, so its fail runs it again; one ending in the owner's acceptance; and two
-// steps of the type step, the first implementing half the time, so that the second's fail either
-// returns the work to the first or runs the second again, the first's task still owed.
 func wfLineOf(r *rand.Rand, issue string) []workflow.LineStep {
 	claim := func(role string) string { return issue + "/" + role }
 	step := func(p workflow.Phase, role string, implements bool) workflow.LineStep {
@@ -217,8 +185,7 @@ func wfWriter(p workflow.Phase) string {
 }
 
 type wfGen struct {
-	r *rand.Rand
-	// a draws the held starts, the open runs and their events, so the draws of r stay as they were.
+	r    *rand.Rand
 	a    *rand.Rand
 	l    daemon.Limits
 	s    daemon.WorkflowState
@@ -226,7 +193,6 @@ type wfGen struct {
 	keys int
 }
 
-// generateWorkflow draws seed's limits, start and events.
 func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	r := rand.New(rand.NewPCG(seed, seed^0x6532))
 	g := &wfGen{r: r, a: rand.New(rand.NewPCG(seed, seed^0x6533)), at: core.Time(1_700_000_000_000 + r.Int64N(1_000_000))}
@@ -247,13 +213,10 @@ func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemo
 	return g.l, start, evs
 }
 
-// wfAgentWaitSubject is the subject of the start obligation of w, a wait of issue for its agent.
 func wfAgentWaitSubject(issue string, w workflow.AgentWaiter) string {
 	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
 }
 
-// wfStartable is the step t's start would make, where the engine may find its agent busy: a running
-// task of the plan, its step waiting for nothing, at a step place neither the owner's nor the merge.
 func wfStartable(is workflow.State, t workflow.Task) (workflow.LineStep, string, bool) {
 	if t.ID == "" || t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) {
 		return workflow.LineStep{}, "", false
@@ -269,12 +232,6 @@ func wfStartable(is workflow.State, t workflow.Task) (workflow.LineStep, string,
 	return step, claim, true
 }
 
-// agentWaits draws, on the stream a, what the runner loads of each issue of s beside its tasks: now
-// and then a busy agent's held start the core keeps, with its start obligation in the table, and the
-// runs the record holds open, one for most tasks still owed. A held start is of a task that waits at
-// its place for its agent, its task owed there withdrawn as the core's wait withdraws it; or one a
-// plan change left, of a task gone from the plan or of a step whose claim changed while its task
-// waits; or one of an earlier generation of the issue.
 func (g *wfGen) agentWaits(s daemon.WorkflowState) daemon.WorkflowState {
 	a := g.a
 	for i := range s.Issues {
@@ -296,8 +253,6 @@ func (g *wfGen) agentWaits(s daemon.WorkflowState) daemon.WorkflowState {
 	return s
 }
 
-// heldStart adds to is one held start the core keeps, of a shape drawn on the stream a, and opens its
-// start obligation in t at the time it began, as the core's await_agent and its open do.
 func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
 	a := g.a
 	episode := is.LastEffect + 1
@@ -307,7 +262,6 @@ func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
 	since := g.at - core.Time(a.Int64N(200_000))
 	w := workflow.AgentWaiter{Generation: is.Generation, Since: since, Episode: episode}
 	if shape := a.IntN(4); shape == 0 {
-		// The plan no longer holds the task.
 		w.Task, w.Place, w.Role, w.Claim = "gone", 1, workflow.Implementer, is.Issue+"/"+workflow.Implementer
 		w.ClaimAgent = w.Claim
 		w.Start = workflow.Owe{Claim: w.Claim, Role: w.Role, Task: w.Task, Place: w.Place, Phase: workflow.Implementing}
@@ -326,10 +280,8 @@ func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
 		step, claim, _ := wfStartable(*is, task)
 		switch shape {
 		case 2:
-			// The plan moved the step to another claim while the task waited.
 			claim += "-2"
 		case 3:
-			// A wait of an earlier run of the issue, which the runner keeps until it ends.
 			w.Generation--
 		}
 		w.Task, w.Place, w.Role, w.Claim, w.Agent, w.ClaimAgent = task.ID, task.At, step.Role, claim, step.Agent, step.ClaimAgent
@@ -365,11 +317,6 @@ func (g *wfGen) heldStart(t daemon.Table, is *workflow.State) daemon.Table {
 	return t
 }
 
-// agentEvent draws on the stream a, after one in four events, a core event of an issue's held starts
-// and open runs: the engine's hand-off of the start of a task's step it found the agent busy for,
-// now and then at a place the task does not stand at; the agent's word after a run ends or a task
-// changes, now and then of an earlier generation; the settle after a fact; and the settle before a
-// start of a task, most often at the place it stands at.
 func (g *wfGen) agentEvent() (daemon.WorkflowEvent, bool) {
 	a := g.a
 	if a.IntN(4) != 0 {
@@ -416,7 +363,6 @@ func (g *wfGen) start() daemon.WorkflowState {
 	}
 	for _, is := range s.Issues {
 		for _, o := range is.Owed {
-			// A task the runner loaded owed before the table held its obligation: its close is refused.
 			if r.IntN(8) == 0 {
 				continue
 			}
@@ -436,9 +382,6 @@ func (g *wfGen) start() daemon.WorkflowState {
 	return s
 }
 
-// issue draws one issue: each task stands at a place it climbed to, each place's role entered once on
-// the way, the step it stands at owed most of the time, and now and then a task of an earlier place
-// still owed, which the next entry of that place withdraws.
 func (g *wfGen) issue(key string) workflow.State {
 	r := g.r
 	s := workflow.State{Issue: key, Tree: "LEG-1", Generation: 1 + r.Int64N(2), Owner: wfOwners[r.IntN(len(wfOwners))],
@@ -479,16 +422,12 @@ func (g *wfGen) issue(key string) workflow.State {
 			high[step.Role]++
 			u := workflow.Run{Task: id, Place: p, Role: step.Role, Claim: step.Claim, Entry: high[step.Role], Given: true}
 			if r.IntN(2) == 0 {
-				// A run the runner started with its phase recorded: the report's phase is read from it.
 				u.Phase = step.Phase
 			}
 			runs = append(runs, u)
 		}
 		s.Runs = append(s.Runs, runs...)
 		cur := runs[len(runs)-1]
-		// A first step that implements nothing gives a later fail no step before it to return to: the
-		// fail then runs its own step again, which keeps the first place's task owed, so it is owed there
-		// every time.
 		if t.At > 1 && runs[0].Given && (!line[0].Implements || r.IntN(2) == 0) {
 			owe(runs[0])
 		}
@@ -508,8 +447,6 @@ func (g *wfGen) issue(key string) workflow.State {
 					Head:  "h2"}})
 		}
 		if step := line[t.At-1]; step.Phase == workflow.Implementing && r.IntN(2) == 0 {
-			// The implementer's completion at h3 was taken while the pull request stood at another head,
-			// and held: a pull request event at h3 moves the task on.
 			s.Rows = append(s.Rows, workflow.Row{Task: id, Place: t.At, Role: step.Role, Claim: step.Claim, Commit: "h3",
 				Summary: "implemented", Record: "rec-impl-" + id, Version: 1, Report: `{"head":"h3"}`, Session: "s-impl"})
 		}
@@ -522,17 +459,11 @@ func (g *wfGen) issue(key string) workflow.State {
 	slices.SortFunc(s.Owed, func(x, y workflow.Owed) int { return cmp.Compare(x.Effect, y.Effect) })
 	s.LastEffect = last + core.EffectID(r.IntN(3))
 	if r.IntN(12) == 0 {
-		// The next ids pass the largest int64 and wrap, as Go's and the copy's Int64 do.
 		s.LastEffect = math.MaxInt64 - core.EffectID(r.IntN(3))
 	}
 	return s
 }
 
-// wfOnMain draws, on p, what the loader reads of work on main: issue LEG-6 (wfMergeIssue), whose task x
-// has passed or still runs, and for each task of every issue its own pull request and on-main facts.
-// Two tasks in three get a pull request open, merged (into another issue's branch one time in three) or
-// closed, at one of the heads; each task with a pull request names one of two repositories and numbers;
-// and one task in four has its passed head on main by another route (PassedHeadOnMain).
 func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 	gate := wfMergeIssue()
 	if p.IntN(2) == 0 {
@@ -558,10 +489,6 @@ func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 	return s
 }
 
-// wfMergeIssue is issue LEG-6, which attests, as the step comparison's one merge
-// (Faults/MergeTakenOffMain.lean): m, its one task that merges, needs x and waits at its merge's gate,
-// and x runs at its implementation step; the state holds x's own pull request, as the loader gives it
-// for x's event.
 func wfMergeIssue() workflow.State {
 	const key = "LEG-6"
 	claim := func(role string) string { return key + "/" + role }
@@ -631,10 +558,6 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 	return daemon.WorkflowCoreEvent(is.Issue, workflow.NewReport(g.at, g.report(is)))
 }
 
-// pullRequest is a pull request event of a task of is: most often at the commit its implementer's
-// held completion reports, so that it moves the task on, else at another head, open, merged or
-// closed, of the issue's own or not (another number). The core derives whether it is the task's own
-// from is.PullRequest, by Repo and Number (State.OwnsPullRequest).
 func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	r := g.r
 	task := is.Tasks[r.IntN(len(is.Tasks))].ID
@@ -655,7 +578,6 @@ func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	return workflow.NewPullRequest(g.at, workflow.PullRequestEvent{Task: task, PullRequest: pr, Tells: r.IntN(2) == 0})
 }
 
-// ref is an entry of the table, or now and then an identity it holds no entry of.
 func (g *wfGen) ref() (daemon.ID, *daemon.Entry) {
 	t := g.s.Table
 	if len(t.Entries) == 0 || g.r.IntN(6) == 0 {
@@ -665,8 +587,6 @@ func (g *wfGen) ref() (daemon.ID, *daemon.Entry) {
 	return e.ID, &e
 }
 
-// point is a point event of an entry near one of its points, most often its work point, moving runner
-// time on to it.
 func (g *wfGen) point() daemon.WorkflowEvent {
 	id, e := g.ref()
 	p := []daemon.Point{daemon.PointWork, daemon.PointWork, daemon.PointWork, daemon.PointAlert,
@@ -679,7 +599,6 @@ func (g *wfGen) point() daemon.WorkflowEvent {
 	return daemon.WorkflowTableEvent(daemon.PointEvent(g.at, id, p))
 }
 
-// unsent is a table event of a kind the runner does not send: the route answers it with nothing.
 func (g *wfGen) unsent() daemon.TableEvent {
 	id, _ := g.ref()
 	switch g.r.IntN(4) {
@@ -696,8 +615,6 @@ func (g *wfGen) unsent() daemon.TableEvent {
 	return daemon.OwnerCheckEvent(g.at, id)
 }
 
-// report is a report of a step of a task of is, most often the step the task stands at by its own
-// worker at its own entry, so that it is taken; one in five is broken in one field.
 func (g *wfGen) report(is workflow.State) workflow.Report {
 	r := g.r
 	t := is.Tasks[r.IntN(len(is.Tasks))]
@@ -754,10 +671,6 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 	return rep
 }
 
-// wfRules are what the fixed seeds must reach, as Go answers them: each way an effect of the core
-// reaches the table, each way a point event goes, each event the route refuses or holds no part for,
-// and the core's rules of work on main (wfOnMainReached). A rule no seed reaches is a route the copy is
-// not compared on.
 var wfRules = []string{
 	"open step makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
@@ -774,18 +687,11 @@ var wfRules = []string{
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
 }
 
-// wfStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
-// main or its passed head on main (the core's standsOnMain short of done).
 func wfStandingOnMain(t workflow.Task) bool {
 	return t.State == workflow.TaskPassed &&
 		(t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain)
 }
 
-// wfOnMainReached marks the rules of work on main that a core event of one issue reaches, from the
-// issue's state before and after it and the core's effects: a failure that names only work on main
-// refused; an input whose work stands on main kept where one whose work does not would move, a taken
-// failure naming it and leaving it as it was (revocable), or a task at its merge's gate moving on past
-// it while it stands undone (inputDone); and the merge already made taken at the merge's gate.
 func wfOnMainReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State,
 	effects []workflow.Effect) {
 	refused := ""
@@ -916,14 +822,6 @@ type wfSeedPlan struct {
 	plant    bool
 }
 
-// wfSeeds is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION name:
-// cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base from its
-// run's clock and a time to run for (a count, where one is given, reproduces such a run). A run
-// compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION together are
-// an error, as is a duration of zero or less: zero would read as no duration, and a negative one
-// would never end the run.
-// LEANCOMPARE_PLANT=1 compares the first seed against wfPlantedStep, so a run that plants it must
-// report that seed.
 func wfSeeds() (wfSeedPlan, error) {
 	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
 	plan := wfSeedPlan{base: wfSeedBase, count: wfSeedCount, fixed: !plant, plant: plant}
@@ -957,10 +855,6 @@ func wfSeeds() (wfSeedPlan, error) {
 	return plan, nil
 }
 
-// wfPlantedStep is daemon.StepWorkflow with one difference planted in its first answer: the first
-// issue's generation one past the step's (or an issue the step never holds, where it holds none),
-// which the copy never answers. It is the control of a run that sets LEANCOMPARE_PLANT=1: that run
-// must report the seed it planted it at, or the comparison could not see a difference.
 func wfPlantedStep() wfStepFunc {
 	planted := false
 	return func(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
@@ -1053,7 +947,6 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 		}
 	}
 	for seed := plan.base; !stop(); {
-		// wfSeedsPerBatch seeds share one hand-off to the Lean thread (leanlink.Batch).
 		leanlink.Batch("workflow seed comparisons", func() {
 			for i := 0; i < wfSeedsPerBatch && !stop(); i++ {
 				compareSeed(seed)
@@ -1064,8 +957,6 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	t.Logf("compared %d seeds from %d and the fixed cases: %d events agreed, in %s", seeds, plan.base, events,
 		time.Since(began))
-	// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
-	// fixed-seed test).
 	t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 	if !plan.fixed {
 		return
@@ -1114,10 +1005,6 @@ func FuzzWorkflowStepAgreesWithLean(f *testing.F) {
 	})
 }
 
-// wfFaultRun is the planted faults' events, under the default limits, from issue LEG-7 at its
-// implementing step with the implementer's task owed and its obligation in the table: the
-// implementer's report that moves task a on to testing (0), the tester's work point, at which its
-// owner is told (1), and the delivery of the tester's task, which closes its obligation (2).
 func wfFaultRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
 	start := wfOpened(l, wfAt(1, wfLine()))
@@ -1130,10 +1017,6 @@ func wfFaultRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) 
 	}
 }
 
-// wfRunAgainRun is an auditor's fail at the second of two steps neither of which implements, with
-// the first step's task still owed and its obligation in the table: the fail has no step of the type
-// implementation before it, so the auditor's step runs again, which supersedes only its own place's
-// task, and the first step's obligation stays in the table.
 func wfRunAgainRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
 	issue := wfAt(2, []workflow.LineStep{{Phase: workflow.StepPhase, Role: "builder", Claim: wfClaim("builder")},
@@ -1147,7 +1030,6 @@ func wfRunAgainRun() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEven
 	}
 }
 
-// wfDeliveryKeepsEntry is a faulted Go step: a delivery's close does not reach the table.
 func wfDeliveryKeepsEntry(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	next, effects := daemon.StepWorkflow(l, s, e)
 	if e.Part == daemon.PartWorkflow && e.Workflow.Kind == workflow.EventDelivered {
@@ -1163,8 +1045,6 @@ func wfNonNil[T any](xs []T) []T {
 	return xs
 }
 
-// wfEmptyForNil answers an empty list wherever Go answers nil: the encoding writes both alike, so the
-// comparison must pass it.
 func wfEmptyForNil(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	next, effects := daemon.StepWorkflow(l, s, e)
 	next.Table.Entries, next.Table.Highest = wfNonNil(next.Table.Entries), wfNonNil(next.Table.Highest)
@@ -1180,9 +1060,6 @@ func wfEmptyForNil(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEve
 	return next, wfNonNil(effects)
 }
 
-// wfRevokeIgnoresOnMain is the routed step with a revoke that reads no onMain: at a failing report of an
-// issue it answers as if the work of the reporter and of each task the failure names were off main, and
-// its answer keeps those tasks' on-main facts as they were.
 func wfRevokeIgnoresOnMain(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	rep := e.Workflow.Report
 	i := slices.IndexFunc(s.Issues, func(is workflow.State) bool { return is.Issue == e.Issue })
@@ -1225,9 +1102,6 @@ func wfRevokeIgnoresOnMain(l daemon.Limits, s daemon.WorkflowState, e daemon.Wor
 	return next, effects
 }
 
-// wfFaultAt is the first event of a run at which step answers otherwise than the routed step, each from
-// the state the routed step left and compared by their encodings, or -1; sent says whether step's answer
-// there sends back a task the routed step keeps: at an earlier place or a higher pass.
 func wfFaultAt(step wfStepFunc, l daemon.Limits, start daemon.WorkflowState, evs []daemon.WorkflowEvent) (at int, sent bool) {
 	s := start
 	for i, e := range evs {
@@ -1314,9 +1188,6 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 			}
 		}
 	})
-	// A revoke that reads no onMain sends merged work back. A fixed seed must meet it: the comparison with
-	// the routed step agrees on the seed, and the comparison with the fault fails at the first event at
-	// which the fault answers otherwise, an event at which it sends back work the routed step keeps.
 	t.Run("go_revoke_ignores_on_main", func(t *testing.T) {
 		t.Parallel()
 		for i := range uint64(wfSeedCount) {

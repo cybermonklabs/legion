@@ -30,17 +30,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// waitAcceptWalk is one walk of this file: the walk of the retro beside the merge
-// (retroWaitWalk), its issue in merging, the retro's agent idle in the retro beside the merge, and
-// the merger idle in its merge step once it has worked the task it was given.
 type waitAcceptWalk struct {
 	*retroWaitWalk
 	merger *stepClaimant
 }
 
-// newWaitAcceptWalk is newRetroWaitWalk (its rig, test clock, outbox sweep, record of every outbox
-// row written, and walk to the retro's agent taking the retro beside the merge), with the retro's
-// agent's turn ended and the merger's task taken in a turn it ends.
 func newWaitAcceptWalk(t *testing.T) *waitAcceptWalk {
 	t.Helper()
 	w := newRetroWaitWalk(t)
@@ -53,8 +47,6 @@ func newWaitAcceptWalk(t *testing.T) *waitAcceptWalk {
 	return &waitAcceptWalk{retroWaitWalk: w, merger: merger}
 }
 
-// declares is c's declaration of a wait on waitingOn until wakeAt through POST
-// /legion/v1/claims/wait, which must answer 200 with the wait it recorded.
 func (w *waitAcceptWalk) declares(c *stepClaimant, waitingOn string, wakeAt time.Time) api.WaitView {
 	t := w.r.t
 	t.Helper()
@@ -70,8 +62,6 @@ func (w *waitAcceptWalk) declares(c *stepClaimant, waitingOn string, wakeAt time
 	return *answer.Wait
 }
 
-// news is c's report through POST /legion/v1/claims/wait-news that news reached its session about
-// its wait id, which must answer 200.
 func (w *waitAcceptWalk) news(c *stepClaimant, id string) api.WaitNewsResponse {
 	t := w.r.t
 	t.Helper()
@@ -87,7 +77,6 @@ func (w *waitAcceptWalk) news(c *stepClaimant, id string) api.WaitNewsResponse {
 	return answer
 }
 
-// owedWait is the standing wait c's owed answer names (POST /legion/v1/claims/owed), nil for none.
 func (w *waitAcceptWalk) owedWait(c *stepClaimant) *api.WaitView {
 	t := w.r.t
 	t.Helper()
@@ -103,8 +92,6 @@ func (w *waitAcceptWalk) owedWait(c *stepClaimant) *api.WaitView {
 	return told.Wait
 }
 
-// storedAcceptWait is the run of the walk's issue that holds a declared wait, as step_starts holds
-// it, and the wait's own fields.
 type storedAcceptWait struct {
 	kind, claim, mark  string
 	wakeAt, declaredAt time.Time
@@ -113,7 +100,6 @@ type storedAcceptWait struct {
 	cause, by          string
 }
 
-// stored is the run of the walk's issue whose declared wait is id.
 func (w *waitAcceptWalk) stored(id string) storedAcceptWait {
 	t := w.r.t
 	t.Helper()
@@ -128,9 +114,6 @@ func (w *waitAcceptWalk) stored(id string) storedAcceptWait {
 	return s
 }
 
-// seed writes the wait id on c's open run as the declaration writes it (workflow's waitDeclared):
-// declared now on the test clock in c's session, taking the entry its run took, and its timer
-// (wait_due) due at wakeAt.
 func (w *waitAcceptWalk) seed(c *stepClaimant, id string, wakeAt time.Time) {
 	t := w.r.t
 	t.Helper()
@@ -157,7 +140,6 @@ func (w *waitAcceptWalk) seed(c *stepClaimant, id string, wakeAt time.Time) {
 	}
 }
 
-// timerWrittenDue is when the route or the seed wrote wait id's one timer due.
 func (w *waitAcceptWalk) timerWrittenDue(id string) time.Time {
 	t := w.r.t
 	t.Helper()
@@ -174,8 +156,6 @@ func (w *waitAcceptWalk) timerWrittenDue(id string) time.Time {
 	return *due
 }
 
-// parkTimer moves wait id's queued timer a day on, so the outbox, which lists rows by the wall
-// clock, runs it only when the walk brings it due (runTimer). It must still be queued.
 func (w *waitAcceptWalk) parkTimer(id string) {
 	t := w.r.t
 	t.Helper()
@@ -186,9 +166,6 @@ func (w *waitAcceptWalk) parkTimer(id string) {
 	}
 }
 
-// runTimer sets the test clock to at and brings wait id's queued timer due on the wall clock, so
-// the outbox runs it at its next sweep with the workflow reading at (the clock moves on with the
-// wall clock from there, within the sweep).
 func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
 	t := w.r.t
 	t.Helper()
@@ -200,11 +177,8 @@ func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
 	}
 }
 
-// waitTimeText is the line the task of the time of wait id opens with (workflow's waitDue).
 func waitTimeText(id string) string { return "The time of your wait " + id + " came." }
 
-// sentTimeTask drains the prompts c's pane holds and answers whether one of them is the task of
-// the time of wait id.
 func sentTimeTask(c *stepClaimant, id string) bool {
 	sent := false
 	for {
@@ -217,8 +191,6 @@ func sentTimeTask(c *stepClaimant, id string) bool {
 	}
 }
 
-// requireStands fails the test unless c's wait id stands after what happened: on c's run with no
-// end, in c's owed answer, and with no start of its time written and no task of it sent.
 func (w *waitAcceptWalk) requireStands(c *stepClaimant, id, after string) {
 	t := w.r.t
 	t.Helper()
@@ -236,10 +208,6 @@ func (w *waitAcceptWalk) requireStands(c *stepClaimant, id, after string) {
 	}
 }
 
-// timeComes waits for wait id to end because its time came, by its timer, and for its time's one
-// start, which reaches c's claim with the wait's next check, and brings that start due on the wall
-// clock: the workflow wrote it due on the test clock (retroWaitWalk.startComesDue). c's pane must
-// then be sent the task of that next check, and c's owed answer names no wait.
 func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	t := w.r.t
 	t.Helper()

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedRuleSuspendedOwner records the phase owner of issue as a claim the daemon's own rule
-// suspended, the one state the boot's resume acts on (booted).
 func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, issue string, role claim.Role) {
 	t.Helper()
 	token, err := claim.NewToken(project, issue, role)
@@ -60,7 +58,6 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
-	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
@@ -187,7 +184,6 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 					want = append(want, resumed{token: token, task: task})
 				}
 			}
-			// This suspended role-level claim works neither task.
 			seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			var got []resumed

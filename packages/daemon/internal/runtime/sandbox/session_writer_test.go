@@ -18,14 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// storeRuntime is the runtime of goldenOptions under the session store store, with edits applied.
 func storeRuntime(t *testing.T, store ompsessions.Store, edits ...func(*Options)) *Runtime {
 	t.Helper()
 	return sandboxRuntime(t, SandboxConfig{}, append([]func(*Options){func(o *Options) { o.SessionStore = store }}, edits...)...)
 }
 
-// projectedTokens are the volumes of pod that project a ServiceAccount token, by the token's
-// audience.
 func projectedTokens(pod corev1.PodSpec) map[string][]string {
 	tokens := map[string][]string{}
 	for _, volume := range pod.Volumes {
@@ -41,8 +38,6 @@ func projectedTokens(pod corev1.PodSpec) map[string][]string {
 	return tokens
 }
 
-// mountsNamed are the mounts of the volume called name in every container of pod, init containers
-// included, each as `<container> <path>`, with ` read-only` after a read-only one.
 func mountsNamed(pod corev1.PodSpec, name string) []string {
 	var mounted []string
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -60,9 +55,6 @@ func mountsNamed(pod corev1.PodSpec, name string) []string {
 	return mounted
 }
 
-// checkNoSessionWriter fails the test when pod carries any part of the session writer token: its
-// volume, a projected token of testWriterAudience, a mount of it or at or under SessionWriterDir in
-// any container, or the writer audience flag on any container's command.
 func checkNoSessionWriter(t *testing.T, pod corev1.PodSpec) {
 	t.Helper()
 	for _, volume := range pod.Volumes {

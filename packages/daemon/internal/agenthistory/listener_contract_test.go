@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// listenerWritesFixture holds the three requests the mirror makes of the Envoy listener's Legion
-// agent registry. This test pins what the daemon sends; the listener's own
-// TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux replays the same file against the real
-// listener mux over real NATS, so the two modules' sides of the contract are one file and neither
-// can move alone. The path reaches into packages/envoy, which the daemon module already requires
-// at that place (the `replace github.com/sjawhar/envoy => ../envoy` in go.mod).
 const listenerWritesFixture = "../../../envoy/cmd/listener/testdata/legion-daemon-writes.json"
 
-// listenerWrite is one request of the fixture: the route it belongs to, for a reader, and the
-// request itself.
 type listenerWrite struct {
 	Route  string          `json:"route"`
 	Method string          `json:"method"`
@@ -32,7 +24,6 @@ type listenerWrite struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// recordingListener answers every registry write 200 and records it.
 type recordingListener struct {
 	*httptest.Server
 	writes []listenerWrite

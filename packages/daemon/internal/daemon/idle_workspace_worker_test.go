@@ -41,11 +41,8 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 		{"close", leftPodCloseRows},
 	} {
 		for _, test := range []struct {
-			name string
-			// role is the role key a's claim holds, "" where it is not live.
-			role claim.Role
-			// wantRole and wantNamed are the check's role and the claim it names, and want the claim
-			// those read back as (record.ClaimOrOwn).
+			name      string
+			role      claim.Role
 			wantRole  claim.Role
 			wantNamed claim.Token
 			want      claim.Token

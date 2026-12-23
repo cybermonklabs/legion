@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestsByRepositoryVersion is the version of the migration that keys each pull request by
-// its repository and its number, so a test can migrate through everything before it whatever lands
-// beside it.
 const pullRequestsByRepositoryVersion = 20261204192929
 
-// pullRequestsByRepositoryRelease names the release whose way back the header of
-// pullRequestsByRepositoryVersion carries, as a failure to read that block names it.
 const pullRequestsByRepositoryRelease = "the pull requests by repository and number"
 
-// pullRequestKeys is each key and each index of pull_requests and pull_request_settled_heads, as
-// its table, its name and its definition, in that order.
 const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
 	from pg_constraint k where k.conrelid in ('public.pull_requests'::regclass, 'public.pull_request_settled_heads'::regclass)
 	and k.contype in ('p', 'f', 'u')

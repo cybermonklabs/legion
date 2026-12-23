@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// bloblessPush is a push from a blobless clone (bloblessClone) of one commit that adds heldLine to
-// notes.md, which holds parent in the commit's parent; the clone's promisor, origin, also the
-// push's destination, holds that parent. The clone lacks the parent's notes.md, so the read of the
-// line the commit adds asks git for it, and git fetches it from origin (Guard.fileLines). It also
-// answers that blob.
 func bloblessPush(t *testing.T, parent string) (fixturegit.Runner, PushRequest, string) {
 	t.Helper()
 	fixture, repo, promisor, base, parentFile := bloblessClone(t, parent)
@@ -29,8 +24,6 @@ func bloblessPush(t *testing.T, parent string) (fixturegit.Runner, PushRequest, 
 	return fixture, mainPush(repo, base, head, "origin", promisor), parentFile
 }
 
-// bloblessClone is repo, a blobless clone, holding no blob at all, of promisor, whose main is one
-// commit, base, of notes.md holding parent. The clone lacks that file, parentFile.
 func bloblessClone(t *testing.T, parent string) (fixture fixturegit.Runner, repo, promisor, base, parentFile string) {
 	t.Helper()
 	root := t.TempDir()
@@ -52,8 +45,6 @@ func bloblessClone(t *testing.T, parent string) (fixture fixturegit.Runner, repo
 	return fixture, repo, promisor, base, parentFile
 }
 
-// commitOver is a commit in repo over base whose tree is one file, name, holding text. It is made
-// without a checkout, which would fetch base's files.
 func commitOver(t *testing.T, fixture fixturegit.Runner, repo, base, name, text, message string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), name)
@@ -65,15 +56,11 @@ func commitOver(t *testing.T, fixture fixturegit.Runner, repo, base, name, text,
 	return fixture.Run(repo, "git", "commit-tree", tree, "-p", base, "-m", message)
 }
 
-// lacks is whether the repository in dir lacks object, read without the lazy fetch that would take
-// it from a promisor (fetchesNothing).
 func lacks(fixture fixturegit.Runner, dir, object string) bool {
 	_, err := fixture.With(fetchesNothing...).Try(dir, "git", "cat-file", "-e", object)
 	return err != nil
 }
 
-// promisorThrough points the clone in dir at bin/upload-pack as its promisor's upload-pack, a
-// script of body.
 func promisorThrough(t *testing.T, fixture fixturegit.Runner, dir, body string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -81,8 +68,6 @@ func promisorThrough(t *testing.T, fixture fixturegit.Runner, dir, body string) 
 	fixture.Run(dir, "git", "config", "remote.origin.uploadpack", shQuote(filepath.Join(bin, "upload-pack")))
 }
 
-// recordingPromisor points the clone in dir at an upload-pack that adds a line to the file it
-// answers for each call, then runs the real one (uploadPack).
 func recordingPromisor(t *testing.T, fixture fixturegit.Runner, dir string) string {
 	t.Helper()
 	log := filepath.Join(t.TempDir(), "upload-pack.log")
@@ -90,7 +75,6 @@ func recordingPromisor(t *testing.T, fixture fixturegit.Runner, dir string) stri
 	return log
 }
 
-// uploadPack is the real git-upload-pack beside the fixture's git, as git in dir finds it.
 func uploadPack(fixture fixturegit.Runner, dir string) string {
 	return filepath.Join(fixture.Run(dir, "git", "--exec-path"), "git-upload-pack")
 }
@@ -212,12 +196,10 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 	t.Parallel()
 	const stall, margin = 30 * time.Second, 15 * time.Second
 	for _, row := range []struct {
-		name string
-		// failsFirst is whether the promisor fails its first call, the batch fetch, at once.
+		name       string
 		failsFirst bool
-		// read is what the stall names after its own sentence, up to the stopped git's time.
-		read  func(req PushRequest) string
-		check bool
+		read       func(req PushRequest) string
+		check      bool
 	}{
 		{name: "the batch fetch", read: func(PushRequest) string { return "from origin: git fetch ran " }},
 		{name: "the read of the records", failsFirst: true, check: true, read: func(req PushRequest) string {
@@ -227,9 +209,6 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fixture, req, _ := bloblessPush(t, "one\n")
-			// The stand-in takes git's connection and answers nothing, reading none of git's
-			// request, as a promisor whose server hangs; its sleep is in the process group of the
-			// git the guard started, which a stop must end.
 			dir := t.TempDir()
 			pids, called, checked := filepath.Join(dir, "sleep"), filepath.Join(dir, "called"), filepath.Join(dir, "checked")
 			hangs := "sleep 86400 &\necho $! >" + shQuote(pids) + "\nwait\n"

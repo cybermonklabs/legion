@@ -288,20 +288,14 @@ func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	}
 }
 
-// cannotRead is the error a role's connection answers a workspace read with where its shim was
-// built before the read, as internal/stream's Conn.WorkspaceWork answers it: an error that is
-// runtime.ErrShimCannotReadWorkspace and carries Oh My Pi's words (runtime.RefusalReason).
 type cannotRead struct{ reason string }
 
 func (e cannotRead) Error() string         { return "worker-stream: refused workspace-work: " + e.reason }
 func (e cannotRead) RefusalReason() string { return e.reason }
 func (e cannotRead) Is(target error) bool  { return target == runtime.ErrShimCannotReadWorkspace }
 
-// unknownCommand is Oh My Pi's words for the workspace read a shim built before it sent on.
 const unknownCommand = "Unknown command: workspace-work"
 
-// recordClaims has the rig's store hold a claim of testTree for each of locs, with the role its
-// token names, each recording its process at that locator.
 func recordClaims(t *testing.T, g *rig, locs ...runtime.Locator) {
 	t.Helper()
 	claims := make([]supervise.Claim, 0, len(locs))
@@ -317,7 +311,6 @@ func recordClaims(t *testing.T, g *rig, locs ...runtime.Locator) {
 	g.store.claims = claims
 }
 
-// launcherReads is each workspace read the rig's fake launcher of token was sent.
 func launcherReads(g *rig, token claim.Token) []shimwire.WorkspaceWork {
 	var reads []shimwire.WorkspaceWork
 	for _, frame := range g.sent(token) {

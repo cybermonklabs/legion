@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// answerToolCallsToolVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const answerToolCallsToolVersion = 20261202073004
 
 // 20261202073004 gives answer_tool_calls the tool each call ran with: a gh call recorded before

@@ -65,12 +65,6 @@ const (
 	UnnamedEntriesKey = "unnamed_entries"
 )
 
-// cutValue is value as a record carries it, and how many bytes of what the URL rule left of it
-// the record does not carry: the first LineKept bytes of that text once the rule has read value
-// whole, the end moved back to the start of the character the bound falls inside (redact.Head),
-// and 0 where that text is within the bound. The count is of the rule's text, not of value: the
-// rule can make a value longer (a URL's userinfo becomes redact.URLWithCredentials), so a count
-// against value could be none, or less than none, for a value the record does not carry whole.
 func cutValue(value string) (string, int) {
 	return redact.Head(value, LineKept)
 }

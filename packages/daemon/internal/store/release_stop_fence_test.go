@@ -20,22 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The store's side of the stop fence: a write that authorizes an act that takes an issue's pod
-// reads the stops of the project's pauses in its own transaction (PauseStopFence), so a stop whose
-// record committed after the daemon's last read of the stops and before the write is read by it.
-// The writes are a release's commit (CommitIssueRelease) and a replacement's record
-// (RecordPodReplacement). The stops here are the tester's, as a pause's stop transaction records
-// them (recordStopIn), of an ended pause of LEGION; the act takes pod-a.
-
-// fencedPod is the pod each act here takes, and fencedOtherPod another pod of the issue.
 const fencedPod, fencedOtherPod = "pod-a", "pod-b"
 
-// fencedTester is the root issue's tester, which the stops here stop.
 var fencedTester = PauseStopClaim{Claim: "legion-legion-legion-208-tester", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleTester}
 
-// committableRelease is a release of the root's pod whose two role stops have run, so its
-// teardown's commit acts unless something cancels it. It answers the release as the teardown names
-// it.
 func committableRelease(t *testing.T, st *Store) IssueReleased {
 	t.Helper()
 	openRunningTree(t, st)
@@ -47,9 +35,6 @@ func committableRelease(t *testing.T, st *Store) IssueReleased {
 	return IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last}
 }
 
-// endedPauseOf pauses project, a Dispatch key, and ends the pause a minute later, so a stop of it
-// is recorded as the stop transaction records a stop that commits after its pause ended. It answers
-// the pause.
 func endedPauseOf(t *testing.T, st *Store, project string) Pause {
 	t.Helper()
 	pause, _ := pauseProject(t, st, project, pausedAt)
@@ -57,7 +42,6 @@ func endedPauseOf(t *testing.T, st *Store, project string) Pause {
 	return pause
 }
 
-// releaseCommitted is whether the root's release mark is committed (issue_releases.committed).
 func releaseCommitted(t *testing.T, st *Store) bool {
 	t.Helper()
 	var committed bool
@@ -68,9 +52,6 @@ func releaseCommitted(t *testing.T, st *Store) bool {
 	return committed
 }
 
-// fenceCase is one stop the store holds before the act's write, and the fence the write carries:
-// stop records it, and refused is whether the write refuses its act. A replacement's record
-// carries the fence's AllHeadsClean alone, since its fence's Pod is the pod its act takes.
 type fenceCase struct {
 	name    string
 	stop    func(t *testing.T, st *Store)
@@ -78,8 +59,6 @@ type fenceCase struct {
 	refused bool
 }
 
-// testerStopIn records an ended pause of project's stop of the tester in pod, "" for a stop that
-// names no pod (NULL).
 func testerStopIn(project, pod string) func(t *testing.T, st *Store) {
 	return func(t *testing.T, st *Store) {
 		t.Helper()
@@ -91,10 +70,6 @@ func testerStopIn(project, pod string) func(t *testing.T, st *Store) {
 	}
 }
 
-// fenceCases are the stops a fence reads and the one it reads no stop over: a stop that names the
-// act's pod, or names no pod yet, refuses an act over any read but the clean read of every head; a
-// stop of another pod, a stop of another project's pause and a stop that ended taken over refuse
-// nothing; and the clean read of every head lets the act go over a stop of its pod.
 var fenceCases = []fenceCase{
 	{name: "a stop of the pod", stop: testerStopIn("LEGION", fencedPod), fence: PauseStopFence{Pod: fencedPod}, refused: true},
 	{name: "a stop that names no pod", stop: testerStopIn("LEGION", ""), fence: PauseStopFence{Pod: fencedPod}, refused: true},
@@ -131,11 +106,6 @@ func TestTheCommitOfAReleaseReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 	}
 }
 
-// owedFenceCases are the stops the claims' machines owe the store, with no row of them in the
-// store, as the teardown hands them to its commit (PauseStopFence.Owed): an owed stop that names
-// the act's pod, or names no pod, refuses the act over any read but the clean read of every head,
-// as a stopped row does; an owed stop of another pod refuses nothing; and the clean read of every
-// head lets the act go over an owed stop of its pod.
 var owedFenceCases = []fenceCase{
 	{name: "an owed stop of the pod", stop: func(*testing.T, *Store) {},
 		fence: PauseStopFence{Pod: fencedPod, Owed: pods.PauseStopPods{}.With(fencedPod)}, refused: true},
@@ -163,9 +133,6 @@ func TestTheCommitOfAReleaseReadsTheStopsTheClaimsMachinesOweAsItReadsAStoppedRo
 	}
 }
 
-// wantCommitFenced holds the teardown's commit of committableRelease, over tc's stop and with tc's
-// fence, to tc's answer: refused, a cancel for ReleaseCausePauseStopped that commits nothing and
-// leaves a mark the cancel then clears; otherwise an act that commits the release.
 func wantCommitFenced(t *testing.T, tc fenceCase) {
 	t.Helper()
 	st := migratedStore(t)
@@ -226,18 +193,12 @@ func TestAReplacementsRecordReadsEveryStopThatCommittedBeforeIt(t *testing.T) {
 	}
 }
 
-// stopTx is a pause's stop transaction of the tester on a connection of its own, which the test
-// drives one step at a time in the order the daemon's stop transaction takes its locks
-// (internal/daemon's projectPause.stopTx): the issue's release mark for share, then the issue's
-// pause lock, then the stop's row.
 type stopTx struct {
 	t  *testing.T
 	st *Store
 	tx pgx.Tx
 }
 
-// beginStop opens a stop transaction on a connection of its own; the test's cleanup rolls back
-// whatever it did not commit.
 func beginStop(t *testing.T, st *Store) *stopTx {
 	t.Helper()
 	ctx := context.Background()
@@ -249,8 +210,6 @@ func beginStop(t *testing.T, st *Store) *stopTx {
 	return &stopTx{t: t, st: st, tx: tx}
 }
 
-// lockMark takes the issue's release mark for share, as the stop transaction takes it first
-// (PodRecords.LockReleaseMark).
 func (s *stopTx) lockMark() {
 	s.t.Helper()
 	if err := podRecords(s.t, s.st).LockReleaseMark(context.Background(), s.tx, rootIssue); err != nil {
@@ -258,14 +217,10 @@ func (s *stopTx) lockMark() {
 	}
 }
 
-// lockIssue takes the issue's pause lock (LockIssueForPause), as the stop transaction takes it
-// after the mark, and answers its error, which a lock that closes a cycle with another
-// transaction gets from PostgreSQL's deadlock check (40P01).
 func (s *stopTx) lockIssue() error {
 	return LockIssueForPause(context.Background(), s.tx, rootIssue)
 }
 
-// recordIn writes pause's stop of the tester in pod (RecordPauseStopTx) and commits.
 func (s *stopTx) recordIn(pause Pause, pod string) {
 	s.t.Helper()
 	ctx := context.Background()
@@ -277,7 +232,6 @@ func (s *stopTx) recordIn(pause Pause, pod string) {
 	}
 }
 
-// lockWaiters is how many sessions of st's database wait on a lock (lockwaittest.Waiting).
 func lockWaiters(t *testing.T, st *Store) int {
 	t.Helper()
 	var waiting int
@@ -288,13 +242,11 @@ func lockWaiters(t *testing.T, st *Store) int {
 	return waiting
 }
 
-// awaitLockWaiters waits until n sessions of st's database wait on a lock.
 func awaitLockWaiters(t *testing.T, st *Store, n int, what string) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("%d sessions to wait on a lock: %s", n, what), func() bool { return lockWaiters(t, st) >= n })
 }
 
-// commitResult is what a commit run on a goroutine of its own answered.
 type commitResult struct {
 	decision ReleaseDecision
 	err      error
@@ -365,7 +317,6 @@ func TestAStopThatComesAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 		decision, err := st.CommitIssueRelease(ctx, "legion", release, PauseStopFence{Pod: fencedPod}, record.OutOfWorkflow)
 		committed <- commitResult{decision, err}
 	}()
-	// The commit, holding the release mark, waits on the issue's pause lock the ready holds.
 	awaitLockWait(t, st)
 	stop, records := beginStop(t, st), podRecords(t, st)
 	stopped := make(chan error, 1)

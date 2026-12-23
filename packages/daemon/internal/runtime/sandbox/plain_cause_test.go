@@ -1,12 +1,5 @@
 package sandbox
 
-// What the runtime reads of the cause of a death of the pod's own memory or disk use
-// (runtime.Observation.Cause): the memory limit of a `roles` container the kubelet ended
-// OOMKilled, the container, use and request a node-pressure eviction's message names over its
-// memory or its ephemeral-storage request, and the disk limit of an eviction for the pod's own
-// disk. Each number is read where the end is, so the claims of the pod carry it whether or not the
-// pod is still in the store when they are checked.
-
 import (
 	"testing"
 
@@ -19,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rolesReservation is the reservation the plain-cause tests' pod holds its `roles` container to:
-// 19Gi of memory over an 8Gi request, and 80Gi of disk over a 6Gi request.
 func rolesReservation() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("6Gi")},
@@ -28,8 +19,6 @@ func rolesReservation() corev1.ResourceRequirements {
 	}
 }
 
-// reservedIssuePod is runningIssuePod with the pod's spec holding its `roles` container to
-// reservation, which is where the runtime reads a limit the kubelet's own words do not give.
 func reservedIssuePod(t *testing.T, reservation corev1.ResourceRequirements) *rig {
 	t.Helper()
 	labels := claimLabels(claim.RoleTester)
@@ -39,14 +28,11 @@ func reservedIssuePod(t *testing.T, reservation corev1.ResourceRequirements) *ri
 	return newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController())
 }
 
-// bytesOf is quantity in bytes, as the cause carries it.
 func bytesOf(quantity string) int64 {
 	q := resource.MustParse(quantity)
 	return q.Value()
 }
 
-// leaveTheStore deletes the tester's pod and waits for the pod store to drop it, as the
-// Agent Sandbox controller's delete of a failed pod does before a claim of it is checked.
 func (g *rig) leaveTheStore() {
 	g.t.Helper()
 	name := SandboxName(workerToken)
@@ -135,10 +121,6 @@ func TestPGDiskADiskLimitEvictionCarriesWhetherTheLimitCountedTheTestDatabase(t 
 	})
 }
 
-// selfEviction is one `Evicted` end with no DisruptionTarget condition of the tester's pod: the
-// kubelet's message, the volumes the pod's spec holds beside the one every pod of the rig has
-// (podObject), the cause the pod's death carries and, where the case names them, the words the
-// end's record holds.
 type selfEviction struct {
 	name, message string
 	volumes       []corev1.Volume
@@ -146,9 +128,6 @@ type selfEviction struct {
 	words         string
 }
 
-// checkSelfEvictions ends the tester's pod of a reservedIssuePod as each case says and checks that
-// its end is read in the case's words where it names them, and that its claim observes it Gone,
-// read neither way, with the case's cause, the pod gone from the store or not.
 func checkSelfEvictions(t *testing.T, cases []selfEviction) {
 	t.Helper()
 	for _, tc := range cases {
@@ -240,19 +219,10 @@ func TestPlainCauseAnOOMKilledRolesContainerCarriesItsMemoryLimit(t *testing.T) 
 	})
 }
 
-// lowOnMemory is the start of the message the kubelet's eviction manager writes on a pod it evicts
-// for node memory pressure: upstream's nodeLowMessageFmt and thresholdMetMessageFmt, each sentence
-// ending in a space, which a sentence per container of the pod over its request follows.
 const lowOnMemory = "The node was low on resource: memory. Threshold quantity: 100Mi, available: 59860Ki. "
 
-// lowOnDisk is the start of the message the kubelet's eviction manager writes on a pod it evicts
-// for node disk pressure, built as lowOnMemory is: upstream's nodeLowMessageFmt for
-// ephemeral-storage and thresholdMetMessageFmt, each sentence ending in a space.
 const lowOnDisk = "The node was low on resource: ephemeral-storage. Threshold quantity: 10Gi, available: 3Gi. "
 
-// rolesOverMemoryRequest and rolesOverDiskRequest are the sentences of upstream's
-// containerMessageFmt that follow lowOnMemory and lowOnDisk for this pod's `roles` container over
-// its 8Gi memory request and over its 6Gi ephemeral-storage request (rolesReservation).
 const (
 	rolesOverMemoryRequest = "Container roles was using 9437188Ki, request is 8Gi, has larger consumption of memory. "
 	rolesOverDiskRequest   = "Container roles was using 7Gi, request is 6Gi, has larger consumption of ephemeral-storage. "

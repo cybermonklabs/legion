@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// standInBacklog is a GitHub backlog the start read waits on (githubBacklog): the stream's last
-// sequence is last, and the consumer reads caught up from the read after behind reads, with waiting
-// messages before that; behind < 0 never catches up. throughs is each sequence it was read against.
 type standInBacklog struct {
 	last     int64
 	behind   int
@@ -44,10 +41,6 @@ func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intak
 	return intake.GitHubCatchUp{Waiting: b.waiting}, nil
 }
 
-// startAfterBacklog runs the start read once over CAPTURE-1's #86, which GitHub answers closed
-// while the record holds it open, and CAPTURE-2's #87, which GitHub answers as recorded, with
-// backlog as the GitHub backlog the read waits on for at most bound. It answers the start's log and
-// whether GitHub was asked for a pull request while caught said the backlog was not caught up.
 func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*syncBuffer, bool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -130,7 +123,6 @@ func TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead(t *testing.T) {
 	assertBacklogLines(t, logs, false)
 }
 
-// unreadableStream is a GitHub backlog whose stream's last sequence cannot be read.
 type unreadableStream struct{}
 
 func (unreadableStream) DispatchTarget(context.Context) (int64, error) {
@@ -141,8 +133,6 @@ func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCat
 	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after DispatchTarget answered")
 }
 
-// assertBacklogLines fails unless logs hold one recovered_by_boot_read line, of #86's state, and
-// one boot_read_summary line, each saying backlog_caught_up caughtUp.
 func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
 	t.Helper()
 	recovered := loggedMessages(t, logs.String(), "recovered_by_boot_read")

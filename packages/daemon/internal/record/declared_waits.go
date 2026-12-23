@@ -20,15 +20,6 @@ func (w StartedWait) Waits() bool {
 	return len(w.Issues) > 0 || w.WaitingOn != ""
 }
 
-// readDeclaredWaits is the two declared-wait facts of one admission pass over issues
-// (LineFacts.DeclaredWaits, LineFacts.DeclaredWaitReturns). The declarations with no recorded end
-// are one read of the project's (Store.WaitingRuns), each judged by WaitEndCause, since an end the
-// fact's own transaction caused is recorded only when the fact settles (workflow's
-// WaitReconciler); an issue keeps the first declaration of its own that stands. The returns are
-// read only where an issue a wait released has no standing declaration, from the latest runs of
-// those issues (Store.Runs): one whose declaration at the issue's generation ended at or after
-// the release, or has no recorded end and no longer stands, returns from that wait. An issue
-// that is not among issues reads neither.
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue,
 ) (map[string]RunWait, map[string]struct{}, error) {
 	byKey := make(map[string]Issue, len(issues))

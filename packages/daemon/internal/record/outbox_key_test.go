@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// outboxKeyCreatedAt is a row's created_at as a key names it: in a zone other than UTC and with
-// nanoseconds Postgres would not keep, so the key is seen to hold the instant in microseconds
-// since the epoch and nothing of the zone.
 var outboxKeyCreatedAt = time.Date(2026, 12, 19, 8, 30, 0, 123456789, time.FixedZone("UTC+1", 3600))
 
 // The key a row goes out under names the row's id and its created_at, in integer microseconds

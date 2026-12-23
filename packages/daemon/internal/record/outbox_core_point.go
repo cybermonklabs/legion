@@ -27,8 +27,6 @@ type CorePoint struct {
 
 func (CorePoint) OutboxKind() OutboxKind { return OutboxKindCorePoint }
 
-// validate is the row's own check, which validateOutboxPayload runs: the core, the project, a
-// positive identity, a due time, the whole obligation, and one of the three points.
 func (p CorePoint) validate() error {
 	if p.Core == "" || p.Project == "" || p.ID <= 0 || p.Due < 0 {
 		return fmt.Errorf("a core point requires its core, its project, a positive id and a due time at or after 0")

@@ -15,15 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// endedWorkLine is the one line a let-go that records what it ended writes (recordEnd).
 const endedWorkLine = "supervise: the relaunch ended work the agent had running"
 
-// The statements of the sentence a relaunched process is told of its let-go (relaunchSentence):
-// whether it cut a turn off — no turn; a turn the agent was in; and the turn of the task it holds
-// — and what of its background work ended: the kind the record names; that the daemon has no
-// report of the turn, and so that its subagents and jobs are gone; that every other one is gone
-// too, where the record names none; and that the turn's subagents and jobs are gone, where the
-// record holds a report of it.
 const (
 	saysNoTurn             = "You were not in a turn then."
 	saysTurnCut            = "The turn you were in was interrupted."
@@ -35,9 +28,6 @@ const (
 	saysTurnGone           = "The subagents and background jobs of that turn are gone."
 )
 
-// reportActivity is the claim's process reporting what it is doing, through the store's own write
-// onto the launch it runs now (memStore.reportActivity, store's PutClaimActivity): background work
-// of the kinds named, or none running when it names none.
 func (h *harness) reportActivity(kinds ...string) {
 	h.t.Helper()
 	report := ActivityReport{At: h.clock.Now(), Background: len(kinds) > 0, Kinds: kinds}
@@ -46,8 +36,6 @@ func (h *harness) reportActivity(kinds ...string) {
 	}
 }
 
-// wantEnded is the record of what the claim's last let-go ended, as the machine holds it and as
-// the store holds it: the let-go's own write carries it, so a restart reads what the machine did.
 func (h *harness) wantEnded(want EndedWork) {
 	h.t.Helper()
 	for where, got := range map[string]EndedWork{"the machine": h.claim().EndedWork, "the store": h.store.load(h.token).EndedWork} {
@@ -57,7 +45,6 @@ func (h *harness) wantEnded(want EndedWork) {
 	}
 }
 
-// wantNoEnded is a claim no let-go of which recorded anything, and no line saying one did.
 func (h *harness) wantNoEnded() {
 	h.t.Helper()
 	h.wantEnded(EndedWork{})
@@ -66,7 +53,6 @@ func (h *harness) wantNoEnded() {
 	}
 }
 
-// wantEndedLine is the one Warn line the let-go wrote, naming its cause.
 func (h *harness) wantEndedLine(cause string) {
 	h.t.Helper()
 	lines := h.records.of(endedWorkLine)
@@ -501,12 +487,10 @@ func TestARelaunchRecordsAProcessWithNoReportAsUnknown(t *testing.T) {
 func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the task's turn begins.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the task taken back is sent saying, and not saying.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the turn began said nothing runs", before: true,
@@ -568,12 +552,10 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 		saysEveryOneGone     = "So every subagent and background job that you started in that process is gone."
 	)
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the last turn begins.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the relaunch's sentence says, and does not say.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the last turn began named a subagent", before: true, kinds: []string{"subagent"},
@@ -634,13 +616,10 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the busy answer.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the task the busy answer left waiting is sent saying, and not
-		// saying.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the busy answer said nothing runs", before: true,
@@ -706,18 +685,15 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, through := range []struct {
-		name string
-		// drops is whether the send drops the task, its phase gone, rather than confirm it.
+		name  string
 		drops bool
 	}{
 		{name: "the answer confirms the task an earlier daemon sent"},
 		{name: "the answer follows the drop of that task", drops: true},
 	} {
 		for _, row := range []struct {
-			name string
-			// before is whether the report is read before the agent's answer.
-			before bool
-			// says and saysNot are what the sentence of the cut turn says, and does not say.
+			name          string
+			before        bool
 			says, saysNot []string
 		}{
 			{name: "a report before the answer said nothing runs", before: true,
@@ -844,8 +820,6 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
 }
 
-// compactingIdle is an idle claim whose process's own report named a subagent running, taken for
-// a compaction its connection holds (compactHeld).
 func compactingIdle(t *testing.T) (h *harness, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)
@@ -855,9 +829,6 @@ func compactingIdle(t *testing.T) (h *harness, release func(), compacted chan er
 	return h, release, compacted
 }
 
-// compactHeld takes the claim for a compaction of its session that its connection holds: the
-// claim is stored working, and no turn runs (compactStart). compacted carries what
-// Machine.Compact answers once release lets Oh My Pi answer.
 func (h *harness) compactHeld() (release func(), compacted chan error) {
 	h.t.Helper()
 	release = h.conn.HoldCompact()
@@ -867,9 +838,6 @@ func (h *harness) compactHeld() (release func(), compacted chan error) {
 	return release, compacted
 }
 
-// wantRelaunchTold is the relaunched claim, which holds no task, sent the daemon's own delivery of
-// its record at its ready (queueRelaunch), whose sentence says says. It answers the message that
-// delivery carried.
 func (h *harness) wantRelaunchTold(says string) string {
 	h.t.Helper()
 	sent := len(h.prompts())
@@ -1090,9 +1058,7 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// turn starts a turn over the claim before the real death, and before starts it before
-		// the running read rather than after it.
+		name         string
 		turn, before bool
 		says         string
 	}{
@@ -1200,11 +1166,6 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// idleWithItsResultToCome is an idle claim holding its task confirmed: the agent's turn on the
-// task it was handed ended before Oh My Pi said which turn that prompt's was, so settle retired
-// nothing (turnEndsWithItsResultToCome). Its process's own report, read after that turn began,
-// names background work of the kinds given, or none running when it names none. task is the text
-// the task was queued with.
 func idleWithItsResultToCome(t *testing.T, kinds ...string) (h *harness, task string) {
 	t.Helper()
 	h = newHarness(t)
@@ -1231,10 +1192,8 @@ func idleWithItsResultToCome(t *testing.T, kinds ...string) (h *harness, task st
 func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *testing.T) {
 	t.Parallel()
 	for _, report := range []struct {
-		name  string
-		kinds []string
-		// says and saysNot are what the relaunched process's prompt says of that background work,
-		// and does not say.
+		name          string
+		kinds         []string
 		says, saysNot []string
 	}{
 		{name: "its report names a subagent", kinds: []string{"subagent"}, says: []string{saysSubagentStopped}},
@@ -1251,8 +1210,6 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
 			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
 			{name: "a stale-plugin relaunch", end: func(h *harness) {
-				// The harness's register() walk records h.deps's contract, so the relaunched
-				// process comes up on the contract this daemon now speaks.
 				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
 				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 			}, cause: endStalePlugin},

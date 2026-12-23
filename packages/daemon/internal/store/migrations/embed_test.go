@@ -9,21 +9,12 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// craftedNumbered is how many numbered migrations a crafted set holds, and the number such a set's
-// series closed at: enough for a gap to show, and nothing about the set the daemon ships, whose
-// own closing file migrationid records. A crafted set is read by load with that number
-// (crafted), rather than by Load, which finds the daemon's series by its closing file.
 const craftedNumbered = 3
 
-// crafted checks a crafted set against its own closing number.
 func crafted(versions map[int]string) error {
 	return migrationid.CheckClosedAt(versions, craftedNumbered)
 }
 
-// craftedSet is a set shaped like the embedded one — versions 1 through
-// craftedNumbered, one file each — with the named extra files added. A test
-// crafts the set it wants to see refused rather than adding a file to the
-// package the daemon ships.
 func craftedSet(extra ...string) fstest.MapFS {
 	fsys := fstest.MapFS{}
 	for version := 1; version <= craftedNumbered; version++ {

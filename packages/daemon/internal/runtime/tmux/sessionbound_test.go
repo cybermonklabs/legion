@@ -21,11 +21,8 @@ import (
 //nolint:paralleltest // each row gives its op a bound of its own (paneusertest.Bound).
 func TestTheSessionSearchAndCarryEndAtTheirBound(t *testing.T) {
 	acts := []struct {
-		name string
-		op   string
-		// first is what the helper writes before it stops or begins its endless line: the
-		// carry asks for the session's first part, which the daemon answers on the helper's
-		// input before the helper stops reading it.
+		name  string
+		op    string
 		first []string
 		act   func(t *testing.T, pane *paneuser.Deployment) error
 	}{

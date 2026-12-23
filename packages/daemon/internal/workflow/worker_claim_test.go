@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
-// line, the task running at the step place, and starts the run of that step under token as the
-// daemon's start writes it (startStep: a run inserted at the place's next count, with the claim and
-// the moment), then writes the copy of where those rows put key (standAsRows). The plan names the
-// role of the step at place, so the record names token the claim of the open run that role works
-// (record.Run.Role), a keyed agent's claim on a step of another role among them.
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
 	t.Helper()
 	at := stepClock
@@ -57,10 +51,6 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	standAsRows(t, pool, key)
 }
 
-// seedRun starts the run of task's step at position on key, whose plan the test wrote, under token
-// at generation, as the daemon's start writes it (startStep), and ends it unless open, as the move
-// of the task off that step does: so token's run names task (record.Store.RunOfClaim), open or the
-// latest that ended.
 func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, position int, token claim.Token, open bool) {
 	t.Helper()
 	at := stepClock
@@ -160,8 +150,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1})
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
 		seedStepRun(t, pool, entryIssue, 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
-		// The agent worked the implementer's step first, at entry 1, and stands on the tester's
-		// entry, each on the run of its step (seedRunAt, seedEntry).
 		seedRunAt(t, pool, entryIssue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, keyed, record.RunEntry{Entry: 1},
 			seededRaisedAt.Add(-time.Hour), false)
 		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
@@ -237,10 +225,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		})
 	})
 
-	// Two claims of one issue can hold the tester's role, and a sweep's fact names the claim it
-	// read, its token whole (intake.WorkerSilent.Claim): a fact of the tester's own claim, which
-	// works no step, is passed over, so its silence sends key a's agent nothing; the same fact read
-	// off key a's claim sends it the entry it stands behind.
 	t.Run("a fact of another claim of the role is passed over", func(t *testing.T) {
 		for _, tc := range []struct {
 			swept claim.Token
@@ -273,9 +257,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		sentTheEntry(t, pool, "the ready")
 	})
 
-	// The ready of the tester's own claim names no claim, and so stands for the tester's own token
-	// (record.ClaimOrOwn), which works no step here: it is given no phase task. Read as no claim at
-	// all, the ready would be taken as the step's worker's and sent the entry.
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
 		pool := seed(t, "ready", "")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
@@ -441,8 +422,6 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	}
 }
 
-// everyClaimRow is one supervise row a request for every claim of an issue wrote: the role it
-// names and the claim it names, "" for none.
 type everyClaimRow struct {
 	role  claim.Role
 	claim claim.Token
@@ -496,9 +475,6 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 				seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
 				seedEntry(t, pool, root.Key, claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
 			} else {
-				// The issue stands in testing on today's plan, its tester's step started under the
-				// release before, which counted no start of it and raised the tester's entry on its
-				// row: the tester works no open run.
 				seedAt(t, pool, root, phase.Testing)
 				startedUncounted(t, pool, root.Key, placeOf("step", 3))
 				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)

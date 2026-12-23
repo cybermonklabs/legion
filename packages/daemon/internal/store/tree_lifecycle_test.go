@@ -22,8 +22,6 @@ import (
 
 const rootIssue, childIssue = "LEGION-208", "LEGION-209"
 
-// seedLingeringRoot is the tree-close state a workflow cleanup reservation binds to: the root's
-// issue row lingering at generation after its close, done as its close leaves it (putRunIssue).
 func seedLingeringRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	until := time.Now().Add(time.Hour)
@@ -31,8 +29,6 @@ func seedLingeringRoot(t *testing.T, store *Store, generation int) {
 		Generation: uint64(generation), Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
 }
 
-// openLingeringTree is a workflow tree admitted at epoch one whose root now lingers at generation
-// one after its close.
 func openLingeringTree(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -41,8 +37,6 @@ func openLingeringTree(t *testing.T, store *Store) {
 	seedLingeringRoot(t, store, 1)
 }
 
-// countingReleaser is a runtime that holds nothing per tree and counts the releases it was asked
-// for.
 type countingReleaser struct{ calls int }
 
 func (r *countingReleaser) CleanupTree(context.Context, string) error {
@@ -163,11 +157,9 @@ func TestMalformedWorkflowCloseCannotSelectOperatorAuthority(t *testing.T) {
 	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
 		t.Fatalf("workflow reserve against operator tree: reserved %t, err %v", reserved, err)
 	}
-	// A zero generation is not an authority tag: the workflow entry point reserves nothing.
 	if _, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 0); err != nil || reserved {
 		t.Fatalf("workflow reserve with generation 0: reserved %t, err %v", reserved, err)
 	}
-	// Nor can a physical cleanup run without an explicit reserved epoch.
 	releaser := &countingReleaser{}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, 0, releaser); err == nil || releaser.calls != 0 {
 		t.Fatalf("cleanup with epoch 0 = %v after %d releases; want a refusal before any release", err, releaser.calls)
@@ -345,8 +337,6 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	}
 	defer func() { _ = fact.Rollback(ctx) }()
 
-	// The first cleanup releases the tree, and a fact takes the project barrier exclusive before the
-	// release returns, so the first cleanup's confirmation waits for it.
 	released, goOn := make(chan struct{}), make(chan struct{})
 	firstReleases := 0
 	first := make(chan error, 1)
@@ -373,7 +363,6 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 		t.Fatal("the first cleanup's confirmation never waited for the project barrier")
 	}
 
-	// The second cleanup arrives while that confirmation is pending.
 	secondReleaser := &countingReleaser{}
 	second := make(chan error, 1)
 	go func() {
@@ -397,13 +386,10 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	}
 }
 
-// releaserFunc is a TreeReleaser that runs the function.
 type releaserFunc func(ctx context.Context, tree string) error
 
 func (f releaserFunc) CleanupTree(ctx context.Context, tree string) error { return f(ctx, tree) }
 
-// serializerWaiters counts the backends of this test's database, the reader aside, that wait on
-// an advisory lock: the project barrier, as waitingOnTheSerializer reads it.
 func serializerWaiters(t *testing.T, st *Store) int {
 	t.Helper()
 	var waiters int
@@ -415,9 +401,6 @@ func serializerWaiters(t *testing.T, st *Store) int {
 	return waiters
 }
 
-// holdSerializerThenLock is the fact side of the lock order: it takes the serializer, waits until
-// step is blocked behind it, then locks the row lock names for rootIssue, and only then commits.
-// The row lock must not wait on step, and step must succeed once the fact commits.
 func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func() error) {
 	t.Helper()
 	ctx := context.Background()
@@ -432,8 +415,6 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	done := make(chan error, 1)
 	go func() { done <- step() }()
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return waitingOnTheSerializer(t, store) }) {
-		// A step that waits on the serializer unseen can never answer here: the fact holds the
-		// serializer until the deferred Rollback, so the answer is read only if it is there.
 		select {
 		case err := <-done:
 			t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", err)
@@ -472,12 +453,12 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 	}
 	for _, tc := range []struct {
 		name       string
-		tree       string // the child's record's tree
+		tree       string
 		status     string
 		handedOver bool
 		lingers    bool
 		fence      *fence
-		lifecycles map[string]string // tree: open, releasing (cleanup started, not confirmed) or confirmed
+		lifecycles map[string]string
 		want       string
 	}{
 		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue},
@@ -495,8 +476,6 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The seed of each case writes the child's plan rows and runs beside its record
-			// (putRunIssue), so each case starts from none of them.
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
 				t.Fatal(err)
 			}
@@ -557,8 +536,6 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 		{name: "the other project's record is being handed over", status: "in_progress", fence: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The seed of each case writes the issue's plan rows and runs beside its record
-			// (putRunIssue), so each case starts from none of them.
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
 				t.Fatal(err)
 			}

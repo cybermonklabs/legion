@@ -1,9 +1,3 @@
-// The walk loads the launcher and every package it imports from source and builds a call graph
-// over the whole program, twice: without the race detector the test took 24 s at a 1.95 GB peak on
-// a development host and 66 s at 2.34 GB in a pod, and the detector multiplies both. So the race
-// build leaves this file out, and //packages/daemon/internal/launcher:launcher_norace_test, a build
-// without the race detector, runs its test by name.
-
 //go:build !race
 
 package launcher
@@ -19,40 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/startwalk"
 )
 
-// launcherPackage is this package's import path, the one the launcher's process entry points are in.
 const launcherPackage = "github.com/sjawhar/legion/daemon/internal/launcher"
 
-// heldStart is one call of a process start the launcher's process may reach: how many call sites
-// make it, and how its child is held from every reap of that process (the orphan reaper's passes,
-// pidGuard.reapOrphans, and the controller pod's drain, pidGuard.reap), or why it never runs there.
 type heldStart struct {
 	sites int
 	why   string
 }
 
-// heldStarts are those calls, each keyed by the function that makes it and the start it calls
-// (startwalk.Start.Call). Any other start the walk reaches is one the reaper can take the exit of,
-// which fails its own wait with `waitid: no child processes` (or under gVisor at times `wait: no
-// child processes` or `waitid: no such process`). A count that changes fails too, in either
-// direction, so a dependency that adds a start to a function already here, or a function here that
-// no longer starts anything, is read again rather than let through on the old reason.
 var heldStarts = map[string]heldStart{
-	"(*" + launcherPackage + ".pidGuard).record -> (*os/exec.Cmd).Start":   {1, "the guard itself: it records the child's pid under the lock every reap holds"},
-	"(*" + launcherPackage + ".roleProcess).start -> (*os/exec.Cmd).Start": {1, "a generation: its manager records the pid under its own lock as it starts it, and the orphan reaper skips every manager's child"},
-	launcherPackage + ".runRoleShim -> (*os/exec.Cmd).Start":               {1, "role-init's shim, in role-init's own process: role-init's reaper skips its pid"},
-	// A review role's role-init fills the launch commits the shared object store lacks
-	// (prepareReviewObjects) with the workspace package's runner, started through roleSetupStarter,
-	// before it starts the shim, and role-init reaps nothing until the shim runs (runRoleShim's
-	// loop), so no reap can take the exit of a git it waits for.
-	launcherPackage + ".roleSetupStarter -> (*os/exec.Cmd).Start": {1, "each review role's launch-commit fetch, made by role-init before runRoleShim, whose loop is role-init's first reap"},
-	// The launcher's workspace read runs its jj in a process of its own, `legion launcher
-	// workspace-read`, PID 1 of its own PID namespace, which reaps nothing: the launcher's process
-	// never calls nestedReadStarter, and the walk reaches it only as a Starter procgroup.Run may be
-	// handed.
-	launcherPackage + ".nestedReadStarter -> (*os/exec.Cmd).Start": {1, "the workspace read's jj, in workspace-read's own process, which reaps no child (WorkspaceRead)"},
-	// The session proxy's Cloud SQL connector reaches Google's credential and client-certificate
-	// code, which can start a helper the machine's own configuration names. A pod names none: it
-	// signs in as its own identity from the metadata server.
+	"(*" + launcherPackage + ".pidGuard).record -> (*os/exec.Cmd).Start":                                                    {1, "the guard itself: it records the child's pid under the lock every reap holds"},
+	"(*" + launcherPackage + ".roleProcess).start -> (*os/exec.Cmd).Start":                                                  {1, "a generation: its manager records the pid under its own lock as it starts it, and the orphan reaper skips every manager's child"},
+	launcherPackage + ".runRoleShim -> (*os/exec.Cmd).Start":                                                                {1, "role-init's shim, in role-init's own process: role-init's reaper skips its pid"},
+	launcherPackage + ".roleSetupStarter -> (*os/exec.Cmd).Start":                                                           {1, "each review role's launch-commit fetch, made by role-init before runRoleShim, whose loop is role-init's first reap"},
+	launcherPackage + ".nestedReadStarter -> (*os/exec.Cmd).Start":                                                          {1, "the workspace read's jj, in workspace-read's own process, which reaps no child (WorkspaceRead)"},
 	"(*cloud.google.com/go/auth/internal/transport/cert.secureConnectSource).getClientCertificate -> (*os/exec.Cmd).Output": {1, "SecureConnect's certificate command, which runs only where ~/.secureConnect/context_aware_metadata.json names one; no pod holds that file"},
 	"(*google.golang.org/api/internal/cert.secureConnectSource).getClientCertificate -> (*os/exec.Cmd).Output":              {1, "SecureConnect's certificate command, which runs only where ~/.secureConnect/context_aware_metadata.json names one; no pod holds that file"},
 	"github.com/googleapis/enterprise-certificate-proxy/client.Cred -> (*os/exec.Cmd).Start":                                {1, "the enterprise certificate signer, which runs only where gcloud's certificate_config.json names one; no pod holds that file"},
@@ -118,8 +91,6 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 				"\t_ = context.AfterFunc(context.Background(), plantedCallback)\n"+
 				"\tplantedStarts()\n")
 		plant(t, overlay, "leakcheck.go", "", "\nvar plantedCallback = func() { _ = exec.Command(\"/bin/false\").Run() }\n")
-		// The defect this check came from: the install's run of the check with a bare cmd.Run, in
-		// another package the launcher calls.
 		plant(t, overlay, "../leakguard/install.go", "procgroup.Err(procgroup.Run(cmd, start))",
 			"procgroup.Err(cmd.Run())")
 		planted, err := filepath.Abs(filepath.Join(testcheckout.Dir(t), "planted_starts.go"))
@@ -145,8 +116,6 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 			{"a function stored into a package variable's field in an init", launcherPackage + ".plantedFieldStart"},
 			{"a function stored into a package variable's element in an init", launcherPackage + ".plantedElementStart"},
 		} {
-			// Every start the walk answers is a process start, a promoted method's wrapper
-			// included, whose own name is its receiver's, so a row is matched by its caller.
 			named := slices.ContainsFunc(starts, func(start startwalk.Start) bool {
 				return start.Caller == want.caller || strings.HasSuffix(want.caller, "$") && strings.HasPrefix(start.Caller, want.caller)
 			})
@@ -154,8 +123,6 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 				t.Errorf("the check did not name %s, so it could pass over a real one; it named: %v", want.what, starts)
 			}
 		}
-		// Formatting a command puts it into an interface and starts nothing, so it must not be
-		// named, or the gate would go red on a log line.
 		for _, start := range starts {
 			if start.Caller == launcherPackage+".plantedFormatted" {
 				t.Errorf("the check named %v, a command only formatted, which starts nothing", start)
@@ -164,9 +131,6 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 	})
 }
 
-// plantedStartsSource is the file the control adds to the launcher's package: one function per
-// shape a start can take beyond a plain call, each called from plantedStarts, which the control
-// calls from newCheckInstall.
 const plantedStartsSource = `package launcher
 
 import (
@@ -274,16 +238,11 @@ func plantedFieldStored() {
 }
 `
 
-// plant is startwalk.Plant in this package's files, importing os/exec and procgroup where the
-// file does not.
 func plant(t *testing.T, overlay map[string][]byte, file, anchor, replacement string) {
 	t.Helper()
 	startwalk.Plant(t, overlay, file, anchor, replacement, "os/exec", "github.com/sjawhar/legion/daemon/internal/procgroup")
 }
 
-// launcherProcessStarts walks the launcher's process from launcher.Run and launcher.RoleInit, with
-// overlay (file contents in place of the files on disk), and answers every call outside the
-// standard library of a process start it reaches, one per call site.
 func launcherProcessStarts(t *testing.T, overlay map[string][]byte) []startwalk.Start {
 	t.Helper()
 	starts, err := startwalk.Walk(".", overlay,

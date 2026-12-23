@@ -32,12 +32,7 @@ type Lifecycle struct {
 	Authority          Authority
 	CleanupStarted     bool
 	CleanupConfirmedAt time.Time
-	// Created is this call's own insert of the tree's row: true only where Open created the
-	// lifecycle, false for every read of one and for every later epoch of it. The draw of the
-	// tree's declared experiments (internal/experiment) is made exactly once, when the row is
-	// first created, so it is the one caller that asks; Read answers false, since it creates
-	// nothing.
-	Created bool
+	Created            bool
 }
 
 var (
@@ -53,7 +48,6 @@ var (
 	ErrAuthorityHeld = errors.New("tree lifecycle is open under another authority")
 )
 
-// staleEpochError keeps the refused tree and epochs in the answer while exposing its cause.
 type staleEpochError struct {
 	tree           string
 	epoch, current uint64

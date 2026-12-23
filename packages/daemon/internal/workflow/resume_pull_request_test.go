@@ -15,23 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// exampleStand is where one task of the example plan stands (seedExamplePlan).
 type exampleStand struct {
 	state record.TaskState
 	place record.TaskPlace
 }
 
-// seedExamplePlan is stepRoot standing at at, holding the example plan of tasks a to e, each task
-// where stands places it: a needs nothing and runs `implementer reviewer`, b needs nothing and runs
-// `planner implementer reviewer`, c needs b and d needs a and c, each running `implementer
-// reviewer`, and e needs d and runs `implementer tester`, so e is the task that merges. The steps
-// of a role share one key and one agent in every task, and each key's agent holds the name
-// record.NameAgents gives the first agent of its role, the role's own (claim.RoleAgentName), so
-// each step starts on that name's claim and that agent's completion is the run's worker's. Each
-// task works on the branch the starts of a plan give it, a on the issue's own legion/<KEY>
-// and each other task on legion/<KEY>.<id>, where its own pull request is open at
-// head-<id>: #1 for a (which takes the place of stepRoot's #42 on that branch) to #5 for e, in
-// task order.
 func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands map[string]exampleStand) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -57,8 +45,6 @@ func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands ma
 	return root
 }
 
-// examplePR is the open pull request #number of task id of the example plan of key, on the task's
-// branch (seedExamplePlan) at head-<id>.
 func examplePR(key, id string, number int) record.PullRequest {
 	branch := claim.IssueBranch(key)
 	if id != "a" {
@@ -68,10 +54,6 @@ func examplePR(key, id string, number int) record.PullRequest {
 		Branch: branch, HeadSHA: "head-" + id, Failing: []string{}}
 }
 
-// resumedBy is the task of role's newest start of key after the boot's resume by rule of role's
-// claim, which the daemon itself suspended level with its entry (startSuspendedOwner): the resume
-// task composed on the scope of the step role works (PromotedScope, as suspendedPhaseOwners reads
-// it), which a worker resumed in a fresh session reads with no earlier task to read anything from.
 func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) string {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -93,7 +75,6 @@ func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, rol
 	return resumed
 }
 
-// namesOnce fails unless task names sjawhar/legion#number exactly once and no other pull request.
 func namesOnce(t *testing.T, who, task string, number int) {
 	t.Helper()
 	want := fmt.Sprintf(" Pull request: sjawhar/legion#%d.", number)
@@ -102,8 +83,6 @@ func namesOnce(t *testing.T, who, task string, number int) {
 	}
 }
 
-// namesResumedWork checks the composed work identity and the pull request's placement between
-// the task's steps and the resume instruction, without fixing the surrounding prose.
 func namesResumedWork(t *testing.T, text, task string, at phase.Phase, step, steps string, number int) {
 	t.Helper()
 	namesOnce(t, "resumed "+task, text, number)
@@ -174,11 +153,6 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 	})
 }
 
-// pullReads is the real store, counting its reads of the pull requests of the issue key, by each
-// read an issue's pull requests have (whole or as their rows: one task's, the one that merges,
-// each task's, one branch's), made before the store writes a start of a worker of key
-// (record.Store.EnqueueStart): what a start's handler and the start's task read up to that start.
-// Every read and write is the real store's.
 type pullReads struct {
 	record.Store
 	key     string
@@ -186,7 +160,6 @@ type pullReads struct {
 	started bool
 }
 
-// read counts a read of issue's pull requests, where issue is s's and no start of it was written.
 func (s *pullReads) read(issue string) {
 	if issue == s.key && !s.started {
 		s.reads++
@@ -271,8 +244,6 @@ func (s *pullReads) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.Outb
 	return s.Store.EnqueueStart(ctx, tx, row)
 }
 
-// countsPullReads makes engine count, from now on, the reads of the pull requests of key up to the
-// first start of key it writes (pullReads), and answers the count.
 func countsPullReads(engine *Engine, key string) *pullReads {
 	reads := &pullReads{Store: engine.store, key: key}
 	engine.store = reads

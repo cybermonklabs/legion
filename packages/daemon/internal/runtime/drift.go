@@ -61,9 +61,6 @@ type DriftDeclaration struct {
 	Reason     string
 }
 
-// driftDeclarations is every kind's answer, each with its reason beside it. A kind drains where
-// the old pod keeps what it was made with and its roles keep working, pushing and answering under
-// it; a kind breaks where a role can lose a credential or a store it writes.
 var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftImage, Drains: true, Reason: "A pod is built whole from one image, and its launcher, shim, workspace-init, " +
 		"gh wrapper and Oh My Pi run that image's release for the pod's life. The stale-plugin lane " +
@@ -158,8 +155,6 @@ func (k DriftKind) StartWaits() bool {
 	return k.declaration().StartWaits
 }
 
-// declaration is k's declaration, and the zero declaration for a kind no declaration names, which
-// so breaks and is waited on by no start.
 func (k DriftKind) declaration() DriftDeclaration {
 	for _, d := range driftDeclarations {
 		if d.Kind == k {

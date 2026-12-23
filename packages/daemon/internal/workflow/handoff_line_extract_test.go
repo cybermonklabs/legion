@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffLineExtract is the copy of task's Handoff: sentence that the skill-scenario rig and the
-// plan-pointer drive write their task lines from.
 const handoffLineExtract = "handoff_line_extract.txt"
 
 // The product half of the handoff line's copy: handoff_line_extract.txt, with its placeholders
@@ -65,11 +63,6 @@ func TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor(t *testing.
 	}
 }
 
-// handoffSentence is the lines handoff_line_extract.txt holds, its placeholders unfilled: every
-// line after the blank line that ends the copy's `#` header, each ended by its line feed. Both
-// readers of the copy in this package take them from here
-// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites, handoffPartOf), so the test that holds the
-// copy equal to what task writes reads it by the same rule as the tests that fill it in.
 func handoffSentence(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(handoffLineExtract)
@@ -83,10 +76,6 @@ func handoffSentence(t *testing.T) string {
 	return sentence
 }
 
-// assertNamesTheHandoff fails the test unless task names the handoff record of word at version
-// the way an agent reads it: the command that reads that version. The sentence's words are held
-// once, by TestTheHandoffLineExtractIsTheSentenceTheTaskWrites, so a test of what a task carries
-// reads what it carries and not how the line words it.
 func assertNamesTheHandoff(t *testing.T, task, issue, word string, version int) {
 	t.Helper()
 	if pinned := fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", issue, word, version); !strings.Contains(task, pinned) {

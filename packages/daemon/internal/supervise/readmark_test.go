@@ -1,9 +1,5 @@
 package supervise
 
-// A pending task's read mark (DeliveredAt) says a worker may be working it, and it is what lets a
-// completion from a turn the daemon did not deliver be attributed to that task (Claim.ServingRun).
-// These tests pin when the mark is set, kept and cleared, and the run a claim serves because of it.
-
 import (
 	"testing"
 	"time"
@@ -85,7 +81,6 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 		t.Fatalf("pending after the bound = %+v, want it marked read under its id %s", queued, sent.DeliveryID)
 	}
 
-	// The refusal names the id the task keeps.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent.DeliveryID,
 		Error: "No API key found for provider anthropic"})
 
@@ -93,9 +88,6 @@ func TestARefusalAfterTheBoundStillTakesTheTaskBackUnread(t *testing.T) {
 	if !after.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the late refusal = %+v, want the delivered mark gone", after)
 	}
-	// The bound already charged this prompt and already re-queued the task: the refusal changes
-	// what the daemon knows about the task, not its id and not its budget. Charging it again would
-	// make one slow-then-refused prompt cost one or two depending only on when the answer landed.
 	if after.ID != queued.ID {
 		t.Fatalf("pending id = %s after the late refusal, want the id the bound queued, %s", after.ID, queued.ID)
 	}
@@ -156,10 +148,6 @@ func TestTheRunAClaimServes(t *testing.T) {
 			serving: 4, entry: 4,
 		},
 		{
-			// The reviewer's own claim state: a tester serving its testing run and entry,
-			// holding look 1's task that it has read and no turn of its own has confirmed. The
-			// look it has not begun to serve is not the claim's, or this tester's testing verdict
-			// would close its issue's production check with nobody having looked at production.
 			name: "an unread look task on a claim that already serves a run",
 			claim: Claim{ServingGeneration: 4, ServedEntry: 3, Pending: &Delivery{
 				Generation: 4, CheckLook: firstLook, DeliveredAt: at}},
@@ -172,8 +160,6 @@ func TestTheRunAClaimServes(t *testing.T) {
 			serving: 5, entry: 4, look: firstLook,
 		},
 		{
-			// A claim that has served nothing at all: the look's own task is the only work it can
-			// be doing, as the run and the entry are.
 			name:    "a first look task the agent may have read",
 			claim:   Claim{Pending: &Delivery{Generation: 5, CheckLook: look, DeliveredAt: at}},
 			serving: 5, look: look,
@@ -348,7 +334,6 @@ func TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask(t *testing.T) {
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
 
-	// The sweep sends the task again under its id.
 	h.observe(runtime.Alive)
 	resent := h.pending()
 	if prompts := h.prompts(); len(prompts) != base+2 || prompts[base+1].DeliveryID != resent.ID {
@@ -378,7 +363,6 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
 
-	// The re-send is held at the door; its turn starts while it is still in flight.
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
@@ -404,10 +388,6 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 		t.Fatalf("the claim serves run %d, want the running turn's 7", run)
 	}
 
-	// The re-send is then refused: the turn was not its, and the refusal takes the confirmation
-	// back. Nothing read the task, since the given-up prompt's mark went with that prompt's refusal,
-	// so no run is attributed to it. A memory cleared at confirmCarrying would have dropped that
-	// refusal and left the mark standing.
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -474,7 +454,6 @@ func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *tes
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
 
-	// The next send goes out and is acknowledged.
 	h.observe(runtime.Alive)
 	acknowledged := h.pending()
 	if acknowledged.DeliveredAt.IsZero() || acknowledged.ID != first.DeliveryID {
@@ -484,7 +463,6 @@ func TestAnOldRefusalHandledAfterTheNextSendsAcknowledgementLeavesItsMark(t *tes
 		t.Fatalf("the next send went under the first prompt's request %s: this test proves nothing", first.Request)
 	}
 
-	// The refusal of the first prompt is handled only now.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
 		Request: first.Request})
 
@@ -515,7 +493,7 @@ func TestAnOldRefusalHandledAfterARebuildLeavesTheAcknowledgedSendsConfirmation(
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
-	h.observe(runtime.Alive) // the next send goes out and is acknowledged
+	h.observe(runtime.Alive)
 	if next := h.wantPrompts(base + 2)[base+1]; next.Request == first.Request {
 		t.Fatalf("the next send went under the first prompt's request %s: this test proves nothing", first.Request)
 	}
@@ -523,8 +501,6 @@ func TestAnOldRefusalHandledAfterARebuildLeavesTheAcknowledgedSendsConfirmation(
 	wantStoredConfirmed(h, first.DeliveryID)
 	refuseAReady(h, s)
 	wantStoredConfirmed(h, first.DeliveryID)
-	// The next event comes a probe interval on, past the window in which no claim write of the
-	// refused claim reaches the store.
 	h.advance(testProbe)
 	before := h.claim().Budgets
 
@@ -586,14 +562,12 @@ func TestTheGivenUpPromptsRefusalEndsTheWaitTheShimsAnswerArmed(t *testing.T) {
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
 
-	h.observe(runtime.Alive) // the shim answers the next send from its record
+	h.observe(runtime.Alive)
 	if !h.armed(TimerTurn) {
 		t.Fatal("the shim's answer armed no wait for the prompt's turn: this test proves nothing")
 	}
 	second := h.wantPrompts(base + 2)[base+1]
 
-	// Oh My Pi refuses the first prompt, and the shim fans that refusal out to the second send it
-	// answered from its record (shimwire's Dedupe), so the refusal names the second send.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: first.DeliveryID, Error: "the model provider refused the request",
 		Request: second.Request})
 	if p := h.pending(); !p.DeliveredAt.IsZero() || p.ID != first.DeliveryID {
@@ -700,9 +674,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// confirmed is the re-send's turn starting while it is in flight, which the given-up
-		// prompt still outstanding keeps confirmed until that prompt's refusal.
+		name      string
 		confirmed bool
 		resend    func(h *harness)
 	}{

@@ -30,7 +30,6 @@ func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
 		rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: task, StepPlace: place + 1, Entry: 5})
 	}
 	rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: "ab", StepPlace: 7, Entry: 5})
-	// step is the task and the place of a row.
 	type step struct {
 		task  string
 		place int
@@ -43,7 +42,6 @@ func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
 		values[i] = fmt.Sprintf("($%d::text, $%d::text, $%d::bigint, $%d::text, $%d::integer)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5)
 		args = append(args, row.Issue, string(row.Role), row.Entry, row.StepTask, row.StepPlace)
 	}
-	// first is the step of the row a statement ordered by order, over the rows named r, puts first.
 	first := func(t *testing.T, tx pgx.Tx, order string) step {
 		t.Helper()
 		var got step
@@ -53,8 +51,6 @@ func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
 	}
 	order := rowNowOrder("r")
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
-		// The database's default collation: its provider (c for libc, i for ICU, b for builtin, where
-		// the server names one), its ICU or builtin locale, and its libc collation.
 		var collation string
 		must(t, tx.QueryRow(t.Context(), `select concat_ws(' ', to_jsonb(d)->>'datlocprovider',
 			coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), d.datcollate)
@@ -62,7 +58,6 @@ func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
 		if got := first(t, tx, order); got != want {
 			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row RoleRowNowRun picks", got, collation, want)
 		}
-		// A collation of a language the server holds, in the database's encoding, preferring CI's.
 		var language string
 		err := tx.QueryRow(t.Context(), `select collname::text from pg_collation
 			where collname::text = any($1::text[]) and collencoding in (-1, (select encoding from pg_database where datname = current_database()))

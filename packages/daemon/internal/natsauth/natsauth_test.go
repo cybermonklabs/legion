@@ -18,7 +18,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// env is a lookup over exactly the variables it names, whatever the shell running the test set.
 func env(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -26,7 +25,6 @@ func env(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// connect dials url as the user lookup names (natsauth.Seed with no configuration key).
 func connect(t *testing.T, url string, lookup func(string) (string, bool)) (*nats.Conn, error) {
 	t.Helper()
 	seed, err := natsauth.Seed("", lookup)
@@ -36,8 +34,6 @@ func connect(t *testing.T, url string, lookup func(string) (string, bool)) (*nat
 	return natsauth.Connect([]string{url}, seed, t.Name(), nats.Timeout(5*time.Second))
 }
 
-// usable proves a connection does what the daemon's boot does with it: open JetStream and read the
-// account.
 func usable(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := jetstream.New(conn)

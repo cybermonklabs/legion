@@ -84,8 +84,6 @@ const PhaseCompletedAtBackfill = 20261221145941
 // whose header says it carries no way back: a rollback past it runs nothing for it.
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
-// noWayBack is the words by which the last paragraph of a header that is prose says the
-// migration carries no way back.
 const noWayBack = "carries no way back"
 
 // WayBack is the way back the header of migration version carries, as an operator runs it with
@@ -107,7 +105,6 @@ func WayBack(version int) (string, error) {
 	return wayBack(all, version)
 }
 
-// wayBack is WayBack over the set all, which a test crafts.
 func wayBack(all []Migration, version int) (string, error) {
 	for _, migration := range all {
 		if migration.Version != version {
@@ -118,7 +115,6 @@ func wayBack(all []Migration, version int) (string, error) {
 	return "", fmt.Errorf("no migration has version %d", version)
 }
 
-// wayBackOf is the way back the header of migration carries (WayBack).
 func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
 	for line := range strings.SplitSeq(migration.SQL, "\n") {
@@ -162,8 +158,6 @@ func WaysBackAbove(version int) ([]MigrationWayBack, error) {
 	return waysBackAbove(all, version)
 }
 
-// waysBackAbove is WaysBackAbove over the set all, in ascending version order as Load reads it,
-// which a test crafts.
 func waysBackAbove(all []Migration, version int) ([]MigrationWayBack, error) {
 	var chain []MigrationWayBack
 	for _, migration := range slices.Backward(all) {
@@ -191,9 +185,6 @@ func Load(fsys fs.FS) ([]Migration, error) {
 	return load(fsys, migrationid.Check)
 }
 
-// load is Load with the identifier check given, so a test can read a crafted set
-// of its own few numbered migrations against its own closing number
-// (migrationid.CheckClosedAt) rather than one shaped like the embedded set.
 func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
 	names, err := fs.Glob(fsys, "*.up.sql")
 	if err != nil {

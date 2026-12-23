@@ -187,9 +187,6 @@ func TestAnswerOutputBound(t *testing.T) {
 	}
 }
 
-// builtInRoutes is a routes file whose api provider names its endpoint, API and key and neither
-// lists nor overrides a model, so Oh My Pi serves its own built-in models of that provider there,
-// each at Oh My Pi's own output limit.
 func builtInRoutes(api apiCase, baseURL string) string {
 	return "providers:\n" +
 		"  " + api.provider + ":\n" +
@@ -274,10 +271,6 @@ func TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider(t *testing.T) {
 	}
 }
 
-// storeKey stores key as provider's API key in the engine's Oh My Pi's own credential store, as
-// `omp auth import` stores the credentials it is handed, run in the environment the engine's Oh My
-// Pi runs in (Engine.process), so every answer's process reads it. With it Oh My Pi serves the
-// provider's built-in models whatever the engine's routes hold.
 func (r *rig) storeKey(provider, key string) {
 	t := r.t
 	t.Helper()
@@ -317,16 +310,12 @@ func TestAnswerTokensAndCost(t *testing.T) {
 	}
 }
 
-// withReasoning has the routes give the rig's model reasoning, so a session at thinking level
-// auto has its classifier pick each prompt's level (an Oh My Pi skips it for a model without).
 func withReasoning() rigOption {
 	return withRoutes(func(api apiCase, baseURL string) string {
 		return strings.Replace(agentRoutes(api, baseURL), "reasoning: false", "reasoning: true", 1)
 	})
 }
 
-// autoSession sets the agent's session to thinking level auto, under which its Oh My Pi calls the
-// judge role's model before each prompt to pick the prompt's level.
 func autoSession(r *rig) {
 	r.resume(func(ctx context.Context, client *omprpc.Client) error {
 		_, err := client.Call(ctx, "set_thinking_level", map[string]string{"level": omprpc.AutoThinking})
@@ -334,8 +323,6 @@ func autoSession(r *rig) {
 	})
 }
 
-// judgeAsked says whether a stand-in request is a call of the classifier's judge: its system
-// prompt is the judgment question's.
 func judgeAsked(request *captured) bool {
 	return strings.Contains(string(request.body), "Only answer the judgment question.")
 }
@@ -480,7 +467,7 @@ func TestEachModelCallIsPricedAtItsOwnModel(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		frames []string
-		overAt int // the frame the answer ends at, -1 for none
+		overAt int
 		usage  Usage
 		usd    float64
 	}{

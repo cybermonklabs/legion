@@ -62,7 +62,6 @@ func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 		if _, changed := NormalizeClaim(left); !changed || left.StepSuspended {
 			t.Fatalf("NormalizeClaim left %+v changed=%v, want the mark of a claim no longer suspended cleared", left, changed)
 		}
-		// Control: a claim the store shows still suspended keeps it.
 		held := &Claim{State: StateSuspended, StepSuspended: true, SuspendedBy: SuspendedByDaemon}
 		NormalizeClaim(held)
 		if !held.StepSuspended {
@@ -217,8 +216,6 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("deliver the task: %v", err)
 		}
 		waitFor(t, "the send", gated.entered)
-		// The task's turn starts while the send is still in flight, so it confirms the task before
-		// the acknowledgement reaches the machine (ackedInTurn, the turn-first order).
 		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 			t.Fatalf("start the task's turn: %v", err)
 		}
@@ -248,8 +245,6 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("deliver the task: %v", err)
 		}
 		waitFor(t, "the send", gated.entered)
-		// The task's turn starts and ends before the acknowledgement reaches the machine; settle keeps
-		// the task pending with its confirmation while the send is in flight (acked's confirmed branch).
 		for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken}} {
 			if err := h.m.Handle(h.ctx, ev); err != nil {
 				t.Fatalf("handle %T: %v", ev, err)
@@ -278,8 +273,6 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("deliver the task: %v", err)
 		}
 		sent := waitFor(t, "the send", gated.entered)
-		// The prompt's result reaches the machine before the acknowledgement, which fenceOutcome then
-		// drops; promptResulted records the agent instead.
 		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true}); err != nil {
 			t.Fatalf("the prompt result: %v", err)
 		}
@@ -306,9 +299,6 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("deliver the task: %v", err)
 		}
 		sent := waitFor(t, "the send", gated.entered)
-		// The result reaches the machine before the acknowledgement and ends in a provider error that
-		// keeps the task owed; promptResulted records the agent before that error return, since the turn
-		// ran in the session.
 		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529}); err != nil {
 			t.Fatalf("the prompt result with a provider error: %v", err)
 		}
@@ -350,9 +340,6 @@ func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 			h.reach(StateIdle)
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
 			if tc.pause != 0 {
-				// Open the pause now the claim is up and suspended, so its stop reaches suspendedAgain
-				// rather than being refused as a pause the resume already ended (pauseStopEnded), and
-				// its launch was not held while it came up.
 				pause.set(tc.pause)
 			}
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "a weaker stop", Pause: tc.pause})

@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The graph and its ancestry stay in doneByChecksGitHub. This proof keeps its own token-mode
-// boot handlers and API-only host policy, sharing just the certificate and CONNECT relay with
-// deliveryRankProof.baseGitHub, whose backend serves real Git and one fixed head.
 func (f *reasonFixture) githubTLS(dir string) (string, string) {
 	t := f.t
 	cert, pem := githubFixtureCert(t)
@@ -81,8 +78,6 @@ func (f *reasonFixture) githubTLS(dir string) (string, string) {
 	return proxy.URL, ca
 }
 
-// This failure belongs to the separate ci_check fixture only. Dispatch still serves the real
-// results route and computes its unknown/read_failed mapping from GitHub's failed read.
 func (f *reasonFixture) dispatchGitHub() string {
 	t := f.t
 	upstream, err := url.Parse(f.graph.url)
@@ -108,8 +103,6 @@ func (f *reasonFixture) dispatchGitHub() string {
 func (f *reasonFixture) captureBoundaryResponses() {
 	f.t.Helper()
 	f.gate.check(f.t)
-	// End this case's daemon BEFORE additional isolated inputs spend time at Dispatch.
-	// Dependencies remain available until the shared-file stop/stopped handshake completes.
 	f.stopDaemon()
 	original := f.key
 	defer func() { f.key = original }()

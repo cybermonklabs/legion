@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// sessionRunVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const sessionRunVersion = 20261125021636
 
 // 20261125021636 adds claims.session_run, the run of a claim's session since it last finished a
@@ -29,8 +27,6 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, sessionRunVersion-1)
-	// insert is a claim as the release before the migration writes it, the columns of the schema
-	// it finds named.
 	insert := func(token, session string) {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -61,7 +57,6 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 		t.Fatalf("the claims after the migration (token, session_run) = %v, want %v", got, want)
 	}
 
-	// This release writes the run and reads it back whole.
 	c := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController,
 		State: supervise.StateIdle, Generation: 2, Session: "ses_controller", SessionFile: "/sessions/controller.jsonl",
 		SessionRun: supervise.SessionRun{Ends: 2, Endings: []string{"its process died before the controller was ready: OOMKilled",

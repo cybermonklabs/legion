@@ -1,11 +1,5 @@
 package supervise
 
-// An end from outside a paused role's pod (dispatch://INFRA-3759's pause beside this branch's
-// uncharged continue of such an end). The pause deletes no pod, so the cluster can still evict,
-// preempt or drain one while the project is paused, and the continue of that end
-// (endedFromOutside) is a launch like any other: the pause's gate holds it (reserveWake,
-// pauseGate) until the resume, and nothing about the hold is charged to the role.
-
 import (
 	"strings"
 	"testing"
@@ -13,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// gatedFor is the pause the pause's gate holds the claim's launch for (wake.pause), and whether
-// the gate holds one, read under the machine's lock.
 func (h *harness) gatedFor() (int64, bool) {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
@@ -35,9 +27,6 @@ func (h *harness) gatedFor() (int64, bool) {
 // when its pod is ended from outside.
 func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T) {
 	t.Parallel()
-	// endedWhilePaused brings an implementer to ready and sends it its task, which stays
-	// unconfirmed, pauses its project (pause 7), and ends its pod from outside it with an
-	// observation of kind. It answers the locator of the process that ended.
 	endedWhilePaused := func(t *testing.T, kind runtime.ObservationKind) (*harness, *pauseFlag, *stopTransaction, runtime.Locator) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -66,9 +55,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 		stops.wantStops(t)
 		return h, flag, stops, ended
 	}
-	// launchedOnceAfterThePause fails unless the claim was launched exactly once since its pod
-	// ended — a resume of its own recorded session after the ended process — charged nothing, and
-	// sent the task it owed once its relaunched agent is ready.
 	launchedOnceAfterThePause := func(t *testing.T, h *harness, ended runtime.Locator) {
 		t.Helper()
 		h.wantStarts(h.token, 2)
@@ -92,7 +78,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 
 			h.must(ResumePause{Claim: h.token, Pause: 7})
 
-			// The gate's stop the end posted finds the launch gone and stops nothing.
 			h.advance(0)
 			h.wantState(StateLaunching)
 			stops.wantStops(t)
@@ -114,8 +99,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 
 			flag.set(0)
 			h.must(ResumePause{Claim: h.token, Pause: 7})
-			// The start row the pause held runs once the resume wakes its lane (the daemon's
-			// projectPause.Resumed, outbox's start of a suspended claim).
 			h.must(RequestRuleResume{Claim: h.token, Reason: "the start the pause held runs at the resume"})
 
 			launchedOnceAfterThePause(t, h, ended)

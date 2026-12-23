@@ -11,9 +11,9 @@ import (
 type PlaceKind string
 
 const (
-	PlaceTop     PlaceKind = "top"     // a task at the top: Legion carries it out
-	PlacePart    PlaceKind = "part"    // a part of a task with a sub-owner: Legion carries it out
-	PlaceElement PlaceKind = "element" // an element of a task's plan: Legion does not carry it out
+	PlaceTop     PlaceKind = "top"
+	PlacePart    PlaceKind = "part"
+	PlaceElement PlaceKind = "element"
 )
 
 // Place is where one task block stands: Kind, and Task, the task it is a part or an element of.
@@ -93,14 +93,6 @@ func Places(blocks []Block, parents map[string]string) (map[string]Place, error)
 	return places, nil
 }
 
-// cycleOf is the task blocks of the cycle of parents whose first block in the document's order
-// (order) comes first of every cycle's, in the order of the chain from that block, or nil where no
-// chain of parents closes a cycle. tasks is the version's task blocks by id, and parents each
-// one's parent (Places). It walks up from each task block in the document's order and stops at a
-// block an earlier walk settled, so each block joins one walk: a walk that meets a block of its
-// own closes the cycle from that block on, and every block of a walk is settled at its end. So it
-// takes time linear in the blocks, where a walk from every block to the top that scanned the chain
-// it had walked at each step took time cubic in a chain.
 func cycleOf(blocks []Block, tasks map[string]Block, parents map[string]string, order map[string]int) []string {
 	const walking, settled = 1, 2
 	state := make(map[string]int8, len(tasks))
@@ -137,8 +129,6 @@ func cycleOf(blocks []Block, tasks map[string]Block, parents map[string]string, 
 	return first
 }
 
-// fromFirst is cycle, a chain of parents that closes back at its start, begun at its block that
-// comes first in the document's order (order), in a slice of its own.
 func fromFirst(cycle []string, order map[string]int) []string {
 	start := 0
 	for i, id := range cycle {

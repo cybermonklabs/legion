@@ -159,11 +159,8 @@ func TestTheOwnerPlanContractIsTheContractThatAddedThePlan(t *testing.T) {
 	}
 }
 
-// entryHeader matches the head of one numbered entry of version.go's doc comment: `// <n>: `.
 var entryHeader = regexp.MustCompile(`(?m)^// (\d+): `)
 
-// numberedEntries is every contract version.go carries an entry for, read out of the file
-// itself. The test below runs in the package directory, so the file is beside it.
 func numberedEntries(t *testing.T) map[int]bool {
 	t.Helper()
 	source, err := os.ReadFile("version.go")

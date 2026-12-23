@@ -85,7 +85,7 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			const key, q = "RANK-1", "Q"
 			firstAt := time.Now().UTC().Truncate(time.Microsecond)
 			secondAt := firstAt.Add(time.Microsecond)
-			var calls []string // Written only by the reader.
+			var calls []string
 			reads := 0
 			second := make(chan []string, 1)
 			release := make(chan struct{})

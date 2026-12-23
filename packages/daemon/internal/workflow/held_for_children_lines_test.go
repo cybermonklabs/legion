@@ -31,18 +31,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
-// phases its task walks (Walk.Line).
 type heldParent struct {
 	r    *retroRig
 	line []phase.Phase
 }
 
-// parentInReviewOn is the rig heldParentOn holds its parent in, as it stands before the pass that
-// holds it: LEGION-208 on `implementer reviewer` stands in reviewing, its task's last step, while
-// heldParentChild is in the workflow beneath it, on the line of the retro beside the merge, and
-// where oldLine marks its run as one whose row of run_retros holds retro_beside_merge false
-// (walksTodaysLine), on that line.
 func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
 	const key = "LEGION-208"
@@ -59,10 +52,6 @@ func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	return r
 }
 
-// heldParentOn is LEGION-208 on `implementer reviewer`, whose review passes while heldParentChild
-// is in the workflow beneath it (parentInReviewOn), so the pass holds it for its children: from
-// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
-// one whose row of run_retros holds retro_beside_merge false (walksTodaysLine).
 func heldParentOn(t *testing.T, oldLine bool) heldParent {
 	t.Helper()
 	const key = "LEGION-208"
@@ -79,23 +68,18 @@ func heldParentOn(t *testing.T, oldLine bool) heldParent {
 	return heldParent{r: r, line: readOnlyWalk(t, r.pool, r.engine, key).Line}
 }
 
-// issue is LEGION-208 as the rig's store holds it now.
 func (h heldParent) issue(t *testing.T) record.Issue {
 	t.Helper()
 	return *issueRecord(t, h.r.pool, "LEGION-208")
 }
 
-// pr is LEGION-208's pull request #42 as the rig's store holds it now.
 func (h heldParent) pr(t *testing.T) record.PullRequest {
 	t.Helper()
 	return recordedPR(t, h.r.pool, "LEGION-208")
 }
 
-// errReaderRolledBack ends the transaction of a reader the table runs (rolledBack).
 var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 
-// rolledBack is what read answers of LEGION-208, as the rig's store holds it, in a fact's
-// transaction that is then rolled back, so nothing the reader writes stays for the next reader.
 func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error)) any {
 	t.Helper()
 	var got any
@@ -119,15 +103,11 @@ func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx p
 	return got
 }
 
-// outboxReader is what reads the outbox (queuedSince, lastOutboxID): the pool, or a transaction,
-// which reads the rows it queued itself.
 type outboxReader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// queuedSince is each outbox row q reads queued after mark, of any issue, oldest first, decoded as
-// the outbox decodes it.
 func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, error) {
 	rows, err := q.Query(ctx, `select id, kind, issue, payload from outbox where id > $1 order by id`, mark)
 	if err != nil {
@@ -149,7 +129,6 @@ func queuedSince(ctx context.Context, q outboxReader, mark int64) ([]heldRow, er
 	return queued, rows.Err()
 }
 
-// queuedOn is the payload of each of queued that is queued on LEGION-208 and is a P, oldest first.
 func queuedOn[P record.OutboxPayload](queued []heldRow) []P {
 	var on []P
 	for _, row := range queued {
@@ -160,7 +139,6 @@ func queuedOn[P record.OutboxPayload](queued []heldRow) []P {
 	return on
 }
 
-// roleMessagesSince is each role message queued on LEGION-208 after mark, as "role: body".
 func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	t.Helper()
 	queued, err := queuedSince(t.Context(), pool, mark)
@@ -174,8 +152,6 @@ func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 	return told
 }
 
-// mergeForwardRowsSince is each merge-forward message queued on LEGION-208 after mark in tx, as
-// "role step".
 func mergeForwardRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
 	queued, err := queuedSince(ctx, tx, mark)
 	if err != nil {
@@ -188,7 +164,6 @@ func mergeForwardRowsSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string
 	return rows, nil
 }
 
-// noticesSince is each notice queued on LEGION-208 after mark in tx, as "kind role phase: reason".
 func noticesSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) {
 	queued, err := queuedSince(ctx, tx, mark)
 	if err != nil {
@@ -201,16 +176,8 @@ func noticesSince(ctx context.Context, tx pgx.Tx, mark int64) ([]string, error) 
 	return notices, nil
 }
 
-// heldChildParent is the parent heldChildOn holds for its children: a child of LEGION-208.
 const heldChildParent = "LEGION-209"
 
-// heldChildOn is heldChildParent held for its children on one line, in a rig of its own, as
-// heldParentOn holds LEGION-208, but as a child of the root LEGION-208: on `implementer reviewer`,
-// its review passes while LEGION-210 is in the workflow beneath it, so the pass holds it from
-// merging on the line of the retro beside the merge, and from retro where oldLine marks its run as
-// one whose row of run_retros holds retro_beside_merge false. It is where the writes of a held
-// parent that is a child run: a person's todo, which re-enters it, and a person's backlog or done,
-// which is its leave.
 func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	t.Helper()
 	const key, generation = heldChildParent, 3
@@ -235,29 +202,16 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	return r
 }
 
-// onOldLine says whether h's parent walks the line of a run whose run_retros row holds
-// retro_beside_merge false, whose retro is a phase of its line (Walk.Line), so a row can hold a
-// parent of its own on the same line (heldParentOn, heldChildOn).
 func (h heldParent) onOldLine() bool {
 	return slices.Contains(h.line, phase.Retro)
 }
 
-// rigWrite is one write a row of the table makes in a fact's transaction (retroRig.written).
 type rigWrite func(ctx context.Context, tx pgx.Tx) (intake.Result, error)
 
-// applying is the write of fact as the engine applies it (Engine.Apply), its request judged on the
-// record as the fact reads it (requestRefusal).
 func (r *retroRig) applying(fact intake.Fact) rigWrite {
 	return func(ctx context.Context, tx pgx.Tx) (intake.Result, error) { return r.engine.Apply(ctx, tx, fact) }
 }
 
-// written is what writes, made in order, each in a fact of its own that settles once it is made
-// (Engine.SettleFact), leave of key in r's store, in one transaction that is then rolled back, so
-// nothing they write stays for the next row: the refusal code of each; where key then stands
-// (record.StandsAt), in which phase, held for which reason, at which generation and status, and
-// the status Dispatch shows it in; and each outbox row they queued, of any issue (comparedRows). The
-// rows' texts are no part of it: the text that names what a held parent waits before names the
-// phase its hold is from (intake.HeldParentWaitsBefore), which is the one difference of the lines.
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
@@ -297,11 +251,6 @@ func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string 
 	return got
 }
 
-// comparedRows is each of queued as the rows of two writes are compared (retroRig.written):
-// its issue and kind, then, for a notice, its kind, role and phase; for a supervise row, its op,
-// role, phase and the run of the retro it starts; for a Dispatch status, the status it writes; for
-// a step record, its place and role and whether it ends the step, with how; for a role message, its
-// role; and for a merge-forward message, its role and step.
 func comparedRows(queued []heldRow) []string {
 	compared := make([]string, 0, len(queued))
 	for _, row := range queued {
@@ -333,10 +282,6 @@ func comparedRow(queued heldRow) string {
 	return row
 }
 
-// laterPlan is version 3 of the owner's plan of LEGION-208's run at generation, the version after
-// the one seedStepsPlan seeds, giving task, as register_plan's route records it (planGiven): with
-// its read of version 2, the plan in force, whose blocks name no part, parent or owner
-// (intake.PlanGiven.Held).
 func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: "LEGION-208", Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
@@ -344,22 +289,17 @@ func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven
 		Held: intake.HeldPlan{ArtifactID: "plan-artifact", Version: 2}}
 }
 
-// heldParentAsks are the three kinds of merge-forward ask the record can hold of #42's head while
-// LEGION-208 is held for its children: the merger's, made in merging; the implementer's, made in
-// implementing; and the implementer's, made in a later phase.
 var heldParentAsks = []record.MergeForward{
 	{Head: headOne, Base: "main", Role: claim.RoleMerger, Phase: phase.Merging, Why: record.ConflictMergeNext},
 	{Head: headOne, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing, Why: record.ConflictRequiresCurrent},
 	{Head: headOne, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing, Why: record.ConflictCheckNotGreen},
 }
 
-// withAsk is pr holding ask as its record's merge forward.
 func withAsk(pr record.PullRequest, ask record.MergeForward) record.PullRequest {
 	pr.MergeForward = &ask
 	return pr
 }
 
-// askNamed names ask, nil for none, as a row's answer names the ask it was given.
 func askNamed(ask *record.MergeForward) string {
 	if ask == nil {
 		return "no ask"
@@ -367,10 +307,6 @@ func askNamed(ask *record.MergeForward) string {
 	return fmt.Sprintf("%s ask of %s", ask.Role, ask.Phase)
 }
 
-// mergeForwardLeft is what run leaves of LEGION-208's merge forward, run where #42's head
-// conflicts with its base main (ConflictingHead) and its record holds ask, nil for none, in a
-// fact's transaction that is then rolled back (rolledBack): each outbox row run queued, of any
-// issue (comparedRows), and the ask the record then holds.
 func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run func(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error) string {
 	t.Helper()
 	return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
@@ -380,7 +316,6 @@ func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run
 		}
 		pr.Base, pr.ConflictingHead, pr.MergeForward = "main", pr.HeadSHA, nil
 		if ask != nil {
-			// A copy, so nothing the engine does to the record's ask reaches the ask the row gives the other line.
 			asked := *ask
 			pr.MergeForward = &asked
 		}
@@ -408,7 +343,6 @@ func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run
 	}).(string)
 }
 
-// handedFacts keeps each fact the API hands the workflow (intake.Handler), and changes nothing.
 type handedFacts struct{ facts []intake.Fact }
 
 func (h *handedFacts) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -416,12 +350,8 @@ func (h *handedFacts) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	return intake.Result{}, nil
 }
 
-// retriedProject is the project of the claims operatorsRetries admits and of the API server it
-// builds (api.Options.Project), so each claims read of retriedClaims names it in SQL.
 const retriedProject = "legion"
 
-// retriedClaims is the claims the API's retry route reaches (api.Supervisor): the machine of each
-// claim operatorsRetries admits, over the rig's store. The route creates no claim.
 type retriedClaims struct {
 	store    *store.Store
 	machines map[claim.Token]*supervise.Machine
@@ -443,9 +373,6 @@ func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervi
 func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
 	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
-
-// The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
-// reads them (internal/daemon's supervisor).
 
 func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
@@ -479,8 +406,6 @@ func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.S
 	return c.store.ClaimStep(ctx, token)
 }
 
-// stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
-// fire, so a machine does only what the retry asked of it.
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return retroOpened }
@@ -491,29 +416,16 @@ func (stillClock) At(time.Time, func()) supervise.Cancel { return unarmedTimer{}
 
 func (stillClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
-// unarmedTimer is the timer stillClock arms: it never fires.
 type unarmedTimer struct{}
 
 func (unarmedTimer) Stop() bool { return true }
 
-// relaunchSpecs is a launch the fake runtime accepts (supervise.Specs): the machine fills in whom
-// it is for.
 type relaunchSpecs struct{}
 
 func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
 }
 
-// operatorsRetries is what the operator's retry answers of the claim of each of roles on
-// LEGION-208, each failed, through the daemon's API over h's rig (api.NewServer), whose facts the
-// rig's engine applies: `POST /legion/v1/operator/claims/{token}/retry`, for each role the status
-// it answers and each fact the route handed the workflow. A claim whose role works a step of the
-// issue where it stands (api's worksPhase) has the issue's held phase retried, which the workflow
-// refuses for a parent held for its children, and every other claim is its machine's to relaunch
-// on the fake runtime (api's restartWorkedPhase, machineRetry). The refusal's text is no part of
-// it: it names what the held parent waits before, which names the phase its hold is from
-// (intake.HeldParentWaitsBefore), the one difference of the lines. It commits what it writes, the
-// claims and a relaunch's start, so its row runs it in a rig of its own.
 func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {
 	t.Helper()
 	const key, operator = "LEGION-208", "operator-bearer"
@@ -522,7 +434,6 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 		t.Fatalf("open the store over the rig's pool: %v", err)
 	}
 	t.Cleanup(st.Close)
-	// The test's context bounds each machine's work: it ends before the store closes.
 	ctx := t.Context()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	deps := supervise.Deps{
@@ -562,20 +473,11 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 	return answers
 }
 
-// heldParentReader is one reader that decides from the phase where an issue stands, from its
-// running steps, or from the phase a hold is from, or one write that can move a held parent: the
-// site its row calls, and its answer for a held parent (answer).
 type heldParentReader struct {
 	reader string
 	answer func(t *testing.T, h heldParent) any
 }
 
-// heldParentReaders is a row for each reader that decides from where a held parent stands, or from
-// the steps it runs there (record.Issue.Running), each answering for one parent, and for each
-// write that can move such a parent, each answering what it leaves of it (retroRig.written); each
-// row calls the site its label names. No row leaves anything in the parent's rig for a later row
-// or the release to read: a row reads the record, writes in a transaction that is then rolled back
-// (rolledBack, written), or commits what it writes in a rig of its own (heldParentOn, heldChildOn).
 func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -1109,7 +1011,6 @@ func heldParentReaders() []heldParentReader {
 			})
 		}},
 		{"workflow arrive: the running steps the move that holds a parent for its children leaves on the issue in hand (holdBeforeRetro's move), and those a fresh read of it gives in the same transaction, in a rig of its own (parentInReviewOn)", func(t *testing.T, h heldParent) any {
-			// The parent this row's own move holds, in a transaction that is then rolled back.
 			p := heldParent{r: parentInReviewOn(t, h.onOldLine())}
 			return p.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				s, err := p.r.engine.mergingScope(ctx, tx, issue)

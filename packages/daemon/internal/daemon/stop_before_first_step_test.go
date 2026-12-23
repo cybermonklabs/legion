@@ -102,7 +102,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 					t.Fatalf("the todo's run = %+v, want generation %d admitted with no hold, its next change open unless the work never merged (%t)", issue, generation, tc.neverMerged)
 				}
 			}
-			// standAtMerge opens the spec gate of generation's run and stands its task at its merge.
 			standAtMerge := func(generation uint64) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -110,8 +109,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("open the spec gate of %s at generation %d: %v", key, generation, err)
 				}
-				// Admission's first-phase transition settles the plan and starts its first step.
-				// The canonical merge fixture then stands that task at its merge.
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
@@ -151,9 +148,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				if generation > 1 {
-					// A next change keeps its approved design, so with the slot free the todo's own
-					// admission pass would start its first step before its owner gives it a plan. The
-					// owner's next design version waits for approval instead, and the run opens its gate.
 					approved := int(generation - 1)
 					if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 						return records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
@@ -174,8 +168,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 					mergeRun(generation)
 				}
 			}
-			// Another root holds the one slot until after the stop, so passes cannot start this
-			// run's first step. A retained ready worker is not a worker started by this run.
 			seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, other, other, phase.Admitted))
 			readPlan := func(generation uint64) *record.StoredPlan {
 				t.Helper()
@@ -200,7 +192,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}
 			}
 			if !tc.todo {
-				// The close judge's transition opens the next generation, not a seeded counter.
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
@@ -219,8 +210,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			} else {
 				readmit(tc.generation)
 			}
-			// A todo's close ends a never-merged earlier task done, as every close does, so each stop is
-			// held to the earlier plans as the next generation's opening left them.
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				previous[generation] = readPlan(generation)
 			}
@@ -325,8 +314,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("stop task %s of generation %d = %+v, underlying apply error: %v; want it taken", stop.Task, tc.generation, result.Refusal, err)
 			}
-			// Free the admission slot so later daemon passes have capacity (and, on a next change,
-			// an open design gate) yet still start no worker for the stopped task.
 			finish(t, pool, records, other)
 			passed(t, pool, "after freeing the admission slot")
 			issue := d.state().Issues[key]

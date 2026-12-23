@@ -28,8 +28,6 @@ func heldRig(t *testing.T, options ...rigOption) (*rig, *atomic.Bool) {
 	return g, held
 }
 
-// madePods is every write since the last clearActions that would make a pod of the project: a
-// Sandbox created, or one patched to Running.
 func madePods(g *rig) []string {
 	var made []string
 	for _, w := range g.writes() {
@@ -84,7 +82,6 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		g.eventually("the suspended Sandbox's pod to go", func() bool { return g.pod(name) == nil })
 		held.Store(true)
 		g.clearActions()
-		// The next generation of the same role, as a relaunch after the pod's suspension starts it.
 		spec.Generation, spec.BootToken = 2, "boot-"+string(spec.Claim)+"-g2"
 		_, err := g.r.Spawn(g.ctx, spec)
 		wantReleased(t, g, "the relaunch", err)
@@ -213,8 +210,6 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		}
 	})
 
-	// The round's replacement of a pod with no role process in it goes by issue, and the release
-	// refuses it as it refuses ReplacePod: both are one act (replaceRoundPod).
 	t.Run("a pod update round's replacement by issue", func(t *testing.T) {
 		g, held := heldRig(t)
 		loc := g.spawn(workerSpec(t))
@@ -293,9 +288,6 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 		"the controller's": {
 			sandbox: SandboxName(controllerToken),
 			objects: func(*testing.T) []k8sruntime.Object { return nil },
-			// The controller's delete reads the Sandbox from the API server under the pod's launch
-			// turn and is fenced to that copy; the test still waits for the store to hold the Sandbox
-			// as read, so the spawn's own writes have settled before the delete is asked.
 			start: func(t *testing.T, g *rig) {
 				g.spawn(controllerSpec(t))
 				setResourceVersion(g, SandboxName(controllerToken), "rv-read")

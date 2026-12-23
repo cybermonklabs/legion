@@ -37,10 +37,6 @@ func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) 
 	return resting[ancestor], err
 }
 
-// restingRoots is the roots of gates, the gates that rest on one ancestor in issue and then step
-// order, that are still in the workflow, each with its steps that rest (RestingRoots). rootOf is
-// each root's record by key, nil for a key with no record, asked once for each root's run of
-// gates.
 func restingRoots(gates []DesignGate, rootOf func(key string) (*Issue, error)) ([]RestingRoot, error) {
 	var roots []RestingRoot
 	read, live := "", false
@@ -79,7 +75,6 @@ func RestingRootsOn(ctx context.Context, tx pgx.Tx, store Store, ancestors []str
 	for _, gate := range gates {
 		keys = append(keys, gate.Issue)
 	}
-	// The gates come in issue order, so each root's key is a run that Compact leaves once.
 	rows, err := store.IssuesByKey(ctx, tx, slices.Compact(keys))
 	if err != nil {
 		return nil, err

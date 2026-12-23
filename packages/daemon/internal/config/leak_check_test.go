@@ -8,20 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// The two values of a deployment's shared leak check as these tests write them: a neutral
-// repository, and a manifest digest of the shape `sha256sum` prints and another one, so a test
-// reads which source a value came from.
 const (
 	theLeakCheckRepository = "example-org/deployment"
 	theManifestSHA256      = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 	otherManifestSHA256    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-// deploymentDaemonEnvironment is the leak check's part of the environment a deployment's own
-// program writes into every daemon container, spelled as that program spells it: the two names
-// are literals here and never leakguard's constants, so a rename of either constant fails
-// TestTheDeploymentsDaemonEnvironmentNamesTheSetting rather than leaving every daemon the
-// deployment runs with no setting and no refusal.
 var deploymentDaemonEnvironment = map[string]string{
 	"LEGION_LEAK_CHECK_REPOSITORY":      theLeakCheckRepository,
 	"LEGION_LEAK_CHECK_MANIFEST_SHA256": theManifestSHA256,

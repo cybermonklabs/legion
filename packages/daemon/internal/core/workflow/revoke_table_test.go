@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs, but for the rows of inputs on main and of a revoked input done
-// again, which attester_done_inputs_test.go holds.
-
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
 	s.Tasks[0].State, s.Tasks[0].PullState = aState, aPull
@@ -45,8 +41,6 @@ func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int
 	}
 }
 
-// wantHeld: while a task of the state verifies, the failure holds the input where it stands, and
-// owes it no start (returnInput's hold, LEGION's rule and ruling (a)).
 func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
 	t.Helper()
 	was, now := taskIn(t, before, id), taskIn(t, got, id)
@@ -59,9 +53,6 @@ func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
 	}
 }
 
-// wantWaitingVerifying: the attester of a held input waits for the verifying that holds its
-// return, not for its attestation. The settle gives the attestation wait back once no task
-// verifies (releaseVerifying).
 func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, place int64) {
 	t.Helper()
 	if x := taskIn(t, got, id); x.Wait != WaitVerifying || x.At != place || x.Pass != 0 {
@@ -133,8 +124,6 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 	wantWaiting(t, got, effects, "t", 1)
 }
 
-// revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state
-// aPull, and d, which implements, needs a, and runs at its implementation step.
 func revokeWithD(aPull string) State {
 	s := integrationOverDone(TaskDone)
 	s.Tasks[0].PullState = aPull

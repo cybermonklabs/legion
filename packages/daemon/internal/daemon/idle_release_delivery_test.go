@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The outbox's delivery wake of a released role around a release (wakeForDelivery,
-// store.Store.TakeDeliveryWake): what it does while a release's mark stands, while a cancel's start
-// is queued, and when the role's open resume refuses its take. The rig is idle_release_test.go's.
-
 // A wake the role's open resume refuses resumes a claim that is still released all the same, and
 // this is the case that makes it necessary: the delivery wake commits its take and then resumes
 // the claim in process, so a resume the store refuses, or a daemon that restarts between the two,
@@ -71,14 +67,10 @@ func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 		t.Fatalf("the claim after the wake that met the open resume = %s by %s, want it resumed: no release will ever close that resume",
 			got.State, got.SuspendedBy)
 	}
-	// The heal takes no wake of its own: the resume the first take recorded is still the one
-	// open, so the records hold one resume of this release rather than two.
 	again, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token)
 	if err != nil || !open || again != resume {
 		t.Fatalf("the open resume after the heal = %d, %t, %v; want the first take's %d", again, open, err, resume)
 	}
-	// And a wake that meets the open resume of a role whose process is running resumes nothing:
-	// that pod is back, which is what the refusal means when the claim is no longer released.
 	before := len(rig.rt.CallsOf("Resume"))
 	if err := rig.runner.wakeForDelivery(ctx, rig.token, "a second notice of "+rig.issue.Key, 0); err != nil {
 		t.Fatalf("the wake of a running claim = %v; want it to wake nothing", err)
@@ -141,8 +133,6 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// The teardown is not due yet, so the lane runs the workspace check and the implementer's stop,
-	// and the release stands with the claim recorded.
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || !rig.marked(t) {
@@ -167,7 +157,6 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 	}
 
-	// The teardown runs: it records the release and clears the mark.
 	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() where issue = $1 and kind = 'issue_release'`,
 		rig.issue.Key); err != nil {
 		t.Fatalf("let the teardown run: %v", err)
@@ -209,7 +198,6 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 		t.Fatalf("the claim = %s by %s and the mark stands = %t, want it released under a release still running",
 			got.State, got.SuspendedBy, rig.marked(t))
 	}
-	// The issue's run moves on, so the teardown cancels the release and queues the claim's resume.
 	if _, err := rig.pool.Exec(ctx, `update issues set generation = 2 where key = $1`, rig.issue.Key); err != nil {
 		t.Fatalf("move the issue's generation on: %v", err)
 	}
@@ -221,8 +209,6 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 	if err := rig.runner.execute(ctx, teardown); err != nil {
 		t.Fatalf("run the teardown: %v", err)
 	}
-	// The lane deletes a row it finished, and the cancel's start waits for the teardown row until
-	// then (record's outboxInOrder).
 	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, teardown.ID); err != nil {
 		t.Fatalf("finish the teardown row: %v", err)
 	}
@@ -248,8 +234,6 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 	}
 
-	// The cancel's start runs and resumes the role in the pod that stayed. The row's next attempt
-	// finds the claim live: it wakes nothing and hands its delivery over.
 	rig.drain(t)
 	if got := rig.machine.Claim(); got.Released() {
 		t.Fatalf("the claim after the cancel's start = %s by %s with the rows %v queued, want it resumed", got.State, got.SuspendedBy, rig.rows(t))

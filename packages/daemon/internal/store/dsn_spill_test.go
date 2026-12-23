@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// spilledDSN is a postgres URL whose made-up password leaves part of itself after pgx's user part,
-// built from parts so no source line holds a URL with userinfo and its "@". The rule itself and
-// every shape it refuses are pgdsn's rows; these hold Open to it.
 func spilledDSN(password string) string {
 	return "postgres://legion:" + password + "@" + "db.invalid:5432/legion"
 }

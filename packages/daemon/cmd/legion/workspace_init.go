@@ -28,26 +28,16 @@ import (
 
 const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
 
-// provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
-// cacheURLEnv names the ready repository cache that provision streams before fetching its issue
-// delta from GitHub. A --virtual provision reads the git cache instead (workspace.GitCacheURLVariable).
 const cacheURLEnv = "LEGION_REPOSITORY_CACHE_URL"
 
-// commandBudget is the slow-command budget of the runners workspace-init's provision and cache
-// and `legion working-copy` run their commands under: workspace.CommandTimeout, 5 min. It is a
-// variable so that this package's tests can give it their own deadline (programbound): a stand-in
-// jj that a loaded machine made slower than the budget would be killed, and the row would read the
-// kill.
 var commandBudget = workspace.CommandTimeout
 
 func init() {
 	programbound.Register(&commandBudget)
 }
 
-// secretFile is the secret file the environment variable name points at, once it reads
-// (config.ReadSecretPointer); an error when name is not set or its file does not read.
 func (p workspaceProcess) secretFile(name string) (string, error) {
 	file, set := p.lookup(name)
 	if !set {
@@ -59,18 +49,6 @@ func (p workspaceProcess) secretFile(name string) (string, error) {
 	return file, nil
 }
 
-// newWorkspaceInitCommand is `legion workspace-init`, the Kubernetes runtime's init container and
-// repository cache process. An issue pod runs one `provision` init container, which fills its clone
-// and makes its Jujutsu workspace while it holds the provisioning Secret. A repository cache pod
-// runs `cache` as its one container, on its own volume, until it is stopped. Each one's log lines
-// go to stdout and its refusals and failures to stderr — together the init log the runtime quotes —
-// both through the URL rule (redact.Writer here for stdout, newRoot's for stderr), as Go's
-// standard logger is for the run of each when it runs as `legion` (workspaceProcess.standardLog):
-// a failure that quotes the repository cache's address (LEGION_REPOSITORY_CACHE_URL) loses its
-// query and its userinfo. No child process is handed either writer. A usage error exits 2
-// (workspace.InitExitUsage); `provision` exits 3 (workspace.InitExitOutsideVolume) for a failure
-// whose cause is outside the issue volume, and 1 for every other failure. `cache` exits 1 for every
-// failure (workspaceInitExit).
 func newWorkspaceInitCommand(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	stdout = redact.Writer(stdout)
 	return group(&cobra.Command{
@@ -100,8 +78,6 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	return cmd
 }
 
-// workspaceInitExit is a subcommand's exit status once it has run: 0, or its failure on stderr
-// with 1.
 func workspaceInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
@@ -110,10 +86,6 @@ func workspaceInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	return 1
 }
 
-// issuePodInitExit is the exit status of an issue pod's init container, `provision`,
-// once it has run: workspaceInitExit's, except workspace.InitExitOutsideVolume for a failure whose
-// cause is outside the issue's volume (workspace.ErrOutsideVolume). A new volume does not cure such
-// a cause, so the runtime keeps a kept volume for this exit.
 func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	code := workspaceInitExit(cmd, err, stderr)
 	if code != 0 && errors.Is(err, workspace.ErrOutsideVolume) {
@@ -122,20 +94,6 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	return code
 }
 
-// workspaceInit validates everything before it touches the disk (provisionInputs), then removes
-// stale locks and fills the issue clone and workspace. The one init container has the provisioning
-// Secret mounted and creates its one-shot credential under TMPDIR, which it removes before the
-// launcher starts. A kept volume reuses its clone and workspace; every provision updates the clone
-// from GitHub under its narrow refspecs. What it reads of its process — each variable, the PATH,
-// TMPDIR, the clock and the bound of its fill, and the runner — it reads from ws.
-//
-// It logs each step of the run as the step ends, `workspace-init: step <name> took <seconds>s`, on
-// one step clock (workspace.Steps) that opens as it starts, so the first step, inputs, counts
-// provisionInputs: a refusal there ends no step and leaves stdout empty. A later failure logs
-// `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
-// its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
-// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`. mode picks the
-// checkout or, with --virtual, vwsd's mount (provisionMode).
 func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
@@ -144,8 +102,6 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		err = mode.check()
 	}
 	if err != nil {
-		// Every check before the first write to the volume is provisionInputs', so this one mark
-		// covers each of them, and a check added there later too (issuePodInitExit).
 		return workspace.OutsideVolume(err)
 	}
 
@@ -154,12 +110,7 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		steps.Fail()
 		return err
 	}
-	// commandBudget is the slow-command budget of every command carrying no bound of its own, the
-	// commands that carry one being the exceptions workspace.CommandTimeout names, the issue's
-	// checkout among them (workspace.Provision, Request.CheckoutBound).
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
-	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
-	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
 	source := workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log)
 	if inputs.gitCache.URL != "" {
 		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)
@@ -174,11 +125,6 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		steps.Fail()
 		return err
 	}
-	// The pod's watchman, which its launcher runs once this container has ended, becomes jj's file
-	// monitor for the issue's clone, after every jj command of the provision has run without it. A
-	// failure here fails no start: jj without the setting walks the tree, as it did before watchman.
-	// A --virtual provision, its fallback checkout included, sets none: a virtual workspace's working
-	// copy runs no file monitor, and the launcher of a virtual-mode pod serves no watchman.
 	if !mode.virtual {
 		steps.Begin("jj-fsmonitor")
 		if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
@@ -190,16 +136,11 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	return nil
 }
 
-// provisionMode is how `provision` makes the issue's workspace: a checkout (workspace.Provision),
-// or with --virtual vwsd's mount of it (workspace.ProvisionVirtual), whose tree vwsd lists as
-// --listing says.
 type provisionMode struct {
 	virtual bool
 	listing string
 }
 
-// check refuses a --listing that is neither whole nor lazy and a --listing without --virtual.
-// --virtual's git cache is provisionInputs' to check (gitCacheInputs).
 func (m provisionMode) check() error {
 	switch {
 	case m.listing != "" && m.listing != "whole" && m.listing != "lazy":
@@ -210,8 +151,6 @@ func (m provisionMode) check() error {
 	return nil
 }
 
-// provisioner is workspace.Provision, or for --virtual workspace.ProvisionVirtual through vwsd's
-// client in ws's vwsd run directory, mounting under ws's virtual root with the mode's listing.
 func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
 	if !m.virtual {
 		return workspace.Provision
@@ -226,10 +165,6 @@ func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, wo
 	}
 }
 
-// provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the repository cache's address and token or the git cache's address and CA, the
-// tools it runs, the issue's workspace on the volume and the git origin the clone reaches
-// (workspace.GitOriginFrom over its environment).
 type provisionInput struct {
 	repository ghrepo.Repository
 	tools      map[string]string
@@ -241,11 +176,6 @@ type provisionInput struct {
 	origin     workspace.GitOrigin
 }
 
-// provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs (cacheInputs), the git origin (workspace.GitBaseURLVariable and the CA
-// bundle's file, workspace.GitOriginCAFileVariable, which must read and not be blank, as the token
-// must: config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
-// writes nothing, so no refusal of it has a cause on the volume.
 func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, virtual bool) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
@@ -291,11 +221,6 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	return inputs, nil
 }
 
-// cacheInputs reads the cache the pod is told. A --virtual provision reads the git cache
-// (gitCacheInputs) and is refused one told no git cache or told a repository cache beside it.
-// Any other provision reads the repository cache cacheURLEnv names, where it names one: an
-// http:// URL and its bearer's file (repocache.CacheTokenFileEnv). A refusal quotes an address
-// with its user information, which can be a credential, withheld (redact.URLCredentials).
 func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) error {
 	if virtual {
 		if inputs.cacheURL != "" {
@@ -318,13 +243,6 @@ func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) err
 	return err
 }
 
-// gitCacheInputs reads the git cache's address (workspace.GitCacheURLVariable) and the file of its
-// CA (workspace.GitCacheCAFileVariable) (cacheInputs). The address is held to the character rule
-// the loader holds the virtual block's git_cache to (config.GitCacheAddress), and its path must end
-// with the repository exactly as --repo names it: https://HOST[:PORT][/PATH]/<owner>/<name>. The
-// host is left free within the rule, so a test's git cache on a loopback address serves the same
-// check. The CA file is an absolute path holding one PEM CA certificate
-// (workspace.CheckGitCacheCA). The git cache checks the provisioning token, so no bearer is read.
 func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
 	address := ws.getenv(workspace.GitCacheURLVariable)
 	if address == "" {
@@ -352,9 +270,6 @@ func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
 	return nil
 }
 
-// tools resolves the named tools a provisioning step runs on the environment's PATH — in an init
-// container the image's, with no operator rc ahead of them — where the TypeScript runner found
-// them (processEnvRunner, workspace-init.ts).
 func (p workspaceProcess) tools(names ...string) (map[string]string, error) {
 	tools := map[string]string{}
 	for _, tool := range names {

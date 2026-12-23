@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// shortenResumeLookup makes a lookup that cannot reach the session table give up in seconds rather
-// than the thirty seconds a launch is allowed, so a test that expects an answer fails quickly when
-// none comes.
 func shortenResumeLookup(t *testing.T) {
 	t.Helper()
 	savedBackoff, savedTimeout := resumeLookupBackoff, resumeLookupTimeout
@@ -86,10 +83,6 @@ func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
 	g.stop(7)
 }
 
-// startByID starts generation naming session by its id alone (ResumeSession) under SQL session
-// storage in the database dsnFile names, with `--resume=<session>` in its argv as the daemon sends
-// it. The child is a shell that writes each argument it was started with after its own name, one
-// per line, to told, and waits.
 func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwire.LauncherStartResult {
 	g.t.Helper()
 	return g.start(shimwire.LauncherStart{
@@ -102,8 +95,6 @@ func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwi
 	})
 }
 
-// resumesTold waits for startByID's child to write the arguments it was started with, and answers
-// those of them that name a session to resume.
 func resumesTold(t *testing.T, told string) []string {
 	t.Helper()
 	var said string
@@ -312,7 +303,6 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 		t.Fatal(err)
 	}
 	shortenResumeLookup(t)
-	// writeURL replaces the URL file whole, as a rename does, so a read never sees half of it.
 	writeURL := func(url string) {
 		staged := dsnFile + ".staged"
 		if err := os.WriteFile(staged, []byte(url+"\n"), 0o600); err != nil {
@@ -354,16 +344,10 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	}
 }
 
-// sessionDatabaseAt is the test Postgres as a session database a launcher proxies to, with the
-// dialer that reaches it as the Cloud SQL connector would. The database and the login are the test
-// database's own, since an IAM login exists only in a real project, and its password goes into the
-// environment as libpq's PGPASSWORD: it is the only place left for one, the launcher's client
-// building its URL from the endpoint alone (ompsessions.Endpoint.ClientURL), which carries none.
 func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *sessionDialer) {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's DSN does not parse")
 	}
 	password, _ := parsed.User.Password()
@@ -424,8 +408,6 @@ func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
 	g.stop(4)
 }
 
-// identityStub stands in for the pod's own cloud identity: a credential with an expiry, which the
-// dialer presents at every dial and which only a fresh minting renews.
 type identityStub struct {
 	mu      sync.Mutex
 	expires time.Time
@@ -443,8 +425,6 @@ func (s *identityStub) expire() {
 	s.expires = time.Now().Add(-time.Second)
 }
 
-// present is the credential work a dial does before it reaches the database: an expired credential
-// reaches nothing.
 func (s *identityStub) present() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -515,7 +495,6 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	saved := roleFixedRoot
 	roleFixedRoot = fixed
 	t.Cleanup(func() { roleFixedRoot = saved })
-	// The role's own view in a deployed pod, which the worker image makes the mount point for.
 	if FixedRoot != "/var/run/legion" {
 		t.Fatalf("the role's fixed root is %q, so a deployed role's view is not /var/run/legion", FixedRoot)
 	}
@@ -566,14 +545,11 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	if strings.Contains(string(body), rolesDir) {
 		t.Fatalf("the connection file names the launcher's own path under the roles directory: %q", body)
 	}
-	// The role's view in a deployed pod, which the test's fixed root stands in for.
 	deployed := generationDir(FixedRoot+"/"+RolePrivateDir, generation)
 	if deployed != "/var/run/legion/private/g4" {
 		t.Fatalf("a deployed role reads its socket under %q, want /var/run/legion/private/g4", deployed)
 	}
 
-	// The socket itself is bound where the launcher is, under the role's directory of the roles
-	// directory, and the URL the launcher's own client uses names that directory.
 	socket := filepath.Join(bound, ompsessions.SocketName)
 	info, err := os.Stat(socket)
 	if err != nil {

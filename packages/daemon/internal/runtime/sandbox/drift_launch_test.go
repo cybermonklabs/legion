@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// movedControllerReservation is the controller pod's reservation with another CPU request, the
-// kind's own and nothing the daemon derives (movedReservation is the issue pod's).
 func movedControllerReservation(o *Options) {
 	resources := reservations()
 	resources.Controller.Requests[corev1.ResourceCPU] = resource.MustParse("5")
@@ -26,7 +24,6 @@ func movedControllerReservation(o *Options) {
 	o.Resources = resources
 }
 
-// microVMChanged is a microvm project under testMicroVM's block, with edit applied to that block.
 func microVMChanged(edit func(*MicroVM)) func(*Options) {
 	return func(o *Options) {
 		sandboxBlock(SandboxMicroVM)(o)
@@ -69,14 +66,10 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
-		// was is the configuration the controller's pod is built on, testOptions' where nil, and
-		// now the one the daemon is restarted on.
 		was, now func(*Options)
 		plugins  *runtime.PluginInstall
 		replaced bool
-		// key is the shape the pod the launch leaves is built from: the configuration now reads,
-		// in the sandbox the project's type now gives the controller.
-		key podShapeKey
+		key      podShapeKey
 	}{
 		"the same configuration":   {now: func(*Options) {}, key: controllerInGVisor},
 		"another image":            {now: func(o *Options) { o.Image = nextImage }, replaced: true, key: controllerInGVisor},
@@ -177,9 +170,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				t.Errorf("the kept pod's template records %s, want the shape that pod was built from, %s", shape(), built)
 			}
 			if tc.replaced {
-				// The launch itself ended the pod it found: the Sandbox names that pod as the one
-				// the daemon replaced, the pod of the Sandbox's name is now another, and the claim
-				// runs in that one, on the configured image.
 				if named := g.sandbox(loc.Sandbox.Name).Annotations[displacedAnnotation]; named != loc.Sandbox.PodUID {
 					t.Errorf("the Sandbox names %q as the pod the daemon replaced, want the controller's old pod %s", named, loc.Sandbox.PodUID)
 				}
@@ -203,8 +193,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				}
 			}
 			if tc.plugins != nil {
-				// A kept pod's installing launch starts through the install wrapper; a replaced
-				// pod's starts the agent plain, since its fresh copies are already current.
 				start := lastStart(t, g, controllerToken)
 				if start.Generation != spec.Generation {
 					t.Fatalf("the controller's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
@@ -367,8 +355,7 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
 	for name, tc := range map[string]struct {
-		now func(*Options)
-		// check reports what the start names that the pod the role runs in cannot carry.
+		now   func(*Options)
 		check func(t *testing.T, start map[string]string, argv []string, pod *corev1.Pod)
 	}{
 		"the secrets broker's enrollment": {
@@ -446,19 +433,12 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 // issue's next pod is built in the microVM.
 func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
 	t.Parallel()
-	// Each start's credential wait follows the runtime's boot timeout (below), so the case runs
-	// under the rig's own (withWaitsToTheirSpan) and under a fixed one above an hour, which no
-	// -timeout the binary runs under changes.
 	for name, options := range map[string][]rigOption{
 		"under the rig's boot timeout":       nil,
 		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := workerSpec(t)
-			// resumed is a resume of the tester at generation 2 into its issue pod, built under no
-			// sandbox block, by a daemon restarted with move: what PodDrift read of the pod first,
-			// the start command the resume sent, the start bound its launch gave the role launcher
-			// (startBound of that Sandbox), the writes it made, and the Sandbox it left.
 			resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, bound time.Duration, writes []action, s *sandbox) {
 				t.Helper()
 				g := newRig(t, nil, options...)
@@ -483,16 +463,6 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 			if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
 				t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
 			}
-			// The time left when the daemon builds each start varies. Compare the two credentials
-			// without that number, after checking each launch supplied a positive wait within its
-			// start bound. The wait is the time left to the deadline the wait for the role launcher
-			// stopped at (awaitRoleLauncher, passed to writeLaunchCredential): the start bound after
-			// that wait began until it first saw the pod provisioning, then no later than the boot
-			// timeout after it last saw it (launcherDeadline). Both moments come before the start is
-			// built, and the start bound is never below the boot timeout (startBound), so the wait is
-			// at most the start bound. A fixed span such as an hour bounds nothing of the launch's:
-			// the boot timeout is the rig's (withWaitsToTheirSpan) in one row and two hours at
-			// every run in the other.
 			for _, sent := range []struct {
 				start *shimwire.LauncherStart
 				bound time.Duration

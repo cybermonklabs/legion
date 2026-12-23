@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// productionCheckRoleAndWakeVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const productionCheckRoleAndWakeVersion = 20261105231916
 
 // 20261105231916 gives the production check the role that works it and the time it is next
@@ -155,8 +153,6 @@ func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	// The write the daemon makes once a look's start carries its look, against the schema before
-	// the migration: the row the columns exist for.
 	_, err := store.Pool().Exec(ctx,
 		"update claims set serving_check_look = 1 where token = 'legion-LEGION-209-tester'")
 	if err == nil || !strings.Contains(err.Error(), "serving_check_look") {
@@ -209,8 +205,6 @@ func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
 	}
 	t.Logf("after the migration both rows take and keep the look their worker was given")
 
-	// The look refuses null, so no row can carry one that is neither a look nor the 0 the route
-	// reads as no look at all.
 	for _, statement := range []string{
 		"update claims set serving_check_look = null where token = 'legion-LEGION-209-tester'",
 		"update pending_task_deliveries set check_look = null where delivery_id = 'outbox:7'",

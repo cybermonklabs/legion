@@ -201,8 +201,6 @@ func (e *reviewIncompleteObjects) Error() string {
 
 func (e *reviewIncompleteObjects) Unwrap() error { return e.cause }
 
-// verifyReviewSnapshots checks the recorded snapshots, their ancestry, and the merge-base snapshot
-// needed for a review diff.
 func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
 	started := time.Now()
 	mergeBase, err := store.mergeBase(ctx, base, head)
@@ -273,16 +271,12 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	if !errors.As(err, &rejected) || ctx.Err() != nil {
 		return err
 	}
-	// A pack rejected by Git's connectivity check can still supply the commits.
-	// Only let the verified walk decide if such a pack needs ancestry repair.
 	for _, id := range ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
 			if have == "" {
 				return err
 			}
-			// The offered tip may have prevented the transfer. Retry once
-			// without negotiation so the depth alone bounds the fetch.
 			return store.fetchAbsentCommits(ctx, origin, ids, "", depth)
 		}
 	}
@@ -296,17 +290,11 @@ type reviewFetch struct {
 	refetch bool
 }
 
-// reviewNegotiatedFetchError is a negotiated Git fetch that exited unsuccessfully, rather than
-// a credential failure or a command that timed out or could not return an exit status.
 type reviewNegotiatedFetchError struct{ err error }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 
-// fetchCommits fetches ids from origin into the shared object store, through the reader's own Git
-// command line and environment (reviewGit, env) and the read credential's variables, reaching
-// origin by its URL's protocol alone. GIT_CONFIG is no part of that environment: Git reads it in
-// `git config` alone.
 func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
 	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(fetch.ids, ", "))

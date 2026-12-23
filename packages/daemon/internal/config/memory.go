@@ -35,13 +35,6 @@ func (memory Memory) Word() ExperimentMode {
 	return memory.Mode
 }
 
-// readMemory is a project's `memory`: `mode`, one of the three words (absent is off);
-// `config_files`, the absolute paths of the overlays a memory-group tree's roles name after their
-// own; and `instructions`, the absolute path of the file the daemon reads. A path that is relative
-// or unclean, that holds PI_CONFIG_FILES' separator `:`, or that the key names twice is refused
-// naming it, as role_config_files refuses one (readRoleConfigFiles): a relative path would resolve
-// against wherever the reader starts, which is no file of the operator's. `off` with either path
-// key is taken as written, so an operator moving a project to `on` moves one key.
 func readMemory(value *yaml.Node, key string) (Memory, error) {
 	if value.Kind != yaml.MappingNode {
 		return Memory{}, fmt.Errorf("%s must be a mapping", key)
@@ -55,8 +48,6 @@ func readMemory(value *yaml.Node, key string) (Memory, error) {
 		return Memory{}, err
 	}
 	if files := fields["config_files"]; files != nil {
-		// Read the way the top-level `role_config_files` lists are (readOverlayFiles); the
-		// overlays are the project's, and a memory-group role's Oh My Pi loads them.
 		if memory.ConfigFiles, err = readOverlayFiles(files, key+".config_files", "a memory-group role's Oh My Pi", "the project"); err != nil {
 			return Memory{}, err
 		}
@@ -69,17 +60,6 @@ func readMemory(value *yaml.Node, key string) (Memory, error) {
 	return memory, nil
 }
 
-// checkMemory refuses what a project's `memory` block asks for that no tree could run as asked,
-// once the rest of the file is settled: a mode other than off that names no overlay, which is
-// read here; and the two rules every declaration of overlays answers — a harness other than Oh
-// My Pi on an issue role, and an overlay outside the operator's pod mounts
-// (checkDeclaredOverlays).
-//
-// Only the first is about the mode. The other two hold whenever the block names overlays, `off`
-// included: the mode decides which new trees are drawn into the memory group, and a tree already
-// drawn into it keeps its overlays while the block names them, so an overlay no role could load
-// would stop such a tree's roles under any mode. Taking the files away is removing them from the
-// block, not moving the mode.
 func checkMemory(cfg Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		memory := cfg.Projects[name].Memory

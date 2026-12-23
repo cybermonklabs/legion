@@ -32,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// lists is the go command's answer for each list of patterns asked of it in this process, keyed by
-// the patterns one a line, each asked on first use.
 var lists struct {
 	mu        sync.Mutex
 	byPattern map[string]func() (importer.Lookup, error)
@@ -69,8 +67,6 @@ func CompiledDependencies(patterns ...string) (importer.Lookup, error) {
 	return list()
 }
 
-// listExports asks the go command where the compiler left the types of patterns and of each
-// package they import, and answers the lookup that opens them by import path.
 func listExports(patterns []string) (importer.Lookup, error) {
 	named := strings.Join(patterns, " ")
 	if len(patterns) > 1 {
@@ -113,16 +109,8 @@ func listExports(patterns []string) (importer.Lookup, error) {
 // Package is one package's non-test source as this build compiles it, type-checked
 // (CheckPackage), or the files a test parsed, type-checked (CheckFiles).
 type Package struct {
-	// Types is the package the source declares.
 	Types *types.Package
-	// Info is what the check recorded of every expression's type and value, every definition,
-	// every use and every selection: what a test reads to tell which constant, field or function
-	// a line names, rather than how the line spells it.
-	Info *types.Info
-	// Files is each file the build compiles, parsed, in the order go/build lists them, which is
-	// the order of their names: a test that walks them reads them, and reports what it finds, in
-	// the same order on every run. CheckFiles keeps the files in the order it was given them. A
-	// test reads a file's name from its position, through the FileSet the check was given.
+	Info  *types.Info
 	Files []*ast.File
 }
 

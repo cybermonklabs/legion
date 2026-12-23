@@ -148,9 +148,6 @@ func SupersedingApproval(gate *record.DesignGate, gated bool, d Decision) *Super
 	return &Supersession{By: held}
 }
 
-// personApproval is the person's approval gate records (record.DesignGate.ApprovedByPerson), nil
-// where it records none: the version a basis opened the step on is no person's approval, so no
-// sender names it as one.
 func personApproval(gate record.DesignGate) *Approval {
 	approved := gate.ApprovedByPerson()
 	if approved == nil {
@@ -210,8 +207,6 @@ func NoticeSuperseded(gates map[record.DesignStep]record.DesignGate, steps []rec
 		Artifact: notice.Artifact, Version: notice.Version, Mark: notice.Review})
 }
 
-// gateOf is the gate gates holds for step, nil where it holds none: the gate SupersedingApproval asks
-// of a decision on step's document.
 func gateOf(gates map[record.DesignStep]record.DesignGate, step record.DesignStep) *record.DesignGate {
 	gate, ok := gates[step]
 	if !ok {

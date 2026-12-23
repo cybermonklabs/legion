@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoTestingTasks is a waitRig whose root, in a tree that runs, holds a plan of two
-// tasks that each ran the tester, the project's production check (seedTwoTestingTasks), its #42
-// being the pull request of the task that merges. It answers the rig and the claim of that task's
-// tester.
 func twoTestingTasks(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -27,8 +23,6 @@ func twoTestingTasks(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// twoTestingTasksUnder is twoTestingTasks for the child of the root, which stands in
-// implementing on its default plan: the child's #43 is the pull request of its task that merges.
 func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -40,13 +34,6 @@ func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// seedTwoTestingTasks records issue, its merger's row and its open pull request number at head on
-// its own branch, and a plan of two tasks that each ran the tester, as every plan of two tasks on
-// the default steps does: a, `implementer tester` on the issue's own branch and needing b, is the
-// task that merges, and stands at its merge; b, `implementer tester` on its own branch, is done.
-// a's tester step ran on the numbered claim tester-2, b's on the tester's own claim, which started
-// after a's, so the role's latest run is b's. The claims table holds tester-2, so a request for
-// every claim of the issue reaches it. It answers tester-2.
 func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number int, head string) claim.Token {
 	t.Helper()
 	seedIssue(t, rig.pool, issue)
@@ -81,8 +68,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-// openedOnTwoTasks is twoTestingTasks merged, its close waiting in verifying, and its production
-// check opened by the first read of its checks there. It fails the test unless the check opened.
 func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig, tester2 := twoTestingTasks(t)
@@ -95,7 +80,6 @@ func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// lookStartsOn fails the test unless issue's newest look start names token.
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)

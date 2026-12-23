@@ -11,16 +11,12 @@ import (
 	"testing"
 )
 
-// namedIn is one place a declaration of dir names an identifier: the file, the line, and the
-// function declaration's name, or "" for a declaration outside any function (a package variable).
 type namedIn struct {
 	file     string
 	line     int
 	function string
 }
 
-// where is the place as a guard lists it, after label: "<file>:<line><label> in <func>", or
-// "<file>:<line><label> at package level".
 func (n namedIn) where(label string) string {
 	if n.function == "" {
 		return fmt.Sprintf("%s:%d%s at package level", n.file, n.line, label)
@@ -28,11 +24,6 @@ func (n namedIn) where(label string) string {
 	return fmt.Sprintf("%s:%d%s in %s", n.file, n.line, label, n.function)
 }
 
-// namesIn parses each non-test Go file of dir and walks every declaration, inside functions and
-// outside them, for each use of the identifier name: a call, a value taken into a variable, any
-// reference. The identifier a declaration declares is no use of it. It globs *.go, the only files
-// it reads: a Go test's data holds no BUILD file or document of its package (bazel/go/defs.bzl,
-// test_files).
 func namesIn(t *testing.T, dir, name string) []namedIn {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -78,9 +69,6 @@ func namesIn(t *testing.T, dir, name string) []namedIn {
 	return found
 }
 
-// usesOutside is every use of name in dir (namesIn) outside the functions allowed names, listed
-// as "<file>:<line> in <func>" (namedIn.where), whether it calls, reads or builds name, and how
-// many uses each function of allowed holds.
 func usesOutside(t *testing.T, dir, name string, allowed map[string]int) (outside []string, inside map[string]int) {
 	t.Helper()
 	inside = map[string]int{}
@@ -94,8 +82,6 @@ func usesOutside(t *testing.T, dir, name string, allowed map[string]int) (outsid
 	return outside, inside
 }
 
-// wantOnlyIn fails unless name is named in dir exactly as allowed says, and nowhere else. A guard
-// that found no use at all fails too, since allowed names at least one.
 func wantOnlyIn(t *testing.T, dir, name string, allowed map[string]int) {
 	t.Helper()
 	outside, inside := usesOutside(t, dir, name, allowed)
@@ -104,13 +90,8 @@ func wantOnlyIn(t *testing.T, dir, name string, allowed map[string]int) {
 	}
 }
 
-// commitHooksKeyOwners are the functions that name the key a commit scope lives under:
-// TransactRaw stores the one scope that holds hooks, scopeOf reads it, and readOutcome and
-// ForConcurrentWorker store none, so an outcome read and a worker never join a transaction.
 var commitHooksKeyOwners = map[string]int{"TransactRaw": 1, "scopeOf": 1, "readOutcome": 1, "ForConcurrentWorker": 1}
 
-// noCommitGraceOwners are the functions that name the outcome read's mark: readOutcome sets it,
-// and commitContext reads it.
 var noCommitGraceOwners = map[string]int{"readOutcome": 1, "commitContext": 1}
 
 // TransactRaw is the one place a commit scope opens, so a hook can only wait on a commit whose

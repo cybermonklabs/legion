@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// These tests run the service's pause and resume over a real PostgreSQL through a proxy that cuts
-// one transaction's commit (testdb.CommitFaults). An act whose commit landed keeps its success
-// work once — its line, its flag and the daemon's Effects — whether its reply came back, the store
-// said later that it committed, or the store could not say until it answered again; an act whose
-// commit never landed does none of it, and its retry does.
-
-// faultedRig is a pause service over a store opened through the fault proxy, beside direct, the
-// same database opened without it, which reads what committed.
 type faultedRig struct {
 	*rig
 	direct *store.Store
@@ -43,7 +35,6 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}, capable()), direct: direct, fault: fault}
 }
 
-// openPause is the open pause the store holds, read directly, 0 for none.
 func (r *faultedRig) openPause(t *testing.T) int64 {
 	t.Helper()
 	open, found, err := r.direct.OpenPause(context.Background(), "LEGION")
@@ -56,7 +47,6 @@ func (r *faultedRig) openPause(t *testing.T) int64 {
 	return open.ID
 }
 
-// wantCounts fails the test for each kind of success work not counted as want says.
 func wantCounts(t *testing.T, got, want map[string]int, when string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(want)) {
@@ -73,8 +63,6 @@ func oneIf(b bool) int {
 	return 0
 }
 
-// pauseWork counts a pause's success work: its line, the daemon's Effects.Paused, and a flag
-// holding the pause the store holds open.
 func (r *faultedRig) pauseWork(t *testing.T) map[string]int {
 	t.Helper()
 	open := r.openPause(t)
@@ -181,9 +169,6 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	})
 }
 
-// refreshReadHold is how long the treatment below holds a Refresh between its read of the open
-// pause and its act on that reading: long enough for the pause's commit on the direct store and its
-// hook's record to land inside it.
 const refreshReadHold = 3 * time.Second
 
 // A pause's commit hook that lands while a Refresh is between its read of the open pause and its
@@ -250,8 +235,6 @@ func TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed(t *testing.T
 	}
 }
 
-// resumeWork counts a resume's success work: its line, a line for each of the two rows the pause
-// held (counted as one set), the daemon's Effects.Resumed, and a flag that holds no pause.
 func (r *faultedRig) resumeWork(t *testing.T) map[string]int {
 	t.Helper()
 	_, flagged := r.svc.Paused()
@@ -269,8 +252,6 @@ func eachResume(n int) map[string]int {
 
 const resumeMatch = "update project_pauses"
 
-// pausedFaultedRig is a faulted rig whose project the service paused with no fault armed, holding
-// the two rows seedHeld queues.
 func pausedFaultedRig(t *testing.T) (*faultedRig, store.Pause) {
 	t.Helper()
 	r := newFaultedRig(t)

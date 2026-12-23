@@ -36,9 +36,8 @@ func TestReadRefusesAnythingButARegularFileWithinItsBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		path func(t *testing.T) string
-		// want is the content Read answers, or "" with refusal set for a refusal.
+		name    string
+		path    func(t *testing.T) string
 		want    string
 		refusal string
 	}{
@@ -64,8 +63,6 @@ func TestReadRefusesAnythingButARegularFileWithinItsBound(t *testing.T) {
 		}, "", "is a fifo"},
 		{"a socket", func(t *testing.T) string {
 			if runtime.GOOS != "linux" {
-				// Darwin's open(2) answers a socket with EOPNOTSUPP, not ENXIO: the read is still
-				// refused, as open's own error, and this row's words are Linux's.
 				t.Skip("open(2) answers a socket with ENXIO on Linux alone")
 			}
 			path := filepath.Join(testtmp.Dir(t, "socket"), "socket")
@@ -176,7 +173,6 @@ func TestRemoveTreeAnswersAParentThatIsAFifo(t *testing.T) {
 // os.RemoveAll deletes what the link names there. Linux, and newer gVisor, refuse that open, so
 // only such a gVisor shows that row's answers apart; the row is the test that run reads.
 func TestRemoveTreeFollowsNoLink(t *testing.T) {
-	// victim is a directory holding one file, which every row's tree may name but must not touch.
 	victim := func(t *testing.T) (dir, file string) {
 		t.Helper()
 		dir = filepath.Join(t.TempDir(), "victim")
@@ -232,9 +228,6 @@ func TestRemoveTreeFollowsNoLink(t *testing.T) {
 		file := write(t, filepath.Join(target, "x", "deep", "f"), []byte("kept\n"))
 		lnk := link(t, target, filepath.Join(base, "lnk"))
 		sep := string(filepath.Separator)
-		// A trailing separator or "." makes the link a component the kernel follows on its way to
-		// the last one, which O_NOFOLLOW covers alone; the parent is cleaned first, so each
-		// spelling opens the link itself and is refused.
 		for _, path := range []string{lnk + sep + "x", lnk + sep + "x" + sep, lnk + sep + sep + "x", lnk + sep + "." + sep + "x"} {
 			if err := RemoveTree(path); err == nil || !strings.Contains(err.Error(), lnk+" is a symlink") {
 				t.Errorf("RemoveTree(%q) = %v, want the parent refused as %q", path, err, lnk+" is a symlink")
@@ -350,9 +343,7 @@ func TestRemoveTreeRemovesAnEmptyDirectoryItCannotOpen(t *testing.T) {
 		t.Skip("as root every directory opens, so the walk never meets one it cannot")
 	}
 	for _, tc := range []struct {
-		name string
-		// paths answers, under root, the directory the subtest makes and strips of its modes, and
-		// the path to remove.
+		name  string
 		paths func(t *testing.T, root string) (stripped, path string)
 		mode  os.FileMode
 	}{
@@ -432,8 +423,6 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 	const bound = 32 << 20
 	root := t.TempDir()
 	chain := filepath.Join(root, "a")
-	// Each level is made under the descriptor of the one above, since the chain's path is far past
-	// PATH_MAX.
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -464,7 +453,6 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 		t.Fatalf("%s holds %v (%v) after the removal, want nothing", root, entries, err)
 	}
 	allocated := after.TotalAlloc - before.TotalAlloc
-	// StackInuse can fall: a GC during the call can shrink or free other goroutines' stacks.
 	grown := int64(after.StackInuse) - int64(before.StackInuse)
 	t.Logf("removing a chain %d deep took %s, allocated %d heap bytes and grew the stack %d bytes",
 		depth, took, allocated, grown)
@@ -487,8 +475,6 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 // seam the walk opens each directory, and each entry it may not unlink, by (directoryOpen).
 func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 	const wide = 3000
-	// 116 bytes of each name make each entry 136 bytes of a read, so 60 fill one walk buffer and a
-	// batch of 1,024 names ends inside a read.
 	prefix := strings.Repeat("n", 111)
 	child := strings.Repeat("c", 111)
 	tree := func(t *testing.T) (dir string, names, subdirectories []string, opened map[string]int) {
@@ -580,7 +566,6 @@ func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 	})
 }
 
-// firstOf is at most the first three of names, the start of a long list a failure prints.
 func firstOf(names []string) []string {
 	return names[:min(len(names), 3)]
 }
@@ -682,9 +667,6 @@ func TestARenameTakesOnlyAFreeName(t *testing.T) {
 	}
 }
 
-// requireTakesOnlyAFreeName fails t unless rename answers EEXIST onto a taken name and onto a
-// symlink, keeping the one and making nothing at the other's target, and takes a free name, both
-// by path and under a directory descriptor with bare names, as paneuser's rename aside calls it.
 func requireTakesOnlyAFreeName(t *testing.T, rename func(dirfd int, from, to string) error) {
 	t.Helper()
 	t.Run("by path", func(t *testing.T) {
@@ -702,8 +684,6 @@ func requireTakesOnlyAFreeName(t *testing.T, rename func(dirfd int, from, to str
 	})
 }
 
-// takesOnlyAFreeName is requireTakesOnlyAFreeName in dir, whose names rename is given as named
-// says, under dirfd.
 func takesOnlyAFreeName(t *testing.T, dir string, dirfd int, named func(string) string, rename func(dirfd int, from, to string) error) {
 	t.Helper()
 	write(t, filepath.Join(dir, "from"), []byte("moved\n"))

@@ -129,9 +129,6 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 	stored := h.store.load(h.token)
 	memory := h.claim()
-	// PutClaimStep owns Step. The claim write leaves that column as it was. A delivery's ShimRecord
-	// is written from the machine's copy of the shim's record at each write (Machine.shimRecord)
-	// and is never held on memory's pending delivery, so it too is the store's alone.
 	memory.Step = stored.Step
 	if memory.Pending != nil && stored.Pending != nil {
 		memory.Pending.ShimRecord = stored.Pending.ShimRecord
@@ -199,7 +196,6 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	gated.release <- struct{}{}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	wantTakeBackPending(h, task)
-	// No connection takes the send the turn's end makes, so the task waits for the next one.
 	h.conns.Remove(h.token)
 	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
 		t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
@@ -233,7 +229,6 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
 
-	// Block only the delivery writes, after the queue's own write lands.
 	h.store.fail("PutDelivery", errBoom)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.SendFailures != 2 || !p.ConfirmedAt.IsZero() {
@@ -269,8 +264,6 @@ func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	wantSuspensionWritesTheClaimAlone(h, task)
 }
 
-// workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
-// second turn has confirmed the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
 	h := workingClaim(t)
@@ -286,9 +279,6 @@ func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	return h, before
 }
 
-// failProviderTakeBack answers the pending prompt with a provider error, then ends its turn with
-// no second result, as errorTurn does in the other order. Its store failure blocks every write
-// with a delivery but leaves a claim-alone write free to land.
 func failProviderTakeBack(h *harness) {
 	h.t.Helper()
 	h.store.fail("PutDelivery", errBoom)
@@ -302,7 +292,6 @@ func failProviderTakeBack(h *harness) {
 	}
 }
 
-// wantTakeBackPending is memory holding task pending and unconfirmed: taken back, not retired.
 func wantTakeBackPending(h *harness, task string) {
 	h.t.Helper()
 	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
@@ -310,9 +299,6 @@ func wantTakeBackPending(h *harness, task string) {
 	}
 }
 
-// wantSuspensionWritesTheClaimAlone is the operator's suspension written with the claim alone: the
-// store holds the claim suspended beside the task still pending and unconfirmed, and no carry
-// stands.
 func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	h.t.Helper()
 	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
@@ -332,7 +318,6 @@ func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	wantTakeBackPending(h, task)
 }
 
-// wantNoTakeBackRetirement is a delivery log with no retirement: no task was retired as served.
 func wantNoTakeBackRetirement(h *harness) {
 	h.t.Helper()
 	for _, write := range h.store.deliveryLog() {

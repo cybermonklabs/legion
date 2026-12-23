@@ -50,8 +50,6 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 	return s.clearSlotBindings(ctx, tx, clearedIssue, issue)
 }
 
-// clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
-// lose the slot mark on their queued past-review starts, in the same statement.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
 	err := tx.QueryRow(ctx, `with cleared as (

@@ -63,21 +63,6 @@ func DirFor(ownersDir, owner, name string) (string, error) {
 	return answer, nil
 }
 
-// ownerDir is the gh directory of the bundle under ownersDir that answers for owner: `<owner>`,
-// the one directory the bundle holds for that account, whose lease names the claim's
-// repositories of that account (appauth.GitHubCredential). It is the answer for every repository of that
-// owner but one a configured rename moved away from it, which DirFor routes by its name instead.
-// ForkRepository calls it as well, to ask whether the bundle holds a directory for a request
-// path's own owner at all, and ForkDir to ask it of a fork's parent's and source's owners.
-//
-// An owner the bundle holds no directory for is refused: the role's App has no installation on
-// owner, so no lease of this bundle is that owner's own. The credential helper then reads whether
-// the repository is a fork of one the bundle serves (ForkRepository, cmd/legion's
-// forkUpstreamDir) and answers the token of the fork's parent's owner, else of its source's owner
-// (ForkDir); every other repository of such an owner gets nothing. The refusal is
-// leakguard.OwnerNotServedError, which the leak guard reads, exactly, in `legion gh`'s refusal of
-// its REST visibility read: it then reads that repository's visibility with no credential
-// instead.
 func ownerDir(ownersDir, owner string) (string, error) {
 	dir := ghconfig.Dir(ownersDir, owner)
 	if info, err := os.Stat(dir); err == nil && info.IsDir() {
@@ -157,10 +142,6 @@ func ForkDir(ownersDir string, repo ghrepo.Repository, parent, source string) (d
 		repo, strings.Join(tried, "; "))
 }
 
-// upstreamDir is the gh directory DirFor routes the repository fullName to, as GitHub spells it:
-// its owner lowercased, as a request's owner is, and its name keyed as the bundle keys one
-// (ghconfig.RepositoryName). A fullName that ghrepo.Parse refuses routes nowhere, so no name in
-// GitHub's answer can name a path outside the bundle.
 func upstreamDir(ownersDir, fullName string) (string, error) {
 	upstream, err := ghrepo.Parse("GitHub's full_name", fullName)
 	if err != nil {
@@ -169,11 +150,6 @@ func upstreamDir(ownersDir, fullName string) (string, error) {
 	return DirFor(ownersDir, strings.ToLower(upstream.Owner()), ghconfig.RepositoryName(upstream.Name()))
 }
 
-// upstreamOwnerServed is nil where the bundle under ownersDir holds a directory for the owner of
-// the repository fullName, as GitHub spells it, keyed as upstreamDir keys it (lowercased), and
-// otherwise the error that says why not: ownerDir's refusal, in the words a request for a
-// repository of that owner is refused with, or ghrepo.Parse's refusal of a fullName, which then
-// names no owner.
 func upstreamOwnerServed(ownersDir, fullName string) error {
 	upstream, err := ghrepo.Parse("GitHub's full_name", fullName)
 	if err != nil {

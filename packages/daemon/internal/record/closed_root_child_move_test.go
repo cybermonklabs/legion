@@ -22,8 +22,6 @@ func TestAClosedChildReadsTheSameBeforeAndAfterAMoveReachesItsRecord(t *testing.
 				closed := Issue{Key: child, Tree: tc.tree, Parent: ParentOf(parent), HandedOverFrom: tc.handedOverFrom,
 					Phase: phase.Done, Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41}
 				mirror := DispatchIssueRow{Key: child, Parent: parent, Status: status, Seq: 42}
-				// The record after the move's event, without the legion label: admission records the
-				// status (admit's recordObservation) and nothing re-admits the child.
 				applied := closed
 				applied.Status, applied.DispatchStatus, applied.LastDispatchSeq = status, status, mirror.Seq
 				if before, after := ChildOpen(mirror, &closed), ChildOpen(mirror, &applied); before != after {

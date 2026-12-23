@@ -62,13 +62,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
-    # Its child-start walk loads the shim and every package it imports from source with the declared
-    # go and module proxy (go/packages, startwalk.Walk) in the tree of the files declared here
-    # (source_tree, testcheckout): the sources of this package and of every package of this
-    # repository it imports (walked_go_srcs), and the workspace and module files (the go tool's
-    # //:go_work). Its repository fixtures use the declared Git and Jujutsu binaries.
-    # resources:memory: its processes held 2,929 MB at once (run 50601219288's test-x86_64 (3), its
-    # leg's `ci-leg: machine` line at 08:35:28Z), with a tenth more (INFRA-6469).
     tags = [
         "resources:memory:3300",
         "x86_64",
@@ -101,8 +94,6 @@ go_test(
     ],
 )
 
-# The sources of this package and of every package of this repository it imports, the workspace's
-# among them, which shim_test's walk loads (bazel/go:srcs.bzl). It compiles nothing.
 # keep
 go_srcs(
     name = "walked_go_srcs",

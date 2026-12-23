@@ -8,15 +8,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// One statfs of an issue pod's volume, measured with `stat -f /legion` in an issue pod on
-// 2026-11-10 (the launcher's volumeusage_test.go holds the same reading for the percentage its
-// trimmer takes from it). The two free counts differ by the filesystem's reserve: f_bfree is every
-// free block and f_bavail is what an unprivileged writer may still use.
 const (
 	measuredBlockSize = 4096
 	measuredBlocks    = 12_822_648
-	measuredFree      = 11_635_892 // f_bfree
-	measuredAvailable = 11_631_796 // f_bavail
+	measuredFree      = 11_635_892
+	measuredAvailable = 11_631_796
 )
 
 // The block counts of a statfs are in units of f_frsize, which is the unit df reads them in, and

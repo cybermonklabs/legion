@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The clause a root waiting in the line for its tree to be opened reads where the operator holds
-// that tree, written out here rather than read from operatorHoldsItsTree, so a changed clause
-// fails this test.
 const operatorHoldClause = " The operator holds its tree: an operator spawn opened that tree under this root's key and its cleanup has not confirmed, so the promotion passes over it until the operator's close of that tree confirms its cleanup."
 
 // A root waiting in the line whose tree the operator opened under its key (an operator spawn of a
@@ -65,11 +62,6 @@ func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing
 			}
 			store := projectionStore{
 				issues: issues,
-				// The operator's tree stands open; the closing one's close reserved its cleanup,
-				// which has not confirmed, so the operator holds it still (HeldByOperator) while
-				// admission meets the reservation first and records tree_cleanup; the reserved
-				// tree is the workflow's, whose cleanup is reserved; and the confirmed one is the
-				// operator's tree whose cleanup confirmed, which holds nothing.
 				heldLifecycles: map[string]treelifecycle.Lifecycle{
 					operatorRoot:  {Epoch: 1, Authority: treelifecycle.AuthorityOperator},
 					closingRoot:   {Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true},

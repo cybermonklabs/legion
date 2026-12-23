@@ -24,15 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeBroker is a token_command that answers as docs/deployment.md's profile form does,
-//
-//	P=<NAME>${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets "$P" ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"
-//
-// the release of every installation the profile holds, or of the owner LEGION_GITHUB_OWNER names
-// alone (a non-zero exit, as the broker's refusal, for an owner it holds none on), each token
-// naming the owner and whether it is the read profile's. An owner whose profile the broker cannot
-// serve is refused as the broker refuses one GitHub answered 422 (refusesNarrowing). Every run
-// appends its owner and read-only flag to calls.
 type fakeBroker struct {
 	dir     string
 	command string
@@ -88,32 +79,22 @@ func (b fakeBroker) runs(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// uninstall makes the fake broker hold no installation from now on, as the broker answers once
-// the App is uninstalled everywhere.
 func (b fakeBroker) uninstall(t *testing.T) {
 	t.Helper()
 	t.Setenv("FAKE_BROKER_NONE", "1")
 }
 
-// refusesNarrowing makes the fake broker refuse owner's profile, as it refuses one whose token
-// GitHub answered 422; an owner it is not told of is served every profile it is asked for.
 func (b fakeBroker) refusesNarrowing(t *testing.T, owner string) {
 	t.Helper()
 	t.Setenv("FAKE_BROKER_NARROW", owner)
 }
 
-// endedContext is a caller's context that has already ended, as one whose deadline passed while
-// its token_command ran: runTokenCommand starts the run or joins it first, and then answers the
-// caller ErrCommandPending while the run goes on, so the test chooses when the caller gives up
-// rather than a timer.
 func endedContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
 }
 
-// runsEnded waits until every token_command run of tokens has ended (Manager.runs), which a run
-// does once its command exits and its result is kept.
 func runsEnded(t *testing.T, tokens *Manager) {
 	t.Helper()
 	ended := make(chan struct{})
@@ -124,9 +105,6 @@ func runsEnded(t *testing.T, tokens *Manager) {
 	testwait.Receive(t, "every token_command run to end", ended)
 }
 
-// watchedContext is a caller's context that never ends and says when the caller first watched for
-// its end: watched closes the first time Done is asked for. Manager.lease asks for it first where
-// a caller waits on another caller's pending mint, so a closed watched is a caller waiting there.
 type watchedContext struct {
 	context.Context
 	once    sync.Once
@@ -142,9 +120,6 @@ func (c *watchedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// fakeTokenGitHub answers what token mode asks of GitHub under an installation token: GraphQL's
-// viewer, GET /apps/<slug>, GET /users/<login> and GET /installation/repositories. It refuses any
-// JWT-only route (GET /app, the installation listing and exchange), since token mode signs none.
 type fakeTokenGitHub struct {
 	mu        sync.Mutex
 	slug      string
@@ -253,7 +228,6 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 			users++
 		}
 	}
-	// Every release's token is checked to be the configured App's; the bot user is read once.
 	if viewers != 3 || apps != 3 || users != 1 {
 		t.Fatalf("GitHub was asked %v, want the App checked for each of the three releases and the bot user read once", github.asked)
 	}
@@ -562,14 +536,10 @@ func TestTheInstallationReadAsksPastARememberedNarrowingRefusal(t *testing.T) {
 	var stderr bytes.Buffer
 	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
 
-	// A bundle's own mint for the owner whose narrowing the broker cannot serve: the Manager
-	// remembers that scope's refusal.
 	if _, err := tokens.ReadToken(context.Background(), Implement, "acme"); !errors.Is(err, ErrNarrowingRefused) {
 		t.Fatalf("the read lease the broker refuses the narrowing of = %v, want ErrNarrowingRefused", err)
 	}
 
-	// The operator fixes what the broker refused a minute later, well inside the window the
-	// refusal is remembered for, and the repository is prepared again.
 	t.Setenv("FAKE_BROKER_NARROW", "")
 	now = now.Add(time.Minute)
 
@@ -753,9 +723,6 @@ func TestTokenModeAnInstalledOwnersCallerPastItsDeadlineIsToldTheCommandIsPendin
 		owners, err := tokens.InstalledOwners(context.Background(), Implement)
 		joined <- answer{owners, err}
 	}()
-	// The second caller most often joins the run still going before the command may print; one the
-	// machine holds until the run has ended takes the release the run keeps for it
-	// (finishedRunKeep), which answers the same, so this pause decides no verdict.
 	time.Sleep(50 * time.Millisecond)
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -813,8 +780,6 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 	if _, err := tokens.InstalledOwners(endedContext(), Implement); !errors.Is(err, ErrCommandPending) {
 		t.Fatalf("InstalledOwners past its deadline = %v, want ErrCommandPending", err)
 	}
-	// The command finishes while no caller waits: the run the first call started ends once the
-	// gate opens.
 	tokens.mu.Lock()
 	run := tokens.commands[leaseScope(false, Implement, "")]
 	tokens.mu.Unlock()
@@ -825,9 +790,6 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the token_command's run to end", run.done)
-	// The caller comes back under testwait.Remaining: a short deadline of its own that passed while
-	// a loaded machine held the caller before it asked would meet the run's end in one select, which
-	// may answer either.
 	later, cancelLater := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancelLater()
 	owners, err := tokens.InstalledOwners(later, Implement)
@@ -925,7 +887,6 @@ func TestTokenModeAppLoginKeepsItsReleaseUntilItReadsTheLogin(t *testing.T) {
 		t.Fatalf("the command ran %d times for a login read GitHub answered 502 and the read after it (%q), want once: the read after the 502 ran the command again", len(got), got)
 	}
 
-	// A new read takes a new release and keeps it: 21 minutes of it left, it is read under again.
 	viewer(http.StatusBadGateway)
 	if _, err := tokens.AppLogin(context.Background(), Review); !errors.As(err, &transient) {
 		t.Fatalf("AppLogin on GitHub's 502 = %v, want a transient error", err)
@@ -937,7 +898,6 @@ func TestTokenModeAppLoginKeepsItsReleaseUntilItReadsTheLogin(t *testing.T) {
 	if got := broker.runs(t); len(got) != 2 {
 		t.Fatalf("the command ran %d times (%q), want 2: the release kept with 21 minutes left was not read under", len(got), got)
 	}
-	// 19 minutes left: the next read runs the command again.
 	now = now.Add(2 * time.Minute)
 	viewer(0)
 	if login, err := tokens.AppLogin(context.Background(), Review); err != nil || login != "legion-reviewer[bot]" {
@@ -1053,7 +1013,6 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	seen := filepath.Join(dir, "env")
-	// Unique values, so that only a variable they reached can hold one (envlisting).
 	seed, inherited := envlisting.Unique("seed-"), envlisting.Unique("inherited-")
 	t.Setenv("NATS_NKEY_SEED", seed)
 	t.Setenv(TokenCommandOwner, inherited)
@@ -1065,8 +1024,6 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(seen)
-	// Each variable is read whole (envlisting): the daemon's own three can be the listing's first
-	// line, and a variable the test does not set, such as PWD, can contain any word.
 	vars := envlisting.Vars(string(env))
 	if name, leaked := envlisting.Carrying(vars, seed, inherited); leaked {
 		t.Fatalf("the command's environment: %s carries a value the daemon must not pass:\n%s", name, env)
@@ -1094,14 +1051,11 @@ func TestTokenModeACommandSeesOnlyTheThreeGitHubVariablesItIsTold(t *testing.T) 
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
 	seen := filepath.Join(t.TempDir(), "env")
-	// The three names the daemon sets, plus two inherited names it must drop.
 	t.Setenv("LEGION_GITHUB_OWNER", "inherited-owner")
 	t.Setenv("LEGION_GITHUB_READ_ONLY", "inherited-flag")
 	t.Setenv("LEGION_GITHUB_REPOSITORY", "inherited/repository")
 	t.Setenv("LEGION_GITHUB_ROLE", "inherited-role")
 	t.Setenv("LEGION_GITHUB_INHERITED", "inherited-value")
-	// Each run writes a line that opens it and then its whole environment, and answers as the
-	// broker does.
 	const opened = "==== a run of the token command ===="
 	broker.command = fmt.Sprintf(`{ printf '%%s\n' %q; env; } >>%q; exec %s`, opened, seen, broker.command)
 	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
@@ -1177,7 +1131,6 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 		_, err := tokens.Token(short, Implement, "acme")
 		initiator <- err
 	}()
-	// The initiator's mint is pending (Manager.lease) once its command runs.
 	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the initiator's token_command to start", func() bool {
 		data, _ := os.ReadFile(runs)
 		return strings.Count(string(data), "run") == 1
@@ -1191,7 +1144,6 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 		}
 		waiter <- lease
 	}()
-	// The initiator's context ends once the waiter waits on its mint, as its deadline would.
 	testwait.Receive(t, "the waiter to wait on the initiator's pending mint", watched.watched)
 	endInitiator()
 	if err := testwait.Receive(t, "the initiator's answer once its context ended", initiator); !errors.Is(err, ErrCommandPending) {
@@ -1203,8 +1155,6 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 	if lease := testwait.Receive(t, "the waiter's lease once the command finished", waiter); lease.Token != "ghs_waited" {
 		t.Fatalf("the waiter's lease = %+v, want the running command's token", lease)
 	}
-	// The waiter joined the command still running: a waiter that ran the command again would get
-	// the same token, so the count of runs is what tells the two apart.
 	if data, _ := os.ReadFile(runs); strings.Count(string(data), "run") != 1 {
 		t.Fatalf("the command ran %d times, want once: the waiter ran it again rather than join the run still going", strings.Count(string(data), "run"))
 	}
@@ -1234,7 +1184,6 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 	if run == nil {
 		t.Fatal("no token_command run goes on after the caller past its deadline left")
 	}
-	// Whether the run had ended is read on Close's own goroutine the moment Close returns.
 	ended := make(chan bool, 1)
 	go func() {
 		tokens.Close()
@@ -1274,7 +1223,6 @@ func TestTokenModeTheReadAndWriteScopesOfOneOwnerDoNotShareOneRun(t *testing.T) 
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Every run goes on to its end once the gate opens, so each has written its line by then.
 	runsEnded(t, tokens)
 	tokens.Close()
 	data, _ := os.ReadFile(runs)

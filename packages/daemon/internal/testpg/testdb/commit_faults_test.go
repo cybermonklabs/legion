@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// faultRig is one proxy test's database: proxied reaches it through CommitFaults' proxy, and
-// observer reaches it directly, so the observer counts what committed whatever the proxy did to
-// proxied. Both are single connections, so the database is PlainDatabase's, whose URL holds no
-// pool key for pgx.Connect to send to the server.
 type faultRig struct {
 	proxied  *pgx.Conn
 	observer *pgx.Conn
@@ -29,7 +25,6 @@ func newFaultRig(t *testing.T) faultRig {
 	return rig
 }
 
-// connect is a connection to dsn, closed when the test ends.
 func connect(t *testing.T, dsn string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(context.Background(), dsn)
@@ -40,8 +35,6 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 	return conn
 }
 
-// begun is a transaction on the proxied connection that has run sql: the statements before a
-// COMMIT, which the proxy passes as they are.
 func (r faultRig) begun(t *testing.T, sql string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -55,7 +48,6 @@ func (r faultRig) begun(t *testing.T, sql string) pgx.Tx {
 	return tx
 }
 
-// probes is how many rows of fault_probe the observer reads.
 func (r faultRig) probes(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -75,7 +67,6 @@ func TestAnUnarmedProxyPassesACommit(t *testing.T) {
 	}
 }
 
-// fatalRecorder is t with Fatalf recorded and the goroutine ended, as t.Fatalf does.
 type fatalRecorder struct {
 	testing.TB
 	message string

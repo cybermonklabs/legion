@@ -11,16 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// exchangeKeyed is a rig option for a deployment that names
-// runtime.kubernetes.agent_secrets.exchange_audience: the only one whose daemon registers a
-// role's session, and so the only one whose runtime names a Claude Code launch's session.
 func exchangeKeyed() rigOption {
 	return withOptions(func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	})
 }
 
-// launchSessions is the runtime's record of named launch sessions, by claim, as it stands now.
 func launchSessions(r *Runtime) map[claim.Token]launchedSession {
 	r.mu.Lock()
 	defer r.mu.Unlock()

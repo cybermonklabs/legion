@@ -186,8 +186,6 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 						inTx(t, st, func(tx pgx.Tx) {
 							must(t, writeIssue(ctx, tx, records, *tc.before))
 						})
-						// Clear any rows queued by seeding the starting record so only the write
-						// under test is measured below.
 						if _, err := st.Pool().Exec(ctx, `delete from outbox`); err != nil {
 							t.Fatalf("clear seeded outbox rows: %v", err)
 						}
@@ -540,7 +538,6 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		must(t, testwait.Receive(t, "tx1 commit", tx1Done))
 		must(t, testwait.Receive(t, "tx2 PutStanding after tx1 committed", tx2Done))
 
-		// PutStanding ran after tx1 committed counter 8, so its P1->P0 write raised it to 9.
 		if got := readSeq(t, "LEGION-20"); got != 9 {
 			t.Fatalf("gateway_class_seq after RaiseGatewayClass (3->8) then PutStanding (P1->P0) = %d, want 9", got)
 		}
@@ -572,8 +569,6 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		}
 		tx2Done := make(chan raiseResult, 1)
 		go func() {
-			// Template at 4 with label absent disagrees with the committed P0 at 4, so once
-			// PutStanding commits, RaiseGatewayClass must see High=true at 4 and raise to 5.
 			got, err := st.RaiseGatewayClass(ctx, "legion", "LEGION-21", 4, false)
 			tx2Done <- raiseResult{got: got, err: err}
 		}()

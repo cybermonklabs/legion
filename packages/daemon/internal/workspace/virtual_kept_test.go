@@ -57,7 +57,6 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The next pod: the same issue volume, a new /vws, and vwsd READY.
 			r.mu.Lock()
 			r.status, r.mounts, r.logged = nil, nil, nil
 			r.mu.Unlock()

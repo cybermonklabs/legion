@@ -10,21 +10,15 @@ import (
 	"testing"
 )
 
-// The refusals of `answers.providers` and `answers.routes_file` the tests assert, in the loader's
-// words.
 const (
 	providersNoMapping = "answers.providers must be a mapping of provider, by the name answers.routes_file gives it, to its base_url and key"
 	noEndpoint         = "answers.providers names no provider with an endpoint: give a provider of answers.routes_file its base_url and its key, or remove the key to leave the loop off"
 	noRoutesFile       = "answers.routes_file is required where answers.providers names a provider: the Oh My Pi model-routes file (models.yml) the deployment's agents read, whose names for its providers are the keys of answers.providers"
 	routesNoProviders  = "answers.routes_file names a file with no top-level providers mapping, which is where an Oh My Pi model-routes file (models.yml) names each provider"
-	// notInRoutes ends the refusal of an answers.providers key the routes file does not name,
-	// after the key's field, or its field and line where its name has no key's shape.
-	notInRoutes = " is no provider answers.routes_file names: a key of answers.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does"
-	// notNamedPrice ends the refusal of a price whose provider answers.providers does not name.
-	notNamedPrice = "answers.providers does not name, so the loop never calls it; remove it or configure the provider"
+	notInRoutes        = " is no provider answers.routes_file names: a key of answers.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does"
+	notNamedPrice      = "answers.providers does not name, so the loop never calls it; remove it or configure the provider"
 )
 
-// lineAfterMinimal is the line of the n-th line written after minimalFile, from 1.
 func lineAfterMinimal(n int) int { return strings.Count(minimalFile, "\n") + n }
 
 // A block whose routes file names a provider of each API the loop may call a model through,

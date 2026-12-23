@@ -82,7 +82,6 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	take("a move of the next generation", 2, SignOffTaken{})
 	take("the sign-off's own generation, after the next one's move", 1, SignOffTaken{})
 
-	// What the backfill writes where the records prove neither owed nor used.
 	const reason = "a merger start of this generation is recorded"
 	unproved := SignOffTaken{Unproved: reason}
 	backfill := func() {

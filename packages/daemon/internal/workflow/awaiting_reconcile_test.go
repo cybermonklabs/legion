@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// awaitRootView is an admitted root holding its admission slot whose architect handed a question
-// back at 5, with its architect's claim working and its task taken: the view decideAwait would
-// enter on.
 func awaitRootView() awaitView {
 	root := askRoot()
 	root.DeclaredSeq, root.DeclaredAt = 5, time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC)
@@ -27,15 +24,11 @@ func awaitRootView() awaitView {
 	}
 }
 
-// specGates is gate as the one row an issue holds, under the spec step: what a deployment that
-// resolves `root-issues` to the single step spec records.
 func specGates(gate record.DesignGate) map[record.DesignStep]record.DesignGate {
 	gate.Step = record.DesignStepSpec
 	return map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}
 }
 
-// stepGates is gate as the one row an issue holds, under step, and no row for a nil gate: the rows
-// a resume reads (resumeTask) of a root whose one registered step is the step in question.
 func stepGates(step record.DesignStep, gate *record.DesignGate) map[record.DesignStep]record.DesignGate {
 	if gate == nil {
 		return nil
@@ -242,8 +235,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				"Waiting on you: ask ask-yours", "Still with the person: ask ask-still", "Continue."},
 		},
 		{
-			// A deployment that gates the criteria step first stands on that step, not on the
-			// spec: the task names the Verification document, whose version it prints.
 			name:    "an approval of the Verification document, the step the work stands on",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
 			step:    record.DesignStepCriteria,
@@ -254,8 +245,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not: []string{"spec"},
 		},
 		{
-			// Round 2, adversarial P2-1 and outside-whole P2-1: no design-approved notice reaches
-			// a waiting root, so the resume is its design-approved wake.
 			name:    "an approval that answered the wait",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
 			step:    record.DesignStepSpec,
@@ -263,9 +252,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			want:    []string{"Your primary document version 3 on LEGION-208 was approved.", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R2, review round 16: the approval that answered is the predicate's to judge
-			// (SupersedingApproval), not the gate's. A newer version closed the gate and keeps the
-			// approval of version 3 as the one below the latest, so that approval still stands.
 			name: "an approval that answered the wait, below a newer version",
 			waiting: record.Awaiting{GateVersion: 3, Artifact: "artifact-208", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3}},
@@ -297,10 +283,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not: []string{"The approval of version", DesignApprovedWake},
 		},
 		{
-			// INFRA-3136 R29: the architect registered another document on the step after the
-			// approval that answered, which starts a fresh row (gateRegistered), and the person
-			// approved that document. No later approval of the document approved replaced it, and
-			// no changes request cleared it: the step holds another document, which is named.
 			name: "an approval that answered the wait, of a document the step no longer holds",
 			waiting: record.Awaiting{GateVersion: 3, Artifact: "artifact-208", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
 				AnsweredDetail: "version 3", AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-208", Step: record.DesignStepSpec}},
@@ -322,10 +304,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not: []string{DesignApprovedWake},
 		},
 		{
-			// Round 2, adversarial P3-2: the person approved the version after asking for changes,
-			// before the resume, so the resume asks for no revision of an approved document. The
-			// marks place the approval after the wait the review answered, which is what
-			// SupersedingApproval reads (answeredDecision).
 			name: "a changes request a later approval superseded",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByChanges, AnsweredDetail: "version 3: \"split it\"",
 				AnsweredDocument: &record.AnsweredDocument{Version: 3},
@@ -337,11 +315,6 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 			not:  []string{"revise the primary document as they ask"},
 		},
 		{
-			// INFRA-3136 R29: the changes request that answered was of a document the step no longer
-			// holds, and the person approved the document registered after it. An approval of
-			// another document than the one reviewed answers no review of it (SupersedingApproval,
-			// asked of the document the review was of), so the review stands, and the resume says
-			// that the step holds another document now.
 			name: "a changes request that answered the wait, of a document the step no longer holds",
 			waiting: record.Awaiting{GateVersion: 3, Artifact: "artifact-208", AnsweredAt: &answered, AnsweredBy: record.AnsweredByChanges,
 				AnsweredDetail: "version 3: \"split it\"", AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-208", Step: record.DesignStepSpec},
@@ -467,8 +440,6 @@ func TestAnApprovalOnALaterRequestOfOneVersionAnswersTheEarlierRequest(t *testin
 			t.Fatalf("resume task %q, want no %q", task, not)
 		}
 	}
-	// A newer version closes the gate at 14 and keeps the approval of 13: the first request, older
-	// than that approval, is still answered, and a request handed to the person after it stands.
 	moved := gate
 	moved.LatestVersion = 14
 	if _, request := withHuman([]record.RootAsk{stale, second}, &moved); request {
@@ -578,8 +549,6 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	pending := record.PendOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, pendingOn, "ask-100")
 	approvedByPerson := 4
 	const approval = "a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3"
-	// storedApproval is the same approval as a release before dispatch://INFRA-6065 stored it in
-	// a wait's answered detail.
 	const storedApproval = "a person approved version 3 of the primary document of LEGION-100 (dispatch://LEGION-100/spec)"
 	const ended = "user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): \"name the rollback path\". " +
 		"The spec step of LEGION-208 no longer waits on approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec). " +

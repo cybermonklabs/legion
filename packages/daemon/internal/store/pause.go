@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The records of a project's pause (dispatch://INFRA-3759, decision 2 of its plan): each pause
-// (project_pauses), each role a pause asks to stop (project_pause_stops) and each pod a pause
-// keeps (project_pause_pod_holds), as migrations/20261115194357_project_pause.up.sql defines
-// them. A pause's project is the project's Dispatch key ("LEGION"), the spelling the outbox reads
-// off an issue key; the claim-keyed and pod-keyed tables hold the project token ("legion",
-// claim.ProjectToken), and each function below says which spelling it takes.
-
 // PauseActorKind is who can act on a pause: the project's controller or the operator.
 type PauseActorKind string
 
@@ -57,8 +50,7 @@ func (a PauseActor) validate() error {
 
 // Pause is one pause of a project. EndedAt and EndedBy are zero while it is open.
 type Pause struct {
-	ID int64
-	// Project is the project's Dispatch key.
+	ID      int64
 	Project string
 	Since   time.Time
 	By      PauseActor
@@ -128,21 +120,12 @@ type PauseStopClaim struct {
 
 // PauseRequest is what the pause's transaction is given.
 type PauseRequest struct {
-	// Project is the project's Dispatch key.
 	Project string
 	By      PauseActor
-	// Reason is why the project is paused, which may not be empty or white space alone.
-	Reason string
-	// At is when the pause begins, on the daemon's clock.
-	At time.Time
-	// StopRow builds the `pause_stop` row of one claim the pause asks to stop: a `supervise` row
-	// keyed by the claim's issue or by the project (PauseRow.Issue), which runs in that key's
-	// lifecycle lane as a `suspend` row does.
+	Reason  string
+	At      time.Time
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
-	// Notice builds the controller's notice of the pause, queued under the project's key, or is
-	// nil to queue none: the operator's pause tells the controller, and the controller's own pause
-	// does not (decision 24).
-	Notice func(pause Pause) (PauseRow, error)
+	Notice  func(pause Pause) (PauseRow, error)
 }
 
 // Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
@@ -215,12 +198,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	return pause, stops, nil
 }
 
-// queuePauseStopRow queues pause's `pause_stop` outbox row of one claim, built by stopRow
-// (PauseRequest.StopRow), under the key the builder gave it, which runs it in that key's
-// lifecycle lane: the claim's issue, or the pause's project for a claim of another project's
-// issue. A row keyed by anything else would be run by no daemon's outbox or by another's, so it
-// is refused, and so is a row keyed by another project's issue (insertOutboxRow,
-// claim.KeyOfProject).
 func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseStopClaim, stopRow func(Pause, PauseStopClaim) (PauseRow, error)) error {
 	row, err := stopRow(pause, stop)
 	if err != nil {
@@ -287,12 +264,6 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 	return asked, nil
 }
 
-// askPauseStopsTx opens held's stop of each of claims at at and queues its `pause_stop` row, and
-// answers the claims it did. It asks nothing of a pause that has ended, since its stops would
-// finish without acting (decision 4), and it passes over a claim of which held already has a
-// stop, open or ended: an open one has its row queued already, and an ended one is a stop this
-// pause already made, which a second row would only ask again. The caller has locked held's row
-// for share (LockPauseTx), so a resume of it waits for this transaction.
 func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
 	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
 	if held.Ended() {
@@ -325,33 +296,19 @@ func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseS
 
 // ResumeRequest is what the resume's transaction is given.
 type ResumeRequest struct {
-	// Project is the project's Dispatch key.
-	Project string
-	By      PauseActor
-	// At is when the resume ends the pause, on the daemon's clock.
-	At time.Time
-	// MarkHeld, when given, marks in the resume's transaction each outbox row the pause holds
-	// with the pause, held, and reads those rows for the resume's log
-	// (record.Postgres.MarkPauseHeldRows). It runs once the pause's row is locked and before it is
-	// ended, so the outbox's rule still holds every row it marks, and no lane can run one of them
-	// before the resume commits; it keeps what it read itself: the store does not import record.
+	Project  string
+	By       PauseActor
+	At       time.Time
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
-	// Notice builds the controller's notice of the resume from the pause it ended, queued under
-	// the project's key, or is nil to queue none.
-	Notice func(ended Pause) (PauseRow, error)
+	Notice   func(ended Pause) (PauseRow, error)
 }
 
 // Resumed is what the resume's transaction did.
 type Resumed struct {
-	// Pause is the pause the resume ended, with its end.
-	Pause Pause
-	// Cancelled are the stops the pause still waited on, which the resume ended `cancelled`.
-	Cancelled []PauseStop
-	// DeletedStopRows counts the pause's `pause_stop` outbox rows that had not run, which the
-	// resume deleted.
+	Pause           Pause
+	Cancelled       []PauseStop
 	DeletedStopRows int64
-	// Clocks counts the project's open resumes whose stuck clock the resume set.
-	Clocks int64
+	Clocks          int64
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
@@ -424,9 +381,6 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	return out, nil
 }
 
-// queuePauseNotice queues the controller's notice of a pause or a resume under the project's key,
-// the issue column a project-level controller notice carries (record.OutboxRow.Issue); a notice
-// its builder keyed otherwise is refused.
 func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
 	row, err := notice(pause)
 	if err != nil {
@@ -439,7 +393,6 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 	return err
 }
 
-// pauseColumns is a pause row as scanPause reads it.
 const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,
 	coalesce(ended_by_kind, ''), coalesce(ended_by_session, '')`
 
@@ -456,31 +409,16 @@ func scanPause(row pgx.Row) (Pause, error) {
 	return p, nil
 }
 
-// readOpenPause is project's open pause and whether there is one, read with lock appended to the
-// select (" for share", " for update", or "" for none). project is the Dispatch key.
 func readOpenPause(ctx context.Context, tx pgx.Tx, project, lock string) (Pause, bool, error) {
 	return scanOpenPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses
 		where project = $1 and ended_at is null`+lock, project), project)
 }
 
-// readOpenPauseByToken is readOpenPause for the project whose token is token
-// (claim.ProjectToken), the spelling the claim and pod tables hold. project_pauses holds the
-// Dispatch key, which the token lowercases for every key the table admits (^[A-Z][A-Z0-9]*$),
-// so the read matches lower(project).
-//
-// It is the one statement of why a path that acts for a claim, its pod or its resume reads the
-// pause by the daemon's own project token and never by the claim's issue key's prefix, and each
-// such path names it rather than saying it again, whether it calls this function or reads the
-// table in a statement of its own (readIdleView, podResumesWithoutAFirstTurn): a claim of another
-// project's issue, which the operator's spawn makes under this project's token, is part of this
-// project's pause, whatever project its issue's key names.
 func readOpenPauseByToken(ctx context.Context, tx pgx.Tx, token, lock string) (Pause, bool, error) {
 	return scanOpenPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses
 		where lower(project) = $1 and ended_at is null`+lock, token), token)
 }
 
-// scanOpenPause is the open pause row read, and whether it read one; project, in either
-// spelling, names the project in an error.
 func scanOpenPause(row pgx.Row, project string) (Pause, bool, error) {
 	p, err := scanPause(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -632,10 +570,6 @@ func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64,
 	return letOuts, nil
 }
 
-// liveClaimsOf is every live claim of the project whose token is project, in token order: one
-// that is not suspended, failed or retired, and is not the controller's (claim.IsController),
-// which the pause never stops (spec Design item 8). A claim of another project's issue, which the
-// operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

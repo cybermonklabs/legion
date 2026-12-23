@@ -68,9 +68,6 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 			return 0, 0, err
 		}
 		if issue == nil {
-			// No path of the daemon deletes an issue's record, so only a hand-made row reaches
-			// here. Such a check starts no look (checkIssue reads its issue first), and one row
-			// must not stop the boot of the whole project, so it is named and left as it is.
 			e.logOnCommit(ctx, "workflow: the boot left an open production check whose issue is not recorded", "issue", check.Issue,
 				"mergeCommit", check.MergeSHA, "look", check.Looks)
 			continue
@@ -126,8 +123,6 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 	return looks, generations, nil
 }
 
-// A usable task wins over stale or misrouted copies. Without one, the boot replaces an
-// unsendable task, but does not restart a look just because its worker already took the task.
 func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (string, error) {
 	const staleTask = "no task with the current id can reach the role that reports the look"
 	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
@@ -176,19 +171,6 @@ func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *rec
 	return why, nil
 }
 
-// bootGeneration is the generation the boot gives an open check that has none, read from its
-// issue as the record holds it (RepairOpenChecks). An older binary opened a check only at a done
-// and closed a child's check at its re-entry, and the way back (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back
-// the release whose look report gives its look id") closes the open checks of the children that
-// run again. Outside a bound reassessment (record.ProductionCheck.Reassesses), an issue whose work
-// runs again holds such a check as a root re-admitted after its merge: it gets generation less one,
-// which is below the generation it runs at however many times it was re-admitted, so its leave with no
-// merge closes the check (ranAgain). An issue whose work does not run again, one out of the
-// workflow or waiting in verifying, gets its own generation: a child's such check is the check of
-// its last merge, and a root that an older binary re-admitted and that then left with no merge
-// keeps its check open, as that binary left it, and closes it at its next run that leaves with no
-// merge. 0 for an issue at no generation, which leaves the check with none.
-// A bound reassessment already names this change's generation and keeps it across recovery.
 func bootGeneration(issue record.Issue, check record.ProductionCheck) uint64 {
 	if record.RunsAgain(issue) && !check.Reassesses(issue) && issue.Generation > 0 {
 		return issue.Generation - 1

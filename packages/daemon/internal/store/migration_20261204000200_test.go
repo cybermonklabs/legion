@@ -7,27 +7,17 @@ import (
 	"testing"
 )
 
-// stepWaitVersion is the version of the migration this file tests, so the test can migrate through
-// everything before it whatever lands beside it.
 const stepWaitVersion = 20261204000200
 
-// stepWaitRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const stepWaitRelease = "the release whose step waits for its agent"
 
-// releaseBeforesTask is the write of task $1 of LEGION-208's plan at generation 1 as the release
-// before this one makes it: its record's PutPlan names these columns of plan_tasks and no other.
 const releaseBeforesTask = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref,
 	owner_role, merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
 	values ('LEGION-208', 1, $1, 1, 'Build the gadget.', '{}', '', '', '', false, false, 'running', '', 'step', 1, 0, 0, 0, '{}', 0)`
 
-// stepWaitStands is where each task of LEGION-208 stands, as text in task id order, by the columns
-// the release before reads: its state, its place, its pass and its hold's reason.
 const stepWaitStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', hold ' || quote_literal(hold_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// stepWaitWaits is what each step of LEGION-208 waits for, since when, and the reason its start
-// kept, as text in task id order.
 const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) || ' since ' || coalesce(step_wait_since::text, 'no moment') ||
 	', started for ' || quote_literal(start_reason) from plan_tasks where issue = 'LEGION-208' order by task`
 
@@ -82,8 +72,6 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 	}
 	standsBefore := rowsAsText(t, st, stepWaitStands)
 
-	// The migrate stops before 20261207052831_step_runs, which drops the columns of the task tree
-	// the release before's write of a task names (releaseBeforesTask).
 	migrateThrough(t, st, stepRunsVersion-1)
 	if got := rowsAsText(t, st, stepWaitStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
@@ -141,8 +129,6 @@ func TestMigrationStepWaitLeavesEveryTaskWaitingForNothing(t *testing.T) {
 		t.Fatalf("the steps after the roll forward = %v, want %v", got, want)
 	}
 
-	// Drop this migration's columns again, then plan_tasks by plain SQL, and rerun the block.
-	// This checks the missing-table case without running the plan-tables way back.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the columns again: %v", err)
 	}

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 )
 
-// main reads the flags, starts the double and serves it until a signal or a failure.
 func main() {
 	listen := flag.String("listen", "127.0.0.1:0", "the address to listen on, host:port; port 0 lets the kernel choose one")
 	root := flag.String("root", "", "the scratch directory to keep objects in (required)")
@@ -37,8 +36,6 @@ func main() {
 	}
 }
 
-// run serves the double on listen, over root, as email, until SIGINT or SIGTERM ends it (nil) or
-// serving fails (its error).
 func run(listen, root, email string) error {
 	if root == "" {
 		return errors.New("-root names no scratch directory to keep objects in")

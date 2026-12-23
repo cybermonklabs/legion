@@ -214,9 +214,6 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 	}
 }
 
-// bazelRlocation is the exported function Bazel 8.9.0's test setup gives every test it runs
-// (tools/test/test-setup.sh:245-252), as bash exports it: the value of BASH_FUNC_rlocation%% in
-// the environment of every daemon test Bazel starts, and so of the daemon such a test boots.
 const bazelRlocation = "() {  caller 0 | { \n read LINE SUB FILE;\n echo \"ERROR: rlocation is no longer implicitly provided by Bazel's test setup, but called from $SUB in line $LINE of $FILE. Please use https://github.com/bazelbuild/rules_shell/blob/main/shell/runfiles/runfiles.bash instead.\" 1>&2;\n exit 1\n }\n}"
 
 // A value's escapes come in two layers, show-environment's and the printer's, and tmux 3.4's

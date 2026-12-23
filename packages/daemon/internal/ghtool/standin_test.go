@@ -47,16 +47,10 @@ func TestMain(m *testing.M) {
 	os.Exit(testpg.Main("legion_ghtool_test", func() int { return testwait.Run(m) }))
 }
 
-// startedAsTheStandIn says whether this process was started as the stand-in gh: this test binary
-// run under the name `gh`, as standInGH links it.
 func startedAsTheStandIn() bool {
 	return filepath.Base(os.Args[0]) == "gh"
 }
 
-// standInCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process run under the name `gh` was started as the stand-in, and TestMain runs such a process
-// as the stand-in, so one that runs the tests runs in a build without TestMain, and a copy started
-// there would run the tests again.
 func standInCopyRefusal() error {
 	if startedAsTheStandIn() {
 		return fmt.Errorf("this process was started under the name gh (%s), so a test started it as the stand-in gh, but it runs the tests: this build of the tests has no TestMain that runs the stand-in, and a copy started here would run the tests again", os.Args[0])
@@ -96,29 +90,18 @@ func TestACopyStartedAsGhRunsAsTheStandIn(t *testing.T) {
 	}
 }
 
-// behaviour is how the stand-in answers a run: its stdout (or the response for its exact arguments,
-// joined by spaces), its stderr, how long it sleeps first and its exit status; HelpDir is the saved
-// help it answers --help from. Visibility is what it answers the leak guard's own read of a
-// repository's visibility with, "public" where a behaviour names none; VisibilityRefused, where it
-// is set, is what it prints for that read instead, exiting 1, as gh prints GitHub's refusal of the
-// read (leakguardtest.GhReadNotFound).
 type behaviour struct {
-	Stdout    string
-	Stderr    string
-	Responses map[string]string
-	Sleep     time.Duration
-	Exit      int
-	// Killed has the stand-in end itself with SIGKILL once it has printed, as a kill from outside
-	// the tool would end gh.
+	Stdout            string
+	Stderr            string
+	Responses         map[string]string
+	Sleep             time.Duration
+	Exit              int
 	Killed            bool
 	HelpDir           string
 	Visibility        string
 	VisibilityRefused string
 }
 
-// invocation is one run of the stand-in: its arguments, and for a run that is no help read, its
-// whole environment, its working directory, and which of HOME, the XDG directories and the working
-// directory were empty.
 type invocation struct {
 	Help  bool
 	Argv  []string
@@ -127,9 +110,6 @@ type invocation struct {
 	Empty map[string]bool
 }
 
-// guardRead is whether this run is the leak guard's own read of a repository's visibility rather
-// than a call of the tool's: the guard names the repository it reads in its child's environment
-// (leakguard.VisibilityReadVar), which is how `legion gh` tells the two apart as well.
 func (i invocation) guardRead() bool {
 	return slices.ContainsFunc(i.Env, func(pair string) bool {
 		return strings.HasPrefix(pair, leakguard.VisibilityReadVar+"=")
@@ -166,8 +146,6 @@ func standIn() int {
 	}
 	inv.Empty["cwd"] = isEmptyDir(cwd)
 	recordInvocation(dir, inv)
-	// The guard's own visibility read is answered with the visibility and nothing else: the
-	// run's stdout, sleep and exit are a call's, and this read is no call of the tool's.
 	if inv.guardRead() {
 		if b.VisibilityRefused != "" {
 			os.Stdout.WriteString(b.VisibilityRefused)
@@ -198,7 +176,6 @@ func isEmptyDir(dir string) bool {
 	return err == nil && len(entries) == 0
 }
 
-// recordInvocation appends inv to the stand-in's invocations.jsonl in dir.
 func recordInvocation(dir string, inv invocation) {
 	line, _ := json.Marshal(inv)
 	file, err := os.OpenFile(filepath.Join(dir, "invocations.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -209,11 +186,6 @@ func recordInvocation(dir string, inv invocation) {
 	_, _ = file.Write(append(line, '\n'))
 }
 
-// standInHelp is gh 2.98.0's help of path: the saved help of that command when there is one (gh's
-// own for none), and otherwise the help gh prints, rebuilt from its saved reference: a group's
-// usage and its commands, or a leaf's usage, its options and the options it inherits (--help, and
-// -R for the commands of a group that reads a repository). A command neither knows is gh's
-// `unknown command`.
 func standInHelp(helpDir string, path []string) (string, error) {
 	name := "gh"
 	if len(path) > 0 {
@@ -270,8 +242,6 @@ func standInHelp(helpDir string, path []string) (string, error) {
 	return text, nil
 }
 
-// referenceCommandWord is a word of a command path in gh's reference; referenceFlagLine one of its
-// option lines (internal/ghroute's ghCommandWord and ghFlagLine).
 var (
 	referenceCommandWord = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	referenceFlagLine    = regexp.MustCompile(`^\s+(?:-([A-Za-z0-9]), )?--([A-Za-z0-9][A-Za-z0-9-]*)(?: (\S+))?(?:\s{2,}(.*)|\s*)$`)

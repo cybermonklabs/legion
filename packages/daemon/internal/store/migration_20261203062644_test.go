@@ -7,17 +7,10 @@ import (
 	"testing"
 )
 
-// planStepTogetherVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const planStepTogetherVersion = 20261203062644
 
-// planStepTogetherRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const planStepTogetherRelease = "the release that runs the steps a plan joins with + together"
 
-// planStepsBelow is the write of the steps of task $1 of the test's plan at generation 1 in the
-// columns of plan_steps below this migration: an insert in the columns the release before's
-// PutPlan names and no other, the tester then the reviewer.
 var planStepsBelow = []string{
 	`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 	values ('LEGION-208', 1, $1, 1, 'tester', 'testing', '', 'tester')`,
@@ -25,13 +18,9 @@ var planStepsBelow = []string{
 	values ('LEGION-208', 1, $1, 2, 'reviewer', 'review', '', 'reviewer')`,
 }
 
-// planStepsStand is each step of the plan, as text in task and place order, by the columns below
-// this migration: its place, its role, its type and its agent.
 const planStepsStand = `select task || ' ' || position::text || ' ' || role || ' ' || type || ' ' || quote_literal(agent)
 	from plan_steps where issue = 'LEGION-208' order by task, position`
 
-// planStepsJoined is whether each step of the plan runs together with the step before it, as text
-// in task and place order.
 const planStepsJoined = `select task || ' ' || position::text || ' together ' || together::text
 	from plan_steps where issue = 'LEGION-208' order by task, position`
 
@@ -154,8 +143,6 @@ func TestMigrationPlanStepTogether(t *testing.T) {
 		t.Fatalf("the steps after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_steps, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the column again: %v", err)
 	}

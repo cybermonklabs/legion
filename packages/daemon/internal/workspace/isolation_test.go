@@ -26,16 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every agent of a tree writes the shared clone, so everything below is what a tree agent can plant
-// there for the next provisioning of the tree, and what provisioning's credentialed clone and fetch
-// — which name the token file in their environment — must never obey. That is defence, not a
-// boundary, on both runtimes (config.go): a Kubernetes issue pod's workspace-init holds the token
-// and runs git in the clone its agents write, as the tmux runtime's provisioning does in the shared
-// clone. internal/runtime/sandbox/boundary_test.go runs that workspace-init as an issue pod's
-// manifest states it.
-
-// gitHooks is every hook githooks(5) names; a planted script under each name records whether git
-// ran it.
 var gitHooks = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
 	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
@@ -45,8 +35,6 @@ var gitHooks = []string{
 	"p4-pre-submit", "post-index-change",
 }
 
-// plantHooks writes every hook into dir; each one that runs appends its name, and the token file
-// its environment named, to sink.
 func plantHooks(t *testing.T, dir, sink string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -60,7 +48,6 @@ func plantHooks(t *testing.T, dir, sink string) {
 	}
 }
 
-// advanceRemote puts a new commit on the remote's main, so the next fetch updates a ref.
 func advanceRemote(t *testing.T, remote string) {
 	t.Helper()
 	pusher := filepath.Join(t.TempDir(), "pusher")
@@ -69,18 +56,11 @@ func advanceRemote(t *testing.T, remote string) {
 	runSetup(t, pusher, "git", "push", "--quiet", "origin", "HEAD:main")
 }
 
-// provisionTwice provisions WIDGETS-42, lets plant tamper with the shared clone, advances the
-// remote, and provisions WIDGETS-43 on the same clone: a credentialed fetch that moves a ref, a
-// workspace add, and the configuration writes, all against what plant left. It returns the second
-// provision's error.
 func provisionTwice(t *testing.T, plant func(t *testing.T, run *recordingRunner, clone string)) error {
 	t.Helper()
 	return provisionTwiceThen(t, plant, func(*testing.T) {})
 }
 
-// provisionTwiceThen is provisionTwice with arm run after the remote has advanced and before the
-// second provision, so what arm sets in the test's environment reaches the second provision and
-// none of the fixture's own commands.
 func provisionTwiceThen(t *testing.T, plant func(t *testing.T, run *recordingRunner, clone string), arm func(t *testing.T)) error {
 	t.Helper()
 	run := newLocalRunner(t)
@@ -96,7 +76,6 @@ func provisionTwiceThen(t *testing.T, plant func(t *testing.T, run *recordingRun
 	return err
 }
 
-// requireAbsent fails naming what a planted script recorded, when it recorded anything.
 func requireAbsent(t *testing.T, sink, what string) {
 	t.Helper()
 	if body, err := os.ReadFile(sink); err == nil {
@@ -128,7 +107,6 @@ func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
 		{"under a core.hooksPath GIT_CONFIG_PARAMETERS names", func(t *testing.T, _, sink string) {
 			hooks := filepath.Join(t.TempDir(), "hooks")
 			plantHooks(t, hooks, sink)
-			// git reads GIT_CONFIG_PARAMETERS with the shell's single-quote rules.
 			t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'="+shellprefix.Literal(hooks))
 		}},
 	} {
@@ -190,8 +168,6 @@ func TestProvisionStartsNoGitMaintenance(t *testing.T) {
 	}
 }
 
-// recordingScript writes an executable that appends what it is and the token file its environment
-// named to sink, then runs tail (a shell fragment).
 func recordingScript(t *testing.T, what, sink, tail string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), what)
@@ -202,13 +178,6 @@ func recordingScript(t *testing.T, what, sink, tail string) string {
 	return path
 }
 
-// plantWorkspaceConfig writes toml as the configuration jj keeps for the working copy at dir, in
-// the config home this test's runner and fixtures share (TestMain's): the file `jj config
-// path --workspace` names. On the tmux runtime that is a channel a pane has, since panes share
-// the daemon's config home; a pod's config home starts empty every launch, and the one way a file
-// on the tree volume becomes jj configuration there, a legacy .jj/workspace-config.toml, is the
-// runner's to remove (disarmLegacyConfig; TestNoJJCommandReadsALegacyConfigurationTheTreePlanted).
-// Either way it is jj configuration provisioning must not obey.
 func plantWorkspaceConfig(t *testing.T, dir, toml string) {
 	t.Helper()
 	printed := nonEmptyLines(runSetup(t, dir, "jj", "config", "path", "--workspace", "--ignore-working-copy", "-R", dir))
@@ -231,7 +200,6 @@ func TestProvisionStartsOnlyTheGitBootResolved(t *testing.T) {
 			t.Fatal(err)
 		}
 		planted := recordingScript(t, "git", sink, "exec "+shellprefix.Literal(git)+" \"$@\"")
-		// A basic string (TOMLString), which a `'` in the test's temporary directory cannot end.
 		plantWorkspaceConfig(t, clone, "[git]\nexecutable-path = "+TOMLString(planted)+"\n")
 	})
 	if err != nil {
@@ -418,8 +386,6 @@ func TestNoJJCommandReadsALegacyConfigurationTheTreePlanted(t *testing.T) {
 		t.Fatal(err)
 	}
 	beside := filepath.Join(ws.Dir, ".jj", "workspace-config.toml")
-	// The id is random, as jj's own are: the config home every test shares keeps a directory per
-	// id, and a fixed one would be a directory this test's next run, or another test, could read.
 	id := make([]byte, 10)
 	_, _ = rand.Read(id)
 	if err := os.WriteFile(filepath.Join(ws.Dir, ".jj", "workspace-config-id"), []byte(hex.EncodeToString(id)), 0o644); err != nil {
@@ -524,10 +490,6 @@ func TestTheRunnerRefusesAWorkspaceWhoseRepoPointerNamesAnotherDirectory(t *test
 		}
 	})
 
-	// The Legion reviewer's point 14 on R6's review fixes: the pointer is a role's to write, and
-	// the refusal names it, so it names it quoted (%q). A pointer of several lines then reaches
-	// the refusal, and from it the daemon's notice of a read the refusal stopped, as one quoted
-	// string, never as a line of its own.
 	t.Run("a pointer of several lines", func(t *testing.T) {
 		t.Parallel()
 		run := newLocalRunner(t)
@@ -546,11 +508,6 @@ func TestTheRunnerRefusesAWorkspaceWhoseRepoPointerNamesAnotherDirectory(t *test
 	})
 }
 
-// pointThroughALink rewrites ws's .jj/repo into a pointer a lexical join reads as the shared
-// clone's own repository while jj, which canonicalizes it physically, opens a copy of the clone
-// elsewhere: `ln/../` and then jj's own pointer, where `.jj/ln` links to a directory one level
-// deeper than that pointer's `..`s climb, under a root that holds the copy. It returns the copy's
-// .jj/repo, and fails the test unless a lexical join of the new pointer is the clone's own.
 func pointThroughALink(t *testing.T, ws Workspace) string {
 	t.Helper()
 	jjDir := filepath.Join(ws.Dir, ".jj")
@@ -582,8 +539,6 @@ func pointThroughALink(t *testing.T, ws Workspace) string {
 		t.Fatal(err)
 	}
 	runSetup(t, "", "cp", "-a", ws.Clone, copied)
-	// jj warns once, on stderr, that a repository was copied; the next command in it is silent, as
-	// in a copy a tree agent made and used before it rewrote the pointer.
 	runSetup(t, copied, "jj", "log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", "commit_id")
 	if err := os.Symlink(link, filepath.Join(jjDir, "ln")); err != nil {
 		t.Fatal(err)
@@ -680,8 +635,6 @@ func TestTheRunnerRefusesAWorkspaceWithNoJJOfItsOwn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "it has no .jj") {
 		t.Errorf("jj in a workspace with no .jj below a repository = %v, want a refusal naming the missing .jj", err)
 	}
-	// RunCheckedIn names the workspace with -R, under which jj never walks up to the parent's
-	// repository, even when the .jj goes between the runner's check and jj's start.
 	calls := run.Calls()
 	if last := calls[len(calls)-1].Argv; len(last) < 2 || last[len(last)-2] != "-R" || last[len(last)-1] != ws.Dir {
 		t.Errorf("RunCheckedIn ran %q, want it to end with -R %s", last, ws.Dir)
@@ -701,8 +654,6 @@ func TestTheRunnerRefusesAWorkspaceWithNoJJOfItsOwn(t *testing.T) {
 func TestTheRunnerRefusesASymlinkedJJ(t *testing.T) {
 	t.Parallel()
 	log := []string{"jj", "log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", "commit_id"}
-	// symlinkJJ moves dir's .jj aside, copies it outside the volume and links dir/.jj to the copy,
-	// whose legacy file (relative to the copied .jj) it plants with its id removed.
 	symlinkJJ := func(t *testing.T, dir, id, legacy string) string {
 		t.Helper()
 		original := filepath.Join(dir, ".jj")
@@ -759,8 +710,6 @@ func TestTheRunnerRefusesASymlinkedJJ(t *testing.T) {
 			t.Fatalf("provision: %v", err)
 		}
 		untouched := symlinkJJ(t, ws.Dir, "workspace-config-id", "workspace-config.toml")
-		// The copy names the shared clone's repository by absolute path, so the pointer itself
-		// holds: only the symlinked .jj is wrong.
 		if err := os.WriteFile(filepath.Join(filepath.Dir(untouched), "repo"), []byte(filepath.Join(ws.Clone, ".jj", "repo")), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -783,8 +732,6 @@ func TestTheRunnerRefusesASymlinkedJJ(t *testing.T) {
 func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 	t.Parallel()
 	log := []string{"jj", "log", "-r", "@", "--no-graph", "--ignore-working-copy", "-T", "commit_id"}
-	// moveBehindASymlink copies dir outside the layout, moves dir aside and links dir to the
-	// copy; it returns the copy.
 	moveBehindASymlink := func(t *testing.T, dir string) string {
 		t.Helper()
 		copied := filepath.Join(t.TempDir(), "copied")
@@ -797,8 +744,6 @@ func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 		}
 		return copied
 	}
-	// plant writes a legacy configuration file in dir with its id removed, so the runner would
-	// remove it were dir disarmed; it returns the file.
 	plant := func(t *testing.T, dir, id, legacy string) string {
 		t.Helper()
 		if err := os.Remove(filepath.Join(dir, id)); err != nil && !os.IsNotExist(err) {
@@ -817,8 +762,6 @@ func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 		}
 	}
 
-	// The state directory itself is outside the held layout: a pod or operator may reach its tree
-	// volume through a symlink. Provision and a command in the resulting workspace both work.
 	t.Run("a symlinked state directory is allowed", func(t *testing.T) {
 		t.Parallel()
 		run := newLocalRunner(t)
@@ -887,8 +830,6 @@ func TestTheRunnerRefusesASymlinkedLayoutDirectory(t *testing.T) {
 		symlink := filepath.Dir(ws.Dir)
 		copied := moveBehindASymlink(t, symlink)
 		jjDir := filepath.Join(copied, filepath.Base(ws.Dir), ".jj")
-		// The copy names the shared clone's repository by absolute path, so only the symlinked
-		// parent is wrong.
 		if err := os.WriteFile(filepath.Join(jjDir, "repo"), []byte(filepath.Join(ws.Clone, ".jj", "repo")), 0o644); err != nil {
 			t.Fatal(err)
 		}

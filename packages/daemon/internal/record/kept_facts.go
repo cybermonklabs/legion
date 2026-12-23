@@ -30,8 +30,6 @@ type KeptPullRequestFact struct {
 	KeptAt        time.Time
 }
 
-// keptFactColumns is the columns of a kept row that KeptPullRequestFact holds, in the order
-// scanKeptPullRequestFact reads them.
 const keptFactColumns = `id, project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at`
 
 // KeepPullRequestFact writes f, with message, the message that delivered it as a give-up record
@@ -147,8 +145,6 @@ func KeptReviews(ctx context.Context, tx pgx.Tx, project string, names []string,
 	return kept, nil
 }
 
-// scanKeptPullRequestFact is a kept row as TakeKeptPullRequestFacts and KeptReviews read it, the
-// columns keptFactColumns names, in its order.
 func scanKeptPullRequestFact(row pgx.CollectableRow) (KeptPullRequestFact, error) {
 	var f KeptPullRequestFact
 	var seq int64

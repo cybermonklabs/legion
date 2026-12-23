@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sigtermStandIn is the shim TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop's launcher starts. It
-// sets its trap for SIGTERM, then writes its pid to STANDIN_PID through a rename, so the file is
-// never read half written, and waits. The trap comes before the pid, so no SIGTERM the test causes
-// once it has read the pid reaches the shell before the trap does. A SIGTERM makes it write
-// STANDIN_TERMED and exit 0. The sleep it waits in is in its process group, which the launcher
-// signals, so the sleep ends on the same SIGTERM and the trap runs at once.
 const sigtermStandIn = `#!/bin/sh
 trap ': > "$STANDIN_TERMED"; exit 0' TERM
 printf '%s' "$$" > "$STANDIN_PID.tmp" && mv "$STANDIN_PID.tmp" "$STANDIN_PID"
@@ -68,9 +62,6 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	if err := os.Mkdir(private, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// A stand-in that still runs when the case ends, because its launcher was killed or was ended
-	// by a SIGTERM it never passed on, is killed with its process group. This cleanup is
-	// registered before the launcher's, so it runs after it.
 	t.Cleanup(func() {
 		if pid, ok := standInPID(pidFile); ok && standInRuns(pid, script) {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
@@ -82,9 +73,6 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	// The daemon's accept and every read of the launcher's frames share one deadline, set here at
-	// testwait.Remaining's bound, so a launcher a loaded machine makes slow passes, and one that
-	// never dials or never answers fails by name.
 	deadline := time.Now().Add(testwait.Remaining(t))
 	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
@@ -98,14 +86,9 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		written, _ := os.ReadFile(logFile.Name())
 		return string(written)
 	}
-	// The stop grace only bounds how long the launcher waits for a stand-in that does not end on
-	// its SIGTERM. This stand-in ends at once, well inside 10 s on a loaded machine, and a
-	// launcher that sent it nothing still exits soon after the grace, for the rows to fail by name.
 	cmd := exec.Command(legionCopy(t), "launcher", "--connect", "tcp://"+listener.Addr().String(), "--sandbox", "s", "--pod-uid", "p",
 		"--token-file", token, "--role", "controller", "--private-dir", private, "--stop-grace", "10s")
 	cmd.Env = append(os.Environ(), testMainEnv+"=1")
-	// A file rather than a pipe: the stand-in inherits the launcher's stdout and stderr, so with a
-	// pipe Wait would also wait for a stand-in that outlives the launcher.
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -114,7 +97,6 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	go func() {
 		_ = cmd.Wait()
 		close(exited)
-		// A launcher that ends before it dials ends the daemon's accept at once.
 		_ = listener.Close()
 	}()
 	t.Cleanup(func() {
@@ -159,8 +141,6 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The launcher reports its state of its own accord, after the acknowledgement and on each
-	// change of its child, so the answer to the start is the first frame that is no state.
 	for {
 		frame := next("the launcher's answer to its start")
 		if _, ok := frame.(shimwire.LauncherState); ok {
@@ -200,7 +180,6 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		}
 	})
 
-	// To the launcher's pid alone: its process group is this test binary's own.
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM to the launcher: %v", err)
 	}
@@ -216,13 +195,11 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	}
 }
 
-// isHelloOf is whether frame is a launcher's hello for role with token.
 func isHelloOf(frame shimwire.Frame, role, token string) bool {
 	hello, ok := frame.(shimwire.LauncherHello)
 	return ok && hello.Role == role && hello.Token == token
 }
 
-// standInPID is the pid the stand-in shim wrote at path, and whether it wrote one.
 func standInPID(path string) (int, bool) {
 	written, err := os.ReadFile(path)
 	if err != nil {
@@ -232,9 +209,6 @@ func standInPID(path string) (int, bool) {
 	return pid, err == nil && pid > 0
 }
 
-// standInRuns is whether pid is still the stand-in shim at script: a process whose command line
-// names that script, a path of the test's own. A pid the stand-in has left is not: one no process
-// holds, a zombie's (whose command line is empty), or one the kernel has given another process.
 func standInRuns(pid int, script string) bool {
 	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 	return err == nil && holdsArgument(cmdline, script)

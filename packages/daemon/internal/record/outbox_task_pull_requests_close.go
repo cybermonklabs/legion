@@ -8,13 +8,9 @@ package record
 // Rows queued by earlier releases to close a removed task's pull request still run. An already
 // closed pull request requires no further write.
 type TaskPullRequestsClose struct {
-	// Generation is the issue generation the pull requests were recorded at. A row of an earlier
-	// generation finishes without acting.
 	Generation uint64 `json:"generation"`
-	// Numbers is the number of each pull request the row closes, in the order it closes them.
-	Numbers []int `json:"numbers"`
-	// Comment is what the row writes on each pull request before it closes it.
-	Comment string `json:"comment"`
+	Numbers    []int  `json:"numbers"`
+	Comment    string `json:"comment"`
 }
 
 func (TaskPullRequestsClose) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestsClose }

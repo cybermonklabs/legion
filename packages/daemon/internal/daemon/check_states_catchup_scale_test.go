@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The size of the largest deployed project's records at a boot whose catch-up of check states
-// read every issue not done one after another, about a second a read: its issues, those not done,
-// and the 13 issues whose logs held its 126 state events. A third of the issues not done moved since
-// the boot before (scaleMoved), which is the share of that project's open issues Dispatch showed
-// updated across the same hours. The stand-in answers each read after scaleReadLatency, a fiftieth
-// of that second, so the serial catch-up's time here is at least scaleNotDone reads of it
-// (scaleSerialFloor).
 const (
 	scaleIssues      = 6131
 	scaleNotDone     = 891
@@ -35,16 +28,11 @@ const (
 	scaleSerialFloor = scaleNotDone * scaleReadLatency
 )
 
-// scaleEvent is one event of a scaleLogs log: its sequence and the event as Dispatch serves it.
 type scaleEvent struct {
 	seq int64
 	raw json.RawMessage
 }
 
-// scaleLogs is the stand-in Dispatch of the scale test (awaitingDispatch): each issue's event log,
-// served past the sequence asked for as Dispatch's events route serves a log shorter than a page,
-// after latency, as a read's round trip takes; it records, under mu, each sequence it was asked to
-// read each issue's log after, and the most reads it answered at once.
 type scaleLogs struct {
 	awaitingDispatch
 	logs     map[string][]scaleEvent
@@ -82,7 +70,6 @@ func (d *scaleLogs) EventsPage(ctx context.Context, key string, after int64) (di
 	return page, nil
 }
 
-// readsAndPeak is every read the stand-in answered, by issue, and the most it answered at once.
 func (d *scaleLogs) readsAndPeak() (map[string][]int64, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

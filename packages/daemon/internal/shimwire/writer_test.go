@@ -46,7 +46,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	// Let the writer fill the kernel buffer and park before anything is read from it.
 	time.Sleep(100 * time.Millisecond)
 	got, err := NewReader(conn).ReadLine()
 	if err != nil {
@@ -90,8 +89,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 					ID:      fmt.Sprintf("w%d-%d", w, i),
 					Command: TypePrompt,
 					Success: true,
-					// Long enough that a partial write would land inside another frame.
-					Data: json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
+					Data:    json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
 				}
 				if err := writer.WriteFrame(frame); err != nil {
 					t.Errorf("WriteFrame: %v", err)
@@ -178,8 +176,6 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	waiting := newDoneWatch(ctx)
 	second := returnOf(func() error { return writer.WriteFrameContext(waiting, AgentEnd{}) })
-	// The context is ended only once the second write waits on it. So no check made before the
-	// wait can end the write in its place.
 	select {
 	case <-waiting.asked:
 	case <-time.After(5 * time.Second):
@@ -207,8 +203,6 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// heldWriter is a destination whose first write waits until the test closes release. It keeps
-// each write it took, whole.
 type heldWriter struct {
 	entered, release chan struct{}
 	mu               sync.Mutex
@@ -233,8 +227,6 @@ func (w *heldWriter) lines() []string {
 	return slices.Clone(w.writes)
 }
 
-// doneWatch is a context that says when its Done is first asked for. A frame asks for it as it
-// starts to wait for the writer.
 type doneWatch struct {
 	context.Context
 	asked chan struct{}
@@ -250,15 +242,12 @@ func (c *doneWatch) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// returnOf runs call on a goroutine of its own and hands back what it returns.
 func returnOf(call func() error) <-chan error {
 	result := make(chan error, 1)
 	go func() { result <- call() }()
 	return result
 }
 
-// awaitReturn is what call returned. The wait only ends a test that hangs, and failing says what
-// did not happen.
 func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 	t.Helper()
 	select {

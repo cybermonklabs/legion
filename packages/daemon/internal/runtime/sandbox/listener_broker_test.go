@@ -12,17 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// listenerBroker is a deployment whose daemon holds no Envoy bearer (Options.ListenerBroker):
-// envoy_token_file is left out beside the exchange audience, so every role in a pod built now trades
-// that pod's exchange identity for a broker token of its own, and no launch carries ENVOY_TOKEN.
 func listenerBroker(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	o.ListenerBroker = true
 }
 
-// noEnvoyBearerSpec is the tester's launch at generation 2 on the session its running generation
-// recorded, as resumeTester makes it, from a daemon that holds no Envoy bearer: its secrets carry no
-// ENVOY_TOKEN.
 func noEnvoyBearerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)

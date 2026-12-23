@@ -20,8 +20,6 @@ import (
 
 const planBody = `{"plan":"one task, four steps"}`
 
-// planned is the issue at planning with the planner's entry 1 raised, and the planner's report of
-// it: the plan handoff record the route wrote, version 1, under the planner's session.
 func planned(t *testing.T) (*rig, workflow.Report) {
 	t.Helper()
 	r := newRig(t, phase.Planning, nil)
@@ -170,9 +168,6 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
 		t.Fatalf("runs of step 2 = %d, want the first report's one", n)
 	}
-	// Each effect is read from the one store that holds it: the owed task's detail is kept by the
-	// runner (core_effects), and its open is the project obligation table's entry, whose episode is
-	// the owed task's id, with its three points. The workflow open itself has no row of its own.
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1}) {
 		t.Fatalf("kept effects = %v, want the first report's owed task alone", kept)
 	}
@@ -218,10 +213,6 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	if n := r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); n != 0 {
 		t.Fatalf("spent keys = %d, want the refusal's key unspent", n)
 	}
-	// The engine re-sent the owed entry at every stale-entry refusal, so the core does: the report
-	// sent again sends the entry's task again (Owe.Resent, which opens no wait and the runner keeps
-	// not) and is refused again, keeping nothing more. The engine's send keeps the one start of that
-	// entry still queued.
 	again := r.apply(stale.Key, workflow.NewReport(0, stale))
 	resent := owed
 	resent.Resent = true
@@ -317,8 +308,6 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
-		// (ii)), which the runner sends nothing for at once (TestARoundIsNotSentAtOnce).
 		if len(effects) != 2 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
 			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" || effects[1].Kind != workflow.EffectRound {
 			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion, then the round", got.Effects)

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rowsPool is a pool on an empty database of the test's own (Database), closed at the test's end.
 func rowsPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(context.Background(), Database(t, "legion_testdb_rows"))

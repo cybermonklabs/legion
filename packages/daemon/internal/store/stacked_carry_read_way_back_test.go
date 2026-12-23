@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stackedCarryReadWayBackSQL is the procedure's executable artifact, shared with operators.
 const stackedCarryReadWayBackSQL = "stacked_carry_read_way_back.sql"
 
 // The way back of the release that reads whether a stacked change reached the default branch
@@ -65,8 +64,6 @@ func TestTheStackedCarryReadWayBackDeletesOnlyItsProjectsReads(t *testing.T) {
 		t.Fatalf("the outbox before the way back = %v, want %v: nothing to compare", got, queued)
 	}
 
-	// psql sends each completed statement on one connection and closes it on error. Sending the
-	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, stackedCarryReadWayBackSQL, "LEGION")
 	runWayBack := func() error {
 		conn := otherSession(t, store, "stacked carry read way back")

@@ -37,10 +37,6 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
-	// Later migrations add columns to claims (20261205212853: claims.launch_failure_times and
-	// claims.readmissions), and a rollback runs their ways back first, newest first, so this way
-	// back alone removes only its own two columns: the columns after it are the migrated ones less
-	// those two, and every column of the earlier schema stands.
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {

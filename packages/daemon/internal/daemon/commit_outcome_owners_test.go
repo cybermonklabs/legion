@@ -24,32 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// These tests run the owners whose success work follows a write of theirs — the backfill's two
-// writes, the boot's hold of recorded session names, the idle and unowned releases, the cancel of
-// a release that did not finish and the wake of a released pod — over a real PostgreSQL through a
-// proxy that cuts one transaction's commit (testdb.CommitFaults). An owner whose commit landed
-// keeps its success work once, whether its reply came back or the store said later that it
-// committed; an owner whose commit never landed runs none of it, and its retry does.
-
-// ownerRig is one owner of success work, run through a faulted pool or store.
 type ownerRig struct {
-	// db is a pool of the owner's database that no fault cuts, on which a test holds the project
-	// barrier while the owner runs (TestEveryTreeWriterTakesTheSharedBarrier).
-	db    *store.Pool
-	fault *testdb.CommitFault
-	// run runs the owner once and answers its failure: the error an owner returns, or the warning
-	// an owner that returns nothing logs in its place.
-	run func(t *testing.T) error
-	// changed reads, through the direct pool, whether the owner's durable change is there.
+	db      *store.Pool
+	fault   *testdb.CommitFault
+	run     func(t *testing.T) error
 	changed func(t *testing.T) bool
-	// work counts each kind of success work the owner's commit runs, by name.
-	work func(t *testing.T) map[string]int
+	work    func(t *testing.T) map[string]int
 }
 
-// ownerFamily is an owner, the SQL its write sends, which the fault matches, and how its rig is
-// built. retried is whether a second run after a committed one runs the owner again: a cancel
-// that committed leaves no row behind it to run again. unknown, where set, is the family's run
-// whose outcome the store cannot say until it answers again.
 type ownerFamily struct {
 	name    string
 	match   string
@@ -125,8 +107,6 @@ func TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	}
 }
 
-// replyLost runs the owner with its commit's reply cut after the commit landed, and wants the
-// owner to answer nil with its change made and its success work done once.
 func replyLost(t *testing.T, rig *ownerRig, match string) {
 	t.Helper()
 	fired := rig.fault.Cut(match, testdb.CutAfterCommit)
@@ -141,7 +121,6 @@ func replyLost(t *testing.T, rig *ownerRig, match string) {
 	wantWork(t, rig, 1, "committed with its reply lost, but")
 }
 
-// wantWork fails the test for each kind of success work not counted want times.
 func wantWork(t *testing.T, rig *ownerRig, want int, when string) {
 	t.Helper()
 	counts := rig.work(t)
@@ -152,26 +131,19 @@ func wantWork(t *testing.T, rig *ownerRig, want int, when string) {
 	}
 }
 
-// count is how many times logs holds phrase.
 func count(logs *syncBuffer, phrase string) int {
 	return strings.Count(logs.String(), phrase)
 }
 
-// debugLog is watchedLog at Debug, for an owner whose success line is a Debug line.
 func debugLog() (*syncBuffer, *slog.Logger) {
 	logs := &syncBuffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// recordLaneWakes has w's wakes of issue's lifecycle lane land on a lane the test holds, and
-// answers how many have landed: the lane's channel holds one entry per wake, up to its size.
 func recordLaneWakes(w *workflowRuntime, issue string) func() int {
 	return recordWakes(w, record.LaneKey{Issue: issue, Lane: record.LaneOf(record.OutboxKindSupervise)})[0]
 }
 
-// recordWakes has w's wakes of each lane of keys land on a lane the test holds, and answers how
-// many have landed on each, in keys' order. A wake of any other lane would start a lane of the
-// recording outbox, which runs nothing, so a test records every lane its owner wakes.
 func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
 	lanes := make(map[record.LaneKey]*outboxLane, len(keys))
 	landed := make([]func() int, len(keys))
@@ -184,8 +156,6 @@ func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
 	return landed
 }
 
-// backfillOwner is the backfill's fill or name of one record's repository, the owner the boot
-// runs before it subscribes to any repository.
 func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 	return func(t *testing.T) *ownerRig {
 		direct, faulted, fault := faultedPools(t)
@@ -236,8 +206,6 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 	}
 }
 
-// bootHoldsOwner is the boot's hold of the session names claims recorded while no daemon held
-// them: the rig's claim records names the table holds for no one.
 func bootHoldsOwner(t *testing.T) *ownerRig {
 	rig := newIdleRig(t)
 	ctx := context.Background()
@@ -270,7 +238,6 @@ func bootHoldsOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// idleReleaseOwner is the idle pass's release of the rig's quiet pod.
 func idleReleaseOwner(t *testing.T) *ownerRig {
 	rig := newIdleRig(t)
 	faulted, fault := faultedStoreOf(t, rig.st)
@@ -299,8 +266,6 @@ func idleReleaseOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// unownedReleaseOwner is the pass over pods no claim owns, releasing the rig's pod, whose one
-// claim failed.
 func unownedReleaseOwner(t *testing.T) *ownerRig {
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
@@ -330,10 +295,6 @@ func unownedReleaseOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// cancelRig is an idle rig whose outbox has its store and pool swapped together to faulted, and its
-// log read by the test (faultedRig). newCancelRig builds it over a marked release whose pod is given
-// work after its mark, so the release's workspace check cancels it (outbox.cancelRelease,
-// workflow.IdleHoldOvertaken); newLeftCloseRig builds it over a left pod's close.
 type cancelRig struct {
 	*idleRig
 	fault *testdb.CommitFault
@@ -347,8 +308,6 @@ func newCancelRig(t *testing.T) *cancelRig {
 	if !rig.marked(t) {
 		t.Fatal("the idle pass marked no release")
 	}
-	// A turn of the implementer after the mark: the check finds the pod given work since, and
-	// cancels the release before it reads anything (store.IssueReleaseCheck, releaseOvertaken).
 	if _, err := rig.pool.Exec(context.Background(), `update claims set last_turn_start = now() where issue = $1`,
 		rig.issue.Key); err != nil {
 		t.Fatalf("record a turn after the mark: %v", err)
@@ -356,8 +315,6 @@ func newCancelRig(t *testing.T) *cancelRig {
 	return faultedRig(t, rig)
 }
 
-// faultedRig swaps the outbox's store and pool of rig together to faulted (faultedStoreOf), and
-// its log to one the test reads.
 func faultedRig(t *testing.T, rig *idleRig) *cancelRig {
 	t.Helper()
 	faulted, fault := faultedStoreOf(t, rig.st)
@@ -367,15 +324,12 @@ func faultedRig(t *testing.T, rig *idleRig) *cancelRig {
 	return &cancelRig{idleRig: rig, fault: fault, logs: logs}
 }
 
-// later moves the runner's clock past every backoff and lease the runs before it left, so the
-// next drain runs the check row again.
 func (r *cancelRig) later() {
 	r.runs++
 	offset := time.Duration(r.runs) * 5 * time.Minute
 	r.runner.now = func() time.Time { return time.Now().Add(offset) }
 }
 
-// holdRows is how many hold records of the cancelled release the pod has.
 func (r *cancelRig) holdRows(t *testing.T) int {
 	var holds int
 	if err := r.pool.QueryRow(context.Background(), `select count(*) from pod_holds where issue = $1 and reason = $2`,
@@ -387,10 +341,6 @@ func (r *cancelRig) holdRows(t *testing.T) int {
 
 const cancelLine = "outbox: the idle release of an issue's pod did not finish"
 
-// releaseCancelOwner is the cancel of a release whose pod was given work after its mark, called as
-// the check row calls it. The row's drain is not the runner here: once the check row has failed,
-// the drain runs the release's stop and teardown rows before the check row comes due again, so a
-// retry by drain could find the release over and cancel nothing.
 func releaseCancelOwner(t *testing.T) *ownerRig {
 	rig := newCancelRig(t)
 	return &ownerRig{
@@ -407,9 +357,6 @@ func releaseCancelOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// An unowned pass whose release's outcome the store cannot say counts no release: its summary
-// says released=0 and no line or wake is made yet. Once the store answers, the release's line and
-// wake follow, and the pass's one summary stands as written.
 func unownedReleaseUnknown(t *testing.T) {
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
@@ -443,15 +390,10 @@ func unownedReleaseUnknown(t *testing.T) {
 	}
 }
 
-// A cancel whose outcome the store cannot say leaves its check row for the lane, with the hold it
-// recorded already committed beside the cancel. Once the store answers, the cancel's line follows,
-// and the row's run finds the release over and records no second hold.
 func releaseCancelUnknown(t *testing.T) {
 	rig := newCancelRig(t)
 	fired := rig.fault.Cut("delete from issue_releases", testdb.CutAfterCommitRefusing)
 	rig.later()
-	// One pass, not the drain: the drain's next list is refused while the store is, and the
-	// drain fails the test on a refused list.
 	if err := rig.runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
@@ -478,14 +420,8 @@ func releaseCancelUnknown(t *testing.T) {
 	}
 }
 
-// leftCloseLine is the line of a left pod's close whose workspace check read nothing that origin
-// does not hold, and so queued the close's stops.
 const leftCloseLine = "the close of the pod of an issue that left the workflow read its workspace and found nothing"
 
-// leftCloseRig is the rig of a left pod's close (workflow.LeftPodClose) whose workspace check is
-// queued and reads nothing that origin does not hold, so its run queues the close's stops and the
-// issue's Sandbox suspension (outbox.checkLeftPodWorkspace), with the outbox's store and pool
-// swapped together to faulted. row and payload are the check's row as the outbox lists it.
 type leftCloseRig struct {
 	*cancelRig
 	row     record.OutboxRow
@@ -499,8 +435,6 @@ func newLeftCloseRig(t *testing.T) *leftCloseRig {
 	return &leftCloseRig{cancelRig: faultedRig(t, rig), row: row, payload: check}
 }
 
-// leftPodCloseOwner is the clean close's check, run as the lane runs its row. A close that
-// committed finished its check row with it, so no row is left to run again.
 func leftPodCloseOwner(t *testing.T) *ownerRig {
 	rig := newLeftCloseRig(t)
 	return &ownerRig{
@@ -516,17 +450,10 @@ func leftPodCloseOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A clean close whose outcome the store cannot say has queued the close's stops and the issue's
-// Sandbox suspension in a transaction that committed. Once the store answers, the lane runs those
-// rows, and nothing reads the workspace again: a check row left for its retry would read it after
-// the stop took the role's shim away, and decline a close already done, with a workspace_unread
-// decline and a hold streak that no pass ends, since no pass visits a pod with no Sandbox.
 func leftPodCloseUnknown(t *testing.T) {
 	rig := newLeftCloseRig(t)
 	fired := rig.fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
 	rig.later()
-	// One pass, not the drain: the drain's next list is refused while the store is, and the
-	// drain fails the test on a refused list.
 	if err := rig.runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
@@ -534,8 +461,6 @@ func leftPodCloseUnknown(t *testing.T) {
 	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
 	}
-	// The close's stop ends the planner's process, and its shim with it: a read made after that
-	// fails, as a read through a gone shim does.
 	rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the planner's shim is gone"))
 	rig.fault.Refuse(false)
 	rig.later()
@@ -562,7 +487,6 @@ func leftPodCloseUnknown(t *testing.T) {
 		"the close's line once the store says it committed", func() bool { return count(rig.logs, leftCloseLine) == 1 })
 }
 
-// podHoldRow is one pod_holds row as the late-hook test reads it.
 type podHoldRow struct {
 	reason  string
 	ended   bool
@@ -674,8 +598,6 @@ func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	}
 }
 
-// seedStoppedIssue seeds a second issue beside the rig's, whose one claim, an implementer, failed
-// half an hour ago: a pod no claim owns, as the rig's own after stoppedImplementer.
 func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -759,14 +681,6 @@ func TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered(t *testing.T)
 	}
 }
 
-// pauseStopRig is the pause rig's architect stopped once its pause has ended, which owes the role
-// a launch: the stop transaction takes a held wake of the pause with its start row and logs that
-// row as released (TestAStopThatCommitsAfterItsPauseEndedOwesTheRoleALaunch). The transaction's
-// store is swapped to faulted, with the role-holder publication on and the daemon's own wake of it
-// (workflowRuntime.wakeRoleHolders), as a daemon with a workflow turns it on. The stop suspends the
-// architect as released, which keeps its session and its role (supervise.HoldsRole), so the claim's
-// write changes no holder and queues no publication. The issue's lifecycle lane, which the start
-// row's wake reaches, and its board lane, which a publication's wake would reach, are recorded.
 type pauseStopRig struct {
 	*pauseRig
 	fault     *testdb.CommitFault
@@ -789,13 +703,10 @@ func newPauseStopRig(t *testing.T) *pauseStopRig {
 	return &pauseStopRig{pauseRig: r, fault: fault, held: held, wakes: landed[0], published: landed[1]}
 }
 
-// stop runs the stop transaction as the architect's machine does when it writes its suspension
-// for the pause, and again when it makes a stop whose commit's answer it did not get.
 func (r *pauseStopRig) stop() error {
 	return r.pauses.stopped(r.ctx, r.claim(claim.RoleArchitect, supervise.StateSuspended), supervise.PauseStop{Pause: r.held.ID})
 }
 
-// recorded is whether the stop is on record as the transaction writes it: stopped, owing a launch.
 func (r *pauseStopRig) recorded() bool {
 	stops := r.stops(r.held.ID, claim.RoleArchitect)
 	return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopStopped, owed: true})
@@ -805,8 +716,6 @@ func (r *pauseStopRig) work() map[string]int {
 	return map[string]int{"released-row lines": len(r.releasedLines()), "lifecycle lane wakes": r.wakes()}
 }
 
-// wantWork holds the stop's work to want each, and the publication's wakes to none: the stop keeps
-// the architect's role, so no write of it, made once or again, wakes the role-holder publication.
 func (r *pauseStopRig) wantWork(t *testing.T, want int, when string) {
 	t.Helper()
 	counts := r.work()

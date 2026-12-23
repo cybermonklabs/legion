@@ -31,13 +31,11 @@ import (
 const bridgeConsumerChild = "LEGION_BRIDGE_CONSUMER_CHILD"
 
 type bridgeConsumerRig struct {
-	h        *harness
-	listener *stream.Listener
-	reports  chan claim.TurnOutcomeRequest
-	native   net.Conn
-	inputs   *json.Decoder
-	// holdClean, while it names a channel, keeps each unprompted clean report from the machine
-	// until that channel closes, so a case can choose the order its reports reach the daemon in.
+	h         *harness
+	listener  *stream.Listener
+	reports   chan claim.TurnOutcomeRequest
+	native    net.Conn
+	inputs    *json.Decoder
 	holdClean *atomic.Pointer[chan struct{}]
 }
 
@@ -191,7 +189,6 @@ func writeInboxJSON(t *testing.T, conn net.Conn, v any) {
 	}
 }
 
-// watchedTurn opens a turn watch on the bridge's inbox and returns the running turn's id.
 func watchedTurn(t *testing.T, inbox string) string {
 	t.Helper()
 	conn, reader := dialBridgeInbox(t, inbox)
@@ -354,7 +351,6 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
 			if !strings.Contains(string(queued.Message), "queued envoy work") || queued.UUID == "" || queued.UUID == input.UUID {
 				t.Fatalf("queued Send native input: %+v", queued)
 			}
-			// Barrier before the queued Send's clean turn finishes and resets ProviderErrorRun to 0.
 			mid := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-queued")
 			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 1 || stored != 1 {
 				t.Fatalf("after busy refusal and before queued Send completes: provider-error run live=%d stored=%d, want 1", live, stored)
@@ -564,7 +560,6 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 				}
-				// Machine retires an aborted turn without certifying the phase assignment as completed.
 				if c.Pending != nil || c.ServingGeneration != 7 {
 					t.Fatalf("the aborted prompt's task: pending=%+v serving=%d, want retired as ran", c.Pending, c.ServingGeneration)
 				}
@@ -759,7 +754,6 @@ func TestClaudeBridgeAnOlderPromptErrorCountsUntilTheNewerCleanReportArrives(t *
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-clean", "LEGION_BRIDGE_CONSUMER_OWN=529")
 	gate := make(chan struct{})
 	releaseClean := sync.OnceFunc(func() { close(gate) })
-	// The server's close waits for the held handler, so a case that fails first still lets it go.
 	t.Cleanup(releaseClean)
 	r.holdClean.Store(&gate)
 	h := r.h
@@ -804,7 +798,6 @@ func TestClaudeBridgeAnOlderPromptErrorCountsUntilTheNewerCleanReportArrives(t *
 	h.wantBudgets(Budgets{})
 }
 
-// wantRun fails the case unless the claim's provider-error run is want, live and stored.
 func wantRun(t *testing.T, h *harness, when string, want int) {
 	t.Helper()
 	if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != want || stored != want {
@@ -812,8 +805,6 @@ func wantRun(t *testing.T, h *harness, when string, want int) {
 	}
 }
 
-// quietReports waits one second after the last report a case expects and fails it if another
-// report comes or the run moves in that time.
 func quietReports(t *testing.T, r *bridgeConsumerRig, run int) {
 	t.Helper()
 	select {
@@ -829,10 +820,7 @@ type consumerSeen struct {
 	promptResults int
 	promptStatus  string
 	promptError   string
-	// afterTurnEnd is the claim's pending delivery as the Machine left it once it handled the
-	// newest turn end, nil where it left none. The Machine sends a task it keeps as it handles that
-	// end, and the bridge's start of that send can reach the stream before the boundary does.
-	afterTurnEnd *Delivery
+	afterTurnEnd  *Delivery
 }
 
 func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Listener, boundary string) consumerSeen {
@@ -905,8 +893,6 @@ func runBridgeConsumerNative() error {
 	mode := os.Getenv("LEGION_BRIDGE_CONSUMER_MODE")
 	own := os.Getenv("LEGION_BRIDGE_CONSUMER_OWN")
 	boundary := func(name string) error {
-		// A stream event after the native end is a FIFO barrier, unlike a marker on the gate:
-		// writing the gate says nothing about whether the bridge has read its stdout yet.
 		return out.Encode(map[string]any{"type": "assistant", "message": map[string]any{"content": []map[string]string{{
 			"type": "tool_use", "name": name}}}})
 	}
@@ -914,8 +900,6 @@ func runBridgeConsumerNative() error {
 		_, err := io.ReadFull(gate, make([]byte, 1))
 		return err == nil
 	}
-	// A turn a person's Send starts has no native input before it to carry the inbox, so the
-	// child names it first.
 	if os.Getenv("LEGION_BRIDGE_CONSUMER_BOOT_INBOX") == "1" {
 		if err := trace.Encode(bridgeConsumerInput{Inbox: os.Getenv(claudebridge.InboxVariable)}); err != nil {
 			return err

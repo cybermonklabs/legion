@@ -136,7 +136,6 @@ func (f *reasonFixture) save(name string, x *reasonExchange, expected int) reaso
 	var id string
 	var processed time.Time
 	if x != nil {
-		// The read's leased row was identified before release. The mark commits with its fact.
 		id = string(reasonOutput(f.t, filepath.Join(f.evidence, name+"-fact-id"), nil))
 		id = strings.TrimSpace(id)
 		if !testwait.Holds(8*time.Second, 5*time.Millisecond, func() bool {
@@ -197,8 +196,6 @@ func (f *reasonFixture) exchange(name string, x *reasonExchange, ordinal int) re
 	f.t.Helper()
 	var row int64
 	var attempts int
-	// A close_read lane has at most one live row for this issue. Capture its attempt BEFORE
-	// forwarding the GET, while that lease still names the exchange being released.
 	rows, err := f.st.Pool().Query(f.t.Context(), `select id,attempts from outbox where issue=$1 and kind='close_read' and lease_token<>'' order by id`, f.key)
 	if err != nil {
 		f.t.Fatal(err)
@@ -325,7 +322,6 @@ func (f *reasonFixture) ended(s reasonState) {
 	if s.Plan == nil || len(s.Plan.Tasks) != 1 || s.Plan.Tasks[0].State != record.TaskDone {
 		f.t.Fatalf("no-PR ending did not finish the real task: %+v", s.Plan)
 	}
-	// A log write follows the same commit. Wait on that fact without admitting another read.
 	if !testwait.Holds(time.Second, 5*time.Millisecond, func() bool {
 		data, err := os.ReadFile(filepath.Join(f.dir, "daemon.log"))
 		if err != nil {
@@ -398,8 +394,6 @@ func (f *reasonFixture) exercise() {
 	}
 	if f.name == "resolved" {
 		repeat := f.exchange("repeat-pass", f.gate.next(f.t), 2)
-		// A later wait version need not repeat Ended. Generation and change, check, ending-log
-		// and defect counts must remain unchanged.
 		if repeat.Issue.NextChange != 0 || repeat.Issue.Generation != 2 || repeat.Issue.NextChanges != 1 || len(repeat.Production) != 1 || repeat.Endings != 1 || len(repeat.Defects) != 1 {
 			f.t.Fatalf("repeated passing read changed the ending: %+v", repeat)
 		}
@@ -407,7 +401,6 @@ func (f *reasonFixture) exercise() {
 		return
 	}
 	if f.name != "own-PR" {
-		// The B event arrived while the first row was leased, so it queued this real second read.
 		repeatAnswer := f.answer("repeated-result")
 		if !reflect.DeepEqual(answer, repeatAnswer) {
 			f.t.Fatal("repeated-result direct answer changed without a result write")
@@ -436,7 +429,6 @@ func (f *reasonFixture) exercise() {
 	}
 	final := f.exchange("both-pass", f.gate.next(f.t), ordinal)
 	if f.name == "own-PR" {
-		// Every carried reason is resolved now. Only the merging task's own open PR holds it.
 		f.open(final, joined, boolReason(joined))
 	} else {
 		f.ended(final)

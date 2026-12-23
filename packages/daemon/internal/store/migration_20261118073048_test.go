@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseEntryAwaitingVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseEntryAwaitingVersion = 20261118073048
 
 // 20261118073048 keeps on a resume's entry the wait it answers (record.PhaseRow.EntryAwaiting)
@@ -40,10 +38,8 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'planning', 3, 'in_progress', 'A', 1)`,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-209', 'LEGION-209', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'B', 1)`,
-		// The architect's entry 2, which the resume of a person's answer raised and marked.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_verbatim)
 			values ('LEGION-208', 'architect', '', '', 0, '', 2, '` + resumed + `', true)`,
-		// A phase worker's entry and an architect entry the derivation wrote, neither marked.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task)
 			values ('LEGION-208', 'planner', 'legion-LEGION-208-planner', '', 0, '', 1, 'Plan the change.')`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task)
@@ -71,9 +67,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 				other.role, other.issue, row.Entry, row.EntryAwaiting)
 		}
 	}
-	// entries is each architect's entry as the admission pass reads it of many issues at once
-	// (record.Store.ArchitectEntries), which reads whether a resume raised it: the architect's alone,
-	// since a phase worker's entry is its run's and no resume raises it.
 	entries := func(st *Store) map[string]record.PhaseEntry {
 		t.Helper()
 		var read map[string]record.PhaseEntry
@@ -93,7 +86,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		t.Fatal("phases.entry_verbatim stands after the migration, want it dropped: nothing reads it, and the wait replaced it")
 	}
 
-	// The resume of an answered root raises LEGION-209's architect entry 2 on a changes request.
 	answeredAt := time.Date(2026, 11, 18, 7, 0, 0, 0, time.UTC)
 	wait := record.Awaiting{GateVersion: 4, Artifact: "artifact-209", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByChanges,
 		AnsweredDetail: `version 4: "name the rollback path"`, AnsweredDocument: &record.AnsweredDocument{Version: 4},
@@ -124,7 +116,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 			t.Fatalf("after run %d of the way back entry_awaiting stands: %t, entry_verbatim stands: %t; want the release before's column alone",
 				run, columnStands(t, store, "entry_awaiting"), columnStands(t, store, "entry_verbatim"))
 		}
-		// The release before reads its rows with this column named (record's Phases at that release).
 		marked := map[string]bool{}
 		rows, err := store.Pool().Query(ctx, `select issue || '/' || role, entry_verbatim from phases`)
 		if err != nil {
@@ -168,7 +159,6 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 	}
 }
 
-// columnStands is whether the phases table holds column.
 func columnStands(t *testing.T, store *Store, column string) bool {
 	t.Helper()
 	var stands bool
@@ -179,8 +169,6 @@ func columnStands(t *testing.T, store *Store, column string) bool {
 	return stands
 }
 
-// sameWait is whether got is want, each moment of it read as an instant: a wait read back from
-// JSON keeps the instant of a moment and not always the location it was written in.
 func sameWait(got, want record.Awaiting) bool {
 	if !sameInstant(got.AnsweredAt, want.AnsweredAt) || !sameInstant(&got.Since.At, &want.Since.At) {
 		return false

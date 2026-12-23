@@ -10,17 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// signOffTimeVersion is the version of the migration this file tests, which adds the moment of
-// each sign-off to step_sign_offs, the table 20261207052831_step_runs makes, so every database
-// applies it after that one.
 const signOffTimeVersion = 20261217084900
 
-// signOffTimeRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const signOffTimeRelease = "the release that keeps the moment of a sign-off"
 
-// signOffInsert is a sign-off of the acceptance of the issue $1 names at generation 1, written in
-// the columns of the release before the migration, which name no moment.
 const signOffInsert = `insert into step_sign_offs (issue, task, kind, place, generation, unproved)
 	values ($1, 'default', 'step', 5, 1, null)`
 
@@ -107,7 +100,6 @@ func TestTheSignOffMomentWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.
 		t.Fatalf("the release before's sign-off after the roll forward reads %q, want it with a moment", got)
 	}
 
-	// After the step runs' way back has dropped step_sign_offs, the way back still runs.
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease),
 		wayBackOf(t, signOffTimeVersion, signOffTimeRelease))

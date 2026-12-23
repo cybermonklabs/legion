@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// paneProc is one process of a paneUserServer's /proc: its real, effective, saved and filesystem
-// uids, its argv, its parent, its start ticks and its children. status, where set, is the whole
-// text its /proc/<pid>/status reads in place of one built from uids; statusErr and childrenErr,
-// where set, are what a read of its status and of its children answer.
 type paneProc struct {
 	uids        [4]int
 	argv        []string
@@ -33,10 +29,6 @@ type paneProc struct {
 	childrenErr error
 }
 
-// paneUserServer is a fake server runtime over a tmux whose one pane, %1 in window @1, has the pid
-// panePID while it is there, and a /proc of procs. A kill-pane takes the pane away and ends every
-// process of it, unless lingering keeps them running; killFails makes it fail as a tmux that
-// does not answer would. It counts every /proc read by path.
 type paneUserServer struct {
 	*fakeServerRuntime
 	mu        sync.Mutex
@@ -49,14 +41,10 @@ type paneUserServer struct {
 	reads     map[string]int
 }
 
-// paneUserAccount is the pane user of a paneUserServer: another uid than this process's own,
-// which stands for the daemon's.
 func paneUserAccount() paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 }
 
-// newPaneUserServer is a paneUserServer over procs, whose deployment names paneUserAccount as its
-// pane user where paneUser is set, and names none otherwise.
 func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *paneUserServer {
 	t.Helper()
 	f := newFakeServerRuntimeWith(t, nil, quietLog(), func(o *Options) {
@@ -134,13 +122,11 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 	return s
 }
 
-// paneToken is the claim every paneUserServer row's pane runs, and paneTicks its process's start.
 const (
 	paneToken = claim.Token("legion-omp-legion-1-architect")
 	paneTicks = 1234567
 )
 
-// paneLocator is the locator the store records of paneToken's process in pane %1.
 func paneLocator() runtime.Locator {
 	return runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: paneToken, Incarnation: "4242:" + strconv.Itoa(paneTicks),
@@ -148,27 +134,22 @@ func paneLocator() runtime.Locator {
 	}
 }
 
-// shimArgv is the argv of the worker shim a pane's shell execs, which names the Oh My Pi it runs.
 func shimArgv() []string {
 	return []string{"/opt/legion", "worker-shim", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
-// sudoArgv is the argv of the sudo a pane under a pane user execs in front of the shim.
 func sudoArgv() []string {
 	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, shimArgv()...)
 }
 
-// same is four equal uids.
 func same(uid int) [4]int { return [4]int{uid, uid, uid, uid} }
 
-// reconcile runs the boot's ReconcileOrphans over the one known claim of a paneUserServer.
 func (s *paneUserServer) reconcile(t *testing.T) error {
 	t.Helper()
 	loc := paneLocator()
 	return s.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: paneToken, Locator: &loc}}, 0)
 }
 
-// swept is every observation one sweep reports.
 func (s *paneUserServer) swept(t *testing.T) []runtime.Observation {
 	t.Helper()
 	out := make(chan runtime.Observation, 8)
@@ -183,14 +164,12 @@ func (s *paneUserServer) swept(t *testing.T) []runtime.Observation {
 	return got
 }
 
-// read is how many times the server's /proc answered path.
 func (s *paneUserServer) read(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reads[path]
 }
 
-// killed is how many kill-pane the server was asked.
 func (s *paneUserServer) killed() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -117,9 +117,6 @@ func split(value string, sep byte) []string {
 	return append(parts, value[start:])
 }
 
-// mintedFor is GitHub's answer to a token exchange. Its repositories are those the
-// installation holds, not a selection from the request; the permissions are the
-// permissions GitHub says the token holds.
 func mintedFor(token string, expires time.Time, permissions map[string]string, repos ...string) string {
 	if len(repos) == 0 {
 		repos = []string{"widgets", "gadgets"}
@@ -128,14 +125,11 @@ func mintedFor(token string, expires time.Time, permissions map[string]string, r
 	for _, repo := range repos {
 		named = append(named, fmt.Sprintf(`{"name":%q}`, repo))
 	}
-	// A map of strings always marshals, and json.Marshal sorts its keys.
 	held, _ := json.Marshal(permissions)
 	return fmt.Sprintf(`{"token":%q,"expires_at":%q,"repository_selection":"selected","repositories":[%s],"permissions":%s}`,
 		token, expires.Format(time.RFC3339), strings.Join(named, ","), held)
 }
 
-// askedInExchange reads the exchange body as text and as the permission request.
-// Tests that check repository restriction inspect the text, not the production struct.
 func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	t.Helper()
 	raw, err := io.ReadAll(r.Body)
@@ -150,38 +144,23 @@ func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	return string(raw), asked
 }
 
-// grantedEverythingAsked is what an installation whose account has approved all of Legion's
-// grants is granted: every permission readPermissions and the two writePermissions name, at the
-// highest access any of them names, and checks and statuses at write, which no set asks for and
-// the implement App's installation is granted.
 var grantedEverythingAsked = map[string]string{
 	"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
 	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "write",
 	"workflows": "write",
 }
 
-// installationGranting is GitHub's GET /app/installations/{id}: the installation and the
-// permissions its account granted the App, which a mint reads before each exchange and cuts its
-// request down to (exchangeGranted), with the null suspended_at GitHub answers for an
-// installation no account suspended.
 func installationGranting(id string, permissions map[string]string) string {
 	return installationAnswer(id, permissions, "null")
 }
 
-// suspendedSince is when the stand-in's suspended installations were suspended.
 const suspendedSince = "2026-11-14T08:00:00Z"
 
-// installationSuspended is installationGranting for an installation its account suspended: the
-// permissions stand as they were granted, and suspended_at is the time of the suspension, the
-// one field a mint reads a suspension from (grantedPermissions).
 func installationSuspended(id string, permissions map[string]string) string {
 	return installationAnswer(id, permissions, `"`+suspendedSince+`"`)
 }
 
-// installationAnswer is the installation id granted permissions, with suspendedAt as the JSON
-// value of its suspended_at.
 func installationAnswer(id string, permissions map[string]string, suspendedAt string) string {
-	// A map of strings always marshals, and json.Marshal sorts its keys.
 	encoded, _ := json.Marshal(permissions)
 	return fmt.Sprintf(`{"id":%s,"permissions":%s,"suspended_at":%s}`, id, encoded, suspendedAt)
 }
@@ -328,8 +307,6 @@ func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testi
 	}
 }
 
-// planOf43 is the plan in force of LEGION-43 alone: coder, of the type implementation, and prober,
-// of the type testing. Every other issue's plan defines no role.
 func planOf43(_ context.Context, issue string, role claim.Role) (Planned, error) {
 	if issue != "LEGION-43" {
 		return Planned{}, nil
@@ -412,8 +389,6 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	}
 }
 
-// beforeEachBuild is mint with before called at the start of each build as an App its caller read,
-// which is how a walk's memo builds (Bundles.Bundle).
 func beforeEachBuild(mint appMint, before func(issue string, role claim.Role)) appMint {
 	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		before(issue, role)
@@ -581,7 +556,6 @@ func TestTokensMintsRefreshesAndCachesIdentity(t *testing.T) {
 		t.Fatalf("cached token = %q, %v; want %q", cached.Token, err, first.Token)
 	}
 
-	// The hour-long lease has fewer than refreshWindow's twenty minutes left: the next call mints.
 	now = now.Add(40*time.Minute + time.Second)
 	refreshed, err := tokens.Token(context.Background(), Implement, "sjawhar")
 	if err != nil {
@@ -677,8 +651,6 @@ func TestAnInstallationRemovedAfterItWasFoundIsAnsweredNotInstalled(t *testing.T
 			}
 			fmt.Fprintf(w, `[{"id":%s,"account":{"login":"acme"}}]`, current)
 		case "/app/installations/77", "/app/installations/88":
-			// The mint reads what the installation is granted before it asks for a token, so a
-			// removed installation answers this read 404 before the exchange is ever made.
 			if !strings.HasSuffix(r.URL.Path, "/"+current) || current == "" {
 				w.WriteHeader(http.StatusNotFound)
 				fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -859,8 +831,6 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// Each exchange asks for its permissions alone, leaving repository reach
-	// at the installation's scope.
 	want := []string{
 		`{"permissions":{"actions":"read","attestations":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`,
 		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}`,
@@ -884,8 +854,6 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		grants: map[string]string{"contents": "write", "metadata": "read", "checks": "read"},
 	}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		// GitHub's own answer to a request naming a permission the installation is not granted:
-		// no token at all, rather than a token without that permission.
 		for permission := range body.Permissions {
 			if github.grants[permission] == "" {
 				return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
@@ -950,9 +918,6 @@ func TestGrantedAccessBelowTheSetIsAskedForAtWhatIsGranted(t *testing.T) {
 	if len(asked) != 1 {
 		t.Fatalf("%d exchanges, want the one mint", len(asked))
 	}
-	// contents and actions are granted read where the review set asks for write, so each is
-	// asked for at read; metadata is granted write where the set asks for read, and is asked for
-	// at the read the set names.
 	want := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "write"}
 	if !maps.Equal(asked[0].Permissions, want) {
 		t.Errorf("the write request named permissions %v, want exactly %v", asked[0].Permissions, want)
@@ -1022,8 +987,6 @@ func TestGrantedReadSetLeavesOutActionsAndSaysSoOncePerOwner(t *testing.T) {
 		grants: map[string]string{"contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read"},
 	}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		// GitHub's own answer to a request naming a permission the installation is not granted:
-		// no token at all, rather than a token without that permission.
 		for permission := range body.Permissions {
 			if github.grants[permission] == "" {
 				return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
@@ -1033,15 +996,12 @@ func TestGrantedReadSetLeavesOutActionsAndSaysSoOncePerOwner(t *testing.T) {
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
 
-	// Each owner's read token is asked for on its own, which is what a controller's bundle does
-	// for it (ControllerCredential): one mint per owner, on that owner's own installation.
 	for _, owner := range []string{"acme", "sjawhar"} {
 		lease, err := tokens.ReadToken(context.Background(), Review, owner)
 		if err != nil || lease.Token == "" {
 			t.Fatalf("read token for %s = %q, %v; want the lease the four granted reads mint", owner, lease.Token, err)
 		}
 	}
-	// Forget drops acme's lease, so the next read token of that scope mints again.
 	tokens.Forget(Review, "ACME")
 	if _, err := tokens.ReadToken(context.Background(), Review, "acme"); err != nil {
 		t.Fatalf("read token after Forget: %v", err)
@@ -1354,7 +1314,6 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 			http.Error(w, "{}", code)
 		}
 	}
-	// secondaryLimit is GitHub's secondary rate limit answered with its message alone.
 	secondaryLimit := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "4321")
 		http.Error(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, http.StatusForbidden)
@@ -1363,7 +1322,7 @@ func TestGitHubsTroubleIsTransientAndItsAnswersAreNot(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		discovery http.HandlerFunc
-		exchange  http.HandlerFunc // nil answers with a token
+		exchange  http.HandlerFunc
 		transient bool
 	}{
 		{name: "discovery 502", discovery: status(http.StatusBadGateway), transient: true},
@@ -1595,31 +1554,6 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 	}
 }
 
-// keyModeGitHub is a stand-in GitHub for a mint the daemon signs its own JWT for: one
-// installation for each owner it names, what each installation is granted (grants, nil for
-// grantedEverythingAsked), the App's slug and bot user, and every access_tokens body, both as
-// GitHub parsed it (bodies) and as the text it was sent as (raw), which is what a test asking
-// whether a request named a repository must read. answer decides each exchange from the body it
-// carried and how many came before it, and granted, when it is set, answers the permissions
-// read of an installation instead of its grants.
-//
-// refuses, when it is set, is the owners whose every token exchange is answered 422 before
-// answer is asked, as an installation that is granted none of what the request asks for is: a
-// bundle holds one lease per owner and asks each installation for the same permissions
-// (appauth's bundleDirs), so which owner the exchange was addressed to is the whole of what a
-// refusal now turns on, and a stand-in that read the permissions asked for instead could not
-// tell one owner's refusal from another's. The exchange is recorded before it is refused, as
-// GitHub's own refusal of one is a request it answered.
-//
-// suspended is the owners whose installation GitHub lists with a suspended_at, every other one
-// listed with it null, as GitHub lists each installation. forbids, when it is set, is the owners
-// whose installation is suspended while it is listed as any other: an installation suspended
-// between the listing and the mint, or one named in the configuration. The read of an
-// installation of either kind answers the time it was suspended at (installationSuspended),
-// before granted is asked, and its exchange is answered 403 (forbiddenAnswer), as GitHub refuses
-// every token of a suspended installation.
-// answers, when it is set, answers an owner's exchange itself where it reports that it did:
-// GitHub's trouble and its rate limits, which a test sends one owner alone.
 type keyModeGitHub struct {
 	mu        sync.Mutex
 	owners    []string
@@ -1637,13 +1571,8 @@ type keyModeGitHub struct {
 	answers   func(w http.ResponseWriter, owner string) bool
 }
 
-// forbiddenAnswer is the stand-in's 403 to a token request on a suspended installation. Its
-// words are not the ones GitHub answers today ("This installation has been suspended") and
-// name no suspension: GitHub may reword that message, so nothing a mint decides may rest on it,
-// and a mint that read the message for a suspension would find none here.
 const forbiddenAnswer = `{"message":"Access to this installation is on hold","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"403"}`
 
-// ownerOf is the account the installation id names, as /app/installations lists them.
 func (g *keyModeGitHub) ownerOf(installation string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1727,48 +1656,36 @@ func (g *keyModeGitHub) serve(t *testing.T) *httptest.Server {
 	}})
 }
 
-// installOn gives the App an installation on owner, as an account installing it does: the next
-// read of /app/installations lists it, and nothing else about the stand-in changes.
 func (g *keyModeGitHub) installOn(owner string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.owners = append(g.owners, owner)
 }
 
-// exchanges is every access_tokens body GitHub was sent, in the order it got them.
 func (g *keyModeGitHub) exchanges() []accessTokensBody {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.bodies)
 }
 
-// exchangeTexts is every access_tokens body GitHub was sent as the text it was sent as, in the
-// order it got them: what a request named, rather than what the daemon's own struct holds of it.
 func (g *keyModeGitHub) exchangeTexts() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.raw)
 }
 
-// permissionReads is the installation each read of what an installation is granted named, in the
-// order GitHub got them.
 func (g *keyModeGitHub) permissionReads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.reads)
 }
 
-// listed is how many times GitHub was asked to list the App's installations.
 func (g *keyModeGitHub) listed() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.listings
 }
 
-// keyModeManager is a Manager holding a key for each App, minting against github, with its
-// stderr and its log both kept in stderr rather than written to the test's own: the log as one
-// JSON record a line (loggedRecords). A key-mode mint writes nothing to stderr itself, so what
-// the buffer holds is what the Manager logged.
 func keyModeManager(t *testing.T, github *keyModeGitHub, now *time.Time, stderr *bytes.Buffer) *Manager {
 	t.Helper()
 	_, privatePEM := testAppKey(t)
@@ -1782,8 +1699,6 @@ func keyModeManager(t *testing.T, github *keyModeGitHub, now *time.Time, stderr 
 	return tokens
 }
 
-// loggedRecord is one record a Manager logged, as keyModeManager's JSON handler writes it: its
-// level and its message, and the fields a grant shortfall carries (sayShortfalls).
 type loggedRecord struct {
 	Level      string `json:"level"`
 	Msg        string `json:"msg"`
@@ -1794,7 +1709,6 @@ type loggedRecord struct {
 	Granted    string `json:"granted"`
 }
 
-// loggedRecords is every record said holds, in the order they were logged.
 func loggedRecords(t *testing.T, said *bytes.Buffer) []loggedRecord {
 	t.Helper()
 	var records []loggedRecord
@@ -1808,10 +1722,6 @@ func loggedRecords(t *testing.T, said *bytes.Buffer) []loggedRecord {
 	return records
 }
 
-// shortfallLogged is how many of records are the warn record a grant shortfall is logged as:
-// message line, and the App, the owner, the permission, the access asked and the access granted
-// (empty where none is) as its fields. A test writes line out in full, so the wording is held
-// to the text an operator reads.
 func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, permission, asked, granted string) int {
 	want := loggedRecord{Level: "WARN", Msg: line, App: string(app), Owner: owner, Permission: permission, Asked: asked, Granted: granted}
 	count := 0
@@ -1861,7 +1771,6 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 				return tokens.Token(context.Background(), role, "acme")
 			}
 			t.Run(fmt.Sprintf("%s %s lease as GitHub answers it", role, lease), func(t *testing.T) {
-				// This subtest moves its own clock to the lease's refresh; the others keep theirs.
 				now := now
 				var stderr bytes.Buffer
 				github := &keyModeGitHub{owners: []string{"acme"}, slug: slugs[role]}
@@ -1893,8 +1802,6 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 					}
 					mu.Unlock()
 					previous = served.Token
-					// Forty-five minutes into the hour-long lease, fewer than refreshWindow's twenty
-					// minutes remain of it, so the next ask mints it again.
 					now = now.Add(45 * time.Minute)
 				}
 			})
@@ -1908,7 +1815,6 @@ func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
 						return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), widened)
 					}
 					tokens := keyModeManager(t, github, &now, &stderr)
-					// The refused answer leaves nothing in the cache for the next ask to be served.
 					for ask := 1; ask <= 2; ask++ {
 						served, err := mint(tokens)
 						if err == nil || served.Token != "" {
@@ -2000,8 +1906,6 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 	}
 }
 
-// namedInExchange is what the text of one access_tokens body names, read as GitHub reads it: its
-// keys, the repositories it names and the permissions it asks for.
 func namedInExchange(t *testing.T, text string) (keys []string, repositories []string, permissions map[string]string) {
 	t.Helper()
 	var raw map[string]json.RawMessage
@@ -2350,8 +2254,6 @@ func TestANarrowingRefusalIsServedFromMemoryInsideItsWindow(t *testing.T) {
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-reviewer"}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		// The read lease's scope is the refused one: its request asks for contents at read,
-		// where the write lease of the same owner asks for it at write.
 		if body.Permissions["contents"] == "read" {
 			return http.StatusUnprocessableEntity, `{"message":"The permissions requested are not granted to this installation."}`
 		}
@@ -2406,8 +2308,6 @@ func TestANarrowingRefusalIsServedFromMemoryInsideItsWindow(t *testing.T) {
 // refused without carrying the token or other contents of the body.
 func TestAnAnswerOfThreeThousandRepositoriesIsReadAndOnePastTheBoundIsRefused(t *testing.T) {
 	expires := time.Date(2026, 11, 6, 13, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	// Each repository object is of the size GitHub's answer carries, the padding standing for
-	// the fields a repository object holds that this daemon never reads.
 	answerOf := func(repositories int) string {
 		var answer strings.Builder
 		fmt.Fprintf(&answer, `{"token":"ghs_many","expires_at":%q,"repository_selection":"selected","permissions":{"actions":"read","contents":"read","metadata":"read","pull_requests":"read"},"repositories":[`, expires)
@@ -2498,9 +2398,6 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	}
 	go read()
 	testwait.Receive(t, "the first installation read to reach GitHub", reading)
-	// The second caller joins while the first is still inside GitHub's answer. Were it not
-	// sharing that read, its own request would reach the handler here and count a second read,
-	// since the first is held until release is closed.
 	go read()
 	time.Sleep(50 * time.Millisecond)
 	close(release)
@@ -2513,7 +2410,6 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		t.Fatalf("two overlapping reads asked GitHub %d times, want once", got)
 	}
 
-	// Nothing is kept: the next read, made once the first has ended, is GitHub's own again.
 	if _, err := tokens.InstalledOwners(context.Background(), Implement); err != nil {
 		t.Fatalf("the read after the shared one: %v", err)
 	}
@@ -2540,8 +2436,6 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		if reads.Add(1) == 1 {
 			close(reading)
 		}
-		// GitHub answers once release is closed, unless the request that asked was cancelled
-		// first, which is what the read sharing the first caller's context made of it.
 		select {
 		case <-release:
 		case <-r.Context().Done():
@@ -2583,7 +2477,6 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		owners, err := tokens.InstalledOwners(context.Background(), Implement)
 		second <- answer{owners, err}
 	}()
-	// The second caller joins the read the first started while GitHub holds its answer.
 	time.Sleep(50 * time.Millisecond)
 
 	cancelFirst()

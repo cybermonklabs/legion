@@ -55,7 +55,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		t.Fatal("the architect holds no task after its start, so this test proves nothing")
 	}
 
-	// The turn the task's prompt starts confirms it, and the state shows both times while it runs.
 	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID}); err != nil {
 		t.Fatalf("start the architect's turn: %v", err)
 	}
@@ -66,7 +65,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 			"this is the handshake the test holds past the turn", during.EntryQueuedAt, during.EntryConfirmedAt)
 	}
 
-	// The turn ends, and the prompt's result retires the task the claim held.
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnEnd{Claim: r.token},
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
@@ -116,8 +114,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	}
 }
 
-// rootView is the rig's root as the state projects it now, from the record and the architect's
-// claim as the supervisor holds it.
 func (r *mainPathRig) rootView() api.Issue {
 	r.t.Helper()
 	var state api.State

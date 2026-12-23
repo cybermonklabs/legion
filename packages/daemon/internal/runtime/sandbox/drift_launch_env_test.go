@@ -55,16 +55,11 @@ func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	}
 }
 
-// keptBrokerURL is the secrets broker a deployment enrols with after its pods were made, and
-// movedBrokerURL where an operator moves that broker afterwards.
 const (
 	keptBrokerURL  = "https://secrets.internal.example"
 	movedBrokerURL = "https://secrets-next.internal.example"
 )
 
-// enrolledWith enrols the runtime's pods with the secrets broker at url
-// (runtime.kubernetes.agent_secrets): the deployment change no pod created before it carries, so
-// a launch into such a pod keeps it and starts its role without the broker.
 func enrolledWith(url string) func(*Options) {
 	return func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: url, Audience: "agent-secrets", TokenExpiry: time.Hour}

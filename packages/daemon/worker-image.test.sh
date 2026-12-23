@@ -1,48 +1,10 @@
 #!/usr/bin/env bash
-# packages/daemon/worker-image.test.sh
-#
-# Tests worker-image.sh, which sets the four build arguments of //packages/daemon:worker_image and
-# then runs the target's build. A stand-in `docker` first on PATH records its arguments, its working
-# directory and the LEGION_REVISION, LEGION_CONTRACT_ORDER, PI_LEGION_VERSION and PI_ENVOY_VERSION
-# it was given (the word `unset` for one it was not given), and exits with DOCKER_STATUS, so no
-# image is built. The contract order comes from the real
-# scripts/daemon-contract-order.sh, over the history of a scratch origin of this test's own. Its main
-# adds entry B, then entry A, whose id is earlier. Its branch `change` adds entry C. So the merge
-# order of `change` is B, A, C, which no order by id gives. Each case runs the script in a clone of
-# that origin, at the branch, started from another directory:
-#
-#   1. in a whole clone, it exports LEGION_REVISION=<HEAD> and
-#      LEGION_CONTRACT_ORDER=v1:<B>,<A>,<C>, the stamp of HEAD, and PI_LEGION_VERSION and
-#      PI_ENVOY_VERSION each empty, since its environment holds neither, as worker-image.yaml's
-#      build gets them outside a release; it prints all four, runs the command it is given,
-#      unchanged, from the clone's root, and exits 0;
-#   2. the command's failure is its failure: the stand-in exits 4, and so does the script;
-#   3. in a shallow clone, as actions/checkout leaves a leg's checkout, it fetches nothing: it exits
-#      1 naming LEGION_CONTRACT_ORDER, passes on the order script's reason, and the clone stays
-#      shallow;
-#   4. once that clone holds HEAD's whole history, fetched as a leg's history step fetches it,
-#      it sets the same stamp;
-#   5. in a clone without refs/remotes/origin/main, the order script fails, and the script exits 1
-#      naming LEGION_CONTRACT_ORDER;
-#   6. where the order script prints no stamp, it exits 1 naming LEGION_CONTRACT_ORDER;
-#   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
-#   8. with no command, it exits 2;
-#   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
-#  10. the build imports a restored BuildKit cache, or runs without an import when none is present.
-# In each failing case the command does not run.
-#
-# It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
-# `worker-image.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
-#
-# Usage: packages/daemon/worker-image.test.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/worker-image-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
-# git reads no configuration of the machine or the user, every commit carries one fixed identity,
-# and git looks for no repository above the scratch directory.
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
@@ -51,7 +13,7 @@ unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION L
 
 passed=0
 failed=0
-check() { # <property> <true|false> <what was seen>
+check() {
   if [ "$2" = true ]; then
     passed=$((passed + 1))
     echo "PASS: $1"
@@ -74,7 +36,6 @@ exit "${DOCKER_STATUS:-0}"
 EOF
 chmod +x "$work/bin/docker"
 
-# The origin: the two scripts at their repository paths, main's two entries, and the branch's one.
 readonly api=packages/daemon/internal/api
 readonly B=20261102000000 A=20261101000000 C=20261103000000
 origin="$work/origin"
@@ -84,7 +45,7 @@ cp "$root/packages/daemon/worker-image.sh" "$origin/packages/daemon/worker-image
 cp "$root/scripts/daemon-contract-order.sh" "$origin/scripts/daemon-contract-order.sh"
 git -C "$origin" add -A
 git -C "$origin" commit -q -m 'the scripts'
-entry() { # <message> <file>
+entry() {
   printf 'package api\n' >"$origin/$api/$2"
   git -C "$origin" add "$api/$2"
   git -C "$origin" commit -q -m "$1"
@@ -96,10 +57,6 @@ entry 'change adds C' "contract_${C}_sea.go"
 git -C "$origin" checkout -q main
 change=$(git -C "$origin" rev-parse change)
 stamp="v1:$B,$A,$C"
-# clone <name> [shallow]: a clone of the origin at the branch change, with main as
-# refs/remotes/origin/main, as a CI leg's checkout holds the change base there. A shallow one holds
-# the branch's commit and main's alone, one commit deep each, as actions/checkout leaves a checkout
-# and the leg's fetch of the change base adds the base.
 clone() {
   local dir="$work/$1"
   if [ "${2:-}" = shallow ]; then
@@ -111,7 +68,6 @@ clone() {
   echo "$dir"
 }
 
-# run <case> <dir> [<VAR=value>...] -- [<command>...]: the directory's script, from $work.
 run() {
   local case=$1 dir=$2
   shift 2
@@ -132,10 +88,7 @@ run() {
 }
 ran() { [ -e "$work/$1.log" ] && echo true || echo false; }
 given() { sed -n "s/^$2=//p" "$work/$1.env" 2>/dev/null; }
-# gave <case> <line>: true when the stand-in recorded exactly that line, so `NAME=` is an empty
-# value it was given, not one it was not given (`NAME=unset`) or a missing record.
 gave() { grep -qxF -- "$2" "$work/$1.env" 2>/dev/null && echo true || echo false; }
-# printed <case> <line>: true when the script's output holds exactly that line.
 printed() { grep -qxF -- "$2" "$work/$1.out" && echo true || echo false; }
 
 build=(docker buildx build --build-arg LEGION_REVISION --build-arg LEGION_CONTRACT_ORDER

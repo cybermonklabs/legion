@@ -71,8 +71,6 @@ func PermanentRefusal(err error) (RefusalKind, bool) {
 	return refusal.Kind, true
 }
 
-// The answers of GitHub that lack what a call needs. Each is the end of its call's error, so the
-// error's text is as it was, and refusalKind reads its kind from it.
 var (
 	errNoBase        = errors.New("GitHub has no such branch")
 	errNoCommit      = errors.New("GitHub named no commit")
@@ -80,16 +78,12 @@ var (
 	errCompareStatus = errors.New("GitHub answered the status")
 )
 
-// mutationFailure is a failure of the updateRefs mutation itself (moveFrom), so refusalKind reads
-// GitHub's refusal of it as the GraphQL API's. Its text is the failure's own.
 type mutationFailure struct{ err error }
 
 func (m mutationFailure) Error() string { return m.err.Error() }
 
 func (m mutationFailure) Unwrap() error { return m.err }
 
-// withRefusal is err as Create and Reset return it: a *Refusal of err's kind where a retry meets
-// it again (refusalKind), and err as it is otherwise.
 func withRefusal(err error) error {
 	if err == nil {
 		return nil
@@ -100,23 +94,6 @@ func withRefusal(err error) error {
 	return err
 }
 
-// refusalKind is the kind of refusal err is, and whether it is one a retry meets again. These are
-// GitHub's documented refusals of the calls Create and Reset make, and the deployment's rules:
-//
-//   - a REST answer that is no rate limit: 403 (the App lacks the permission), 404 (a repository
-//     the App cannot see, a base GitHub does not have, a commit a compare does not find), 409 (a
-//     repository with no commit) and 422 (a create GitHub will not take);
-//   - the mutation's answer that is no rate limit: the GraphQL endpoint's 403 or 404, and an
-//     updateRefs error of type FORBIDDEN, INSUFFICIENT_SCOPES or NOT_FOUND;
-//   - an answer that lacks what the call needs: no commit, no node id, a compare status this
-//     package does not read, and neither the base nor the fallback on GitHub;
-//   - a branch name the deployment's rules match.
-//
-// Nothing else is. A rate limit of either API (a 429, the secondary limit's 403, GraphQL's
-// RATE_LIMITED), a 5xx, a 401 for a token GitHub did not take, an updateRefs error of no type
-// while the branch still points at the tip the move read, and a call that got no answer may each
-// pass on a retry, as the merge-state reads read GitHub's answers (internal/daemon's queryGate.settle):
-// an answer of GitHub's own is GitHub's verdict, and no answer is no verdict.
 func refusalKind(err error) (RefusalKind, bool) {
 	var named *leakguard.Refusal
 	switch {

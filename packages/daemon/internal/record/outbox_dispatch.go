@@ -169,46 +169,28 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // strictly, so a rollback takes this key off the queued rows (store migration
 // 20261205230000_launch_profile's way back).
 type StepRecord struct {
-	ID         string        `json:"id"`
-	Task       string        `json:"task"`
-	Step       int           `json:"step"`
-	Kind       string        `json:"kind"`
-	Role       string        `json:"role"`
-	Type       string        `json:"type"`
-	Agent      string        `json:"agent"`
-	Generation uint64        `json:"generation"`
-	Session    *string       `json:"session,omitempty"`
-	Model      *string       `json:"model,omitempty"`
-	SetModel   *string       `json:"set_model,omitempty"`
-	Answers    *[]ModelCalls `json:"answers,omitempty"`
-	Profile    *string       `json:"profile,omitempty"`
-	StartedAt  *time.Time    `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	Result     *string       `json:"result,omitempty"`
-	ReturnedTo *int          `json:"returned_to,omitempty"`
-	Report     *string       `json:"report,omitempty"`
-	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
-	// nil where the write does not name it. The release before decodes strictly, so the way back
-	// of 20261208143936_step_commits takes the two off each queued record.
-	StartCommit *string `json:"startCommit,omitempty"`
-	EndCommit   *string `json:"endCommit,omitempty"`
-	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
-	// it is the retro's rating, which Dispatch takes on the record's rating route
-	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two
-	// members are members of the payload itself, written together and left out together when it is
-	// nil (validateOutboxPayload holds a stored row to that).
+	ID          string        `json:"id"`
+	Task        string        `json:"task"`
+	Step        int           `json:"step"`
+	Kind        string        `json:"kind"`
+	Role        string        `json:"role"`
+	Type        string        `json:"type"`
+	Agent       string        `json:"agent"`
+	Generation  uint64        `json:"generation"`
+	Session     *string       `json:"session,omitempty"`
+	Model       *string       `json:"model,omitempty"`
+	SetModel    *string       `json:"set_model,omitempty"`
+	Answers     *[]ModelCalls `json:"answers,omitempty"`
+	Profile     *string       `json:"profile,omitempty"`
+	StartedAt   *time.Time    `json:"started_at,omitempty"`
+	EndedAt     *time.Time    `json:"ended_at,omitempty"`
+	Result      *string       `json:"result,omitempty"`
+	ReturnedTo  *int          `json:"returned_to,omitempty"`
+	Report      *string       `json:"report,omitempty"`
+	StartCommit *string       `json:"startCommit,omitempty"`
+	EndCommit   *string       `json:"endCommit,omitempty"`
 	*PlanRating
-	// StepExperiment is the experiment a draw put the record's issue in and the variant it drew
-	// there, nil for an issue that no such draw names. Dispatch takes it on the record's experiment
-	// route, after the write of the record itself (dispatch.HTTPClient.PutStepExperiment). It is
-	// embedded, as PlanRating is, so its two members are members of the payload, written together
-	// and left out together (validateOutboxPayload holds a stored row to that).
 	*StepExperiment
-	// StepPullRequest is set on the end write only. A run can change pull requests while it is
-	// open, and Dispatch keeps the first pair it receives. When GitHub merges before a merger
-	// starts, the merge's end uses the same pull request row as its end commit.
-	// The previous release decodes queued rows strictly. The rollback for migration
-	// 20261221215139_step_pull_request removes both keys.
 	*StepPullRequest
 }
 
@@ -267,8 +249,6 @@ type PlanRecord struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	Source     string `json:"source"`
-	// PlanDocument is embedded, so its two members are members of the payload itself, written
-	// together and left out together when it is nil.
 	*PlanDocument
 	Tasks []PlanRecordTask `json:"tasks"`
 }
@@ -355,12 +335,6 @@ type AttestationRecord struct {
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }
 
-// answersHold is nil where answers keep the rules Dispatch holds a step record's answers to, and
-// else the first rule they break. Nil answers state nothing and keep every rule. A pointer to a nil
-// list is refused: it is stored as null, which reads back as not known, so a step with no call
-// states an empty list. That rule is the daemon's own. The rest are Dispatch's, through
-// CheckAnswers. A fault CheckAnswers names that this daemon does not know is refused by its
-// number.
 func answersHold(answers *[]ModelCalls) error {
 	if answers == nil {
 		return nil
@@ -551,10 +525,6 @@ type MergeReadAnswer struct {
 	MergedAt time.Time `json:"mergedAt,omitzero"`
 }
 
-// validMergeRead refuses a merge read no row may carry: one of another issue than the row's, of no
-// generation, of an asker who cannot ask, of no request's text, or naming a person on a request
-// the controller or an architect asked for, and a saved stage the executor could not resume
-// (validMergeReadProgress).
 func validMergeRead(issue string, value MergeRead) error {
 	switch {
 	case value.Issue == "" || value.Issue != issue:
@@ -571,9 +541,6 @@ func validMergeRead(issue string, value MergeRead) error {
 	return validMergeReadProgress(value.Progress)
 }
 
-// validMergeReadProgress refuses a saved stage of a merge read that names a stage, a state or a
-// source the executor does not know, more failed attempts than a stage may count, a count below
-// zero, or a base or a candidate that names no pull request it can read.
 func validMergeReadProgress(progress MergeReadProgress) error {
 	stages := []string{"", MergeReadStageLinks, MergeReadStageResults, MergeReadStageBases, MergeReadStageCandidates, MergeReadStageMetadata}
 	switch {

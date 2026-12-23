@@ -125,9 +125,6 @@ func TestAnAcceptedLaunchersAcknowledgementCarriesTheGuardsAndTheTrimmersSetting
 	}
 }
 
-// conflictSecretUpdates makes the next updates of the Secret named name fail as a conflict, up to
-// times of them, each one after between has rewritten the Secret in the tracker as the write that
-// won the race would have; it counts the conflicts served.
 func conflictSecretUpdates(g *rig, name string, times int32, between func(*corev1.Secret)) *atomic.Int32 {
 	var served atomic.Int32
 	g.kube.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -185,18 +182,10 @@ func TestABindingWriteConflictedTwiceFailsTheLaunch(t *testing.T) {
 	secret := roleSecretName(SandboxName(spec.Claim), claim.RoleTester)
 	launching, cutShort := context.WithCancel(g.ctx)
 	defer cutShort()
-	// The callback counts for itself rather than reading the helper's own counter: that one is
-	// 2 inside this call only because conflictSecretUpdates adds before it calls back, and a
-	// row whose cancel turns on another function's order of two statements hangs until the
-	// rig's testwait.Context ends, the day that order changes. The helper's count is still what
-	// the assertion below reads.
 	var conflicts atomic.Int32
 	served := conflictSecretUpdates(g, secret, 2, func(s *corev1.Secret) {
 		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_refreshed_lease"))
 		if conflicts.Add(1) == 2 {
-			// The second conflict is the last the bind may make, so nothing this row waits on is
-			// outstanding once it is served: the launch fails on the conflict the reactor is
-			// returning, and this cancel ends a launch that goes on waiting for anything else.
 			cutShort()
 		}
 	})
@@ -325,8 +314,6 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 		}
-		// The bundle's pairs file and the trusted list in the root, which every launch holding a
-		// directory projects.
 		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
 			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 		if gh == nil || gh.SecretName != roleSecretName(l.name, role) || !slices.Equal(gh.Items, want) || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
@@ -460,8 +447,6 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)
 	}
-	// Had the document travelled in spec.Secrets, the worker would be told a `<NAME>_FILE`
-	// pointer at it (mainEnvironment), and ValidateSpawnSpec would refuse the name besides.
 	for _, pair := range start.Env {
 		if name, value, _ := strings.Cut(pair, "="); value == generationDir(spec.Generation)+"/"+claudeMCPFile {
 			t.Errorf("the worker is told %s=%s, the pointer every launch secret gets", name, value)
@@ -494,7 +479,6 @@ func TestAPromptWhoseStartFrameNoLauncherReadsIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A byte of addressing JSON leaves unescaped is one byte of the prompt and one of the frame.
 	spec.Prompt.Addressing += strings.Repeat("x", shimwire.MaxFrameBytes-frame)
 	fits, err := r.prepare(spec)
 	if err != nil {

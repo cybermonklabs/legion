@@ -20,39 +20,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The messages of cipher's GitHub Event Streams subscriber, on
-// notifications.github.<owner>.<name>.stream.<number>.<type>: GitHub's five event types with source
-// github, whose payload is GitHub's CloudEvent, and cipher's own `read` and `unwatched` with source
-// envoy.
-
-// cipherStreamSources is the source cipher publishes each stream type under, written out here
-// rather than read from the decoder's table, so a change of that table fails the test.
 var cipherStreamSources = map[string]string{
 	"merge_conflict": "github", "head_changed": "github", "state_changed": "github", "review_submitted": "github",
 	"check_suite_status_changed": "github", "read": "envoy", "unwatched": "envoy",
 }
 
-// streamReadFields is the payload of a `.read`: cipher's read of the pull request.
 func streamReadFields() map[string]any {
 	return map[string]any{"why": "subscribed", "read_at": "2026-12-20T03:00:00.123Z", "head_sha": "head-7", "base_ref": "main",
 		"base_sha": "base-7", "state": "open", "merged": false, "draft": true, "mergeable": true, "mergeable_state": "clean",
 		"reviews_requested": 2}
 }
 
-// streamCloudEvent is the payload of one of GitHub's stream events of type: its CloudEvent, which
-// names the pull request by its API URL alone.
 func streamCloudEvent(eventType string) map[string]any {
 	return map[string]any{"specversion": "1.0", "id": "sse-7", "source": "https://api.github.com", "type": "com.github.pull_request." + eventType + ".v1",
 		"time": "2026-12-20T03:01:00Z", "data": map[string]any{"api_url": "https://api.github.com/repos/sjawhar/legion/pulls/7"}}
 }
 
-// streamUnwatchedFields is the payload of an `.unwatched`.
 func streamUnwatchedFields() map[string]any {
 	return map[string]any{"reason": "until_reached", "at": "2026-12-20T03:02:00Z"}
 }
 
-// streamAnyFields is one payload every stream type reads as its own: a CloudEvent with a read's
-// and an unwatched's fields beside its own.
 func streamAnyFields() map[string]any {
 	fields := streamCloudEvent("merge_conflict")
 	for key, value := range streamReadFields() {
@@ -64,7 +51,6 @@ func streamAnyFields() map[string]any {
 	return fields
 }
 
-// streamEnvelope is the Envoy envelope of id from source carrying fields as its payload.
 func streamEnvelope(t *testing.T, id, source string, fields map[string]any) []byte {
 	t.Helper()
 	payload, err := json.Marshal(fields)
@@ -74,7 +60,6 @@ func streamEnvelope(t *testing.T, id, source string, fields map[string]any) []by
 	return envelopeJSON(t, id, source, string(payload))
 }
 
-// wantStreamRead is the fact streamReadFields decodes to for sjawhar/legion#7.
 var wantStreamRead = PullRequestStreamRead{Repo: "sjawhar/legion", Number: 7, Why: "subscribed",
 	ReadAt: time.Date(2026, 12, 20, 3, 0, 0, 123_000_000, time.UTC), HeadSHA: "head-7", BaseRef: "main", BaseSHA: "base-7",
 	State: "open", Draft: true, Mergeable: new(true), MergeableState: "clean", ReviewsRequested: new(2)}
@@ -178,8 +163,6 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		!reflect.DeepEqual(decoded.Fact, want) {
 		t.Errorf("decode the conflict = %#v, %v; want %#v", decoded.Fact, err, want)
 	}
-	// GitHub's CloudEvent is GitHub's to change: a time that does not read, or a payload that is no
-	// object, costs the conflict its time alone, named unread.
 	untimed, err := json.Marshal(map[string]any{"specversion": "1.0", "id": "sse-9", "time": "yesterday"})
 	if err != nil {
 		t.Fatal(err)
@@ -192,15 +175,11 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 			t.Errorf("decode the conflict with %s = %#v (unread %v), %v; want the conflict with no time and time unread", name, decoded.Fact, decoded.Unread, err)
 		}
 	}
-	// No heard repository's prefix: another repository, and one whose name a heard one's begins
-	// with.
 	for _, subject := range []string{"notifications.github.acme.other.stream.7.read", "notifications.github.sjawhar.legion_x.stream.7.read"} {
 		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy, nil); err != nil || decoded.Fact != nil {
 			t.Errorf("decode %s = %#v, %v; want no fact: it names no heard repository", subject, decoded.Fact, err)
 		}
 	}
-	// A subject whose tokens after `stream` are not a number and a type is no stream subject cipher
-	// publishes.
 	for _, subject := range []string{"notifications.github.sjawhar.legion.stream", "notifications.github.sjawhar.legion.stream.7",
 		"notifications.github.sjawhar.legion.stream.7.read.more", "notifications.github.sjawhar.legion.stream.x.read",
 		"notifications.github.sjawhar.legion.stream.0.read", "notifications.github.sjawhar.legion.stream.07.read",
@@ -210,7 +189,6 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		}
 	}
 
-	// Two heard repositories under one prefix.
 	colliding := []ghrepo.Repository{ghrepo.MustParse("acme/a.b"), ghrepo.MustParse("acme/a_b")}
 	const ambiguous = "notifications.github.acme.a_b.stream.7.read"
 	if decoded, err := decodeMessage(ambiguous, "CAPTURE", colliding, nil, envoy, nil); err == nil ||

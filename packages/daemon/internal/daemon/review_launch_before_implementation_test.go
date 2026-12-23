@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// launchWant is what one launch of a review-role test is due: refused for the missing pull request,
-// or launched told the recorded head and base or neither, with its spec's commit policy.
 type launchWant struct {
 	refused, head, commits bool
 }
@@ -49,9 +47,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 		deployed, planned, next planwords.Type
 		after, prepared         bool
 		reviewer, failedRead    bool
-		// first is what the first launch is due, and then what the launch after the plan's next
-		// version is due, where next names one.
-		first, then launchWant
+		first, then             launchWant
 	}{
 		{name: "a deployment critic before the implementer", deployed: planwords.TypeReview, first: headless},
 		{name: "a deployment critic after the implementer", deployed: planwords.TypeReview, after: true, prepared: true, first: toldHead},

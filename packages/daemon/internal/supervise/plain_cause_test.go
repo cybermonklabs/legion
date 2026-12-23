@@ -1,10 +1,5 @@
 package supervise
 
-// A death the runtime read a memory or disk cause of is told in plain words, with its numbers, in
-// the role's next task and in the claim's record of it, before the runtime's own detail
-// (dispatch://INFRA-1117 R9). The words are the daemon's: what each kind of end did, and the number
-// it passed.
-
 import (
 	"strconv"
 	"strings"
@@ -30,12 +25,9 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	quoted := strconv.Quote("gone: " + detail)
 	for _, tc := range []struct {
-		name        string
-		cause       runtime.DeathCause
-		outOfMemory bool
-		// told is what the task says of the death, after the sentence of its interruption; note
-		// is what stands between that sentence and the task itself; and recorded is the claim's
-		// record of the death.
+		name                 string
+		cause                runtime.DeathCause
+		outOfMemory          bool
 		told, note, recorded string
 	}{
 		{
@@ -194,7 +186,6 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 	for _, name := range []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
 		in := note
 		if name == "/tmp" {
-			// /var/tmp holds /tmp, so /tmp is looked for with /var/tmp taken out.
 			in = strings.ReplaceAll(note, "/var/tmp", "")
 		}
 		if !strings.Contains(in, name) {

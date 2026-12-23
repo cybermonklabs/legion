@@ -1,28 +1,5 @@
 package daemon
 
-// What a database that has stopped answering costs one claim, and what it must not cost the rest
-// of the daemon (INFRA-1132). The parts only a real daemon over a real store can show are here:
-// the claim-write deadline measured on a decision of a supervised machine, the other claims and
-// the readers that go on while one claim's write waits it out, the mark's loss with the process
-// that held it, and the owed report arriving at the daemon's own durable-state path rather than
-// at the machine's callback. supervise's own tests hold the rule itself.
-//
-// Each rig is a supervisor of this package's own kind — a real store over a database of the
-// test's own (isolatedOutboxPool), claims seeded and restored as a boot restores them — whose
-// deps carry a store a test can take away and put back (switchStore). The store is switchable
-// rather than rebuilt because supervise.NewMachine copies the Deps it is given: a machine reads
-// the store it was built with for the whole of its life, so taking the database away under a
-// live claim means handing that one store another target.
-//
-// That same copying is why Timeouts.ClaimWrite is one value for every machine of a supervision,
-// and why what a row names there bounds the faults alone. The machines take the daemon's own write
-// bound (Deps.BoundWrite, pg.BoundAfterAcquire), so a fault on the store's own pool meets the
-// bound production writes meet. The real store is handed out through detachedWrites, which takes
-// that deadline and that bound off every write that reaches the database, so a figure a row names
-// is measured against the store that withholds its answer and against nothing else: a healthy
-// write to a real database is not that store, and is never cut short by a bound chosen to be short
-// enough for a test to wait out.
-
 import (
 	"context"
 	"log/slog"
@@ -51,41 +28,22 @@ import (
 )
 
 const (
-	owedProject = "legion"
-	owedIssue   = "LEGION-1132"
-	// owedPod is the pod every role of the issue runs in, as a sandbox locator records it. Each
-	// seeded claim records a process: a live claim restored with none is taken up as
-	// launch_uncertain (supervisor.restore), which is not the claim these tests are about.
-	owedPod = "0f2d4a6b-8c1e-4f33-9a57-1d2b3c4e5f60"
-	// owedWriteFailedLine and owedWriteMadeLine are the two lines supervise writes about a claim
-	// write the database did not take: the Warn where the write failed or a repair of it failed
-	// again, and the Info where the repair made it. They are read here as an operator reads them,
-	// because the mark itself is memory internal/daemon cannot see.
+	owedProject         = "legion"
+	owedIssue           = "LEGION-1132"
+	owedPod             = "0f2d4a6b-8c1e-4f33-9a57-1d2b3c4e5f60"
 	owedWriteFailedLine = "supervise: a claim write the database did not take"
 	owedWriteMadeLine   = "supervise: a claim write the database did not take was made"
 )
 
-// unmeasuredClaimWrite is Timeouts.ClaimWrite for the rows that put no withholding store in the
-// way of the write they drive. Such a row measures nothing against it, because every write that
-// reaches the database runs with that deadline off it (detachedWrites), so nothing in those
-// rows waits this out. It is named rather than written as a figure at each row so that no reader
-// takes it for a bound something there is waiting out.
 const unmeasuredClaimWrite = 250 * time.Millisecond
 
-// loggedMessage is how one of those lines is found in a machine's log: slog's message field,
-// whole. The made line begins with the failed one, so a search for the failed line's text alone
-// finds the made line too.
 func loggedMessage(line string) string { return `"msg":"` + line + `"` }
 
-// owedRole is one claim a rig seeds: the role, and the state the store holds it in.
 type owedRole struct {
 	role  claim.Role
 	state supervise.ClaimState
 }
 
-// switchStore is the store a rig puts in a supervisor's deps: every call goes to whatever target
-// is in place at the moment of the call, so a test takes the database away under a live claim and
-// puts it back without rebuilding a machine.
 type switchStore struct {
 	mu     sync.Mutex
 	target supervise.Store
@@ -159,24 +117,6 @@ func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervi
 	return s.now().ReadClaim(ctx, token)
 }
 
-// detachedWrites is the real store as the rig hands it out: every call Machine.write bounds runs
-// with the claim-write deadline off it. The bound a row names is the bound of a store that
-// withholds its answer, and a healthy write to a real database is not that store. One value
-// cannot do both jobs: supervise.NewMachine copies its Deps, so every machine of a supervision
-// takes the same Timeouts.ClaimWrite and no row can change it for one write and not another. The
-// two jobs are therefore separated by store target rather than by row — the faults keep the
-// short bound, and what reaches the database runs under no deadline of the rig's.
-//
-// What the bound cost a healthy write, measured in this pod on 2026-11-10: 1,000 iterations of
-// TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp under four busy loops on two
-// CPUs with -race ran the bounded real PutClaim at min 4.8 ms, p50 10.9 ms, p90 33.0 ms, p99
-// 53.3 ms, p99.9 166.8 ms, max 271.9 ms. The one write that went over 250 ms failed its row with
-// "put claim legion-legion-legion-1132-architect: timeout: context deadline exceeded", which is
-// the incident's own message (merge-group run 42728062336, test job 129538832017).
-//
-// AdmitClaim and CheckLaunch are not overridden: they carry no deadline, by Machine.write's own
-// decision. Neither is PutClaimStep, which Machine.putStep calls on the store directly and so
-// never passes through Machine.write at all. The embedded store serves all three.
 type detachedWrites struct{ supervise.Store }
 
 func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) error {
@@ -208,26 +148,6 @@ func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 	return freed, err
 }
 
-// withoutTheClaimWriteDeadline runs call on a context that keeps the values of ctx and drops
-// every deadline ctx carries, and the write bound the machine put on it as a value
-// (pg.WithoutWriteBound): in these rows the deadline is the one Machine.write installs, through
-// Deps.BoundWrite (pg.BoundAfterAcquire), as in production, and not Deps.Clock, which this file
-// also sets; a deadline of a parent would go with it, and the guard below would not cancel on that
-// one either. context.WithTimeout is no alternative, whatever value it were given: it takes the
-// earlier of parent and child, so nothing lengthens a deadline the machine has already installed.
-// The deadline has to be left behind, and the cancellation picked up again, which is what the
-// AfterFunc does: a cancellation of the decision's context would still end the write under it at
-// once, as it did before the detach.
-//
-// No row here makes that cancellation. The rig's context is context.Background() and its stop
-// cancels nothing, so the only thing that ends a write's context in these rows is the machine's
-// own deadline, and the AfterFunc's cancel branch is never reached. The guard on
-// context.DeadlineExceeded is kept all the same: without it the AfterFunc would fire on that
-// deadline too and cancel the write, which is the whole of what this function takes off, and a
-// detach that dropped cancellation altogether would be a hole rather than a re-armed one.
-//
-// Its residue, for whoever does cancel: once a write has run past the claim-write deadline, a
-// cancellation of the parent no longer reaches it, because the AfterFunc has already run.
 func withoutTheClaimWriteDeadline(ctx context.Context, call func(context.Context) error) error {
 	writing, cancel := context.WithCancel(pg.WithoutWriteBound(context.WithoutCancel(ctx)))
 	defer cancel()
@@ -240,10 +160,6 @@ func withoutTheClaimWriteDeadline(ctx context.Context, call func(context.Context
 	return call(writing)
 }
 
-// claimWriteFault is a fault on every claim write of one claim: the writes of that token answer
-// fault, and everything else goes to the store behind it. One claim's writes alone are touched,
-// so what another claim's machine does meanwhile is the real store's own answer rather than a
-// second fault.
 type claimWriteFault struct {
 	supervise.Store
 	token claim.Token
@@ -271,24 +187,10 @@ func (s *claimWriteFault) RetireDelivery(ctx context.Context, c supervise.Claim,
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
 
-// refusing is the fault of a server that answers the write with err.
 func refusing(behind supervise.Store, token claim.Token, err error) *claimWriteFault {
 	return &claimWriteFault{Store: behind, token: token, fault: func(context.Context) error { return err }}
 }
 
-// blocked is the fault of a database that has stopped answering: the write goes, through the
-// store's own transaction (store.Transact) on a pool built as the daemon builds its own
-// (pg.PoolConfig), to a proxy silenced before the pool's first dial (testdb.Outage), which
-// holds the connection and never answers the startup message. The write returns only when
-// something ends its wait, which is the whole point — what ends it is Timeouts.ClaimWrite, through
-// the bound the machine derives for the write (Deps.BoundWrite, pg.BoundAfterAcquire): the pool
-// dials for the write under that bound, not under the wait in its queue.
-//
-// pgxpool dials nothing when it is built, so the pool is built at once and the write's
-// transaction is where the wait begins. The proxy dials no server, so the address it proxies is
-// one nothing serves. PoolConfig keeps the daemon's BeforeConnect hook that lowers a bounded
-// write's dial, and testpool.Size gives the pool the test pools' size, since Outage's DSN names
-// none.
 func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWriteFault {
 	t.Helper()
 	outage := testdb.Outage(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable")
@@ -314,40 +216,17 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	}}
 }
 
-// brokenConnection is the server saying the connection under the statement failed: class 08,
-// which is an answer about the connection and not about the statement, and so one the rule owes
-// (fault.ClaimWrite). It is what a claim write meets when the database goes away
-// under it.
 func brokenConnection() *pgconn.PgError {
 	return &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
 }
 
-// slowClaimWrite is a database that is merely slow rather than away: one token's claim writes
-// wait by in the server before the store behind takes them, and every other call goes straight
-// through. The three it waits on are the three claimWriteFault answers for its token, so which
-// of them a decision makes decides nothing here. The wait is a real statement (pg_sleep) on the
-// write's own context rather than a timer beside it, so what the deadline meets is what it met
-// in the incident: a server that has taken a statement and not answered yet. A deadline that
-// fires there is pgconn's own timeout, so the row reads the incident's "timeout: context
-// deadline exceeded" rather than the bare "context deadline exceeded" that a context already
-// expired before the call gives. The "put claim <token>: " the incident's line carries as well
-// is store.Store.PutClaim's own wrap, which this error does not pass through.
-//
-// It stands behind a detach, nearest the database, because what it stands for is the database
-// call itself; in front of the detach it would run on the machine's own claim-write deadline and
-// be cut short whether or not the detach is there, which would prove nothing about either. A
-// cancellation of the write's context still ends the wait, because the statement runs on that
-// context.
 type slowClaimWrite struct {
 	supervise.Store
-	// pool is the test's own connection to the same database, which is what makes the wait a
-	// statement of the server's rather than a timer of the test's.
 	pool  *store.Pool
 	token claim.Token
 	by    time.Duration
 }
 
-// wait is the server holding this write, for the token's writes alone.
 func (s slowClaimWrite) wait(ctx context.Context, token claim.Token) error {
 	if token != s.token {
 		return nil
@@ -377,33 +256,20 @@ func (s slowClaimWrite) RetireDelivery(ctx context.Context, c supervise.Claim, d
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
 
-// owedWriteRig is one supervision over a real store: the claims seeded in a database of the
-// test's own, restored as a boot restores them, each machine's events driven by hand.
 type owedWriteRig struct {
-	t   *testing.T
-	ctx context.Context
-	// pool is the test's own connection to the same database, for reading what the store holds
-	// without asking the supervision.
-	pool  *store.Pool
-	st    *store.Store
-	sup   *supervisor
-	store *switchStore
-	// real is the real store as the rig hands it out, with the claim-write deadline off its writes.
+	t      *testing.T
+	ctx    context.Context
+	pool   *store.Pool
+	st     *store.Store
+	sup    *supervisor
+	store  *switchStore
 	real   supervise.Store
 	tokens map[claim.Role]claim.Token
-	// logs is what the machines wrote, which is where a write the database did not take is
-	// reported: the mark itself is supervise's own memory, and the log line is what internal/daemon
-	// and an operator read it by.
-	logs  *syncBuffer
-	write time.Duration
-	// extend is what a test sets in each boot's Deps beside the rig's own, before the boot
-	// restores a claim (supervise.NewMachine copies its Deps), nil for nothing: the hook a refused
-	// write tells, a broker, a clock the test moves.
+	logs   *syncBuffer
+	write  time.Duration
 	extend func(*supervise.Deps)
 }
 
-// newOwedWriteRig seeds each role's claim in a database of its own and supervises them, with
-// write as every machine's claim-write bound.
 func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owedWriteRig {
 	t.Helper()
 	ctx := context.Background()
@@ -437,11 +303,6 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 	return rig
 }
 
-// boot builds the supervision over the store the rig holds and takes up every claim the store
-// holds now, which is what a daemon's boot does: it holds every recorded session name first, as
-// the boot does before restore builds a machine (holdRecordedSessions). It is called again by the
-// restart test, so a second supervision is this one and not a test's own arrangement; the rig's
-// handles read the newest from here on.
 func (r *owedWriteRig) boot() {
 	r.t.Helper()
 	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
@@ -456,8 +317,6 @@ func (r *owedWriteRig) boot() {
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		// The daemon's own write bound (daemon_supervision.go's Deps), so INFRA-1132's rows read
-		// the production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     pg.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -494,70 +353,51 @@ func (r *owedWriteRig) machine(role claim.Role) *supervise.Machine {
 	return m
 }
 
-// handle drives one event into a role's machine and returns what the decision answered, as the
-// daemon's own sources reach a machine (supervisor.add's feeding).
 func (r *owedWriteRig) handle(role claim.Role, ev supervise.Event) error {
 	r.t.Helper()
 	return r.machine(role).Handle(r.ctx, ev)
 }
 
-// turnStart is the agent's own turn start: the decision the measured incident lost, and one whose
-// state stands in memory whether or not the row takes it.
 func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 	r.t.Helper()
 	return supervise.StreamTurnStart{Claim: r.token(role)}
 }
 
-// nudge is an event that drives a decision and writes nothing of its own: a prompt result naming
-// a delivery the claim does not hold, which the fence drops before the table. The repair at the
-// head of Handle still runs, so what a test measures around it is the owed write alone.
 func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
 	r.t.Helper()
 	return supervise.StreamPromptResult{Claim: r.token(role), DeliveryID: "no delivery of this claim", AgentInvoked: true}
 }
 
-// held is the claim as its machine holds it.
 func (r *owedWriteRig) held(role claim.Role) supervise.ClaimState {
 	r.t.Helper()
 	return r.machine(role).Claim().State
 }
 
-// stored is the claim's state as the database holds it, read on the test's own connection
-// (storedClaimState).
 func (r *owedWriteRig) stored(role claim.Role) supervise.ClaimState {
 	r.t.Helper()
 	return storedClaimState(r.t, r.pool, r.token(role))
 }
 
-// refuse puts a store in place that answers role's claim writes with err.
 func (r *owedWriteRig) refuse(role claim.Role, err error) {
 	r.t.Helper()
 	r.store.use(refusing(r.real, r.token(role), err))
 }
 
-// block puts a store in place whose claim writes for role never answer.
 func (r *owedWriteRig) block(role claim.Role) {
 	r.t.Helper()
 	r.store.use(blocked(r.t, r.real, r.token(role)))
 }
 
-// answers puts the real store back: the database is reachable again.
 func (r *owedWriteRig) answers() {
 	r.t.Helper()
 	r.store.use(r.real)
 }
 
-// slow puts a database that is merely slow in place of the real one: role's claim writes wait by
-// in the server, and the real store takes them after that. The slow store is composed under a
-// detach of its own, so it stands where the real store stands — behind the detach, nearest the
-// database — and never in front of it.
 func (r *owedWriteRig) slow(role claim.Role, by time.Duration) {
 	r.t.Helper()
 	r.store.use(detachedWrites{Store: slowClaimWrite{Store: r.st, pool: r.pool, token: r.token(role), by: by}})
 }
 
-// owedTurnStart is the measured incident over a real store: the agent's turn started, the claim
-// write failed, and the claim stands working in memory over a row that still reads what it was.
 func (r *owedWriteRig) owedTurnStart(role claim.Role) {
 	r.t.Helper()
 	before := r.stored(role)
@@ -584,11 +424,6 @@ func (r *owedWriteRig) owedTurnStart(role claim.Role) {
 // (TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken).
 func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t *testing.T) {
 	t.Parallel()
-	// The bound this row measures, and the bound that catches a wait which is not bounded at all:
-	// the blocked store never answers, so an unbounded decision returns at no time this test
-	// could name. What claimWrite bounds is the write put to that blocked store and nothing
-	// else — what reaches the real database runs with that deadline off it (detachedWrites) —
-	// so it is free to be short enough for a test to wait out.
 	const claimWrite = 250 * time.Millisecond
 	const unbounded = 10 * time.Second
 	rig := newOwedWriteRig(t, claimWrite, owedRole{claim.RoleArchitect, supervise.StateReady})
@@ -610,7 +445,6 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 	if elapsed > unbounded {
 		t.Fatalf("the decision returned after %s, past the %s bound: it waited on the database rather than on the deadline", elapsed, unbounded)
 	}
-	// Still owed: the repair's own failure says so, in the line an operator counts.
 	if logs := rig.logs.String(); !strings.Contains(logs, loggedMessage(owedWriteFailedLine)) || !strings.Contains(logs, `"owed":true`) {
 		t.Fatalf("the repair the deadline cut short logged %s, want %q with owed true: a write a deadline cut short is no refusal, and is owed", logs, owedWriteFailedLine)
 	}
@@ -618,8 +452,6 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 		t.Fatalf("the row reads %s while the database is away, want the ready row the first failure left", got)
 	}
 
-	// The database answers again, and the claim's next decision makes the write it has owed all
-	// along: the row catches up with what memory has held since the turn started.
 	rig.answers()
 	rig.logs.Reset()
 	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
@@ -643,13 +475,7 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 // own patience holds every one of them for the length of the outage.
 func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T) {
 	t.Parallel()
-	// claimWrite is what the architect's blocked writes are measured by, and all that it is: the
-	// implementer's writes and this row's own repair reach the real database, which the rig hands
-	// out with the claim-write deadline off it (detachedWrites).
 	const claimWrite = 500 * time.Millisecond
-	// answered is what each wait here is measured against: several claim-write bounds, and far
-	// less than the outage, which never ends. The daemon's own stop allows its whole shutdown 15
-	// seconds (daemon.stop), so a stop inside this is a stop inside that.
 	const answered = 10 * time.Second
 	rig := newOwedWriteRig(t, claimWrite,
 		owedRole{claim.RoleArchitect, supervise.StateReady},
@@ -658,9 +484,6 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 	rig.owedTurnStart(claim.RoleArchitect)
 	rig.block(claim.RoleArchitect)
 
-	// The architect's machine decides for the rest of this test: every one of these events drives
-	// a decision whose head is the repair, and every repair waits its bound out against a store
-	// that never answers.
 	architect := rig.token(claim.RoleArchitect)
 	const decisions = 20
 	for range decisions {
@@ -670,7 +493,6 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 		return rig.machine(claim.RoleArchitect).Deciding() != nil
 	})
 
-	// The implementer's own turn start is applied while that goes on, and its row takes it.
 	began := time.Now()
 	implementer := rig.token(claim.RoleImplementer)
 	rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
@@ -681,11 +503,7 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 		t.Fatalf("the implementer's turn start took %s, past %s: one claim's outage is holding another claim's decision", waited, answered)
 	}
 
-	// A read that waits on the held machine's lock — the registration route's read of the claim
-	// (internal/api/claims.go), which is Machine.Claim() — is answered inside the deadline.
 	read := make(chan time.Duration, 1)
-	// The machine is taken here, on the test's own goroutine: a helper that fails the test must
-	// not run on another.
 	machine := rig.machine(claim.RoleArchitect)
 	go func() {
 		began := time.Now()
@@ -701,8 +519,6 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 		t.Fatalf("the read of the architect's claim was not answered within %s: it is held for the outage", answered)
 	}
 
-	// The outage is still on: the architect's row is what the failed write left, and its claim
-	// still stands working in memory alone.
 	if got := rig.stored(claim.RoleArchitect); got != supervise.StateReady {
 		t.Fatalf("the architect's row reads %s, want the ready row its failed write left: its database answered after all", got)
 	}
@@ -710,8 +526,6 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 		t.Fatalf("the architect stands %s, want working", got)
 	}
 
-	// The stop returns though the claim it waits for is in a write that never answers: what it
-	// waits out is that decision's deadline.
 	testwait.Eventually(t, "the architect's machine to be deciding again", func() bool {
 		return rig.machine(claim.RoleArchitect).Deciding() != nil
 	})
@@ -743,13 +557,9 @@ func TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp(t *testing.T)
 	rig.refuse(claim.RoleArchitect, brokenConnection())
 	rig.owedTurnStart(claim.RoleArchitect)
 
-	// The daemon stops with the write owed, and the supervision is built again over the same
-	// store, as the next boot builds it.
 	rig.sup.stop()
 	rig.boot()
 
-	// The claim is taken up from the row the failed write left, not from the working claim the
-	// stopped daemon held: the mark went with the process that held it.
 	if got := rig.held(claim.RoleArchitect); got != supervise.StateReady {
 		t.Fatalf("the restored architect stands %s, want the ready row the failed write left", got)
 	}
@@ -757,8 +567,6 @@ func TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp(t *testing.T)
 		t.Fatalf("the architect's row reads %s after the restart, want ready: nothing made the lost write", got)
 	}
 
-	// And it decides again: the claim is a claim like any other, with nothing owed and nothing
-	// held over from the daemon that stopped.
 	if err := rig.handle(claim.RoleArchitect, rig.turnStart(claim.RoleArchitect)); err != nil {
 		t.Fatalf("the restored architect's turn start = %v, want none", err)
 	}
@@ -828,15 +636,11 @@ func TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound(t *testing
 func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 	t.Parallel()
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleArchitect, supervise.StateRegistered})
-	// The daemon's own durable-state path over the rig's real pool, as the workflow installs it
-	// on every machine of its supervisor (workflowRuntime.attach).
 	workflow := &workflowRuntime{pool: rig.pool, records: record.NewStore(), log: quietLogger()}
 	rig.sup.OnDurableState(workflow.claimDurableState)
 	architect := rig.machine(claim.RoleArchitect).Claim()
 	readyFact := terminalEventID(architect, supervise.StateReady)
 
-	// The agent says it is ready and the store refuses the claim write: the claim stands ready in
-	// memory, its row still reads registered, and the daemon has not been told.
 	rig.refuse(claim.RoleArchitect, brokenConnection())
 	if err := rig.handle(claim.RoleArchitect, supervise.RequestReady{
 		Claim: architect.Token, Generation: architect.Generation, Session: architect.Session,
@@ -853,9 +657,6 @@ func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 		t.Fatalf("the daemon applied %s while the claim write was owed: it was told a claim fact the store does not hold", readyFact)
 	}
 
-	// The database answers again, and the claim's next decision makes the owed write and the
-	// report behind it. The daemon learns what it would have learnt had the write been taken,
-	// only later.
 	rig.answers()
 	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
 		t.Fatalf("the decision after the database answered again = %v, want none", err)
@@ -868,8 +669,6 @@ func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 	}
 }
 
-// applied is whether the daemon has applied the supervision fact of this event id, which
-// applyTerminal writes in the fact's own transaction (intake.ApplyFact).
 func (r *owedWriteRig) applied(eventID string) bool {
 	r.t.Helper()
 	var applied bool

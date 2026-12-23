@@ -94,7 +94,6 @@ func TestAnUnusableDaemonSeedIsAnErrorNamingItsSource(t *testing.T) {
 			}
 		})
 	}
-	// A daemon-owned 0640 seed is refused as the pane seed's is.
 	shared := testnkeys.SeedFile(t, userSeed)
 	if err := os.Chmod(shared, 0o640); err != nil {
 		t.Fatal(err)

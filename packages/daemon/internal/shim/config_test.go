@@ -32,7 +32,7 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, value := range []string{
 		"",
 		"/run/legion/worker-stream.sock",
-		"unix://run/legion/worker-stream.sock", // not an absolute path
+		"unix://run/legion/worker-stream.sock",
 		"unix:/run/legion/worker-stream.sock",
 		"unix:///",
 		"unix:///run/legion/",
@@ -91,8 +91,6 @@ func TestReadBootTokenReadsAGroupReadableFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("  the-token\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	// The process umask clears bits of the mode os.WriteFile is given, as it does for every
-	// writer, so the mode the daemon applies is applied here too.
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +113,6 @@ func TestReadProviderEnvExportsFilesSkipsFilePointersAndRefusesShadows(t *testin
 	}
 	write("ANTHROPIC_API_KEY", "sk-provider\n")
 	write("DISPATCH_TOKEN", "read-through-its-file")
-	// A Kubernetes Secret mount: KEY -> ..data/KEY, and ..data -> a timestamped directory.
 	data := filepath.Join(dir, "..2026_09_22")
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)

@@ -112,7 +112,6 @@ type Version struct {
 	Checks []dispatch.BlockChange
 }
 
-// wroteChecks says whether the version added or changed a check block: a removal writes no check.
 func (v Version) wroteChecks() bool {
 	return slices.ContainsFunc(v.Checks, func(check dispatch.BlockChange) bool { return check.Change != dispatch.ChangeRemoved })
 }
@@ -133,8 +132,6 @@ func Read(ctx context.Context, reader Reader, key string) Row {
 	return row
 }
 
-// category is the row's category from what was read: any read that failed first, then a change
-// with no end, then a version that wrote a check block, then the withdrawal.
 func (r *Row) category() Category {
 	switch {
 	case len(r.Unread) > 0:
@@ -149,15 +146,10 @@ func (r *Row) category() Category {
 	return NotFollowed
 }
 
-// unread records a read that failed, which makes the row NotAssessable.
 func (r *Row) unread(format string, a ...any) {
 	r.Unread = append(r.Unread, fmt.Sprintf(format, a...))
 }
 
-// read reads the row: the issue's documents, its whole event log, the change that carries the
-// request from the daemon's versions of close-wait.md, the accepted todo before it, and the
-// versions of the Verification document in the interval. It stops where a read leaves the rest
-// without meaning, having named that read.
 func (r *Row) read(ctx context.Context, reader Reader) {
 	artifacts, err := reader.Artifacts(ctx, r.Issue)
 	if err != nil {
@@ -201,10 +193,8 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 	}
 }
 
-// todoStatus is Dispatch's status word that a request for new work sets.
 const todoStatus = "todo"
 
-// logEvent is one event of the issue's Dispatch log, as far as the report reads it.
 type logEvent struct {
 	Seq   int64  `json:"seq"`
 	Type  string `json:"type"`
@@ -216,18 +206,12 @@ type logEvent struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// documentVersion is the event of one version of a document: the version's number, the event, and
-// who wrote it.
 type documentVersion struct {
 	number int
 	Mark
 	actor dispatch.Actor
 }
 
-// issueLog is what the report takes of the issue's log: each event that moved the issue to todo,
-// each that moved it to done which the daemon did not set back, each version of close-wait.md the
-// daemon wrote, and each version of the Verification document by an actor other than the daemon,
-// each oldest first.
 type issueLog struct {
 	todos         []Mark
 	dones         []Mark
@@ -235,14 +219,6 @@ type issueLog struct {
 	verifications []documentVersion
 }
 
-// readLog reads raw, the issue's log as EventsAfter answers it. An event that moves the issue to
-// todo or to done is one whose status is that one where the issue event before it left another
-// status. A move to done counts unless the daemon set it back, as it does a session's status write
-// on a running issue: the next issue event that leaves done is the daemon's own write of a status
-// other than todo. A todo the daemon writes is a route's request, the controller's among them, on
-// an issue a done closed. A version of close-wait.md counts only where the daemon wrote it: a
-// person's edit stands until the daemon's next version replaces it, and says nothing the daemon
-// wrote. An event the report cannot place is named as unread.
 func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) issueLog {
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(r.Issue)}
 	var log issueLog
@@ -299,10 +275,6 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 	return log
 }
 
-// versionOf is the document and version number an artifact event names: artifact.version names
-// both, and artifact.created names the document with its first version. It answers "" for an
-// event of another document than closeWait and verification, and refuses an event of either that
-// names no positive version, or one that names no document at all.
 func versionOf(event logEvent, closeWait, verification string) (string, int, error) {
 	var document string
 	var number int
@@ -345,16 +317,6 @@ func versionOf(event logEvent, closeWait, verification string) (string, int, err
 	return document, number, nil
 }
 
-// readChange finds the change the request started in the daemon's versions of close-wait.md,
-// log.waits: the newest change a version names open with a request among its reasons. It sets the
-// row's Change, its End, and its Withdrawal where a version in that run, or the one after it, says
-// the request withdrawn. The end is what the version after the change's last open one says of it,
-// or else the first move to done (log.dones) after that last open version and before any version
-// after it, which ends the change with no pull request. It answers the first version that names
-// the change open, and whether the interval's end is known: the change ended, or it is still open.
-// A version after the change's last open one that names no end of it, with no move to done before
-// it, leaves the end unknown, and is named as unread. Versions are read newest first, and no older
-// than the change needs.
 func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, log issueLog) (*documentVersion, bool) {
 	waits := log.waits
 	parsed := make([]*record.CloseWaitVersion, len(waits))
@@ -439,17 +401,10 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 	return &waits[first], false
 }
 
-// isRequest says whether reason, a reason of the change a version of close-wait.md names open, is
-// a request for new work.
 func isRequest(reason record.WaitReason) bool {
 	return reason.Kind == record.DefectKindRequest
 }
 
-// readVersions keeps each version of the Verification document after the accepted todo and
-// before the change's end, with the check blocks it changed. An end the log holds (End.Seq) orders
-// each version by its sequence. An end close-wait.md says is known to the second, so a version in
-// that same second cannot be ordered against it, and is named as unread rather than counted
-// either way. While the change is open each version after the todo is in the interval.
 func (r *Row) readVersions(ctx context.Context, reader Reader, verification string, versions []documentVersion) {
 	for _, version := range versions {
 		if version.Seq <= r.Start.Seq {
@@ -479,9 +434,6 @@ func (r *Row) readVersions(ctx context.Context, reader Reader, verification stri
 	}
 }
 
-// checksOf is each check block version number of the Verification document changed from the
-// version before it, as Dispatch compares the two (ArtifactChanges), and for a first version each
-// check block it holds (PlanDocument), as added.
 func checksOf(ctx context.Context, reader Reader, verification string, number int) ([]dispatch.BlockChange, error) {
 	var checks []dispatch.BlockChange
 	if number == 1 {

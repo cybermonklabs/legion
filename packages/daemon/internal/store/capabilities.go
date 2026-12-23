@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// capabilityReportDocument is the claim_capabilities.report column: what a session measured beyond
-// the columns the daemon reads by name. Its shape is the store's, not the wire's, so a change to
-// what the plugin sends never rewrites what an earlier daemon kept.
 type capabilityReportDocument struct {
 	ElapsedMs int                     `json:"elapsedMs"`
 	Rows      []capabilityRowDocument `json:"rows"`
 }
 
-// capabilityRowDocument is one row of capabilityReportDocument.
 type capabilityRowDocument struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
@@ -44,7 +40,6 @@ func (s *Store) PutCapabilityReport(ctx context.Context, report capabilities.Rep
 	return err
 }
 
-// putCapabilityReport writes a report inside the caller's transaction.
 func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Report) error {
 	if report.Generation > math.MaxInt64 {
 		return fmt.Errorf("put capability report of %s: generation %d does not fit a bigint", report.Claim, report.Generation)

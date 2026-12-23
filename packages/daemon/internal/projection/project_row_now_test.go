@@ -24,16 +24,13 @@ func TestTheStateServesARolesRowNow(t *testing.T) {
 	t.Parallel()
 	implementer := claim.Token("legion-legion-legion-208-implementer")
 	line := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleImplementer}
-	// run is a run of the implementer's step at place raising entry, ended where a later start
-	// ended it.
 	run := func(place int, entry int64, ended bool) startedRun {
 		return startedRun{key: "LEGION-208", generation: 1, task: "a", line: line, place: place, token: implementer, entry: entry, ended: ended}
 	}
 	for _, tc := range []struct {
-		name string
-		rows []record.PhaseRow
-		runs []startedRun
-		// at is the place of the step the issue runs, the place of the role's open run.
+		name  string
+		rows  []record.PhaseRow
+		runs  []startedRun
 		at    int
 		entry int64
 	}{

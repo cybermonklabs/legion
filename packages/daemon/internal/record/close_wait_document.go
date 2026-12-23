@@ -45,36 +45,25 @@ const (
 // close-wait.md names the defect before the merge: there the wait holds the reported defects, and
 // whatever an earlier entry into verifying left.
 type StoredWait struct {
-	Entered           time.Time         `json:"entered"`
-	EnteredGeneration uint64            `json:"enteredGeneration,omitempty"`
-	UnlistedTold      []string          `json:"unlistedTold,omitempty"`
-	Checks            []WaitCheck       `json:"checks,omitempty"`
-	Production        *WaitProduction   `json:"production,omitempty"`
-	ProductionChecks  []WaitProduction  `json:"productionChecks,omitempty"`
-	Beneath           []WaitIssue       `json:"beneath,omitempty"`
-	OpenChildren      []WaitIssue       `json:"openChildren,omitempty"`
-	PullRequests      []WaitPullRequest `json:"pullRequests,omitempty"`
-	Defects           []WaitReason      `json:"defects,omitempty"`
-	NextChange        *WaitChange       `json:"nextChange,omitempty"`
-	Unread            *WaitUnread       `json:"unread,omitempty"`
-	Unapproved        *WaitUnapproved   `json:"unapproved,omitempty"`
-	// Unlisted names each check of the approved Verification document that Dispatch's answer lists
-	// no check of (record.CloseWait.Unlisted). close-wait.md writes it under the Checks heading, so
-	// a reader of an earlier release meets no section it does not know.
-	Unlisted  *WaitUnapproved  `json:"unlisted,omitempty"`
-	Ended     *WaitChangeEnd   `json:"ended,omitempty"`
-	Withdrawn []WaitWithdrawal `json:"withdrawn,omitempty"`
-	Closed    *time.Time       `json:"closed,omitempty"`
-	// Failed keeps, from the first failed read in a row, when that read began, whether the read it
-	// replaced counted, and the terms only a read gives as the wait showed them, each with its
-	// since. close-wait.md does not render it.
-	Failed *WaitFailed `json:"failed,omitempty"`
-	// VerificationArtifactID is the issue's Verification document while its newest read failed: the
-	// one a failed read learned from Dispatch's results, else the one the answered read it replaced
-	// named. A failed read stores no answer to name it, and a version or an approval of that
-	// document asks a read only where the document is known (workflow's verificationChanged); a
-	// read that answers names it itself, and the wait drops it. close-wait.md does not render it.
-	VerificationArtifactID string `json:"verificationArtifactId,omitempty"`
+	Entered                time.Time         `json:"entered"`
+	EnteredGeneration      uint64            `json:"enteredGeneration,omitempty"`
+	UnlistedTold           []string          `json:"unlistedTold,omitempty"`
+	Checks                 []WaitCheck       `json:"checks,omitempty"`
+	Production             *WaitProduction   `json:"production,omitempty"`
+	ProductionChecks       []WaitProduction  `json:"productionChecks,omitempty"`
+	Beneath                []WaitIssue       `json:"beneath,omitempty"`
+	OpenChildren           []WaitIssue       `json:"openChildren,omitempty"`
+	PullRequests           []WaitPullRequest `json:"pullRequests,omitempty"`
+	Defects                []WaitReason      `json:"defects,omitempty"`
+	NextChange             *WaitChange       `json:"nextChange,omitempty"`
+	Unread                 *WaitUnread       `json:"unread,omitempty"`
+	Unapproved             *WaitUnapproved   `json:"unapproved,omitempty"`
+	Unlisted               *WaitUnapproved   `json:"unlisted,omitempty"`
+	Ended                  *WaitChangeEnd    `json:"ended,omitempty"`
+	Withdrawn              []WaitWithdrawal  `json:"withdrawn,omitempty"`
+	Closed                 *time.Time        `json:"closed,omitempty"`
+	Failed                 *WaitFailed       `json:"failed,omitempty"`
+	VerificationArtifactID string            `json:"verificationArtifactId,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -215,8 +204,6 @@ type WaitChangeEnd struct {
 // ErrNoStoredWait is CloseWaitDocument's answer for an issue whose row holds no stored wait.
 var ErrNoStoredWait = errors.New("the issue holds no stored wait")
 
-// The `##` headings of close-wait.md, each written after headingMark on a line of its own:
-// CloseWaitDocument writes them and ParseCloseWaitDocument reads them, so the two share each name.
 const (
 	headingMark              = "## "
 	endedHeading             = "The change that ended"
@@ -234,15 +221,10 @@ const (
 	nextChangeHeading        = "Next change"
 )
 
-// closeWaitHeadings is every heading CloseWaitDocument writes, in the order it writes them.
 var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
 	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading}
 
-// withdrawnSection is the kind and the heading of one of the two sections of withdrawals: the
-// requests for new work, under "Withdrawn requests", where requests is set, and the reported
-// defects, under "Withdrawn defects", otherwise. The renderer writes each kind under its heading
-// (writeWithdrawn) and the parser reads the kind of the heading (withdrawalOf).
 func withdrawnSection(requests bool) (DefectKind, string) {
 	if requests {
 		return DefectKindRequest, withdrawnRequestsHeading
@@ -250,11 +232,6 @@ func withdrawnSection(requests bool) (DefectKind, string) {
 	return DefectKindDefect, withdrawnDefectsHeading
 }
 
-// The forms of the lines of close-wait.md that ParseCloseWaitDocument reads, as CloseWaitDocument
-// writes them with fmt, and the parser makes its patterns of them (linePattern): the end of a change
-// merged or ended with no pull request, the open change, the head of an item of a reason (with the
-// check it is about after it, where it names one), and a withdrawal with the line that opens what
-// the withdrawn item said. Each %s of a time is waitTime's, in waitTimeLayout.
 const (
 	mergedLineForm    = "Change %d merged as pull request #%d at %s."
 	endedLineForm     = "Change %d ended with no pull request at %s."
@@ -265,16 +242,12 @@ const (
 	withdrawnTextForm = itemIndent + "The %s was:"
 )
 
-// itemMark opens an item of a list, itemIndent is the margin of a line under an item, and
-// codeIndent the four spaces past that margin that make each line of writeAgentText's block a line
-// of an indented code block.
 const (
 	itemMark   = "- "
 	itemIndent = "  "
 	codeIndent = "    "
 )
 
-// waitTimeLayout is a moment as close-wait.md writes it (waitTime): UTC, to the second.
 const waitTimeLayout = "2006-01-02 15:04:05 UTC"
 
 // CloseWaitDocument renders the stored wait of issue (Issue.CloseWait) as the markdown of its
@@ -319,8 +292,6 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	if wait.Unread != nil {
 		section(unreadHeading)
-		// The cause keeps Dispatch's own words (a failed read's message, what it said of each check),
-		// so it is written as code, never read as markdown (writeAgentText).
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
 		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
 	}
@@ -334,7 +305,6 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	if len(wait.Checks) > 0 || wait.Unlisted != nil {
 		section(checksHeading)
 		for _, check := range wait.Checks {
-			// The when, the answer and the reason are Dispatch's words, each a code span.
 			state := codeSpan(check.Answer)
 			if check.Reason != "" {
 				state += ", " + codeSpan(check.Reason)
@@ -400,10 +370,6 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	return doc.String(), nil
 }
 
-// writeWithdrawn writes the withdrawals of withdrawn of one kind under a heading of their own: the
-// requests for new work where requests is set, under "Withdrawn requests", and the reported defects
-// otherwise, under "Withdrawn defects", so a request is never named a defect (D11). Each item is
-// the kind and id, when it was withdrawn, the withdrawal's reason, and what it said.
 func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests bool) {
 	kind, heading := withdrawnSection(requests)
 	first := true
@@ -422,10 +388,6 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 	}
 }
 
-// writeWaitReason writes one reason of a change, or one reported defect, as an item of the list:
-// its kind and id, the check it is about where it names one, the role that reported it (who
-// asked, for a request for new work) and the head it saw it at where the reason has them, since
-// when it stands, and its text beneath, each line of it indented under the item.
 func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 	fmt.Fprintf(doc, reasonLineForm, reason.Kind, reason.ID)
 	if reason.Check != "" {
@@ -449,23 +411,14 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 	doc.WriteString("\n")
 }
 
-// writeHeading writes heading as a `##` heading of close-wait.md, a blank line before and after it.
 func writeHeading(doc *strings.Builder, heading string) {
 	fmt.Fprintf(doc, "\n%s%s\n\n", headingMark, heading)
 }
 
-// waitTime is a moment as close-wait.md writes it: UTC, to the second (waitTimeLayout).
 func waitTime(at time.Time) string {
 	return at.UTC().Format(waitTimeLayout)
 }
 
-// writeAgentText writes text under indent as an indented code block: a blank line, then each line
-// of it four spaces past the content column of the item it stands in, which CommonMark reads as
-// code whatever the line holds. A block quote would not do: `> ## Closed` is an h2 inside the
-// quote, since a quote moves a heading rather than stopping one. The caller normalises the line
-// feeds first (dispatchbody.LineFeeds): Dispatch turns each lone CR of an upload into a line feed,
-// so a text split on "\n" alone would write a CR inside a line that the document then breaks
-// there, outside the block.
 func writeAgentText(doc *strings.Builder, indent, text string) {
 	doc.WriteString("\n")
 	for line := range strings.SplitSeq(text, "\n") {
@@ -478,10 +431,6 @@ func writeAgentText(doc *strings.Builder, indent, text string) {
 	doc.WriteString("\n")
 }
 
-// codeSpan is word as a markdown code span whose fence is one backtick longer than the longest run
-// of backticks in it, with a space inside each fence where the word begins or ends with one, so a
-// word an agent chose cannot end the span early. A word that holds a line feed is written with its
-// feeds as spaces, since a code span holds no line break.
 func codeSpan(word string) string {
 	word = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' {

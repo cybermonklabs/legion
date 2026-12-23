@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// event is one line of go test -json (go tool test2json).
 type event struct {
 	Action  string
 	Package string
@@ -18,7 +17,6 @@ type event struct {
 	Output  string
 }
 
-// readEvents reads go test -json events, skipping lines that are no event.
 func readEvents(r io.Reader) ([]event, error) {
 	var events []event
 	scanner := bufio.NewScanner(r)
@@ -32,8 +30,6 @@ func readEvents(r io.Reader) ([]event, error) {
 	return events, scanner.Err()
 }
 
-// matches says whether a package directory of the module packages/daemon, as ./internal/x, is one
-// a go.packages pattern names: the pattern itself, or below it where it ends /....
 func matches(pkg, pattern string) bool {
 	if base, ok := strings.CutSuffix(pattern, "/..."); ok {
 		return pkg == base || strings.HasPrefix(pkg, base+"/")
@@ -41,11 +37,6 @@ func matches(pkg, pattern string) bool {
 	return pkg == pattern
 }
 
-// verdict holds the run of an entry's binaries (their events, and their packages as directories
-// from the repository root) to the entry: each test it names passed by a pass event of its own and
-// no fail or skip (a test whose function is gone has no event), each package passed a test, every
-// package is one of go.packages and every pattern of go.packages has a package. It writes a line
-// for each problem, and the count of named tests that passed, and is false when there is a problem.
 func verdict(w io.Writer, e entry, events []event, packages []string) bool {
 	ok := true
 	results := map[string][]string{}
@@ -102,7 +93,6 @@ func verdict(w io.Writer, e entry, events []event, packages []string) bool {
 	return ok
 }
 
-// replayVerdict accepts only test2json results for each exact corpus case in the fuzz package.
 func replayVerdict(w io.Writer, e entry, events []event, corpus []string) bool {
 	const (
 		pass = 1 << iota
@@ -139,7 +129,6 @@ func replayVerdict(w io.Writer, e entry, events []event, corpus []string) bool {
 	return ok
 }
 
-// runVerdict is `leancores verdict <entry> <events.jsonl> <package>... [--replay <seed-filename>...]`.
 func runVerdict(w io.Writer, args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: leancores verdict <entry> <events.jsonl> <package>... [--replay <seed-filename>...]")
@@ -172,8 +161,6 @@ func runVerdict(w io.Writer, args []string) error {
 	return nil
 }
 
-// runInfo is `leancores info <step entry>`: its limit in seconds, its fuzz package as a directory
-// from the repository root, and its fuzz target, tab-separated, once the entry's shape holds.
 func runInfo(w io.Writer, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: leancores info <step entry>")
@@ -193,8 +180,6 @@ func runInfo(w io.Writer, args []string) error {
 	return nil
 }
 
-// runOutput is `leancores output <events.jsonl>`: the output the events carry, as go test -v prints
-// it.
 func runOutput(w io.Writer, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: leancores output <events.jsonl>")

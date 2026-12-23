@@ -25,7 +25,6 @@ func TestAPodEndReadAtBootIsLoggedOnceItsClaimsAreAdopted(t *testing.T) {
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID
-	// The cluster ends the pod while the daemon is down.
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		p.Status = endedPodStatus(evictedReason, disruptionTarget("TerminationByKubelet"))
 	})
@@ -71,7 +70,6 @@ func TestAPodEndReadAtBootNamesEveryRoleOfThePodInItsOneLine(t *testing.T) {
 			tester.Sandbox.PodUID, reviewer.Sandbox.PodUID)
 	}
 	uid := tester.Sandbox.PodUID
-	// The cluster ends the pod while the daemon is down.
 	g.update(g.pod(tester.Sandbox.Name), func(p *corev1.Pod) {
 		p.Status = endedPodStatus(evictedReason, disruptionTarget(corev1.PodReasonTerminationByKubelet))
 	})
@@ -109,8 +107,6 @@ func TestAPodEndReadAtBootNamesEveryRoleOfThePodInItsOneLine(t *testing.T) {
 	}
 }
 
-// loggedValue is the value slog's text handler wrote under key in line, unquoted where the handler
-// quoted it, and whether line holds key at all.
 func loggedValue(line, key string) (string, bool) {
 	_, rest, ok := strings.Cut(line, " "+key+"=")
 	if !ok {

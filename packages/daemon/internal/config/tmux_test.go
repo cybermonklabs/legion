@@ -141,8 +141,7 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 func TestRuntimeTmuxSettlesTheSessionStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, runtime, store string
-		// dsnFile is the settled SessionDSNFile; a relative one is under the file's directory.
-		dsnFile string
+		dsnFile              string
 	}{
 		{"no runtime", "", "files", ""},
 		{"the scalar", "runtime: tmux\n", "files", ""},
@@ -240,7 +239,6 @@ func TestTheTmuxBlockReadsAPaneUser(t *testing.T) {
 
 	const shape = "which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
 	token := "ghp_" + strings.Repeat("A1", 18)
-	// The block is the line after minimalFile's last.
 	atItsLine := "runtime.tmux.pane_user at line " + strconv.Itoa(strings.Count(minimalFile, "\n")+1)
 	for _, tc := range []struct {
 		name, written, want string

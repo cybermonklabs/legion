@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
-// its GitHub durable as a row plants it.
 type readerCloseRig struct {
 	server  *testnats.InProcessServer
 	hooks   *testnatsinprocess.Hooks
@@ -47,8 +45,6 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable}
 }
 
-// requireOpenConnection fails t unless the daemon still holds candidate's connection, open: a
-// reader's close must not land while an open of the same logical name may still read on it.
 func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after string) {
 	t.Helper()
 	r.d.mu.Lock()
@@ -59,8 +55,6 @@ func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after str
 	}
 }
 
-// requireSettled fails t unless the open ended with no error on a fresh name other than
-// abandoned, which the record retired.
 func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string) {
 	t.Helper()
 	if err != nil {

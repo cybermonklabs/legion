@@ -9,9 +9,6 @@ import (
 	"strings"
 )
 
-// tmuxOwnGlobals are the variables tmux itself writes into a server's global table when it starts
-// (PWD from its cwd, SHLVL=0), whatever its client carried: present on a server this daemon forked,
-// so never "left by an earlier daemon" (runtime-tmux.ts:36-39).
 var tmuxOwnGlobals = map[string]bool{"PWD": true, "SHLVL": true}
 
 // ScrubServerEnvironment settles the private server's two environment tables on the pane
@@ -95,10 +92,6 @@ func (r *Runtime) ScrubServerEnvironment(ctx context.Context) ([]string, error) 
 	return out, nil
 }
 
-// settleGlobalTable removes from the global table every name outside the pane environment and
-// tmux's own globals, sets every pane-environment name the table does not already hold at the
-// daemon's current value — a name the table marks unset for new panes is one it does not hold,
-// and the set replaces that marker — and then checks that the table is exactly the two together.
 func (r *Runtime) settleGlobalTable(ctx context.Context, contents envTableContents, removed map[string]bool) error {
 	held := make(map[string]string, len(contents.entries))
 	var dropped []string
@@ -129,17 +122,11 @@ func (r *Runtime) settleGlobalTable(ctx context.Context, contents envTableConten
 	return r.checkTable(ctx, globalTable, dropped)
 }
 
-// settleSessionTable removes from the session table every name outside the pane environment and
-// every kept name whose value is not the daemon's, clears the `unset NAME;` marker of every
-// pane-environment name, so that what a pane inherits from that table is the global table's
-// value and nothing else, and then checks the table.
 func (r *Runtime) settleSessionTable(ctx context.Context, table envTable, contents envTableContents, removed map[string]bool) error {
 	var dropped []string
 	for _, entry := range contents.entries {
 		want, carried := r.paneEnv[entry.name]
 		outside := !carried && !tmuxOwnGlobals[entry.name]
-		// A kept name whose value is not the daemon's hides the one the global table now holds,
-		// since a session entry outranks the global one; both go.
 		stale := carried && entry.value != want
 		if !outside && !stale {
 			continue
@@ -152,8 +139,6 @@ func (r *Runtime) settleSessionTable(ctx context.Context, table envTable, conten
 		}
 		dropped = append(dropped, entry.name)
 	}
-	// A marker of a name outside the pane environment stays: it hides nothing a pane should get,
-	// since the global table no longer holds that name either.
 	cleared := 0
 	for _, name := range contents.markers {
 		if _, carried := r.paneEnv[name]; !carried {
@@ -170,11 +155,6 @@ func (r *Runtime) settleSessionTable(ctx context.Context, table envTable, conten
 	return r.checkTable(ctx, table, dropped)
 }
 
-// checkTable reads table again and refuses unless every name dropped from it is gone, every
-// pane-environment name it still holds is at the daemon's own value, and it marks no
-// pane-environment name unset for new panes. It names names, never a value. The global table is
-// also held to carrying every pane-environment name, since it ends as that environment and
-// tmux's own globals exactly.
 func (r *Runtime) checkTable(ctx context.Context, table envTable, dropped []string) error {
 	after, _, err := r.environmentTable(ctx, table)
 	if err != nil {
@@ -223,8 +203,6 @@ func (r *Runtime) checkTable(ctx context.Context, table envTable, dropped []stri
 	return fmt.Errorf("%s", message)
 }
 
-// setEnvironment gives name the daemon's own value in table. A failure names the command and the
-// variable, never the value, which is what the daemon was started with.
 func (r *Runtime) setEnvironment(ctx context.Context, table envTable, name, value string) error {
 	res, err := r.run(ctx, setEnvironmentArgv(r.socket, table, name, value))
 	if err != nil {
@@ -236,7 +214,6 @@ func (r *Runtime) setEnvironment(ctx context.Context, table envTable, name, valu
 	return nil
 }
 
-// unsetEnvironment removes name from table outright, so no pane opened afterwards inherits it.
 func (r *Runtime) unsetEnvironment(ctx context.Context, table envTable, name string) error {
 	res, err := r.run(ctx, unsetEnvironmentArgv(r.socket, table, name))
 	if err != nil {
@@ -248,10 +225,6 @@ func (r *Runtime) unsetEnvironment(ctx context.Context, table envTable, name str
 	return nil
 }
 
-// environmentTable is one table whole — its entries, each with its value, and the names it marks
-// unset for new panes — with present=false when there is nothing to read: no server on the
-// socket, or no such session. A failure carries tmux's stderr, never its stdout, which is the
-// value dump (tmux.ts:122-140).
 func (r *Runtime) environmentTable(ctx context.Context, table envTable) (contents envTableContents, present bool, err error) {
 	res, err := r.run(ctx, showEnvironmentArgv(r.socket, table))
 	if err != nil {

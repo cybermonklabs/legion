@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two forms of an issue event's name (dispatch://INFRA-3862): the old form names the issue's
-// key alone, notifications.dispatch.issue.<KEY>.<type>, and the new one the key's project first,
-// notifications.dispatch.issue.<PROJECT>.<KEY>.<type>. The daemon reads both before any producer
-// moves to the new one, since a daemon that read only the old one would take every renamed event
-// for another project's and acknowledge it with no fact.
-
 func projectFormIssueCreatedEnvelope(t *testing.T) []byte {
 	t.Helper()
 	data, err := os.ReadFile("testdata/dispatch/issue-created-project-form.json")
@@ -135,7 +129,6 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	}
 	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.CAPTURE-3.issue.updated", "legacy_count=1")
 
-	// Another project's event in the old form, inside the minute: counted, no second line.
 	last = publish(t, js, "notifications.dispatch.issue.LEGION-7.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, last)
 	if got := strings.Count(logs.String(), oldFormLine); got != 1 {
@@ -185,9 +178,6 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	// A hang guard, not the subject: a copy delivered again while it is handled is prepared
-	// again, which would miscount the row, so the window is testwait.Remaining, and no handling
-	// here comes near it.
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
 	prepared := map[string]int{}
@@ -262,7 +252,6 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	}
 }
 
-// requireLogLine fails the test unless one line of logs holds every one of terms.
 func requireLogLine(t *testing.T, logs *lockedBuffer, terms ...string) {
 	t.Helper()
 	if logLine(logs.String(), terms...) == "" {

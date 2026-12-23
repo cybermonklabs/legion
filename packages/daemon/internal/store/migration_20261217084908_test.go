@@ -5,15 +5,10 @@ import (
 	"testing"
 )
 
-// noRoundCountVersion is the version of the migration this file tests, which drops the counts of
-// review rounds and deletes the notices the cap and the next-change count wrote.
 const noRoundCountVersion = 20261217084908
 
-// noRoundCountRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const noRoundCountRelease = "the release that counts no review rounds"
 
-// roundColumns is each column the migration drops, by its table.
 var roundColumns = []droppedColumn{
 	{"phases", "rounds"}, {"phases", "conflict_rounds"}, {"phases", "cap_told"},
 	{"plan_tasks", "rounds"}, {"plan_tasks", "conflict_rounds"}, {"plan_tasks", "cap_told"},

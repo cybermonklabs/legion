@@ -14,9 +14,6 @@ import (
 	"testing"
 )
 
-// modelTokenCognito is a fake Cognito for `legion model-token` that counts the requests it gets. It
-// signs the pod in, or, with refuse, refuses the custom challenge echoing the answer back in its
-// message and request id, as a hostile endpoint could.
 func modelTokenCognito(t *testing.T, refuse bool) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var calls atomic.Int32
@@ -46,8 +43,6 @@ func modelTokenCognito(t *testing.T, refuse bool) (*httptest.Server, *atomic.Int
 	return server, &calls
 }
 
-// rawModelTokenCognito returns a Cognito fake that sends malformed bytes containing a request's
-// own challenge answer after its valid InitiateAuth response.
 func rawModelTokenCognito(t *testing.T, malformed func(answer string) string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -85,7 +80,6 @@ func rawModelTokenCognito(t *testing.T, malformed func(answer string) string) st
 	return "http://" + listener.Addr().String()
 }
 
-// modelTokenFlags is every flag `legion model-token` needs, with a valid value.
 func modelTokenFlags(t *testing.T, endpoint string) [][2]string {
 	return [][2]string{
 		{"region", "example-region-1"}, {"client-id", "client-id"}, {"username", "machine-user"},
@@ -93,10 +87,6 @@ func modelTokenFlags(t *testing.T, endpoint string) [][2]string {
 	}
 }
 
-// modelToken runs `legion model-token` with flags as a process of its own (legionIn) and answers
-// its exit status and what it printed. The command clears SSL_CERT_FILE and SSL_CERT_DIR from its
-// own process's environment before it signs in (modeltoken's httpClient), which in this process
-// would be every test's environment; in a process of its own the run is its test's alone.
 func modelToken(t *testing.T, flags [][2]string) (code int, stdout, stderr string) {
 	t.Helper()
 	args := []string{"model-token"}

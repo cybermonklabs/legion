@@ -59,8 +59,6 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 		session.Release(ctx)
 		wantOnlyClass(t, pool, class, 0)
 	}
-	// The pool holds one connection, so this read runs on the one the migration ran on, unless the
-	// reset failed and closed it, which the count of new connections shows.
 	opened := pool.Stat().NewConnsCount()
 	var timeout string
 	if err := pool.QueryRowText(ctx, "show statement_timeout").Scan(&timeout); err != nil || timeout != "0" {
@@ -299,8 +297,6 @@ func TestASessionsLostCommitIsWatchedOnThePoolAfterItEnds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The commit lands, its reply is cut, and the proxy then refuses every new connection,
-			// so the first read of the outcome cannot connect.
 			fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
 			err = session.Transact(ctx, rig.write)
 			testdb.Met(t, fired)

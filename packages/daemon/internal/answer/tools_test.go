@@ -23,25 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// mcpServerVariable makes the test binary an MCP server over its stdin and stdout (TestMain), the
-// server a test places in the engine's configuration directory: serveMCP where it is
-// servingMCPServer, and serveSilentMCP where it is silentMCPServer.
 const mcpServerVariable = "LEGION_ANSWER_TEST_MCP_SERVER"
 
-// servingMCPServer is the mcpServerVariable value of the MCP server serveMCP runs, whose one tool
-// is addedTool.
 const servingMCPServer = "1"
 
-// silentMCPServer is the mcpServerVariable value of the MCP server serveSilentMCP runs, which
-// answers nothing.
 const silentMCPServer = "silent"
 
-// mcpAskedVariable names the address a silent MCP server posts to once its client sends its first
-// request (serveSilentMCP).
 const mcpAskedVariable = "LEGION_ANSWER_TEST_MCP_ASKED"
 
-// addedTool is the name of the tool an extension or MCP server in the configuration directory
-// adds.
 const addedTool = "added_probe"
 
 func TestMain(m *testing.M) {
@@ -60,7 +49,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// serveMCP is a stdio MCP server whose one tool is addedTool.
 func serveMCP() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 1<<16), 1<<22)
@@ -98,9 +86,6 @@ func serveMCP() {
 	}
 }
 
-// serveSilentMCP is an MCP server that answers nothing: once its client sends its first request,
-// initialize, it posts to the address mcpAskedVariable names, and it reads its stdin until its
-// client closes it.
 func serveSilentMCP() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 1<<16), 1<<22)
@@ -114,8 +99,6 @@ func serveSilentMCP() {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
-// mcpAsked is the address a silent MCP server posts to (serveSilentMCP), and the channel that
-// closes once one has.
 func mcpAsked(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	asked := make(chan struct{})
@@ -127,7 +110,6 @@ func mcpAsked(t *testing.T) (string, <-chan struct{}) {
 	return server.URL, asked
 }
 
-// fakeDispatch and fakeSearch are tools a request offers that no test's stand-in calls.
 type fakeDispatch struct{}
 
 func (fakeDispatch) Run(context.Context, dispatchtool.Call) dispatchtool.Result {

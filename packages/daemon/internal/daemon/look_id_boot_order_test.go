@@ -23,21 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The boot's lines this test orders: the daemon's line of the repair of the open production
-// checks (repairOpenChecks), and the engine's line of the close of the check of a run that left
-// with no merge (workflow's closeCheckOfARunThatLeft).
 const (
 	bootRepairLine  = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
 	runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
 )
 
-// listingBoard is a Dispatch whose project listing answers listing, and whose event log of each
-// listed issue is an empty page, since the listing leaves out of admission a listed issue whose
-// log it reads and Dispatch fails to serve (listedWrite). It answers the calls only a daemon on
-// dispatch_token_broker makes (answersWhoami), which workflowConfig's is: without the whoami the
-// boot's credential probe waits until the test's wait runs out. Every other call is unavailable,
-// as a Dispatch whose dependencies are down answers (checkWakeDispatch): what the boot's other
-// calls of Dispatch get is not what this test is about.
 func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +39,6 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 			body = listing
 		case r.Method == http.MethodGet && events &&
 			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
-			// An empty page supplies no new status-change authority for a listed issue.
 			body = []json.RawMessage{}
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -63,8 +52,6 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 	return server.URL
 }
 
-// listedIssue is one summary of a Dispatch listing: key at status and seq under parent ("" for
-// none) on acme/widgets, carrying the legion label where labelled says so.
 func listedIssue(key, status, parent string, seq int64, labelled bool) map[string]any {
 	labels := []string{}
 	if labelled {
@@ -121,8 +108,6 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
 			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
 	}
-	// The open check of an older binary: no generation, no look id, its look 1 ended pending and its
-	// next look named a day out.
 	olderCheck := func(key, tree string, number int) record.ProductionCheck {
 		return record.ProductionCheck{Issue: key, Project: project, Tree: tree, Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key,
 			Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookWakeAt: &opened, WakeAt: &wake,

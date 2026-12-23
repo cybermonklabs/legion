@@ -93,9 +93,6 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				if !guided {
 					return
 				}
-				// The order anchors on the launch's own addressing, which no role part holds, and on
-				// text the guidance copy alone holds: the guidance starts after the addressing ends,
-				// and the deployment's instructions start after the guidance ends.
 				addressing := spec.Prompt.Addressing
 				addressingEnds := strings.Index(text, addressing) + len(addressing)
 				guidanceStarts, guidanceEnds := strings.Index(text, header), strings.Index(text, planted)+len(planted)

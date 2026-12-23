@@ -1,15 +1,5 @@
 package api
 
-// Rule 9a of the workflow core at the completion route, on the two cases where only its own-run
-// check tells a report from the step its task stands at: a role reporting an earlier step of the
-// same role, and an earlier run of the place the task stands at while its start there waits for its
-// agent. Each drives the daemon's own routes, POST /legion/v1/handoff/complete and
-// POST /legion/v1/claims/owed, over a real PostgreSQL, the workflow engine and core. Moves between
-// the seeded start and the report under test go through the completion route too, so the engine
-// opens, ends and holds the runs. Each refusal is held to a digest of every table of the database,
-// before and after (no fact is recorded; the core runner's own clock rows alone may move), and to
-// an unspent key, by sending the same completion again.
-
 import (
 	"context"
 	"encoding/json"
@@ -34,10 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// routeRunnerTables are the workflow core runner's own rows: a subject's clock and minted effect
-// id (core_subjects) and a project's obligation table (core_obligation_tables). Every apply moves
-// them, a refusal's included, so refusedUnspent reports their changes field by field rather than as
-// a fact recorded.
 var routeRunnerTables = []string{`"public"."core_subjects"`, `"public"."core_obligation_tables"`}
 
 type routeStep struct{ role, agent string }
@@ -45,7 +31,7 @@ type routeStep struct{ role, agent string }
 type routeTask struct {
 	id    string
 	line  []routeStep
-	at    int // the step the task stands at, running; 0 for a task that waits for its needs
+	at    int
 	needs []string
 }
 
@@ -55,7 +41,6 @@ type routeRun struct {
 	agent string
 	entry int64
 	ended bool
-	// quiet leaves the run's task undelivered: its claim still serves the task delivered before.
 	quiet bool
 }
 
@@ -63,11 +48,10 @@ type routeFlow struct {
 	t      *testing.T
 	h      *harness
 	key    string
-	claims map[string]liveClaim // by agent
-	roles  map[string]string    // agent -> role
+	claims map[string]liveClaim
+	roles  map[string]string
 }
 
-// routePhaseOf is the phase of a step of role: the built-in tester's testing, a deployment role's step.
 func routePhaseOf(role string) phase.Phase {
 	if role == string(claim.RoleTester) {
 		return phase.Testing
@@ -75,9 +59,6 @@ func routePhaseOf(role string) phase.Phase {
 	return phase.Step
 }
 
-// routeBuild seeds key's plan of tasks, the issue at stands, the deployment roles defined (each of
-// type testing), a's open pull request at headSHA, the runs given (in order, each but a quiet one
-// delivered to its agent's claim as its turn's task) and a live claim for each agent of the plan.
 func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, tasks []routeTask, runs []routeRun) *routeFlow {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -111,8 +92,6 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
 	seedIssueAt(t, h, key, stands)
-	// A role's own agent first: its launch opens the tree's lifecycle, which a keyed agent's claim
-	// (liveClaimOnRole) needs.
 	agents := make([]string, 0, len(f.roles))
 	for agent := range f.roles {
 		agents = append(agents, agent)
@@ -192,8 +171,6 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 	return f
 }
 
-// deliver hands agent's claim the task of its run of task's step place at entry, and starts its
-// turn on it, as the start row's delivery and the agent's turn do.
 func (f *routeFlow) deliver(agent, task string, place int, entry int64) {
 	f.t.Helper()
 	role := f.roles[agent]
@@ -202,7 +179,6 @@ func (f *routeFlow) deliver(agent, task string, place int, entry int64) {
 		Role: claim.Role(role), PlanTask: task})
 }
 
-// standing is task's row: its state, where it stands, its pass and its wait.
 func (f *routeFlow) standing(task string) string {
 	f.t.Helper()
 	var state, kind, wait string
@@ -214,7 +190,6 @@ func (f *routeFlow) standing(task string) string {
 	return fmt.Sprintf("%s %s/%d pass=%d wait=%q", state, kind, position, pass, wait)
 }
 
-// starts is every step start of the issue: task/place entry and whether its run is open.
 func (f *routeFlow) starts() string {
 	f.t.Helper()
 	rows, err := f.h.store.Pool().Query(f.t.Context(), `select task, place, entry, run::text from step_starts
@@ -239,7 +214,6 @@ func (f *routeFlow) starts() string {
 	return strings.Join(out, " ")
 }
 
-// openEntry is the entry of the open run at task's step place, false where none is open.
 func (f *routeFlow) openEntry(task string, place int) (int64, bool) {
 	f.t.Helper()
 	var entry int64
@@ -264,7 +238,6 @@ func (f *routeFlow) processed() int {
 	return n
 }
 
-// digest is a digest of each base table of the database: its row count and an md5 over its rows.
 func (f *routeFlow) digest() map[string]string {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -303,12 +276,6 @@ func (f *routeFlow) digest() map[string]string {
 	return out
 }
 
-// obligations is the workflow state of every project's obligation table (core_obligation_tables):
-// each open obligation of its Table, element by element, each highest episode, and the outage
-// state. A refused apply leaves every one of them as it was. The table's own clock and effect
-// counter, and a subject's clock and minted id (core_subjects), are not here: those a refused
-// apply moves, and `unwritten` logs their digest instead. A field of its zero value is left out,
-// so a project whose row the apply first writes, with no obligation in it, adds no key.
 func (f *routeFlow) obligations() map[string]string {
 	f.t.Helper()
 	out := map[string]string{}
@@ -355,7 +322,6 @@ func (f *routeFlow) obligations() map[string]string {
 	return out
 }
 
-// routeChanged names each key whose value differs between before and after, in order.
 func routeChanged(before, after map[string]string) []string {
 	var out []string
 	for key, value := range after {
@@ -372,7 +338,6 @@ func routeChanged(before, after map[string]string) []string {
 	return out
 }
 
-// routeDiff is each key of keys with its value before and after, each clipped, for a message.
 func routeDiff(before, after map[string]string, keys []string) string {
 	clip := func(s string, held bool) string {
 		if !held {
@@ -392,10 +357,6 @@ func routeDiff(before, after map[string]string, keys []string) string {
 	return strings.Join(out, "; ")
 }
 
-// routeRecord splits the digested tables a send wrote into the two rows of the workflow core
-// runner, whose clock and effect counter a refused apply legitimately moves (routeRunnerTables),
-// and every other table, which a refusal leaves alone. The obligations those two rows hold are
-// read field by field beside this, by obligations().
 func routeRecord(changed []string) (others []string, clockMoved bool) {
 	for _, c := range changed {
 		if slices.Contains(routeRunnerTables, c) {
@@ -413,8 +374,6 @@ type placedRouteAnswer struct {
 	body    string
 }
 
-// complete sends agent's completion req to the completion route under a grant minted first,
-// before take is called, so take sees only the completion's own writes.
 func (f *routeFlow) complete(agent string, req HandoffCompleteRequest, take func()) placedRouteAnswer {
 	f.t.Helper()
 	req.GrantID = f.claims[agent].grant(f.t)
@@ -432,7 +391,6 @@ func (f *routeFlow) complete(agent string, req HandoffCompleteRequest, take func
 	return answer
 }
 
-// owes asks the owed route what agent's claim owes, and logs the answer.
 func (f *routeFlow) owes(agent string) OwedResponse {
 	f.t.Helper()
 	owed := f.claims[agent].owed(f.t)
@@ -444,7 +402,6 @@ func routeVerdict(verdict, commit string) HandoffCompleteRequest {
 	return HandoffCompleteRequest{Verdict: verdict, Commit: commit}
 }
 
-// taken sends agent's completion and holds it to 200, one completion processed, and task a moved.
 func (f *routeFlow) taken(what, agent string, req HandoffCompleteRequest) {
 	f.t.Helper()
 	before, processedBefore := f.standing("a"), f.processed()
@@ -458,14 +415,6 @@ func (f *routeFlow) taken(what, agent string, req HandoffCompleteRequest) {
 	}
 }
 
-// refusedUnspent sends agent's completion twice and holds each answer to 409 code with words, a
-// unchanged, no table of the database written but the two rows of the core runner, and, of those
-// two rows, every field but the clock and the minted id a refused apply moves (routeRunnerClock):
-// each open obligation and its fields, the highest episode of each kind and subject, and the outage
-// state stay as they were. The first refusal spent no key, so the same completion sent again
-// reaches the core and is refused again rather than answered as received, and the second send is
-// held to the same. It reports each miss and goes on, so a run where the core takes the completion
-// shows what it wrote.
 func (f *routeFlow) refusedUnspent(what, agent string, req HandoffCompleteRequest, code, words string) {
 	f.t.Helper()
 	standingBefore, processedBefore := f.standing("a"), f.processed()
@@ -489,9 +438,6 @@ func (f *routeFlow) refusedUnspent(what, agent string, req HandoffCompleteReques
 	f.unwritten(what+" sent again", mid, afterSecond, owedMid, owedAfterSecond)
 }
 
-// unwritten holds one send to writing no table of the database but the workflow core runner's two,
-// whose clock and effect counter a refused apply moves and whose change it logs, and to leaving
-// every obligation of those tables as it was (obligations).
 func (f *routeFlow) unwritten(what string, before, after, owedBefore, owedAfter map[string]string) {
 	f.t.Helper()
 	others, clockMoved := routeRecord(routeChanged(before, after))
@@ -530,8 +476,6 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		{task: "a", place: 2, agent: "alpha", entry: 1, ended: true},
 		{task: "a", place: 3, agent: "tester", entry: 2, quiet: true},
 	})
-	// The claim's newest run is step 3's, whose task it has not taken, so what it owes is the entry
-	// rule's to say, not this rule's: it is logged, not held.
 	f.owes("tester")
 	tester := f.claims["tester"]
 	f.refusedUnspent("the tester's pass of its run of a's step 1 while a stands at step 3, the tester's too", "tester",
@@ -539,9 +483,6 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
 	f.owes("tester")
 	f.loggedRefusals(key, "step/3", "entry=1")
-	// The rule refuses the earlier step's report and no more: the tester takes the task of its run
-	// of step 3, owes that step, and its pass of that run is taken. A rule that refused every
-	// step-3 completion of this claim would pass the refusal above.
 	f.deliver("tester", "a", 3, 2)
 	if owed := f.owes("tester"); !owed.Owes {
 		t.Fatalf("the tester's claim owes nothing (%q) while it runs a's step 3, want its step", owed.Work)
@@ -550,12 +491,6 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)})
 }
 
-// routeReturnFlow is LEGION-302: task a walks alpha, beta, gamma and stands at step 3, with
-// alpha's run of step 1 and beta's of step 2 ended and gamma's of step 3 open; task z runs beta at
-// its own step 1 on agent zAgent and has no run; m needs both. gamma's fail naming step 2, through
-// the route, returns a there. Where zAgent is beta, beta's agent is busy with z, so the engine holds
-// a's start at step 2 for its agent and opens no run: beta's ended run is an earlier run of the
-// place a stands at and not a current one. Elsewhere the engine starts beta again at a raised entry.
 func routeReturnFlow(t *testing.T, zAgent string) *routeFlow {
 	t.Helper()
 	const key = "LEGION-302"
@@ -689,9 +624,6 @@ func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
 	t.Logf("the comparison named %d field(s): %s", len(named), routeDiff(before, after, named))
 }
 
-// loggedRefusals holds the log to one completion line for each of the two sends refusedUnspent
-// made, each naming the code HANDOFF_NOT_CURRENT_STEP, the issue key, task a, the place a stands at
-// and each of names: the line a count of the release's refused reports reads.
 func (f *routeFlow) loggedRefusals(key, place string, names ...string) {
 	f.t.Helper()
 	want := append([]string{`msg="api: handoff completion answered"`, "code=HANDOFF_NOT_CURRENT_STEP", "issue=" + key, "task=a",

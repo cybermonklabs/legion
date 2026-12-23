@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// designNewsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const designNewsVersion = 20261119203047
 
 // 20261119203047 records what each holder of a tree's work took of its approved design
@@ -57,10 +55,6 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			values ('` + key + `', '` + tree + `', 'LEGION', '` + key + `', 'held', '` + from + `', 1, 'in_progress', '` + key + `', 1)`
 	}
 	for _, seed := range []string{
-		// The tree whose spec gate stands open at version 4, with a member at work, a member held
-		// from implementing, a member held from admitted, which an earlier release could write and
-		// issues_held_from_check still takes, a member the gate released that waits admitted for its
-		// turn, and a member done.
 		issue("LEGION-100", "LEGION-100", "admitted", "in_progress"),
 		issue("LEGION-101", "LEGION-100", "implementing", "in_progress"),
 		issue("LEGION-102", "LEGION-100", "done", "done"),
@@ -69,25 +63,19 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 		held("LEGION-105", "LEGION-100", "admitted"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-100', 'spec', 'doc-100', 4, 4, true)`,
-		// The tree a changes request closed: the review cleared the approval and was told.
 		issue("LEGION-200", "LEGION-200", "admitted", "in_progress"),
 		issue("LEGION-201", "LEGION-200", "implementing", "in_progress"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened,
 			told_changes_version, told_changes_reason)
 			values ('LEGION-200', 'spec', 'doc-200', 4, null, true, 4, 'Name the rollback.')`,
-		// The tree a new version closed: version 5 stands unapproved above the approval of 4.
 		issue("LEGION-300", "LEGION-300", "admitted", "in_progress"),
 		issue("LEGION-301", "LEGION-300", "reviewing", "needs_review"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-300', 'spec', 'doc-300', 5, 4, true)`,
-		// The tree whose gate opened at version 2 and none of whose members has started: its root
-		// stands admitted while its child waits admitted for its turn.
 		issue("LEGION-500", "LEGION-500", "admitted", "in_progress"),
 		issue("LEGION-501", "LEGION-500", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-500', 'spec', 'doc-500', 2, 2, true)`,
-		// The tree whose gate never opened: its architect registered the spec, and no person has
-		// approved it yet, so its member waits admitted.
 		issue("LEGION-400", "LEGION-400", "admitted", "in_progress"),
 		issue("LEGION-401", "LEGION-400", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)

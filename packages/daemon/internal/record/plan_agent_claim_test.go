@@ -76,7 +76,7 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 				must(t, err)
 				run := start(t, tx, key, step.Place.StepPlace(step.Task), token, planGivenAt)
 				end(t, tx, run.Ref)
-				run.Role = role // The stored reference supplies the identity for this pure reader.
+				run.Role = role
 				selected, held := RunOfStep([]Run{run}, key, step)
 				worker, ours := selected.ClaimOf(project)
 				if !held || !ours || worker != token || selected.Ref != run.Ref {

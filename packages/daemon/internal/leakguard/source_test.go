@@ -27,19 +27,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sourceToken is the read-only token the tests' Source mints, and the bearer the fake GitHub
-// requires of every read.
 const sourceToken = "ghs_leak_check_read"
 
-// checkRepository is the repository these tests' Source reads the check from, a stand-in for the
-// one a deployment names (Setting.Repository): every cause sentence names it.
 var checkRepository = ghrepo.MustParse("example-org/deployment")
 
-// tarballRoute is the path GitHub serves the check's repository's tarball under, a tag after it.
 var tarballRoute = "/repos/" + checkRepository.String() + "/tarball/"
 
-// checkGitHub is a fake GitHub serving the tarball route of the check's repository, with a count
-// of the reads made at each tag. answer serves a read at tag; any other route fails the test.
 type checkGitHub struct {
 	url string
 
@@ -64,14 +57,12 @@ func serveCheck(t *testing.T, answer func(w http.ResponseWriter, r *http.Request
 	return fake
 }
 
-// readsOf is how many reads the fake was asked at tag.
 func (f *checkGitHub) readsOf(tag string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.reads[tag]
 }
 
-// total is a fake's whole read count, every tag together.
 func (f *checkGitHub) total() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -82,7 +73,6 @@ func (f *checkGitHub) total() int {
 	return total
 }
 
-// sourceOver is a Source reading checkRepository at url, whose every mint is counted in mints.
 func sourceOver(url string, mints *atomic.Int32) *Source {
 	return &Source{Repository: checkRepository, API: url, Token: func(context.Context) (string, error) {
 		mints.Add(1)
@@ -90,8 +80,6 @@ func sourceOver(url string, mints *atomic.Int32) *Source {
 	}}
 }
 
-// answerCheck answers every read with a tarball of a check that runs, its launcher marked with
-// the tag read, so two tags serve two bodies.
 func answerCheck(t *testing.T) func(w http.ResponseWriter, r *http.Request, tag string) {
 	return func(w http.ResponseWriter, _ *http.Request, tag string) {
 		_, _ = w.Write(wholeCheck(t, marked(tag)))
@@ -441,8 +429,6 @@ func TestAReadThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// failingTransport fails every request with err before it reaches anything, as a connection
-// GitHub never answers does.
 type failingTransport struct{ err error }
 
 func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
@@ -672,9 +658,7 @@ func TestAReadRedirectedWithAURLCredentialIsRefusedWithACauseThatHoldsNoneOfIt(t
 	dead := testport.Refused(t)
 	const download = "/example-org/deployment/legacy.tar.gz/refs/tags/" + theTag
 	for _, tc := range []struct {
-		name, redirect string
-		// transport is what Go's client writes of the credential into the read's own error, and
-		// authority what the cause names in the URL's authority's place.
+		name, redirect       string
 		transport, authority string
 	}{
 		{"a token in the redirect's query", "http://" + dead + download + "?token=" + plantedToken, "?token=" + plantedToken, dead},
@@ -689,8 +673,6 @@ func TestAReadRedirectedWithAURLCredentialIsRefusedWithACauseThatHoldsNoneOfIt(t
 				}
 				http.Redirect(w, r, tc.redirect, http.StatusFound)
 			}})
-			// The control: the same read made with the client the Source uses fails with an error
-			// that holds the credential.
 			request, err := http.NewRequestWithContext(bound(t), http.MethodGet, api+tarballRoute+theTag, nil)
 			if err != nil {
 				t.Fatal(err)

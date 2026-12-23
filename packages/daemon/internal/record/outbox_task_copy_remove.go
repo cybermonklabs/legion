@@ -9,9 +9,7 @@ package record
 // held, and never the issue's own: the task that holds that branch works in the issue's own working
 // copy, which only the issue's removal takes (WorkspaceRemove).
 type TaskCopyRemove struct {
-	// Task is the id of the task the version removed, as the plan's rows named it.
-	Task string `json:"task"`
-	// Branch is the branch the removed task held (PlanTask.BranchOf).
+	Task   string `json:"task"`
 	Branch string `json:"branch"`
 }
 

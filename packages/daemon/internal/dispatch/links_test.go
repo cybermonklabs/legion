@@ -31,8 +31,6 @@ func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read detail-acme-5768.json: %v", err)
 	}
-	// linked is the captured member of the two links, which each row below but the capture
-	// replaces; withLinks is the capture with that member replaced by links, "" for none.
 	const linked = `"external_links": [
     {
       "url": "https://github.com/acme/widgets/pull/5481",

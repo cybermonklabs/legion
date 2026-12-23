@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// baseTask is a task of the plans the tests of a task's base read: its id, the ids it needs, the
-// branch its first start gave it ("" for the issue's own) and the role of each of its steps.
 type baseTask struct {
 	id     string
 	needs  []string
@@ -16,8 +14,6 @@ type baseTask struct {
 	roles  []string
 }
 
-// basePlan is a plan of planIssue at generation 1 holding tasks, each running, each step typed as
-// Legion's own roles type it (plan.BuiltinRoles).
 func basePlan(tasks ...baseTask) StoredPlan {
 	roles := plan.BuiltinRoles()
 	stored := StoredPlan{Version: PlanVersion{Issue: planIssue, Generation: 1, Version: 1}, Steps: map[string][]PlanStep{}}

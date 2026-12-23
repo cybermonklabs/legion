@@ -42,13 +42,11 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 		}
 	}
 
-	// The death's relaunch reports the refusal to its caller, which is how a start that nothing
-	// charged is still visible as a failure.
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("the death's relaunch answered %v, want the runtime's wait for the pod's round", err)
 	}
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's charge alone: the wait costs nothing
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	c := h.claim()
 	if c.Session != session || c.SessionFile != sessionFile {
 		t.Fatalf("claim %+v after the refusal, want its session kept", c)
@@ -58,8 +56,6 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	}
 	wantWaitLines(1, "at the refusal that began it,")
 
-	// A minute later the same session is started again, and the second refusal is charged nothing
-	// either, and is the same wait, which logs nothing more.
 	h.advance(podRoundRetry)
 	h.wantCalls("Resume", 2)
 	h.wantState(StateLaunching)
@@ -69,8 +65,6 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	}
 	wantWaitLines(1, "after two refusals in a row,")
 
-	// Once the round has replaced the pod, the next minute's start goes through, on that session,
-	// with the budget still as the death left it.
 	h.rt.OnResume = nil
 	h.advance(podRoundRetry)
 	h.wantCalls("Resume", 3)
@@ -80,8 +74,6 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	}
 	wantWaitLines(1, "once a start went through,")
 
-	// A refusal after that start is a new wait, which logs a line of its own, and its own retry
-	// logs nothing more.
 	h.rt.OnResume = func(context.Context) error { return waiting }
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("the second death's relaunch answered %v, want the runtime's wait for the pod's round", err)
@@ -140,8 +132,6 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	}
 	wantAwaits(&awaited, "at the refusal that began the wait,")
 
-	// The retry lets nothing go, and the sweep that reads the view while its start is in the
-	// runtime still finds the pod.
 	var during *runtime.Locator
 	h.rt.OnResume = func(context.Context) error {
 		during = awaitsPod()

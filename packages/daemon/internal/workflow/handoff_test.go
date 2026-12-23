@@ -65,9 +65,6 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 		t.Fatalf("read the tester's start task: %v", err)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "implement", 2)
-	// The daemon writes each record from its completion's report, so no worker writes a later
-	// version that could name another head: the task names the round's commit, its report and no
-	// such version.
 	if want := "\n```json implementer's report\n{\"head\":\"round-1\"}\n```\n Handoff commit: round-1."; !strings.Contains(task, want) || strings.Contains(task, "later version") {
 		t.Fatalf("tester task %q, want it to carry %q and name no later version", task, want)
 	}
@@ -102,8 +99,6 @@ func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T)
 // recorded instead (the workflow core's leftItsPhase).
 func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	t.Parallel()
-	// Each completion carries the claim of the worker the seed's runs name (seedAt), so it is
-	// judged by the phase and the record it reports, never refused as another claim's.
 	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	for _, tc := range []struct {
 		name    string
@@ -172,8 +167,6 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"}, tc.at)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
 			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
-			// The planner's ended run keeps its stored task identity even where the task now
-			// waits at admitted with no open run.
 			if tc.at == phase.Admitted {
 				seedDefaultPlan(t, pool, "LEGION-208", 1)
 			}
@@ -278,11 +271,6 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	assertPhase(t, pool, phase.Accepting)
 }
 
-// toSecondReviewRound takes LEGION-208, seeded in its first review round (seedReviewOf at head),
-// through that round by record — its reviewer's request for changes and completion — and through
-// implementing and testing, each completed by record, into its second review round, whose reviewer
-// has not completed. The implementer's push to head-2 arrives with its synchronize, so no head run
-// holds a red at head-2. The reviewer's row then holds no handoff record, report or session.
 func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine,
@@ -303,7 +291,6 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// phaseRowOf is LEGION-208's row of role.
 func phaseRowOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
@@ -564,8 +551,6 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	}
 }
 
-// testerCompletes seeds both row shapes at testing with the tester's row as row and, for a step
-// row, its actual run holding the entry and worker. It checks the phase before reporting by token.
 func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
 	t.Helper()
 	pool := migratedPool(t)
@@ -661,8 +646,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
-				// z, needing x and y and not started, is the plan's one task that no task needs,
-				// as intake requires (record.HoldPlanSinks).
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
@@ -671,7 +654,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			run := claimRunOf(t, pool, key, 1, token)
-			// A PR write names only the open runs on its branch, so use the stored run's branch.
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: run.Branch, State: record.PullRequestOpen, HeadSHA: headOne}
 			if tc.merged {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"

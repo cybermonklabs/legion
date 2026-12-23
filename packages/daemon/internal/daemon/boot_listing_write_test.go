@@ -32,50 +32,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The board of the boot listing's preparation of a recorded issue's write (listedWrite): the root
-// writeRoot works in implementing, and its child writeChild stands in planning on its next change
-// 2, which admission promoted, the record at Dispatch sequence 1 with testing shown. The store
-// keeps the identity of the change's own todo write as each case says (writeIdentity).
-// writeTodo is a labelled todo root the daemon does not record, which every listing records, so a
-// listing that leaves the child out is seen to go on with the rest.
 const writeRoot, writeChild, writeTodo = "CAPTURE-870", "CAPTURE-871", "CAPTURE-880"
 
-// writeIdentity is what the store keeps of the identity of the child's change's todo write.
 type writeIdentity int
 
 const (
-	// noIdentity: the store keeps none.
 	noIdentity writeIdentity = iota
-	// openIdentity: one read at the record's sequence 1 and not matched (record.Store.OpenStatusWrites).
 	openIdentity
-	// matchedIdentity: one the consumer matched at 2, the sequence of its event, which the record
-	// took then, with Dispatch's todo.
 	matchedIdentity
-	// openLaterIdentity: one read at 3 and not matched, where the outbox read the issue once a
-	// person had moved the child to backlog at 2 and back to testing at 3: open over
-	// parkedWriteChild, which took the backlog alone (record.Store.OpenStatusWrites).
 	openLaterIdentity
 )
 
-// writeEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves it,
-// at seq: by the daemon's own session where by is "daemon" and by a person otherwise, moving the
-// child to status, and carrying writeID where it is set (the marked write's own event).
 func writeEvent(seq int64, by, status, writeID string) json.RawMessage {
 	return childEvent(seq, by, status, writeID, "status")
 }
 
-// editEvent is one issue.updated event of the child's Dispatch event log at seq, by the daemon's
-// own session where by is "daemon" and by a person otherwise, that changed the child's title and
-// left it at status: no status change (intake.StatusChange.Changed).
 func editEvent(seq int64, by, status string) json.RawMessage {
 	return childEvent(seq, by, status, "", "title")
 }
 
-// childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
-// it, at seq: by the daemon's own session where by is "daemon", another session where it is
-// "session", the person b-person where it is "b-person", and the person a-person otherwise. It
-// leaves the child at status, names changed as the field changed (none where empty), and carries
-// writeID where it is set.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -101,23 +76,16 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 	return raw
 }
 
-// commentEvent is a person's comment on the child at seq, which changes no status.
 func commentEvent(seq int64) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":"message.created","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"body":"a note"}}`,
 		seq, writeChild, seq))
 }
 
-// writeBoard is a daemon over the board, whose Dispatch lists the root at sequence 1, the child at
-// status and seq, and writeTodo, and serves the child's event log as log, or fails its read with
-// readErr where that is set. identity says what the store keeps, under writeID. The daemon logs
-// JSON to the buffer it returns. The test puts the identity in the store itself: it tests the
-// listing's preparation, not the HTTP write.
 func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
 	return writeBoardOn(t, record.NewStore(), identity, writeID, status, seq, log, readErr)
 }
 
-// writeBoardOn is writeBoard whose daemon, engine and admission read and write through records.
 func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
 	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
@@ -178,10 +146,6 @@ func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, wr
 	}, client, logs
 }
 
-// closedWriteChild is writeChild as the record holds it once its checks close committed and before
-// it applied Dispatch's echo of the testing the daemon wrote at its entry to verifying, or of the
-// close: at phase done with the done status, Dispatch's retro at sequence 1. A test puts it over the
-// child writeBoard records.
 func closedWriteChild() record.Issue {
 	parent := writeRoot
 	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
@@ -189,10 +153,6 @@ func closedWriteChild() record.Issue {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// parkedWriteChild is writeChild as the record holds it once it took a person's backlog at
-// sequence 2 from planning on its next change 2, as workflow's leave and admission's observation
-// write it: at phase done with the backlog, out of the workflow and holding no close. A test puts
-// it over the child writeBoard records.
 func parkedWriteChild() record.Issue {
 	parent := writeRoot
 	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
@@ -200,8 +160,6 @@ func parkedWriteChild() record.Issue {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// writeMatchedAt is the sequence the identity writeID is matched at, 0 while it is not, and -1
-// where the store keeps none.
 func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 	t.Helper()
 	var matched int64
@@ -215,9 +173,6 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 	return matched
 }
 
-// writeReasserts is every re-assert status row (record.ReassertStatusRow) the outbox holds for the
-// child, oldest first: the status of its running change written back over a todo that the
-// running-child guard keeps that change through (workflow's keepNextChange).
 func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
@@ -285,8 +240,6 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
-	// kept is the child as the listing must leave it where it takes the listed todo as the write's
-	// own: at its change's generation in planning, with Dispatch's todo at seq.
 	kept := func(seq int64) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -297,10 +250,6 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			}
 		}
 	}
-	// guarded is the child as the listing must leave it where the listed todo is no write of the
-	// daemon's and the running-child guard keeps the change (workflow's keepNextChange): at its
-	// change's generation in planning, with Dispatch's todo at seq, and not readmitted. The case's
-	// reasserted names the write of in_progress back over that todo.
 	guarded := func(seq int64) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -311,9 +260,6 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			}
 		}
 	}
-	// keptParked is the child as the listing must leave it where it takes the listed todo as the
-	// write's own over parkedWriteChild: parked at done with the backlog at its change's
-	// generation, with Dispatch's todo at seq.
 	keptParked := func(seq int64) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -340,24 +286,19 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name     string
-		identity writeIdentity
-		status   string
-		seq      int64
-		log      []json.RawMessage
-		readErr  error
-		reads    int
-		matched  int64
-		child    func(*testing.T, *record.Issue)
-		// leftOut is the line that leaves the child out, its event and seq, for an unreadable log.
-		leftOut *unreadableLog
-		// fails is what a failed listing's error says beside the child's key.
-		fails string
-		// reasserted is the sequence of the listed todo the running-child guard writes in_progress
-		// back over (workflow's keepNextChange), 0 where the case asserts no such write.
+		name       string
+		identity   writeIdentity
+		status     string
+		seq        int64
+		log        []json.RawMessage
+		readErr    error
+		reads      int
+		matched    int64
+		child      func(*testing.T, *record.Issue)
+		leftOut    *unreadableLog
+		fails      string
 		reasserted int64
-		// parked puts parkedWriteChild over the child writeBoard records.
-		parked bool
+		parked     bool
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
@@ -481,8 +422,6 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 //   - a listing of done shows the record's own status: no read, and the record takes Dispatch's done.
 func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
-	// kept is the child as the listing leaves it where the engine keeps the committed close: at
-	// phase done with the done status, Dispatch's shown recorded at seq.
 	kept := func(seq int64, shown string) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -492,8 +431,6 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 			}
 		}
 	}
-	// applied is the child as the listing leaves it where it applies the listed status as any
-	// status it shows: the record takes it, with Dispatch's at seq.
 	applied := func(seq int64, status string) func(*testing.T, *record.Issue) {
 		return func(t *testing.T, got *record.Issue) {
 			t.Helper()
@@ -726,9 +663,6 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 	}
 }
 
-// personsMoveReads is the store with its reads of whose move decides an issue out of the workflow
-// counted (workflow.Engine.PersonsMoveDecides): an issue's open defects, and the batched read of
-// open requests of a person.
 type personsMoveReads struct {
 	record.Store
 	openDefects, openPersonRequests atomic.Int64
@@ -817,13 +751,8 @@ func TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange(t *testi
 	}
 }
 
-// serverErrorLine is the ERROR line of a listing that leaves an issue out of admission because
-// Dispatch answered the read of its event log with a 5xx (listedWriteLeftOut).
 const serverErrorLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error"
 
-// retryDispatch is the board's Dispatch (eventLogDispatch) whose every read of an event log fails
-// with fail while it is set, and that runs onRead, where it is set, inside each such read before
-// it answers. The test sets both before the reads that meet them start.
 type retryDispatch struct {
 	*eventLogDispatch
 	fail   error
@@ -841,13 +770,6 @@ func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64
 	return events, err
 }
 
-// retried runs the refresher (refreshRepositories) over w until the retry after the boot, its
-// eighth job (retryListedWritesOnce), owes no issue a read. The refresher's first job prepares
-// acme/widgets, on which both Apps are installed. The retry runs 10 ms doubling to 40 ms, and each
-// wait the refresher asks for goes through its clock (recheckAfter): the first must be the retry's
-// first 10 ms, since the boot left an issue owed and nothing else of the board is due, so the pass
-// runs on the refresher's clock and backoff. The refresher has stopped when it returns, as the
-// daemon's stop waits for it to.
 func retried(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	const initial = 10 * time.Millisecond
@@ -881,9 +803,6 @@ func retried(t *testing.T, w *workflowRuntime) {
 	}
 }
 
-// rootLogEvent is an event of writeRoot's Dispatch event log at seq, labelled for Legion, as
-// EventsAfter serves it: the daemon's own todo where writeID is set, carrying it (the marked
-// write's event), and a person's comment otherwise.
 func rootLogEvent(seq int64, writeID string) json.RawMessage {
 	if writeID == "" {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":"message.created","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"body":"a note"}}`,
@@ -1071,8 +990,6 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 	})
 }
 
-// liveChildStatusEvent builds one issue.updated event of writeChild's Dispatch event log that also
-// decodes as a live event (intake.DecodeDispatchEvent), carrying parent, rank and resolved_repo.
 func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	if by == "daemon" {

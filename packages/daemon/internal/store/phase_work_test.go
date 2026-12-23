@@ -76,7 +76,6 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
-	// Repeating the same transaction must not advance its revision a second time.
 	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatalf("repeat the assignment: %v", err)
 	}
@@ -258,7 +257,6 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	if err := st.PutClaim(ctx, both); err != nil {
 		t.Fatalf("commit the unrecorded suffix: %v", err)
 	}
-	// A completion written after the batch must survive a retry of that same batch.
 	want := supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 2}
 	tag, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2, completed_phase_generation=1,
 		completed_phase_name='testing', completed_phase_entry=4, completed_phase_revision=2 where token=$1`,

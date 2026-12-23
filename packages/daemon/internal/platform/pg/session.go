@@ -23,13 +23,9 @@ type Session struct {
 	conn    *pgxpool.Conn
 	handout *handout
 	once    sync.Once
-	// held is each session lock TryLock took and Unlock has not freed, which Release frees.
-	held []Key
-	// reset is whether Migrate ran on the connection, so its session must be reset before the
-	// connection goes back to the pool.
-	reset bool
-	// ended is whether Release or Close has run: the connection is no longer the session's to use.
-	ended bool
+	held    []Key
+	reset   bool
+	ended   bool
 }
 
 // Session takes a pooled connection in the class ctx names, through the pool's one hand-out.
@@ -73,13 +69,6 @@ func (s *Session) Transact(ctx context.Context, write func(ctx context.Context, 
 // the session's, and a transaction on another one would not hold the session's lock.
 var ErrSessionEnded = errors.New("platform/pg: the session has ended")
 
-// sessionBegin begins the session's transaction on the session's connection, once, and refuses
-// where the session has already ended (ErrSessionEnded). Every later begin through it is an
-// outcome read of a commit whose reply was lost (readOutcome, and the watcher's pollOutcome, which
-// runs after Transact returns and so after the caller may have given the session's connection
-// back), so it takes a connection of the pool's and never reads the session's. The first begin runs
-// on the session's caller, which serializes it with Release and Close; a later one may run on the
-// watcher, which reads only begun, set before the watcher starts.
 type sessionBegin struct {
 	session *Session
 	begun   bool
@@ -97,7 +86,6 @@ func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	if err != nil {
 		return nil, err
 	}
-	// No conn: the transaction's end gives nothing back, since the session holds the connection.
 	return &storeTx{Tx: tx, handout: b.session.handout, readOnly: options.AccessMode == pgx.ReadOnly}, nil
 }
 
@@ -130,15 +118,6 @@ func (s *Session) release(ctx context.Context, migration string) {
 	})
 }
 
-// end frees the session's locks and resets a migration's session.
-//
-// The reset runs DISCARD ALL and then pgx's DeallocateAll. DISCARD ALL gives each setting its reset
-// value, ends a SET ROLE, and drops temporary tables and the server's prepared statements. pgx
-// caches prepared statements on each connection, and after DISCARD ALL it would still name
-// statements the server dropped, so the next cached query would fail with SQLSTATE 26000;
-// DeallocateAll empties those caches. The reset keeps the idle bound: Open gives it to each
-// connection as a startup parameter, and DISCARD ALL gives such a setting its startup value, not
-// the server's default.
 func (s *Session) end(ctx context.Context) error {
 	for _, key := range s.held {
 		unlocked, err := Unlock(ctx, s.conn, key)
@@ -169,8 +148,6 @@ func (s *Session) Close(ctx context.Context) {
 	})
 }
 
-// close closes the connection on a context ctx's end does not cancel, bounded by sessionEndBound,
-// so the Terminate is sent even for a caller that stopped.
 func (s *Session) close(ctx context.Context) {
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionEndBound)
 	defer cancel()

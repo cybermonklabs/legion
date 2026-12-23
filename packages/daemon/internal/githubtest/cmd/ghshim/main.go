@@ -83,8 +83,6 @@ func run() error {
 	return syscall.Exec(config.GH, append([]string{config.GH}, os.Args[1:]...), os.Environ())
 }
 
-// withSocket is the text of a config.yml with its top-level http_unix_socket line, where it has one,
-// replaced by one naming socket.
 func withSocket(settings, socket string) string {
 	var kept []string
 	for _, line := range strings.Split(settings, "\n") {

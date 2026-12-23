@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimHandshakeVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimHandshakeVersion = 20261114020537
 
 // 20261114020537 adds the four columns a claim keeps its handshake in (supervise.Claim.Handshake):
@@ -47,7 +45,6 @@ func TestTheClaimHandshakeMigrationLeavesEveryClaimWithNoneAndTheHandshakeRoundT
 			upgraded.GivenEntry, upgraded.ServedEntry, upgraded.Handshake)
 	}
 
-	// The architect's entry 2, queued and taken by no turn yet.
 	want := upgraded
 	want.GivenEntry = 2
 	want.Handshake = supervise.EntryHandshake{Entry: 2, Generation: 3, QueuedAt: at(3)}
@@ -56,7 +53,6 @@ func TestTheClaimHandshakeMigrationLeavesEveryClaimWithNoneAndTheHandshakeRoundT
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	// A turn confirmed it, and the turn's end retired the task: the handshake is the claim's row.
 	want.ServedEntry = 2
 	want.Handshake.ConfirmedAt = at(4)
 	if err := store.PutClaim(ctx, want); err != nil {

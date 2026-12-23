@@ -26,10 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// pausedAt is where the tests' clock starts, and when their first pause begins.
 var pausedAt = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
-// The two claims seedClaims writes that a pause asks to stop, in token order.
 const (
 	implementer claim.Token = "legion-legion-legion-208-implementer"
 	tester      claim.Token = "legion-legion-legion-209-tester"
@@ -40,7 +38,6 @@ var (
 	operator   = store.PauseActor{Kind: store.PauseByOperator}
 )
 
-// testClock is the daemon's clock, moved by the test alone.
 type testClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -58,7 +55,6 @@ func (c *testClock) Advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// pausedCall is one call of Effects.Paused, with the flag and the log as the call found them.
 type pausedCall struct {
 	pause  store.Pause
 	asked  []store.PauseStopClaim
@@ -66,15 +62,12 @@ type pausedCall struct {
 	logged bool
 }
 
-// resumedCall is one call of Effects.Resumed, with the flag and the log as the call found them.
 type resumedCall struct {
 	ended   store.Pause
 	flagged bool
 	logged  bool
 }
 
-// fakeEffects stands in for the daemon's after-commit steps and records each call. While hold is
-// set, Paused marks entered and waits for hold to close.
 type fakeEffects struct {
 	svc *Service
 	log *testlog.Buffer
@@ -119,8 +112,6 @@ func (f *fakeEffects) resumedCalls() []resumedCall {
 	return slices.Clone(f.resumed)
 }
 
-// rig is one daemon's pause service over a database of its own, with a clock, a fake of the
-// after-commit steps and a JSON log the test reads.
 type rig struct {
 	t       *testing.T
 	st      *store.Store
@@ -149,7 +140,6 @@ func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	}
 }
 
-// rigOn is a daemon's pause service over st, built with cfg.
 func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *rig {
 	t.Helper()
 	r := &rig{t: t, st: st, clock: clock, log: &testlog.Buffer{}}
@@ -163,18 +153,11 @@ func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *
 	return r
 }
 
-// capable is a configuration that can hold a pause: runtime: kubernetes with the idle release on
-// and a wake pacing of 8 a minute, as every production project runs.
 func capable() config.Config {
 	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
 		WorkerWakesPerMinute: 8}
 }
 
-// seedClaims is project legion as a pause finds it, as the store's own test seeds it
-// (store's seedPauseClaims): an idle implementer of LEGION-208 and a working tester of LEGION-209,
-// which the pause stops; an architect an idle release left released, a failed reviewer and a
-// retired merger, which run nothing to stop; the project's controller, which the pause never
-// stops; and an idle implementer of another project on the same database.
 func seedClaims(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, c := range []supervise.Claim{
@@ -198,8 +181,6 @@ func seedClaims(t *testing.T, st *store.Store) {
 	}
 }
 
-// registerController registers session ses-controller as project legion's controller, as
-// `legion controller start` and the controller's registration record it.
 func registerController(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -212,9 +193,6 @@ func registerController(t *testing.T, st *store.Store) {
 	}
 }
 
-// seedHeld queues, due at the pause, two rows the pause holds: a start of LEGION-208's
-// implementer, which names its claim, and a notice for LEGION-208's architect, which names none
-// (record.PauseHeldRow). It answers their ids in that order.
 func seedHeld(t *testing.T, st *store.Store) (start, notice int64) {
 	t.Helper()
 	records := record.NewStore()
@@ -240,7 +218,6 @@ func seedHeld(t *testing.T, st *store.Store) (start, notice int64) {
 	return start, notice
 }
 
-// count is the one number sql counts.
 func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	t.Helper()
 	var n int
@@ -250,7 +227,6 @@ func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	return n
 }
 
-// superviseRow reads the one supervise row the where clause finds and decodes its SuperviseRequest.
 func superviseRow(t *testing.T, st *store.Store, where string, args ...any) record.SuperviseRequest {
 	t.Helper()
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
@@ -265,7 +241,6 @@ func superviseRow(t *testing.T, st *store.Store, where string, args ...any) reco
 	return payload.(record.SuperviseRequest)
 }
 
-// actors is who paused pause and who ended it, as project_pauses holds them.
 func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseActor) {
 	t.Helper()
 	var byKind, endedKind string
@@ -277,8 +252,6 @@ func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseAc
 	return by, ended
 }
 
-// controllerNotices is every controller notice in the outbox, in the order it was queued, with
-// the issue each is queued on.
 func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.ControllerNotice) {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
@@ -306,7 +279,6 @@ func controllerNotices(t *testing.T, st *store.Store) ([]string, []record.Contro
 	return issues, notices
 }
 
-// lines is every JSON line of buf whose message is msg.
 func lines(t *testing.T, buf *testlog.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -967,8 +939,6 @@ func TestARefreshWaitsForAPauseUnderWay(t *testing.T) {
 	r := newRig(t)
 	seedClaims(t, r.st)
 	r.effects.hold = make(chan struct{})
-	// The pause's after-commit steps wait on hold, and so do the pause and the refresh behind
-	// them: a test that fails before it lets them go still lets them go when it ends.
 	release := sync.OnceFunc(func() { close(r.effects.hold) })
 	t.Cleanup(release)
 

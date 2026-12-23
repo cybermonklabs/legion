@@ -27,10 +27,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
-	// The issue stands in implementing again, as it does after the return: the fence that drops a
-	// task of a phase the issue has left holds this one.
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
-	// No agent is connected yet, so nothing is sent while the claim is built.
 	h.start(restored)
 
 	for _, other := range []struct {
@@ -57,12 +54,10 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 		t.Fatalf("the stopped phase's task is still pending as %+v", p)
 	}
 
-	// The relaunched agent connects and says it is ready: nothing of the stopped phase is sent.
 	h.conns.Register(testToken, h.conn)
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 	h.wantPrompts(0)
 
-	// The return's own start, on an entry of its own, reaches the worker.
 	h.must(RequestDeliver{Claim: testToken, Task: "carry the implementation on after the wait", ID: "outbox:9",
 		Phase: phase.Implementing, Generation: restored.Generation, Entry: 4})
 	if sent := h.wantPrompts(1)[0]; !strings.Contains(sent.Message, "carry the implementation on after the wait") {
@@ -197,13 +192,11 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("prompts still waiting on a result after the retirement = %v, want none", outstanding)
 		}
 
-		// Oh My Pi still holds the retired prompt, admitted, so it answers the next prompt busy.
 		h.conn.SetStreaming(true)
 		h.conn.FailPrompt(busyRefusal())
 		h.must(returned)
 		h.wantPrompts(2)
 		h.wantState(StateWorking)
-		// The retired prompt's turn starts late, and it is not the return's.
 		h.must(StreamTurnStart{Claim: testToken})
 		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("pending in the retired prompt's turn = %+v, want the return's task waiting unconfirmed", p)
@@ -233,7 +226,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		// The claim keeps the turn the busy answer recorded; its start and its end send nothing.
 		h.wantState(StateWorking)
 		h.must(StreamTurnStart{Claim: testToken})
 		h.conn.FailPrompt(nil)
@@ -253,8 +245,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		if p := h.pending(); !p.Interrupted || p.Phase != phase.Implementing {
 			t.Fatalf("the relaunching claim holds %+v, want the stopped phase's task its death took back", p)
 		}
-		// The relaunched process says it is ready while no connection carries a prompt to it, so
-		// the task its death took back is held, and the ready queues no delivery of the record.
 		h.wantState(StateLaunching)
 		h.connect()
 		h.register()
@@ -275,7 +265,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("the row's retry = %t, %v; want the record's delivery, which names no phase, left where it is", retired, err)
 		}
 
-		// The connection comes back: the agent reads the record's sentence alone.
 		h.connect()
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
 			t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
@@ -284,7 +273,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.wantEndedTold(true, p.ID, "once the sentence's turn began")
 		h.must(StreamTurnEnd{Claim: testToken})
 
-		// The return's own start reaches the worker with nothing in front of it: the record is told.
 		h.must(returned)
 		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task {
 			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)

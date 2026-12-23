@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// factGated is a pool with a fact gate (Pool.FactGate). A pool without one, such as a test's pgx
-// pool, lets every attempt in at once.
 type factGated interface {
 	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
@@ -58,7 +56,6 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	}
 }
 
-// scopedAttempt is one attempt of TransactScoped: the gate, then one transaction.
 func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	release := func() {}
 	if gate, ok := pool.(factGated); ok {
@@ -71,10 +68,6 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 	return pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release))
 }
 
-// scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an
-// attempt's own transaction, release is the attempt's gate release, which becomes the first commit
-// hook, and the held record is marked the runner's; a join (release nil) takes under the record of
-// the transaction it joins.
 func scopedWrite(what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error, release func()) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if release != nil {

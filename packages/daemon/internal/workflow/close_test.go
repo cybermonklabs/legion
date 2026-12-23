@@ -154,7 +154,6 @@ func containsNotice(kinds []record.NoticeKind, want record.NoticeKind) bool {
 	return false
 }
 
-// issueSuspensions decodes the queued issue_suspend rows of issue, oldest first.
 func issueSuspensions(t *testing.T, pool *pgxpool.Pool, issue string) []record.IssueSuspend {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload from outbox where kind = 'issue_suspend' and issue = $1 order by id", issue)
@@ -201,8 +200,6 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 		{name: "an issue close with no id", id: 0, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, want: true},
 		{name: "an issue close of a lingering tree reads no root", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, root: lingering, want: false},
 		{name: "a suspend a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "suspend"}, lastStart: 11, want: false},
-		// A stopped task's step stop is fenced as a suspend is (stopTask): a later version of the
-		// plan that starts the task again writes a start the stop must not undo.
 		{name: "a step stop no start followed", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 4, want: true},
 		{name: "a step stop a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 11, want: false},
 		{name: "a tree close of its linger", id: 10, stop: record.SuperviseRequest{Op: "tree_close", Linger: 7}, lastStart: 11, root: lingering, want: true},
@@ -273,15 +270,12 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 		member("LEGION-214", "LEGION-208", phase.Implementing, "in_progress"),
 	}
 	for _, tc := range []struct {
-		name   string
-		status string
-		// pr is the state of the child's pull request #43, "" for none.
-		pr record.PullRequestState
-		// linked says the child links acme/deploy#6990, open.
-		linked bool
-		under  []record.Issue
-		kind   record.NoticeKind
-		// named is each name the notice holds, in that order, and unnamed each name it holds none of.
+		name           string
+		status         string
+		pr             record.PullRequestState
+		linked         bool
+		under          []record.Issue
+		kind           record.NoticeKind
 		named, unnamed []string
 	}{
 		{name: "an open pull request", status: "done", pr: record.PullRequestOpen, kind: "child-closed",
@@ -362,8 +356,6 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact done = %#v, %v", result, err)
 	}
-	// Admission records the done's status beneath the engine (admit's recordObservation), and the
-	// stub here records nothing, so the test writes that observation as admission would.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
 		child, err := store.Issue(t.Context(), tx, "LEGION-209")

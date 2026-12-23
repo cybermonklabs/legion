@@ -57,17 +57,6 @@ const (
 	SQLStorage      = "sql"
 )
 
-// createTables are Oh My Pi's own Postgres statements for its two session tables at the pinned
-// release (buildQueries' createTable and createPartsTable), each table named public.<table> as
-// Oh My Pi names it (PG_SCHEMA, sql-session-storage.ts at the pinned tag), as every statement of
-// this package names its tables: under the search_path every transaction of the package pins
-// (the four messages in open.go) a bare name would be pg_catalog's, where no table can be made. Each is
-// IF NOT EXISTS, so they change nothing Oh My Pi already made, which it migrates itself when it
-// starts.
-// The pinned release makes four more tables, its lease table omp_session_leases, its blob and
-// reference tables omp_session_files_blobs and omp_session_files_refs, and, where its login may
-// make it, its id table omp_session_files_ids, which Legion writes nothing to and leaves to Oh My
-// Pi and the database's owner.
 var createTables = []string{
 	"CREATE TABLE IF NOT EXISTS public.omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
 		"title TEXT, title_source TEXT, title_updated_at TEXT, byte_len BIGINT)",
@@ -75,15 +64,8 @@ var createTables = []string{
 		"PRIMARY KEY (path, start_offset))",
 }
 
-// closeBound bounds the Terminate inTransaction sends as it closes a connection it cannot repair.
-// Terminate is one short message, so a socket that takes longer has a peer that stopped reading,
-// and pgx closes the socket all the same once the bound ends.
 const closeBound = 5 * time.Second
 
-// readOnlyCheck is the first statement of a write's work (inTransaction): the value
-// default_transaction_read_only takes when the session resets it, which is the login's or the
-// database's default where one is set, and never a session-level SET another client left, which
-// the opening's READ WRITE overrides as it overrides those defaults.
 const readOnlyCheck = "SELECT reset_val FROM pg_catalog.pg_settings WHERE name = 'default_transaction_read_only'"
 
 // ReadOnlyDefaultError is a write's refusal where the login or the database defaults each
@@ -96,109 +78,27 @@ func (*ReadOnlyDefaultError) Error() string {
 	return "default_transaction_read_only = on is a default of the login or the database, and the client writes no session there"
 }
 
-// errHolderClosed is inTransaction's refusal of a Conn its holder closed: a holder's Close is
-// final, so the helper opens no new connection in its place.
 var errHolderClosed = errors.New("the session database connection was closed by its holder, and the client opens no new one in its place")
 
 // ErrOpeningMetadata refuses an opening when startup metadata has no leading server major version.
 // No SQL is sent on the refusing physical connection. It stays open and its capability stays unread.
 var ErrOpeningMetadata = errors.New("the session database startup metadata has no readable server version. No SQL was sent on this physical connection")
 
-// pinned is a transaction inTransaction opened with a whole message from open.go, and the only thing in
-// the package that runs a statement: inTransaction builds the one each try hands its function, and
-// every statement of the package is a call of one of its methods (TestNoStatementRunsOutsideTheHelper
-// holds the package to both).
-//
-// The session database is shared: each pod's Oh My Pi writes it, and any login that can create in
-// its public schema, or in the database, can plant objects there. Postgres resolves a function or an
-// operator to an exact argument match in any schema of the search_path over an inexact one in
-// pg_catalog, wherever pg_catalog stands on it, and the default path, "$user", public, searches first
-// a schema that such a login may name for this one; so under that path a statement runs what such a
-// login planted, as the login that runs it. The openings' search_path, pg_catalog, pg_temp, holds no
-// schema another login can create in: every function, operator and type a statement names resolves
-// in pg_catalog, and each table is named public.<table>. A view at a table's own name, which a login
-// with CREATE on public can make before Oh My Pi makes the table, runs a query fixed when it was
-// made, which no search_path reaches: restrict_nonsystem_relation_kind refuses it (`access to
-// non-system view "…" is restricted`). A row-security policy the tables' owner attaches runs in
-// each reader's session, as that reader: a read's row_security off makes a query a policy would
-// affect fail instead (`query would be affected by row-level security policy`). Each is SET LOCAL
-// in the opening, and no startup parameter of the connection, because pods reach the database
-// through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter
-// and gives a server connection, with the session settings another client left on it, to the next
-// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL 16.4 is the first
-// 16 release with restrict_nonsystem_relation_kind, and the opening for a server below 17 also sets
-// debug_parallel_query and enable_presorted_aggregate, which PostgreSQL 16 added, so the client
-// supports 16.4 or later in 16, or any 17 or later: an older server refuses every opening
-// (`unrecognized configuration parameter`), so each call closes its 4 connections and fails, and no
-// session is read or written.
-//
-// That covers name lookup alone. What the tables' owner attaches to the tables themselves, a
-// trigger, a rule, a column default, a CHECK constraint, a domain or an expression index, runs as
-// whoever writes, whatever the search_path, and this package does not check for it.
 type pinned struct{ tx pgx.Tx }
 
-// exec runs a statement that answers no rows.
 func (p pinned) exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	return p.tx.Exec(ctx, sql, arguments...)
 }
 
-// queryRow runs a statement that answers one row.
 func (p pinned) queryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
 	return p.tx.QueryRow(ctx, sql, arguments...)
 }
 
-// query runs a statement that answers rows.
 func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
 	return p.tx.Query(ctx, sql, arguments...)
 }
 
-// inTransaction runs fn in one transaction on conn, read-only where readOnly, and is the one place
-// the package opens a transaction. Each try sends its version-selected opening whole as the transaction's
-// first message, one simple-protocol Query (BeginTx with TxOptions.BeginQuery, which pgx sends
-// through Exec with no arguments), and nothing else to open it; a write then runs readOnlyCheck,
-// and where the login or the database defaults to read-only it rolls back and returns
-// *ReadOnlyDefaultError, keeping its connection; then fn runs its statements on the pinned it is
-// handed, and the try is marked past its commit before the helper sends COMMIT itself
-// (TestEveryTransactionPinsBeforeItsWork holds that order). pg.DecideSessionStep says what each
-// outcome of a try leads to (TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it row
-// by row):
-//
-//   - A server connection the client cannot repair, one that refused the opening, answered the
-//     read-only check or fn with 25006 or 42501, or ended before COMMIT was sent, is closed with no
-//     ROLLBACK, so that a pool in transaction mode closes the server connection, which still holds
-//     what another client left on it, rather than hand it to the next client. The next try opens a
-//     new connection in conn from the closed one's configuration (pg.SessionStoreConn.Reopen) and
-//     runs the whole transaction again from its start, and each function's fn keeps nothing from a
-//     failed try. The last of pg.SessionStoreTries such failures is closed and returned, naming the
-//     tries and the last SQLSTATE (bounded).
-//   - A connection whose startup server_version the client cannot read (parseOpeningVersion, once
-//     for each physical connection) makes the call return ErrOpeningMetadata before it sends any
-//     SQL; that connection is not closed and no try follows. A connection the call opens in place
-//     of one that ended starts with the version unread, so its own server chooses the opening.
-//   - Once COMMIT was sent, a connection lost then, or any error of COMMIT, closes the connection
-//     and is returned, and nothing runs again. Where the connection ended, or the server ended it
-//     with a FATAL or PANIC error, nobody knows whether the transaction committed, and a retry
-//     would answer a write that landed as a *MovedError, which the keeper reads as another writer
-//     and stops saving the file, where it keeps any other error as a save that may have landed, and
-//     an Import that landed as Identical in place of Copied. Where the server refused COMMIT on a
-//     connection pgx kept, the transaction did not commit, and the error says so (commitFailed).
-//   - A context that ended closes the connection and is returned, wrapping the context's error.
-//   - Any other error, fn's own among them, rolls back and is returned as it is, so a caller reads
-//     42P01 as "no table" only from a statement of its own: each error of the helper's own steps is
-//     a *stepError (failed), which names the SQLSTATE and never unwraps to the server's error.
-//
-// It refuses a Conn its holder closed, and opens nothing for it. It refuses a live connection
-// already in a transaction, a call of the package made inside another's fn on the same connection:
-// pgx would send a second opening, whose BEGIN the server ignores there, and its commit would end
-// the outer transaction and every SET LOCAL of it, so the outer fn's next statement would run alone
-// under the login's own search_path. A connection pgx closed keeps the last status the server sent,
-// 'T' when its transaction died with it, so it is not refused here: the try opens a new one in its
-// place, and a refusal of that open, which names the database's address and never the URL's password
-// (pgdsn.ConnectError), ends the call, for the caller's own retry. Every call of the repair on the
-// Conn's connection is in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
-	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
-	// closes its private socket first so worker shutdown cannot wait on database traffic.
 	if conn.evidenceSocket != nil {
 		conn.evidenceSocket.begin(ctx)
 		defer conn.evidenceSocket.end()
@@ -268,7 +168,6 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 			err = fn(pinned{tx})
 		}
 		if err == nil && !s.ReadOnlyDefault {
-			// The mark: from here on a lost connection may have committed, and nothing runs again.
 			s.At = pg.SessionCommit
 			err = tx.Commit(ctx)
 		}
@@ -302,19 +201,12 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 	return err
 }
 
-// stageNames is where a try was at each stage, as an error that the context ended says it.
 var stageNames = [...]string{
 	pg.SessionStart: "before the transaction opened", pg.SessionReopen: "while a new connection opened",
 	pg.SessionOpening: "at the opening", pg.SessionCheck: "at the read-only check",
 	pg.SessionWork: "in the transaction's work", pg.SessionCommit: "at COMMIT",
 }
 
-// stepError is an error of one of inTransaction's own steps: the reopen, the opening, the
-// read-only check, COMMIT, the bound, or a context that ended. Its text names the SQLSTATE and
-// keeps the server's message where the server gave one, and it does not unwrap to the server's
-// error, so the SessionStoreRepair policy sees a missing table only when it comes from a
-// statement of its own fn. It unwraps to the context's error alone, where the context ended, so
-// errors.Is finds that.
 type stepError struct {
 	text  string
 	ended error
@@ -323,8 +215,6 @@ type stepError struct {
 func (e *stepError) Error() string { return e.text }
 func (e *stepError) Unwrap() error { return e.ended }
 
-// failed is the stepError of what, a step, meeting err, nil for none, under ended, the error of the
-// call's context where it ended and nil where it runs.
 func failed(what string, err, ended error) error {
 	text := what
 	if err != nil {
@@ -333,9 +223,6 @@ func failed(what string, err, ended error) error {
 	return &stepError{text: text, ended: ended}
 }
 
-// bounded is the error of a transaction whose every try met a server connection the client could
-// not repair, err the last try's: it names the tries, and the last SQLSTATE with the server's
-// message, or says that the server ended the connection and gave none.
 func bounded(err error) error {
 	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", pg.SessionStoreTries)
 	var pgErr *pgconn.PgError
@@ -345,14 +232,6 @@ func bounded(err error) error {
 	return failed(what+"the server ended the last one's connection and gave no SQLSTATE", err, nil)
 }
 
-// commitFailed is the error of a COMMIT that failed while the call's context ran, err its error and
-// closed whether pgx closed the connection, and it says what is known of the transaction. The
-// server refused COMMIT, so the transaction did not commit, where it answered COMMIT with ROLLBACK
-// (pgx.ErrTxCommitRollback), or with an error that is neither FATAL nor PANIC on a connection pgx
-// kept, which pgx's Commit keeps only where the server says it is out of the transaction (status
-// 'I'). Where the connection ended, which pgx closed, or the server ended it with a FATAL or PANIC
-// error, whether the transaction committed is not known. Either way the client runs it no more
-// (pg.DecideSessionStep).
 func commitFailed(err error, closed bool) error {
 	switch {
 	case errors.Is(err, pgx.ErrTxCommitRollback):
@@ -366,12 +245,9 @@ func commitFailed(err error, closed bool) error {
 		"transaction committed is not known, and the client runs it no more", err, nil)
 }
 
-// notTables names, by name and kind, each relation in public at either of Oh My Pi's two table
-// names that is no ordinary table (pg_class.relkind 'r').
 const notTables = "SELECT c.relname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
 	"WHERE n.nspname = 'public' AND c.relname IN ('omp_session_files', 'omp_session_files_parts') AND c.relkind <> 'r' ORDER BY c.relname"
 
-// relationKinds are the names Postgres's pg_class.relkind letters stand for, as a refusal says them.
 var relationKinds = map[string]string{
 	"v": "a view", "m": "a materialized view", "f": "a foreign table", "p": "a partitioned table",
 	"S": "a sequence", "i": "an index", "I": "a partitioned index", "c": "a composite type", "t": "a TOAST table",
@@ -458,7 +334,7 @@ type Conn struct {
 	c              *pg.SessionStoreConn
 	closed         bool
 	openingVersion openingVersion
-	evidenceSocket *evidenceSocket // set only on a private evidence connection
+	evidenceSocket *evidenceSocket
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call
@@ -496,8 +372,6 @@ func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
 	return connectSessionURL(ctx, dsn, 0)
 }
 
-// connectSessionURL is the only constructor for Conn. inTransaction can reopen the physical
-// connection using its configuration; the holder keeps the original close policy.
 func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClosePolicy) (*Conn, error) {
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -516,8 +390,6 @@ func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClose
 	return &Conn{c: conn, evidenceSocket: socket}, nil
 }
 
-// dsnFileSetting is how a refusal names where the session database's URL comes from: the file
-// DSNFileVariable points at, by no path (ReadDSN).
 const dsnFileSetting = "the database URL file"
 
 func tableMissing(err error) bool {
@@ -697,13 +569,6 @@ func Import(ctx context.Context, conn *Conn, path string, content []byte, mtime 
 // Absent is the byte_len a writer holds for a session the table has no row for.
 const Absent int64 = -1
 
-// partBytes is the largest part Replace stores, Oh My Pi's PART_BYTES: a full write is split into
-// parts of at most 1 MiB. Oh My Pi's appends store parts two ways (sql-session-storage.ts at the
-// pinned tag): a line appended alone is one part of its own length (append), and two or more
-// lines queued while an earlier write to the session runs are stored in one transaction
-// (appendBatch, from indexed-session-storage.ts), short lines sharing parts of at most 1 MiB and a
-// longer line cut across parts at character boundaries (appendedParts). Append stores what it
-// adds as one part, as a line appended alone is stored.
 const partBytes = 1024 * 1024
 
 // MovedError is Append's and Replace's refusal of a session whose row is not the one its writer
@@ -768,7 +633,6 @@ func Replace(ctx context.Context, conn *Conn, path string, saved int64, content 
 		}
 		for start := 0; start < len(content); {
 			end := min(start+partBytes, len(content))
-			// Back off continuation bytes (0b10xxxxxx), so no character straddles two parts.
 			for end < len(content) && content[end]&0xc0 == 0x80 {
 				end--
 			}
@@ -782,10 +646,6 @@ func Replace(ctx context.Context, conn *Conn, path string, saved int64, content 
 	})
 }
 
-// write runs apply in one transaction once the row at path is the one its writer last saved:
-// saved Absent inserts an empty row in its place when path has none, and otherwise the row is
-// locked and its byte_len compared. A row it is not is a *MovedError. apply runs its statements on
-// the pinned transaction it is handed.
 func write(ctx context.Context, conn *Conn, path string, saved int64, apply func(p pinned) error) error {
 	var moved *MovedError
 	err := inTransaction(ctx, conn, false, func(p pinned) error {

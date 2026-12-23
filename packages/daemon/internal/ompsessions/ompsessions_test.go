@@ -23,8 +23,6 @@ import (
 
 const sessionPath = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces--/2026-10-08T12-00-00-000Z_0001.jsonl"
 
-// session is a two-entry session file, with a multi-byte character so its byte length and its
-// character count differ.
 const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/workspaces/sjawhar/legion/legion-654"}
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
@@ -54,8 +52,6 @@ func TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert(t *testing.T) {
 	if err := <-peer; err != nil {
 		t.Fatal(err)
 	}
-	// The peer deliberately stops reading after the actual TLS handshake. With a normal
-	// TLS Close the close-notify alert stalls on the unbuffered socket.
 	if err := client.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +102,6 @@ func TestSessionEvidenceDoesNotBlockOnPostgresStartupRefusal(t *testing.T) {
 			return
 		}
 		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28000", Message: "test startup refusal"})
-		// Do not read the client's TLS close-notify alert.
 		peer <- backend.Flush()
 	}()
 	connected := make(chan error, 1)
@@ -267,9 +262,6 @@ func TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten(t *testing.T) 
 	}
 }
 
-// The session a pod's PI_SESSION_FILE named, captured in the planner's pod on 2026-11-19, as Oh My
-// Pi keeps it: `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl`,
-// written at the instant its timestamp names.
 const (
 	podSessions    = "/home/legion/.omp/profiles/legion/agent/sessions"
 	podFolder      = podSessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -277,11 +269,8 @@ const (
 	podSessionFile = podFolder + "/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 )
 
-// podSessionWritten is when podSessionFile was written, as its row's mtime_ms holds it.
 var podSessionWritten = time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC).UnixMilli()
 
-// putSession is a row of Oh My Pi's session table at path, last written at mtimeMs (milliseconds
-// since the epoch), with no parts.
 func putSession(t *testing.T, fixture *pgx.Conn, path string, mtimeMs int64) {
 	t.Helper()
 	if _, err := fixture.Exec(context.Background(), "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
@@ -318,7 +307,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	t.Run("the newest of two folders holding the session", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
-		// The newer row's path is the greater, so an order by path alone would take the older.
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, podSessionFile, podSessionWritten)
 		putSession(t, fixture, newer, later)
@@ -361,11 +349,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		fixture := connectFor(t, dsn)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, literal, podSessionWritten)
-		// A newer row whose name has a `-` where the session's own `_` stands before its id: only a
-		// `_` read as a wildcard matches it.
 		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", later)
 		finds(t, conn, podSessionID, literal)
-		// Ids that name the session only where `_` or `%` stands for another character.
 		findsNone(t, conn, strings.Replace(podSessionID, "-", "_", 1))
 		findsNone(t, conn, podSessionID[:24]+"%")
 	})
@@ -382,8 +367,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("an id that is no single path element", func(t *testing.T) {
-		// No connection: a query on it panics, so an id refused before any query is the one
-		// answer that returns.
 		for _, id := range []string{"", "01a1f5de/4835", "../" + podSessionID, podSessionID + "\x00"} {
 			func() {
 				defer func() {
@@ -442,15 +425,11 @@ func TestConnectNamesTheFileOrTheAddressAndNeverThePassword(t *testing.T) {
 	}
 }
 
-// claudeTranscript is a Claude Code transcript's path, the key its role launcher keeps it under,
-// and claudeRecord its phase-reminder record's.
 const (
 	claudeTranscript = "/legion/scratch/state/implementer/claude/projects/-legion-workspaces-legion-208/0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c.jsonl"
 	claudeRecord     = "/legion/scratch/state/implementer/claude/legion-phase-stall-0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c.json"
 )
 
-// connectWithTables is a connection to a fresh database that holds Oh My Pi's two tables, as a
-// writer of Append and Replace makes them once it connects.
 func connectWithTables(t *testing.T) (*Conn, string) {
 	t.Helper()
 	conn, dsn := connect(t)
@@ -460,7 +439,6 @@ func connectWithTables(t *testing.T) (*Conn, string) {
 	return conn, dsn
 }
 
-// partsOf is the parts the table holds under path, by offset.
 func partsOf(t *testing.T, fixture *pgx.Conn, path string) map[int64]string {
 	t.Helper()
 	rows, err := fixture.Query(context.Background(), "SELECT start_offset, content FROM omp_session_files_parts WHERE path = $1", path)
@@ -492,7 +470,6 @@ func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 	conn, dsn := connectWithTables(t)
 	fixture := connectFor(t, dsn)
 	ctx := context.Background()
-	// A multi-byte character straddles the 1 MiB mark, so the split backs off to before it.
 	line := strings.Repeat("a", partBytes-1) + "—" + "\n"
 	written := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	if err := Replace(ctx, conn, claudeTranscript, Absent, []byte(line), written); err != nil {

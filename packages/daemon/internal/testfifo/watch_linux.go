@@ -12,7 +12,6 @@ import (
 	"syscall"
 )
 
-// tasks and record are where the kernel keeps each thread's record.
 const (
 	tasks  = "/proc/self/task"
 	record = "syscall"
@@ -47,25 +46,17 @@ func (w *Watch) Opened() (bool, error) {
 	}
 	fd, err := syscall.Open(w.Path, syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		// ENXIO: the fifo has no reader, so the plain open asleep was of another file.
 		return false, nil
 	}
 	_ = syscall.Close(fd)
 	return true, nil
 }
 
-// supported answers nil where the kernel keeps each thread's record and ErrUnsupported where it
-// keeps none.
 func supported() error {
 	_, err := plainOpenAsleep()
 	return err
 }
 
-// plainOpenAsleep says whether a thread of this process is asleep in an openat whose flags carry
-// no O_NONBLOCK. The kernel writes a thread's record as the call's number and its arguments in
-// hex, the third argument being openat's flags, while the thread sleeps in a call, and "running"
-// otherwise. The thread that reads its own record is running, so a kernel that keeps records
-// always gives this at least one; one that gives none keeps none, which is ErrUnsupported.
 func plainOpenAsleep() (bool, error) {
 	entries, err := os.ReadDir(tasks)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -78,7 +69,7 @@ func plainOpenAsleep() (bool, error) {
 	for _, entry := range entries {
 		data, err := os.ReadFile(filepath.Join(tasks, entry.Name(), record))
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-			continue // no record: the kernel keeps none, or the thread has ended since the listing
+			continue
 		}
 		if err != nil {
 			return false, err

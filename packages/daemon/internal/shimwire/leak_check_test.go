@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// theLeakCheckHello is the launcher_hello an older launcher writes, which names no leak check.
 var theLeakCheckHello = LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
 
 // A launcher with no pin writes the hello it wrote before the leak check fields existed, to the
@@ -230,7 +229,6 @@ func TestALeakCheckBodySlicesIntoFramesUnderTheLineLimit(t *testing.T) {
 	if got := SequenceDigest(rebuilt); got != digest {
 		t.Fatalf("the slices rebuild to %s, not the %s they declared", got, digest)
 	}
-	// The same check pushed again is the same sequence; another body at that tag is another.
 	again, err := SplitLeakCheck("leak-check-v15", body)
 	if err != nil {
 		t.Fatal(err)

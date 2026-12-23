@@ -120,8 +120,6 @@ func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNo
 		t.Errorf("exited = %q for the run on the fake clock, want the timeout and no exit", message)
 	}
 
-	// No clock: New builds the runtime from Options with none, as config builds every daemon's,
-	// and the wall clock ends the client.
 	onWall := newFakeServerRuntime(t, staticCredential, nil).Runtime
 	if onWall.clock != clock.Real() {
 		t.Errorf("a runtime New built with no Options.Clock runs on %T, want clock.Real()", onWall.clock)
@@ -144,7 +142,6 @@ func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNo
 	}
 }
 
-// ranTmux is what one runTmux answered.
 type ranTmux struct {
 	res result
 	err error
@@ -160,8 +157,6 @@ func (r ranTmux) String() string {
 	return fmt.Sprintf("exit %d, timed out %s, signal %q, error %v", r.res.exitCode, r.res.timedOut, r.res.signal, r.err)
 }
 
-// startRunTmux runs r.runTmux(argv) on a goroutine of its own (startCall) and answers the channel
-// its one answer arrives on.
 func startRunTmux(t *testing.T, r *Runtime, argv []string) <-chan ranTmux {
 	t.Helper()
 	return startCall(t, func(ctx context.Context) ranTmux {
@@ -170,14 +165,6 @@ func startRunTmux(t *testing.T, r *Runtime, argv []string) <-chan ranTmux {
 	})
 }
 
-// startCall runs call on a goroutine of its own and answers the channel its one answer arrives
-// on. The call is the row's to end on every exit: the row's cleanup cancels the call's context and
-// waits for it to return, so a row that fails before it moves a fake clock leaves no call waiting
-// on a clock nobody moves, and no client running. That wait is testwait.Receive's: a call that
-// blocks outside its context (a read that never returns) fails the row by name in its cleanup,
-// rather than holding the binary to its alarm with no FAIL line. After an earlier wait of the row
-// gave up at the deadline less the margin, that end is spent and the join gives up at once, the
-// second give-up line in time order, as testwait's are.
 func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -193,10 +180,6 @@ func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	return answered
 }
 
-// awaitClientStarted waits until a fake tmux client has written marker, the fact that it runs,
-// and fails t at once if the run answers first. runTmux arms its deadline before it starts the
-// client, so a row that moved a fake clock on the arm alone could end the run's context before
-// the client started, and the run would answer a start error, not a timeout.
 func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) {
 	t.Helper()
 	testwait.Eventually(t, "the tmux client running (it writes "+marker+")", func() bool {
@@ -210,10 +193,6 @@ func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) {
 	})
 }
 
-// passDeadline waits until deadline is armed on fake, and fails t at once if the call under test,
-// which what names, answers on returned first; then it moves fake to deadline and answers what the
-// call returns. The release, the resume and the command timeout rows each wait so for the one
-// deadline they are about.
 func passDeadline[T any](t *testing.T, fake *clocktest.Fake, deadline time.Time, what string, returned <-chan T) T {
 	t.Helper()
 	at := deadline.Format(time.RFC3339Nano)
@@ -295,7 +274,6 @@ func TestAPaneStillTheServersForkIsGivenUpOnWhenTheCommandTimeoutRunsOut(t *test
 	waited := startCall(t, func(ctx context.Context) error {
 		return r.awaitPaneCommand(ctx, paneReport{window: "@1", pane: "%1", pid: 4242})
 	})
-	// Each pass of the wait reads the pane's stat and its parent's.
 	testwait.Eventually(t, "the wait reading the pane five times while the fake clock stands still", func() bool {
 		select {
 		case err := <-waited:
@@ -333,9 +311,6 @@ func TestKillUnrecordedNamesItsTimeoutNotAnExit(t *testing.T) {
 // split when select-layout fails, so the launch records it.
 func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) {
 	t.Parallel()
-	// calls records each tmux command a run makes, the target of a kill-window beside its verb.
-	// dies names the command that fails: a verb, or `kill-window <target>`; exits says whether it
-	// exits 1 rather than dying of a signal.
 	runner := func(dies string, exits bool, calls *[]string) func(context.Context, []string) (result, error) {
 		return func(_ context.Context, argv []string) (result, error) {
 			command := verb(argv)
@@ -380,9 +355,6 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			t.Errorf("tmux ran %q, want %q: the window the marker could not own is left open", calls, want)
 		}
 	})
-	// The launch's context ends during the marker, and the kill of the window it opened is then
-	// ended by a signal: the kill still runs, and the launch error says the window may still run,
-	// through openWindow too, which tries no second look for the session once the context ended.
 	t.Run("a kill of the opened window a signal ended, its launch's context gone", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		var calls []string
@@ -411,9 +383,6 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			t.Errorf("tmux ran %q, want %q: the kill must run once the launch's context ended", calls, want)
 		}
 	})
-	// With the launch's context alive, a window whose marker failed and whose kill a signal ended
-	// sends openWindow to look for the session again; when that look fails too, the launch error
-	// keeps the first failure, kill report and all, beside the second.
 	t.Run("a kill of the opened window a signal ended, its second session check failing", func(t *testing.T) {
 		var calls []string
 		sessions := 0
@@ -477,7 +446,6 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 	})
 }
 
-// fakeTmuxClient writes an executable that runs body under sh in place of a tmux client.
 func fakeTmuxClient(t *testing.T, dir, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, "tmux")
@@ -487,8 +455,6 @@ func fakeTmuxClient(t *testing.T, dir, body string) string {
 	return path
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for what holds a client's pipes).
 func killPIDFile(pidFile string) {
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {

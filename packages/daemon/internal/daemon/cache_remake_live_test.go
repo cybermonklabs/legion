@@ -32,7 +32,7 @@ const (
 	cacheRemakeBound          = 45 * time.Minute
 	cacheRemakePodWait        = 8 * time.Minute
 	cacheRemakeRecoverWait    = 15 * time.Minute
-	cacheRemakeSecretWait     = 3 * time.Minute // Three ticks at the runtime's default one-minute interval.
+	cacheRemakeSecretWait     = 3 * time.Minute
 	cacheRemakePoll           = 5 * time.Second
 	cacheRemakeTokenKey       = "LEGION_REPOSITORY_CACHE_TOKEN"
 	cacheRemake401            = " answered 401 Unauthorized: it is not the cache whose token this pod holds"
@@ -139,8 +139,6 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	var restarted time.Time
 	var phase2Log testlog.Buffer
 	var readings cacheRemakeSecretReadings
-	// The recovery polls and the secret polls share a five-second cadence. This records B's
-	// three-minute deadline during recover-a, rather than starting a new wait after that row.
 	observe := func() {
 		t.Helper()
 		readings.sample(r, a.Name, b.Name, c1, c2)
@@ -217,8 +215,6 @@ func (r *cacheRemakeLive) check(t *testing.T, name string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// readyCache reads the same cache through the runtime's readiness check and the API's Sandbox,
-// pod and Secret. The owner checks also rule out reading a dependent left by the previous UID.
 func (r *cacheRemakeLive) readyCache() (types.UID, string) {
 	r.t.Helper()
 	status := r.awaitCache(2 * time.Minute)
@@ -326,10 +322,6 @@ func (s *cacheRemakeSecretReadings) sample(r *cacheRemakeLive, a, b, c1, c2 stri
 	}
 }
 
-// watchInit pins the pod UID as soon as it sees the requested replacement. want401=0 waits for
-// success; otherwise it requires that many distinct exit-3 attempts with the cache's 401 line.
-// Base keeps watching for success until the window ends. For recover-a it additionally requires
-// the latest termination at that point to show the 401.
 func (r *cacheRemakeLive) watchInit(row string, original *corev1.Pod, replace bool, deadline time.Time, want401 int, hold bool, sample func()) (*corev1.Pod, corev1.ContainerStatus) {
 	r.t.Helper()
 	owner := metav1.GetControllerOf(original)
@@ -416,8 +408,6 @@ func (r *cacheRemakeLive) watchInit(row string, original *corev1.Pod, replace bo
 	return pod, status
 }
 
-// The shared liveContainerStatus helper fails when status has not appeared yet. Polling a new
-// pod must accept that state without treating it as an exit or a failed row.
 func cacheRemakeInit(pod *corev1.Pod) (corev1.ContainerStatus, bool) {
 	statuses := pod.Status.InitContainerStatuses
 	i := slices.IndexFunc(statuses, func(s corev1.ContainerStatus) bool { return s.Name == issuePodStartLiveInit })
@@ -427,8 +417,6 @@ func cacheRemakeInit(pod *corev1.Pod) (corev1.ContainerStatus, bool) {
 	return statuses[i], true
 }
 
-// init401 takes the matching log from the current or previous container. If the kubelet moved
-// to another attempt while the log was read, poll again instead of counting one attempt twice.
 func (r *cacheRemakeLive) init401(pod *corev1.Pod, status corev1.ContainerStatus, previous bool) (line, why string) {
 	r.t.Helper()
 	raw, err := r.clients.CoreV1().Pods(r.namespace).GetLogs(pod.Name, &corev1.PodLogOptions{

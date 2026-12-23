@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim that forgets its session starts a new one, and the Envoy messages sent to the old
-// session that it never read must reach the new one. The registration of the new session names
-// the old one as `replaces` (replacesContract), which the session hands its Envoy role claim as
-// `previous_session_id`, so the Envoy listener moves the old session's unread messages to it.
-
-// registration posts session's registration on the launch bootToken names and answers its body,
-// which must be a 200. A contract other than 0 is the plugin's: stated in the plugin contract
-// header and sent as the body's pluginContract. Contract 0 states no header and sends this
-// daemon's own contract, as harness.register does.
 func (h *harness) registration(bootToken, session string, contract int) []byte {
 	h.t.Helper()
 	var header http.Header
@@ -38,8 +29,6 @@ func (h *harness) registration(bootToken, session string, contract int) []byte {
 	return recorder.Body.Bytes()
 }
 
-// registeredRole is registration for a role's claim, decoded as claim.RegisterResponse, with the
-// answer's keys as a reader of the wire sees them.
 func (h *harness) registeredRole(bootToken, session string, contract int) (claim.RegisterResponse, map[string]any) {
 	h.t.Helper()
 	body := h.registration(bootToken, session, contract)
@@ -50,8 +39,6 @@ func (h *harness) registeredRole(bootToken, session string, contract int) (claim
 	return registered, answerKeys(h.t, body)
 }
 
-// answerKeys is body decoded key by key, so a test tells a key the answer leaves out from one it
-// writes empty.
 func answerKeys(t *testing.T, body []byte) map[string]any {
 	t.Helper()
 	var keys map[string]any
@@ -61,8 +48,6 @@ func answerKeys(t *testing.T, body []byte) map[string]any {
 	return keys
 }
 
-// wantReplaces fails unless the answer's keys carry `replaces` as want, or, where want is "",
-// carry no `replaces` key at all.
 func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 	t.Helper()
 	got, carried := keys["replaces"]
@@ -74,9 +59,6 @@ func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 	}
 }
 
-// abandon has the operator start the claim on a new session, as the fresh-session recovery
-// does: suspended, its session forgotten, and resumed. It returns the boot token of the launch
-// that follows, and fails unless the claim records session as the one it abandoned.
 func (h *harness) abandon(token claim.Token, session string) string {
 	h.t.Helper()
 	h.suspend(token)

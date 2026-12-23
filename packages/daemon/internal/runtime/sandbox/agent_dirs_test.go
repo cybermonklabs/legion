@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// reroledSpec starts the implementer's agent on a tester step.
 func reroledSpec(t *testing.T) runtime.SpawnSpec {
 	return testSpec(t, implementerToken, claim.RoleTester, testTree)
 }

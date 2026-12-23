@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// errHeldElsewhere rolls back a HoldSessions transaction one of whose names another claim holds,
-// so that none of the names it recorded stays.
 var errHeldElsewhere = errors.New("a name is held for another claim")
 
 // HoldSessions records every one of holds as token's claim's within project when no claim of the
@@ -149,7 +147,6 @@ func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []sup
 	return freed, nil
 }
 
-// scanHold reads a row of kind and name as a supervise.Hold.
 func scanHold(row pgx.CollectableRow) (supervise.Hold, error) {
 	var kind, name string
 	err := row.Scan(&kind, &name)
@@ -173,15 +170,6 @@ type SessionConflict struct {
 	Unholdable bool
 }
 
-// recordedNames is every name a shown claim records (supervise.RecordedHolds), each with the
-// claims recording it, in token order: current is the names of each claim's current session, and
-// abandoned the names only the session it last abandoned gives it. An abandoned session an
-// operator's release freed (supervise.AbandonedSession.Released) gives none: the release deleted
-// its holds once the secrets broker carried nothing of it, and the claim keeps the record only to
-// say where the session went, so another claim may take its names since. unholdable is every name
-// of a claim's current session no row can hold (supervise.UnholdableNames), with the claims
-// recording it; one only an abandoned session records is left out, since nothing resumes or
-// enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, nil, nil, err
@@ -228,8 +216,6 @@ func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject strin
 	return current, abandoned, unholdable, err
 }
 
-// sortedHolds is the names of every map in the one order every transaction that holds several
-// takes them in (HoldSessions): kind, then name.
 func sortedHolds(recorders ...map[supervise.Hold][]claim.Token) []supervise.Hold {
 	var holds []supervise.Hold
 	seen := map[supervise.Hold]bool{}
@@ -296,18 +282,6 @@ func (s *Store) HoldRecordedSessions(ctx context.Context, project, dispatchProje
 	return held, nil
 }
 
-// conflictHoldersQuery is SessionConflicts' read of the holders of the names claims record: $1 the
-// project, $2 and $3 the kinds and names, one pair a recorded name. It is written as a lookup of
-// each name by the primary key: a lateral subquery whose `limit 1` keeps the planner from flattening
-// it into a join. As a join, the planner chose its plan by the table's statistics (review F2 of
-// #4220, measured on PostgreSQL 18.6 over 7,508 claims' 33,786 names): a hash join over a
-// sequential scan of the project's whole table at 533,786 rows (334.5 ms, every row read), and the
-// index at 15.4 million rows, the cap's ceiling (198.8 ms). As a lookup, the plan was an index probe
-// a recorded name at every size measured: 33,782 rows (261 ms through a 1 ms proxy, against the
-// join's 42 ms), 533,786 rows (33,786 tuples read) and 15.4 million (266 ms). The plan is still the
-// planner's: a sequential scan inside the lateral subquery would cost the table's rows once per
-// name, which is why the subquery's only predicate is the primary key, and why the boot's test
-// bounds the tuples read rather than pinning the plan.
 const conflictHoldersQuery = `select r.kind, r.name, h.claim
 	from unnest($2::text[], $3::text[]) as r(kind, name)
 	cross join lateral (select claim from claim_sessions h

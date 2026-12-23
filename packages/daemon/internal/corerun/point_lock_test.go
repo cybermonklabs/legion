@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// endingTally removes an obligation and keeps the transaction open until the test releases it.
 type endingTally struct {
 	pointTally
 	ends   string

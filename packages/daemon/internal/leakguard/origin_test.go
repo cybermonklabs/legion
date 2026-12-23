@@ -86,7 +86,6 @@ func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testi
 	}
 }
 
-// guardAuthority is a certificate authority of the test's own, its certificate's PEM in file.
 type guardAuthority struct {
 	certificate *x509.Certificate
 	key         *ecdsa.PrivateKey
@@ -117,9 +116,6 @@ func newGuardAuthority(t *testing.T) guardAuthority {
 	return guardAuthority{certificate: certificate, key: key, file: file}
 }
 
-// serveGuardOrigin serves bare as acme/widgets under a real git http-backend over https at
-// 127.0.0.1, its certificate for 127.0.0.1 and for localhost signed by authority, and returns the
-// base URL at 127.0.0.1.
 func serveGuardOrigin(t *testing.T, authority guardAuthority, bare string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -153,8 +149,6 @@ func serveGuardOrigin(t *testing.T, authority guardAuthority, bare string) strin
 	return "https://" + server.Listener.Addr().String() + "/git"
 }
 
-// guardAtLocalhost is base, a URL serveGuardOrigin returned, with its host 127.0.0.1 named
-// localhost: the same server, port and path, which its certificate is valid for under either name.
 func guardAtLocalhost(t *testing.T, base string) string {
 	t.Helper()
 	rest, found := strings.CutPrefix(base, "https://127.0.0.1:")

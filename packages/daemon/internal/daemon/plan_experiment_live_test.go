@@ -45,24 +45,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// experimentLive is one run of the proof: the person's handover rig with the daemon it boots, the
-// checkout the two commands run out of, the `legion` this run built, the dispatch CLI's own home,
-// and the issues the steps drove. The embedded liveProof gives the steps their `== <name>` and
-// `ok <name>` lines and their notes, and nothing else of it is set.
 type experimentLive struct {
 	liveProof
 	r       *personHandoverRig
 	root    string
 	legion  string
 	cliHome string
-	// drawnA are the two issues drawn into the arm a, the first of which its owner gives a plan,
-	// and drawnB the issue drawn into the arm b after the second boot.
-	drawnA []experimentIssue
-	drawnB experimentIssue
+	drawnA  []experimentIssue
+	drawnB  experimentIssue
 }
 
-// experimentIssue is one issue the proof handed to Legion, and a minter of the grants its
-// architect's registered session holds.
 type experimentIssue struct {
 	scratchIssue
 	grant func() string
@@ -102,16 +94,10 @@ func TestExperimentLive(t *testing.T) {
 	l.step("variant-on-steps", l.variantOnSteps)
 }
 
-// declare sets the daemon's project to declare the experiment planning at mode on, giving every
-// new issue the arm onVariant; the daemon reads it at its next boot.
 func (l *experimentLive) declare(onVariant string) {
 	l.r.cfg.Projects[l.r.cfg.Project] = config.Project{Experiments: []config.Experiment{planningExperiment(config.ExperimentOn, onVariant)}}
 }
 
-// groupRecorded hands two issues to Legion with the arm a in force. `legion state` prints the
-// line `planning: 2 issues — 2 a (on)`, and `legion state --json` shows on each issue its
-// assignment of planning, the arm a at mode on with the instant of its draw and the group the arm
-// set, `owner`. Control: before either issue, the same command prints `planning: none`.
 func (l *experimentLive) groupRecorded() {
 	before := l.legionState()
 	if !slices.Contains(strings.Split(before, "\n"), "planning: none") {
@@ -142,9 +128,6 @@ func (l *experimentLive) groupRecorded() {
 	}
 }
 
-// ownerPlanTaken: the owner of the first issue of the arm a writes plan.md with `dispatch
-// artifact` and gives it with register_plan, which takes it; once its gate opens, the issue's run
-// starts at implementing, the plan's first step, on the plan of the source owner.
 func (l *experimentLive) ownerPlanTaken() {
 	issue := l.drawnA[0]
 	document := l.writePlan(issue.Key)
@@ -159,11 +142,6 @@ func (l *experimentLive) ownerPlanTaken() {
 	l.note("its gate opened: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
 }
 
-// defaultNotTaken: the daemon is stopped and booted again with the arm b in force, and a third
-// issue is handed to Legion. Its owner writes plan.md and gives it with register_plan twice, and
-// each send is answered 409 PLAN_NOT_TAKEN with the group's sentence; once its gate opens, its run
-// starts at planning, the project's default steps, on the plan of the source default. `legion
-// state` then counts the two issues of a beside the one of b: each keeps the arm of its draw.
 func (l *experimentLive) defaultNotTaken() {
 	l.r.d.stop()
 	rebindHeldPorts(l.t, &l.r.cfg)
@@ -194,16 +172,6 @@ func (l *experimentLive) defaultNotTaken() {
 	l.note("`legion state` prints %q: the issues drawn before the second boot keep the arm a", counted)
 }
 
-// variantOnSteps reads the variant of each issue as a person reads it, with the real `dispatch
-// steps --issue <KEY>` under bun: the third issue, drawn at the arm b, prints `Experiment
-// planning: variant b.` right after its header and before its first run, and the first, drawn at
-// the arm a, `Experiment planning: variant a.` there. The daemon writes each step record of an
-// issue in a group with the experiment and the variant of its draw (the workflow's stepWrite), and
-// its outbox sends the pair after the record, on the record's experiment route of this checkout's
-// Dispatch, so the line stands once that row has run: the command runs again until it prints the
-// line, within the wait's bound, and the line must then stand in that place (variantPlace).
-// Control: a daemon whose step write leaves the pair out prints neither line, and this step fails;
-// a `dispatch steps` that prints the line after the runs fails it too, naming where the line stands.
 func (l *experimentLive) variantOnSteps() {
 	shell := cliShell{t: l.t, dir: l.cliHome, session: scratchSession, base: l.r.baseURL, token: scratchAgentToken}
 	for _, want := range []struct {
@@ -229,9 +197,6 @@ func (l *experimentLive) variantOnSteps() {
 	}
 }
 
-// writePlan writes ownersPlan as the document plan.md of key with the real `dispatch artifact`,
-// run as the owner's session runs it, and answers the document's id, which register_plan names,
-// from Dispatch's listing of the issue's documents.
 func (l *experimentLive) writePlan(key string) string {
 	l.t.Helper()
 	shell := cliShell{t: l.t, dir: l.cliHome, session: scratchSession, base: l.r.baseURL, token: scratchAgentToken}
@@ -255,9 +220,6 @@ func (l *experimentLive) writePlan(key string) string {
 	return ""
 }
 
-// firstStep opens issue's gate as the person does, waits for its run to start, and reads from the
-// daemon's database the row of planning it holds, the phase its run started in and the source of
-// the plan it walks.
 func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 	l.t.Helper()
 	l.r.registerGate(issue.Key, issue.PrimaryArtifactID, issue.grant)
@@ -271,9 +233,6 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 	return ran
 }
 
-// legionState runs the `legion state` this run built, with args, as an operator's shell runs it
-// against the daemon, and answers what it printed; a run that fails fails the proof. It presents
-// the daemon's operator bearer (--operator-token-file), which every state read needs.
 func (l *experimentLive) legionState(args ...string) string {
 	l.t.Helper()
 	bound := testwait.Context(l.t)

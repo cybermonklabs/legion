@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture builds (populatedState) is the body of a daemon whose snapshot holds the
-// project's state events up to 43 (DaemonInfo.StateSeq), counted in the store whose id it names
-// (DaemonInfo.StateID), served by the daemon run it names (DaemonInfo.StateRun), so one state
-// proves the three keys come off the wire below their contract and stay on it at that contract.
-
-// stateSeqServed is the `daemon.stateSeq` of a state body, and whether the key is on the wire at
-// all. The two are read apart because 0 is a sequence the route serves, a project with no state
-// event yet, and an absent key is the body served to a caller below the contract: the one must
-// never read as the other.
 func stateSeqServed(t *testing.T, body []byte) (seq int64, carried bool) {
 	t.Helper()
 	raw, carried := daemonKeyServed(t, body, "stateSeq")
@@ -28,20 +19,16 @@ func stateSeqServed(t *testing.T, body []byte) (seq int64, carried bool) {
 	return seq, true
 }
 
-// stateIDServed is the `daemon.stateId` of a state body, "" where the key is not on the wire.
 func stateIDServed(t *testing.T, body []byte) string {
 	t.Helper()
 	return daemonStringServed(t, body, "stateId")
 }
 
-// stateRunServed is the `daemon.stateRun` of a state body, "" where the key is not on the wire.
 func stateRunServed(t *testing.T, body []byte) string {
 	t.Helper()
 	return daemonStringServed(t, body, "stateRun")
 }
 
-// daemonStringServed is the string key of a state body's daemon block, "" where the key is not on
-// the wire.
 func daemonStringServed(t *testing.T, body []byte, key string) string {
 	t.Helper()
 	raw, carried := daemonKeyServed(t, body, key)
@@ -55,8 +42,6 @@ func daemonStringServed(t *testing.T, body []byte, key string) string {
 	return value
 }
 
-// daemonKeyServed is the key of a state body's daemon block as it is on the wire, and whether it
-// is there at all.
 func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bool) {
 	t.Helper()
 	var state struct {
@@ -88,10 +73,9 @@ func TestTheStateSeqIsStrippedBelowItsContract(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name   string
-		remote string
-		claims []supervise.Claim
-		// stated is the contract the caller states in the header, and 0 where it states none.
+		name    string
+		remote  string
+		claims  []supervise.Claim
 		stated  int
 		carried bool
 	}{

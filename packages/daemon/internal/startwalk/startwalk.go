@@ -39,8 +39,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// processStarts are the standard library's ways to start a process. A call of one of them outside
-// the standard library is a start this walk reads.
 var processStarts = []string{
 	"(*os/exec.Cmd).Start",
 	"(*os/exec.Cmd).Run",
@@ -75,7 +73,6 @@ type Root struct {
 // host builds for.
 func Walk(dir string, overlay map[string][]byte, roots ...Root) ([]Start, error) {
 	if !filepath.IsAbs(dir) {
-		// The checkout's directory of the test's package, where the go command finds its module.
 		base, err := testcheckout.Find()
 		if err != nil {
 			return nil, err
@@ -183,11 +180,6 @@ func Plant(t testing.TB, overlay map[string][]byte, file, anchor, replacement st
 	overlay[path] = []byte(text)
 }
 
-// storedFunctions is every function value and closure that a Store anywhere in the program writes
-// directly into a package variable, or into a field or element of one (a package variable's
-// initializer is such a store, in its package's init), by that variable. A function that reaches a
-// package variable another way is not here: in a map or struct literal, through a pointer to the
-// variable, inside a struct stored whole, put into an interface first, or sent on a channel.
 func storedFunctions(functions map[*ssa.Function]bool) map[*ssa.Global][]*ssa.Function {
 	stored := map[*ssa.Global][]*ssa.Function{}
 	for fn := range functions {
@@ -213,8 +205,6 @@ func storedFunctions(functions map[*ssa.Function]bool) map[*ssa.Global][]*ssa.Fu
 	return stored
 }
 
-// globalUnder is the package variable address names, directly or through fields and elements of
-// it, and nil for any other address.
 func globalUnder(address ssa.Value) *ssa.Global {
 	for {
 		switch value := address.(type) {
@@ -230,8 +220,6 @@ func globalUnder(address ssa.Value) *ssa.Global {
 	}
 }
 
-// walk is the state of one walk of a process: the functions it has reached, in the order it
-// reached them, and for each the function it was reached from.
 type walk struct {
 	prog   *ssa.Program
 	graph  *callgraph.Graph
@@ -239,7 +227,6 @@ type walk struct {
 	parent map[*ssa.Function]*ssa.Function
 	seen   map[*ssa.Function]bool
 	queue  []*ssa.Function
-	// handed is every process start walked code hands out as a value (walk.value).
 	handed []Start
 }
 
@@ -252,10 +239,6 @@ func (w *walk) visit(fn, from *ssa.Function) {
 	w.queue = append(w.queue, fn)
 }
 
-// value walks v, a function fn hands out as a value at pos, and records it as a start of fn's
-// when it is one: a bound method value (cmd.Run, whose call is $bound's) or a method expression
-// ($thunk), which whoever is handed it may call where the walk does not follow, the standard
-// library among them.
 func (w *walk) value(v, fn *ssa.Function, pos token.Pos) {
 	if isProcessStart(v) {
 		w.handed = append(w.handed, Start{
@@ -265,9 +248,6 @@ func (w *walk) value(v, fn *ssa.Function, pos token.Pos) {
 	w.visit(v, fn)
 }
 
-// isProcessStart is whether fn is one of processStarts, or a synthetic wrapper of one: its bound
-// method value ($bound), its method expression ($thunk), or its promotion through an embedded
-// field.
 func isProcessStart(fn *ssa.Function) bool {
 	name := fn.String()
 	if fn.Synthetic != "" {
@@ -278,13 +258,6 @@ func isProcessStart(fn *ssa.Function) bool {
 	return slices.Contains(processStarts, name)
 }
 
-// handedOut walks what fn hands out: every function it uses as a value, every closure it makes,
-// the methods of every type it puts into an interface, and every function stored into a package
-// variable it reads (storedFunctions). A function or closure handed out that is a process start is
-// recorded as one of fn's (walk.value), a closure's function being among its instruction's
-// operands; an interface's methods are only walked, since putting a *exec.Cmd into an interface
-// (fmt.Sprint(cmd), an error's %s) starts nothing, and a start called through the interface is a
-// call edge the walk reads (isProcessStart resolves a promoted wrapper).
 func (w *walk) handedOut(fn *ssa.Function) {
 	for _, block := range fn.Blocks {
 		for _, instruction := range block.Instrs {
@@ -294,8 +267,6 @@ func (w *walk) handedOut(fn *ssa.Function) {
 					w.visit(w.prog.MethodValue(methods.At(i)), fn)
 				}
 			}
-			// A function in the callee place of a static call is that call, not a value handed
-			// out; every other function among the operands is one.
 			var operands []*ssa.Value
 			if call, ok := instruction.(ssa.CallInstruction); ok && call.Common().StaticCallee() != nil {
 				for i := range call.Common().Args {
@@ -321,7 +292,6 @@ func (w *walk) handedOut(fn *ssa.Function) {
 	}
 }
 
-// pathTo is the chain of functions from an entry point to fn, first to last.
 func (w *walk) pathTo(fn *ssa.Function) string {
 	var chain []string
 	for current := fn; current != nil; current = w.parent[current] {
@@ -331,8 +301,6 @@ func (w *walk) pathTo(fn *ssa.Function) string {
 	return strings.Join(chain, " -> ")
 }
 
-// standardLibrary is whether fn is the standard library's: its package path's first element has no
-// dot, as every module path's does. A synthetic wrapper is its method's.
 func standardLibrary(fn *ssa.Function) bool {
 	for fn.Pkg == nil && fn.Origin() != nil && fn.Origin() != fn {
 		fn = fn.Origin()
@@ -351,8 +319,6 @@ func standardLibrary(fn *ssa.Function) bool {
 	return !strings.Contains(first, ".")
 }
 
-// siteOf is where pos is, as a path relative to the module, a line and a column, so two starts on
-// one line are two call sites.
 func siteOf(fset *token.FileSet, pos token.Pos) string {
 	position := fset.Position(pos)
 	file := position.Filename

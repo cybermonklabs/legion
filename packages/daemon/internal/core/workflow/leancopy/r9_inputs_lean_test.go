@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// r9WorkflowInputs are the inputs of R9's list that the workflow core takes, each as the generator's
-// fixed seeds must reach it (INFRA-6532 spec R9 and R10: "A generator makes sequences that reach
-// every input of R9"): Dispatch issue events and statuses, late (a lifecycle fact of a generation
-// that ended, a wait withdrawn because a plan change left its agent unwanted or its task gone),
-// GitHub merges late or never (a merged pull request, one merged into another issue's base, one that
-// comes after its task left implementing), and reports and results late or repeated (a delivery of a
-// task already delivered, a work point after its obligation closed). The hand cases of
-// TestAgentWaitAgreesWithLean compare the withdrawals no_longer_wanted and task_withdrawn once
-// each; no generated sequence, and so no fuzz input, reaches them.
 var r9WorkflowInputs = []string{
 	"agent available of an ended generation changes nothing",
 	"settle withdraws an owed task as run end",
@@ -30,8 +21,6 @@ var r9WorkflowInputs = []string{
 	"work point after its obligation closed",
 }
 
-// r9Reach marks the inputs of r9WorkflowInputs that e, applied to before, is; closed holds the owed
-// effects closed earlier in the run.
 func r9Reach(seen map[string]bool, closed map[core.EffectID]bool, before workflow.State, e workflow.Event,
 	effects []workflow.Effect) {
 	moots := func(kind string, by core.Withdrawal) bool {

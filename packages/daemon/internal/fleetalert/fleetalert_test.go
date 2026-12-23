@@ -17,15 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
-// writer uses the same redacting JSON handler as the daemon in cmd/legion/main.go.
-// The alert policy reads jsonPayload.msg, so the tests read the handler's msg field.
 func writer(t *testing.T) (*Writer, *testlog.Buffer) {
 	t.Helper()
 	buf := &testlog.Buffer{}
 	return New(slog.New(slog.NewJSONHandler(buf, redact.HandlerOptions(nil))), "ACME"), buf
 }
 
-// lines decodes every JSON log entry in the buffer.
 func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -42,7 +39,6 @@ func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	return out
 }
 
-// alertLines is each entry of buf that starts with the fixed text the policy matches.
 func alertLines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -222,9 +218,6 @@ func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 	}
 }
 
-// heldLines is a store of open lines that outlives the writers it is loaded into, as the
-// daemon's database outlives a daemon. refuseDelete refuses its next delete, and refusePut its next
-// put. readErr refuses a read and puts counts all put requests, including refusals.
 type heldLines struct {
 	open         map[Line]bool
 	refuseDelete error
@@ -259,7 +252,6 @@ func (h *heldLines) DeleteLine(_ context.Context, l Line) error {
 	return nil
 }
 
-// boot is a writer of a daemon that has just booted over held.
 func boot(t *testing.T, held Lines) (*Writer, *testlog.Buffer) {
 	t.Helper()
 	w, buf := writer(t)
@@ -407,8 +399,6 @@ func TestCloseEndedDeletesAgainALineWhoseDeleteTheStoreRefused(t *testing.T) {
 	}
 }
 
-// blockingLines is a store of open lines whose puts wait until release closes. entered receives
-// each line whose put has begun.
 type blockingLines struct {
 	*heldLines
 	entered chan Line

@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// processedEventsSourceAgeVersion is 20261221025943_processed_events_source_age.up.sql.
 const processedEventsSourceAgeVersion = 20261221025943
 
-// processedEventsSourceAgeIndex is the index 20261221025943 adds, as schemaShape reads it, up to its
-// definition's schema-qualified table name.
 const processedEventsSourceAgeIndex = "index processed_events_source_age CREATE INDEX processed_events_source_age ON "
 
 // 20261221025943 indexes processed_events by source and processed_at, which the prune of the

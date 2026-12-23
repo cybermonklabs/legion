@@ -59,7 +59,7 @@ type DispatchReading struct {
 	Key, Project string
 	Seq          int64
 	Status       Carried[string]
-	Parent       Carried[string] // Value "" is Dispatch showing no parent
+	Parent       Carried[string]
 	Blockers     Carried[[]string]
 	Labels       Carried[[]string]
 	Rank         Carried[string]
@@ -73,17 +73,9 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		!reading.Labels.Carried && !reading.Rank.Carried {
 		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
-	// A zero sequence is no reading of Dispatch's at all: it is a fact the daemon minted from its
-	// own record. Written, it would put a value the daemon means into the copy as Dispatch's, on a
-	// new row or over a value no reading has written yet, which any reading fills (sequence 0).
-	// Such a fact writes nothing, and the next event, the periodic turn or the next boot writes
-	// what Dispatch says.
 	if reading.Seq == 0 {
 		return nil
 	}
-	// A value the reading does not carry goes into a new row as its column's default, and a nil
-	// list it carries as the empty list, since neither list column takes null; a parent of none
-	// is null.
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
 	blockers, labels := carriedOr(reading.Blockers, nil), carriedOr(reading.Labels, nil)
 	if blockers == nil {
@@ -93,14 +85,6 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		labels = []string{}
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
-	// Each value carried is inserted at the reading's sequence, and each one not carried at 0.
-	// Over a row that exists, each value the reading carries changes, with its sequence, only where
-	// no reading has written it (0) or an older one did. The applied sequence rises to the
-	// reading's own only for an applied reading, and only where it stands lower: an issue fact is
-	// applied at a sequence the values may already hold, from a turn's re-read or a listing that
-	// read the issue after the fact was published, so it is fenced apart from them. The where clause
-	// skips a reading that would replace no value and raise no applied sequence, so the project and
-	// the row's sequence move only with one of those.
 	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
@@ -139,12 +123,10 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
-	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
 	noteRowsWritten(ctx, tag)
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
-// carriedOr is the value a reading carries, or none when it does not carry one.
 func carriedOr[T any](value Carried[T], none T) T {
 	if value.Carried {
 		return value.Value
@@ -222,7 +204,6 @@ const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c o
 
 const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
 
-// The local generation can advance before the daemon's status write reaches Dispatch.
 const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 	(select jsonb_object_agg(a.blocker, a.kind) from blocker_merge_acceptances a
 		where a.dependent = i.key and a.generation = r.generation),
@@ -305,8 +286,6 @@ func (s *Postgres) queryDispatchIssues(ctx context.Context, tx pgx.Tx, keys []st
 	return queryDispatchIssues(ctx, tx, withEvidence, keys, s.blockerMergeProject, s.blockerMergeNow().Add(-s.blockerMergeMaxAge))
 }
 
-// queryDispatchIssues is every row of the copy query selects with args, in its order; an empty
-// list of blockers or labels reads as an empty list.
 func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]DispatchIssueRow, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {

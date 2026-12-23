@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// firstMessageWayBackSQL is the procedure's executable artifact, shared with operators.
 const firstMessageWayBackSQL = "first_message_way_back.sql"
 
-// firstMessageAddedFields is the field the release that starts a role on its first message added
-// to the supervise payload the release before decodes (record.SuperviseRequest.FirstMessage).
 var firstMessageAddedFields = []string{"FirstMessage"}
 
 // The way back of the release that starts a role on its first message takes the firstMessage key
@@ -89,8 +86,6 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 		}
 		return start, nil
 	}
-	// The control: the release before refuses the marked start by its unknown key, and takes the
-	// unmarked one, so this test sees the row the way back exists for.
 	if _, err := decodeBefore(read(marked)); err == nil || !strings.Contains(err.Error(), `unknown field "firstMessage"`) {
 		t.Fatalf("decode the marked start before the way back: %v; want the unknown field firstMessage refused", err)
 	}

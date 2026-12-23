@@ -38,46 +38,15 @@ const (
 // (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so the
 // next generation takes its own records.
 type DesignTold struct {
-	Issue    string
-	Audience DesignAudience
-	// Agent is the agent whose record a holder row is: the agent of a step of the issue in the
-	// issue's generation, as newsAgent reads its stored run. It is "" for the architect's row and
-	// the issue's own holder record: the record of a step of the key owner, whose agent has no name
-	// on the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
-	// whose phase no agent holds. A holder agent with no row of its own reads and writes the issue's
-	// record (ToldRow; the SQL function design_news_recipient) until its entry writes it one.
-	Agent claim.Agent
-	// Session is the session of the agent's claim its record was written for, "" where none was
-	// known then; the first final credit of that agent names the session its turn ran in. An entry
-	// of the agent in another session starts it fresh (Postgres.BaselineAgentTold).
-	Session string
-	// Versions is the version of each step's document the audience took. A step with no entry is
-	// one the record does not know: a holder of work already in flight when this record began, whose
-	// tree's gate a changes request had closed, or a step whose row was registered after the
-	// baseline. 0 is a step taken while no approved version of its document stood.
-	Versions map[DesignStep]int
-	// OpeningOwed says the opening sentence of the gate is owed to the audience: the gate opened
-	// while it was owed news, so its news carries the opening in place of the role message.
+	Issue       string
+	Audience    DesignAudience
+	Agent       claim.Agent
+	Session     string
+	Versions    map[DesignStep]int
 	OpeningOwed bool
-	// Opening is the number of the last settlement of the gate's opening on this row
-	// (Postgres.SettleOpening, CloseOpenings): each opening that became owed to the audience, each
-	// close of the gate and each opened role message the audience was sent takes the next one. An
-	// owed opening is named by it, and a delivery carries the number it rendered the opening under
-	// (DeliveryOpening.Seq), so its credit tells that opening and no later one.
-	Opening int
-	// OpeningMark orders the last write of the row's opening among every such write, as every reader
-	// reads the row (TreeTold): the number the last settlement of the gate's opening on it drew
-	// (Postgres.SettleOpening, CloseOpenings), or, where a standing credit cleared the opening it
-	// carried, the number its delivery drew when the news its prompt carried was first written, from
-	// when the credit stands until a take-back or a retirement ends it, and for good once it is final.
-	// A fresh agent's record holds the mark of the record it was copied from
-	// (Postgres.BaselineAgentTold). It is 0 where no write has set the opening, as on every row the
-	// release before wrote.
+	Opening     int
 	OpeningMark int64
-	// ToldAt is when a write of its versions last touched the row: the baseline or the fill that
-	// wrote it, or the last raise, which sets it whether or not a version rose. A fill of a row
-	// already there keeps it. It is zero for a row that only the owed opening wrote.
-	ToldAt time.Time
+	ToldAt      time.Time
 }
 
 // Took is the version of step's document the audience took, and whether the record knows it.
@@ -174,22 +143,13 @@ const (
 // (Postgres.PutDesignChanges).
 type DesignChanges struct {
 	VersionPair
-	State DesignChangesState
-	// DecisionOnly says the two versions differ only in their ask blocks, so the change
-	// tells nobody anything about the work: Sections and Blocks are empty. The name is that of
-	// the changes route's field decision_only, which names ask blocks, not `decision` blocks.
+	State        DesignChangesState
 	DecisionOnly bool
-	// Unchanged says Dispatch found no change at all between the two versions: their stored texts
-	// are the same, or what differs is in no section, run or block. It tells nobody anything about
-	// the work either. Sections and Blocks are empty, DecisionOnly is false, and an unavailable
-	// pair is never unchanged, since nothing was read of it.
-	Unchanged bool
-	Sections  []SectionChange
-	Blocks    []BlockChange
-	// Reason is why Dispatch could not answer, for an unavailable pair alone, with Dispatch's error
-	// kept as a far side's error text is (the daemon's giveUpReason).
-	Reason string
-	ReadAt time.Time
+	Unchanged    bool
+	Sections     []SectionChange
+	Blocks       []BlockChange
+	Reason       string
+	ReadAt       time.Time
 }
 
 // WorkUnchanged says whether Dispatch read the pair and found that nothing of the work changed:
@@ -367,11 +327,6 @@ func (i NewsItem) Question() DesignHistoryQuestion {
 	return DesignHistoryQuestion{ArtifactID: i.ArtifactID, To: i.To}
 }
 
-// stepConcerns says whether step concerns issue, a member of tree: spec concerns every member,
-// and criteria the tree root alone, since its checks are the root's to prove. It is
-// the one statement of that rule, read by what a member is owed and by why it is owed nothing
-// (OwedNews, UntoldNotConcerned), which the opened message's clause and the root architect's
-// summary read in turn, so a holder is never told that nothing changed while it is owed news.
 func stepConcerns(step DesignStep, issue, tree string) bool {
 	return step != DesignStepCriteria || claim.IsTreeRoot(issue, tree)
 }
@@ -452,7 +407,6 @@ func OwedNews(facts NewsFacts) TreeNews {
 		for _, weighed := range newsRecords(facts.Told, member, facts.Runs) {
 			told := weighed.told
 			untaken := owedItems(steps, facts.Gates, told)
-			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
 			owedAll := len(untaken)
 			items := slices.DeleteFunc(untaken, func(item NewsItem) bool {
 				return !stepConcerns(item.Step, member.Key, member.Tree)
@@ -483,21 +437,11 @@ func OwedNews(facts NewsFacts) TreeNews {
 	return news
 }
 
-// newsRecord is one record OwedNews weighs a member on (newsRecords): the agent whose news it is
-// (MemberNews.Agent) and the record that agent is weighed on.
 type newsRecord struct {
 	agent claim.Agent
 	told  DesignTold
 }
 
-// newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
-// each of member's running steps (Issue.Running, by newsAgent), each agent once, in
-// task id order, a held step's and an architect's step's among them, so a member held or in
-// accepting is named by the record of the agent of the step it holds; and, for a member that runs
-// no step, every holder record of the issue folded into one (foldedTold), under the issue's own
-// record's agent (""), which says why it is owed nothing (untold): each credit raised the record of
-// the agent it went to, and each write of the opening reached the record of the agent it was
-// written for, so no one of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
@@ -513,12 +457,6 @@ func newsRecords(told []DesignTold, member Issue, runs []Run) []newsRecord {
 	return records
 }
 
-// foldedTold is every holder record of issue among told folded into one: each step at the highest
-// version any of them took, and a step none of them knows unknown; and the opening of the record
-// with the highest mark (DesignTold.OpeningMark), since an opening settles only the records of the
-// agents of open steps. Records tied at the highest mark hold one opening, and owe it if any of
-// them owes it. An issue with no holder record folds to the zero row, which knows no version and
-// owes no opening.
 func foldedTold(told []DesignTold, issue string) DesignTold {
 	folded := DesignTold{Issue: issue, Audience: AudienceHolder}
 	for _, row := range told {
@@ -544,14 +482,6 @@ func foldedTold(told []DesignTold, issue string) DesignTold {
 	return folded
 }
 
-// untold is why OwedNews owes member nothing, the first of the reasons that holds (UntoldReason),
-// or "" where member is owed news: owes says its holder has not taken some approved version that
-// concerns it, or its row owes the opening while the gate stands open, and other that it has not
-// taken one that does not concern it. Every phase no holder works is named before the last case
-// (done, admitted, awaiting_person, held, awaiting_children; admitted is the tree architect's,
-// which holds no member's phase), so the role check there, of the role that works the member's
-// phase (Issue.RunWorkerAt: the role of its open run there, else of the step its plan names), only
-// keeps a phase the record never holds, and a step no role works, from being owed.
 func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) UntoldReason {
 	switch {
 	case !owes && other:
@@ -578,10 +508,6 @@ func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) Untold
 	return ""
 }
 
-// owedItems is each of steps whose approved version in gates is news to the audience whose row is
-// told: above the version it took, or a version it took that the record does not know. A step the
-// gate holds no approval of names nothing. Which of them concern a member is its caller's to weigh
-// (stepConcerns); every one concerns the root architect.
 func owedItems(steps []DesignStep, gates map[DesignStep]DesignGate, told DesignTold) []NewsItem {
 	var items []NewsItem
 	for _, step := range steps {

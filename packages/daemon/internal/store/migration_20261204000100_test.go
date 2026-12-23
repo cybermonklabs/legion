@@ -16,27 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskHeldVersion is the version of the migration this file tests, so the test can migrate through
-// everything before it whatever lands beside it.
 const taskHeldVersion = 20261204000100
 
-// taskHeldRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const taskHeldRelease = "the release that holds a task where it stands"
 
-// taskHeldAddedFields are the fields the release of this migration added to the outbox payloads
-// the release before decodes: the plan task a start starts the step of
-// (record.SuperviseRequest.PlanTask).
 var taskHeldAddedFields = []string{"PlanTask"}
 
-// The held-start checkpoint precedes the step-run conversion, but ReadClaim needs these later,
-// independent claim and delivery columns without changing the historical plan-task shape.
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
 	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, backgroundSinceVersion}
 
-// decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
-// shape's type without the fields added: the type as a release before the one that added them
-// decodes it.
 func decodeWithout(payload []byte, shape any, added []string) error {
 	of := reflect.TypeOf(shape)
 	var fields []reflect.StructField
@@ -50,9 +38,6 @@ func decodeWithout(payload []byte, shape any, added []string) error {
 	return decoder.Decode(reflect.New(reflect.StructOf(fields)).Interface())
 }
 
-// keptAllBut fails the test unless payload, what the way back left of a row queued with queued,
-// holds every key of queued but keys, each with the value it was queued with. what names the row
-// in the failure.
 func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...string) {
 	t.Helper()
 	var before, after map[string]any
@@ -151,8 +136,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	task("LEGION-211", 1, "running", "step", 2)
 	issue("LEGION-212", "held", 1, "retro", "children")
 	task("LEGION-212", 1, "running", "retro", 0)
-	// LEGION-213 waits on its open child LEGION-214 at the upgrade, holding the start of reviewing,
-	// its wait on the issue alone, as the release before writes every wait.
 	const reason = "the implementer completed implementing, while these Dispatch children of LEGION-213 were open: LEGION-214 (todo)"
 	if err := exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at)
@@ -176,10 +159,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err := exec(planTaskWrite); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("a write of pending_task_deliveries.plan_task before the migration = %v, want the column unknown", err)
 	}
-	// The claims of LEGION-211's implementer and tester, and the implementer's pending task, as the
-	// release before writes them. Its write of a pending task (its claim store's putDelivery) names
-	// each column of pending_task_deliveries but plan_task, which it does not know; this one names
-	// the columns of a task of a run, and the others take their defaults.
 	claimed := func(role claim.Role) claim.Token {
 		t.Helper()
 		token, err := claim.NewToken("legion", "LEGION-211", role)
@@ -206,8 +185,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		generation         uint64
 		entry              int64
 	}
-	// pendingOf is the pending task of token's claim as the store reads it (ReadClaim, as a daemon's
-	// start reads each claim).
 	pendingOf := func(token claim.Token) pending {
 		t.Helper()
 		held := onlyClaimOf(t, st, token).Pending
@@ -222,8 +199,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// The store's read of a claim names the columns of later migrations, so they run here too, in
-	// their order, before the reads below.
 	for _, migration := range all {
 		if !slices.Contains(claimReadVersions, migration.Version) {
 			continue
@@ -301,8 +276,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		}
 	}
 
-	// Three starts this release queued: two name their plan task, one of them a start of another
-	// project that shares the database, and one names none.
 	starts := []struct{ issue, payload string }{
 		{"LEGION-211", `{"op":"start","tree":"LEGION-211","role":"implementer","generation":1,"task":"Build the widget.","planTask":"a"}`},
 		{"ACME-7", `{"op":"start","tree":"ACME-7","role":"tester","generation":2,"task":"Test the widget.","planTask":"b"}`},
@@ -383,8 +356,6 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		t.Fatalf("the held start of LEGION-213's task after the roll forward = %v, want none", got)
 	}
 
-	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the column again: %v", err)
 	}

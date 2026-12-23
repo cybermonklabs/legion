@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// claimOfRole is the harness's queued claim with role as its own role (Claim.Role).
 func claimOfRole(role claim.Role) Claim {
 	c := queuedClaim()
 	c.Role = role
@@ -119,7 +118,6 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 // ServingAt is the rule shared by completion, owed, the idle reminder hold and the backstop.
 func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 	t.Parallel()
-	// tookOwn is a tester's claim that took and retired the tester's own task of entry 4.
 	tookOwn := func(t *testing.T) *harness {
 		h := newHarnessOf(t, claimOfRole(claim.RoleTester))
 		h.reach(StateReady)
@@ -129,7 +127,6 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 		h.must(StreamTurnEnd{Claim: testToken})
 		return h
 	}
-	// take queues task, and a turn takes it and retires it at its end.
 	take := func(h *harness, task RequestDeliver) {
 		h.must(task)
 		h.must(StreamTurnStart{Claim: testToken})
@@ -154,7 +151,6 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 		wantServes(t, c, "after the reviewer's task retired", 4, 2)
 		wantServes(t, h.store.load(testToken), "after the reviewer's task retired, as the store holds it,", 4, 2)
 
-		// A new run's unconfirmed task is not the work the worker has taken.
 		next := review("outbox:42", 42, 3)
 		next.Generation = 8
 		h.must(next)
@@ -204,9 +200,6 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 	})
 }
 
-// wantServes holds c, a tester's claim, to serving the tester's entry tester and the reviewer's
-// entry reviewer, at run 7, each for its own role's step: as the readers of what a claim owes read
-// it (ServingAt) and alone (ServingEntry).
 func wantServes(t *testing.T, c Claim, when string, tester, reviewer int64) {
 	t.Helper()
 	for _, step := range []struct {

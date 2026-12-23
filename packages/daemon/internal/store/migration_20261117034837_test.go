@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// issuePlansVersion is the version of the migration this file tests, so a test can migrate through
-// everything before it whatever lands beside it.
 const issuePlansVersion = 20261117034837
 
 // 20261117034837 holds the plan of an issue as rows. A step's role is a role's name as a plan
@@ -140,7 +138,6 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 	if implementer.HandoffCommit != "abc123" || implementer.Entry != 3 {
 		t.Fatalf("the implementer's row after the migration = %+v, want the row the release before left", implementer)
 	}
-	// The step-run upgrade backfills today's default plan and stamps the old worker rows.
 	if implementer.StepTask != "default" || implementer.StepPlace != 2 {
 		t.Fatalf("the implementer's row after the step-run upgrade runs step %d of task %q, want step 2 of task default", implementer.StepPlace, implementer.StepTask)
 	}

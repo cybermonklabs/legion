@@ -14,12 +14,6 @@ import (
 // re-admission, a second park or a person who claims the issue meanwhile each end the row on their
 // own, with no generation or holder to fence it.
 type ClaimRelease struct {
-	// Session, when set, is the session the daemon left behind for a claim of the issue: store's
-	// putClaim queued the row in the claim write that moved the claim off it, and the row acts only
-	// while Dispatch shows that session as the holder. Empty is the row of a move out of the
-	// workflow and of the boot pass, which judge whatever holder Dispatch shows. A release before
-	// this one decodes the payload strictly (DisallowUnknownFields) and would retry a row that
-	// carries it for ever, so the way back of 20261127193428_claim_left deletes those rows.
 	Session string `json:"session,omitempty"`
 }
 
@@ -28,14 +22,10 @@ func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 // GateSeed records the design document version that starts a gate, and the step whose row it
 // starts: the seed reads that document from Dispatch and applies what it finds there.
 type GateSeed struct {
-	ArtifactID string `json:"artifactId"`
-	// Step is the design-gate step the registered document is that of. A row written before a
-	// deployment could name a list carries none, and the facts its seed builds name no step.
-	Step    DesignStep `json:"step,omitempty"`
-	Version int        `json:"version"`
-	// Generation is the issue generation that registered the gate; the seed's fact is that
-	// generation's.
-	Generation uint64 `json:"generation"`
+	ArtifactID string     `json:"artifactId"`
+	Step       DesignStep `json:"step,omitempty"`
+	Version    int        `json:"version"`
+	Generation uint64     `json:"generation"`
 }
 
 func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
@@ -109,22 +99,13 @@ func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []Desig
 // boot, whatever phase its root stands in, and on every event that is a cue for the step
 // (workflow's pendingBasisCue), which itself opens and ends nothing.
 type PendingBasisSeed struct {
-	// Step and ArtifactID are the root's step and its own document the step was registered on.
-	Step       DesignStep `json:"step"`
-	ArtifactID string     `json:"artifactId"`
-	// BasisArtifactID is the ancestor's document, and BasisVersion the version of it the request
-	// asks a person to approve.
-	BasisArtifactID string `json:"basisArtifactId"`
-	BasisVersion    int    `json:"basisVersion"`
-	// Ask is the approval request the step waits on (PendingBasis.Ask).
-	Ask string `json:"ask"`
-	// Generation is the root generation that registered the step; the seed's fact is that
-	// generation's.
-	Generation uint64 `json:"generation"`
-	// RegisteredAt is the daemon's own time of the registration the seed reads for
-	// (GateBasis.RegisteredAt, which PendingBasisSeedOf normalizes once to UTC microseconds as the
-	// store keeps it), so each registration of the step on the same request is a wait of its own.
-	RegisteredAt time.Time `json:"registeredAt"`
+	Step            DesignStep `json:"step"`
+	ArtifactID      string     `json:"artifactId"`
+	BasisArtifactID string     `json:"basisArtifactId"`
+	BasisVersion    int        `json:"basisVersion"`
+	Ask             string     `json:"ask"`
+	Generation      uint64     `json:"generation"`
+	RegisteredAt    time.Time  `json:"registeredAt"`
 }
 
 func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisSeed }
@@ -150,12 +131,9 @@ func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
 // the person approved), and whether that latest version marks requirement blocks, which decides
 // whether the words name the path of a view on that parent, waits on this row.
 type ReparentSeed struct {
-	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
 	Parent string `json:"parent"`
-	// Tree is the root of the live tree Parent belongs to, whose architect the notice goes to.
-	Tree string `json:"tree"`
-	// Ran is why the root stays a tree of its own (workflow's RanAsRoot), which the words name.
-	Ran string `json:"ran"`
+	Tree   string `json:"tree"`
+	Ran    string `json:"ran"`
 }
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
@@ -259,30 +237,17 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
 // IssueSuspend.PodUID).
 type IssueWorkspaceCheck struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	Role           claim.Role `json:"role"`
-	// Claim is the claim whose shim is asked, the live claim that works the first of the steps the
-	// check reads for (internal/daemon's checkClaim), where it is not Role's own token
-	// (SuperviseClaimNamed). A row that names none asks Role's own claim (ClaimOrOwn), as a row the
-	// release before wrote does. A launcher's row names none, since no claim's shim reads it. A
-	// release before this field refuses a row that carries it (DisallowUnknownFields).
-	Claim      claim.Token  `json:"claim,omitempty"`
-	CloseRoles []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart  time.Time    `json:"turnStart,omitzero"`
-	Launcher   bool         `json:"launcher,omitempty"`
-	Close      bool         `json:"close,omitempty"`
-	PodUID     string       `json:"podUid,omitempty"`
-	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld)
-	// or one a stop of a project's pause covers (pods.IdleView.PauseStopCovers; internal/daemon's
-	// unownedReleaseRows and idleReleaseRows), asks the launcher for its all-heads read
-	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
-	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
-	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
-	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-	// (docs/rollbacks/20261129151407_pod_replacement_pause_hold.md, "Rolling back the release that reads every head of a held pod").
-	AllHeads bool `json:"allHeads,omitempty"`
+	Tree           string       `json:"tree"`
+	Generation     uint64       `json:"generation"`
+	TreeGeneration uint64       `json:"treeGeneration"`
+	Role           claim.Role   `json:"role"`
+	Claim          claim.Token  `json:"claim,omitempty"`
+	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
+	TurnStart      time.Time    `json:"turnStart,omitzero"`
+	Launcher       bool         `json:"launcher,omitempty"`
+	Close          bool         `json:"close,omitempty"`
+	PodUID         string       `json:"podUid,omitempty"`
+	AllHeads       bool         `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -347,14 +312,8 @@ func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 // WorkspaceRemove removes the workspace named by the row's issue.
 type WorkspaceRemove struct {
-	// Linger is the root generation whose linger the removal expires. Like a tree close, it acts
-	// only while the tree lingers at that root generation: once re-admission moves the root on, the
-	// workspace there is the tree's next run's, whatever generation the issue itself keeps.
 	Linger uint64 `json:"linger"`
-	// Tree is the tree whose linger queued the removal. An issue adopted into another tree since
-	// (workflow.Engine.Adopt) works there now, so the removal finishes without acting. A row queued
-	// by an earlier release has none, and is fenced by Linger against the issue's current tree.
-	Tree string `json:"tree,omitempty"`
+	Tree   string `json:"tree,omitempty"`
 }
 
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }
@@ -364,19 +323,8 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // the push that creates a branch of a large repository, where it takes a push that moves one. A
 // start of the issue waits while the row is unfinished (outboxInOrder).
 type IssueBranch struct {
-	// Generation is the issue generation the branch is created for. A row of an earlier generation,
-	// or of a tree that lingers, finishes without acting.
-	Generation uint64 `json:"generation"`
-	// From is where a next change's branch starts: the base the merge it starts from merged into
-	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
-	// the issue's own repository). It is nil for every generation that is no next change, and for a
-	// next change whose run merged nothing in the issue's own repository, whose branch is made at
-	// the default branch as before. A next change whose start merge knows neither carries a From
-	// that names neither, which starts at the recorded default branch and moves no branch GitHub
-	// has (the daemon's startBranchAtBase).
-	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of the done-by-checks migration deletes such rows.
-	From *BranchFrom `json:"from,omitempty"`
+	Generation uint64      `json:"generation"`
+	From       *BranchFrom `json:"from,omitempty"`
 }
 
 // BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the merge
@@ -427,37 +375,13 @@ func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 // kind, as one waits for IssueBranch (outboxInOrder): the step of its task waits for the join
 // itself, so a branch GitHub keeps refusing holds back that task's step alone.
 type TaskBranch struct {
-	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
-	// one of an earlier generation among them, finishes without acting.
-	Generation uint64 `json:"generation"`
-	// Task is the id of the task, as the plan's rows name it.
-	Task string `json:"task"`
-	// Attempt is the attempt of the join the row makes (PlanTask.JoinAttempt, which each write of
-	// the task's wait for a join makes one more than the last): the row acts only for the task's
-	// current attempt, and the end of the join it applies names it, so the row and the end of a
-	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
-	// before the attempts queued, which serves no attempt and finishes without acting.
-	Attempt int `json:"attempt"`
-	// ReadAttestations only compares the task's head with its attested inputs. It neither
-	// moves a ref nor starts a step, and retries outside the fact lock until coverage exists.
-	ReadAttestations    bool  `json:"readAttestations,omitempty"`
-	AttestationPosition int   `json:"attestationPosition,omitempty"`
-	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
-	// Heads is the full commit id each need's branch stood at when the row first read it, by
-	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. Under task attestations a need's head is
-	// the commit the plan records, kept by itself once the join branch's head is kept beside it.
-	// Under the join branch's name it holds the commit the join branch stood at once the needs were
-	// merged into it, kept before the join branch's merge into the task's branch, which sends that
-	// commit while the needs the row joins are the ones kept beside it. GitHub's merge API takes no
-	// idempotency key, so a retry after an answer that was lost merges what the first attempt
-	// merged, never a commit pushed to a need or the join branch since. Nil until the row's first
-	// run reads them, and again once a newer row of the task is queued (supersedeTaskBranchHeads),
-	// so the row then joins the needs as they stand.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so a
-	// rollback past this field first takes it off every row:
-	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
-	Heads map[string]string `json:"heads,omitempty"`
+	Generation          uint64            `json:"generation"`
+	Task                string            `json:"task"`
+	Attempt             int               `json:"attempt"`
+	ReadAttestations    bool              `json:"readAttestations,omitempty"`
+	AttestationPosition int               `json:"attestationPosition,omitempty"`
+	AttestationEntry    int64             `json:"attestationEntry,omitempty"`
+	Heads               map[string]string `json:"heads,omitempty"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
@@ -480,13 +404,11 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 // moved. A zero wake, from a release before the field, is not fenced by time. Reason names
 // the cause in the task and log: an agent's requested wake or a retry of a silent look.
 type CheckWakeDue struct {
-	Look     int       `json:"look"`
-	OpenedAt time.Time `json:"openedAt,omitzero"`
-	WakeAt   time.Time `json:"wakeAt,omitzero"`
-	Reason   string    `json:"reason"`
-	// RecheckHold tests whether the role can start before opening another look. It has
-	// no WakeAt because it does not reserve a look. The rollback removes these rows.
-	RecheckHold bool `json:"recheckHold,omitempty"`
+	Look        int       `json:"look"`
+	OpenedAt    time.Time `json:"openedAt,omitzero"`
+	WakeAt      time.Time `json:"wakeAt,omitzero"`
+	Reason      string    `json:"reason"`
+	RecheckHold bool      `json:"recheckHold,omitempty"`
 }
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
@@ -506,8 +428,6 @@ func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
 // CheckBound is the whole check's bound, due at its bound_at: it starts the check's last look, or
 // defers while a look is open.
 type CheckBound struct {
-	// OpenedAt identifies the check whose whole-check bound is due. A zero opening from the
-	// release before reads as the issue's newest check.
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 }
 

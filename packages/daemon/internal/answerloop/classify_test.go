@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// reads is what Classify reads of Dispatch: each ask's author, and each comment's thread by its
-// root. A comment it holds no thread of is a read that fails.
 type reads struct {
 	asks    map[string]string
 	threads map[string]dispatch.Thread
@@ -32,12 +30,10 @@ func (r reads) Thread(_ context.Context, id string) (dispatch.Thread, error) {
 	return thread, nil
 }
 
-// thread is the thread of the comment root, which author wrote, with replies in order.
 func thread(root string, author intake.DispatchActor, replies ...dispatch.Comment) dispatch.Thread {
 	return dispatch.Thread{Root: by(root, author), Replies: replies}
 }
 
-// by is the comment id, which author wrote.
 func by(id string, author intake.DispatchActor) dispatch.Comment {
 	return dispatch.Comment{ID: id, Author: dispatch.Actor{Kind: author.Kind, ID: author.ID}, Body: "a comment"}
 }
@@ -61,18 +57,12 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 	reviewer := intake.DispatchActor{Kind: "session", ID: "ses_reviewer"}
 	daemon := intake.DispatchActor{Kind: "session", ID: "legion-daemon:LEGION"}
 	reader := reads{asks: map[string]string{ownAsk: "ses_tester", othersAsk: "ses_reviewer"}, threads: map[string]dispatch.Thread{
-		// The agent's root, under it people's replies and one of the agent's own.
-		"r-own": thread("r-own", self, by("c-5", person), by("c-16", person), by("c-17", self), by("c-18", person)),
-		// A person's root, the agent's reply, and a person's reply after it.
-		"r-person": thread("r-person", person, by("c-19", self), by("c-20", person)),
-		// The agent's root, the reviewer's reply, and a person's reply after it.
+		"r-own":      thread("r-own", self, by("c-5", person), by("c-16", person), by("c-17", self), by("c-18", person)),
+		"r-person":   thread("r-person", person, by("c-19", self), by("c-20", person)),
 		"r-reviewed": thread("r-reviewed", self, by("c-21", reviewer), by("c-22", person)),
-		// A person's root, the loop's answer in the agent's session, and a person's reply after it.
 		"r-answered": thread("r-answered", person, by("c-23", self), by("c-24", person)),
-		// The agent's root, and two people's replies under it.
-		"r-people": thread("r-people", self, by("c-25", person), by("c-26", person)),
-		// A thread only people wrote in.
-		"r-nobody": thread("r-nobody", person, by("c-27", person)),
+		"r-people":   thread("r-people", self, by("c-25", person), by("c-26", person)),
+		"r-nobody":   thread("r-nobody", person, by("c-27", person)),
 	}}
 	reader.threads["r-answered"].Replies[0].Body = "Because B.\n\n<!-- legion-answer:0123456789abcdef0123456789abcdef -->"
 	comment := func(id string, ask *string, body string) map[string]any {
@@ -88,12 +78,12 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		handoff  intake.Handoff
-		kind     Kind // "" when it is no question
+		kind     Kind
 		decision bool
 		maySkip  bool
-		fails    bool        // the read fails, so the hand-off is tried again
-		because  string      // part of why it is no question, where the row holds the reason too
-		wake     handoffWake // whom it wakes, of an agent whose claim is released
+		fails    bool
+		because  string
+		wake     handoffWake
 	}{
 		{name: "a message sent to the agent", handoff: messageHandoff("ses_tester", "m-1", 1, "Why plum?"), kind: KindMessage},
 		{name: "a message on the conversation page", kind: KindMessage, handoff: dispatchHandoff("ses_tester", frame("message.created", person, nil,
@@ -136,8 +126,6 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 			bare("comment.created", person, new("LEGION-9"), threadReply("c-27", "r-nobody", "Agreed?")))},
 		{name: "the agent's own reply on its comment thread", because: "no person wrote", handoff: dispatchHandoff("ses_tester",
 			bare("comment.created", self, new("LEGION-9"), threadReply("c-17", "r-own", "Still plum.")))},
-		// Another agent's reply is no question either, though it follows the agent's root; the same
-		// reply by a person is ("a reply on the agent's comment thread").
 		{name: "another agent's reply on the agent's comment thread", because: "no person wrote", wake: wakesAgent, handoff: dispatchHandoff("ses_tester",
 			bare("comment.created", reviewer, new("LEGION-9"), threadReply("c-5", "r-own", "ok")))},
 		{name: "a reply on the agent's thread that mentions someone else", because: "mentions someone", wake: wakesAgent, handoff: dispatchHandoff("ses_tester",
@@ -176,10 +164,6 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 			map[string]any{"id": "m-8", "body": "Plum.\n\n<!-- legion-answer:abc -->"}, map[string]any{"attempt": 1, "mode": "btw"}))},
 		{name: "the loop's gh comment, by its footer's answer key", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
 			comment("c-8", nil, `Done. <!-- legion: {"session":"ses_x","phase":"testing","answer":"q.1"} -->`), mention))},
-		// What another stopped agent's dispatch tool posts carries the loop's mark (dispatchtool.Mark),
-		// so the loop answers none of it: a comment mentioning the agent, a message sent to it, and
-		// an agent's message to its session. The same comment and message without the mark are
-		// questions ("a comment mentioning the agent", "a message sent to the agent").
 		{name: "the loop's dispatch comment mentioning the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
 			comment("c-31", nil, "@tester why?"+dispatchtool.Mark("dispatch:m-1", 3)), mention))},
 		{name: "the loop's dispatch message to the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, new("LEGION-9"),
@@ -258,10 +242,10 @@ func TestTheLoopsMarkIsItsOwnOnlyFromASession(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		handoff  intake.Handoff
-		kind     Kind // "" when it is no question
+		kind     Kind
 		decision bool
-		own      bool        // the loop's own answer
-		wake     handoffWake // whom it wakes, of an agent whose claim is released
+		own      bool
+		wake     handoffWake
 	}{
 		{name: "a person's reply handing the agent's ask back, quoting the loop's answer", handoff: reply(person, quoted), kind: KindAskReply, decision: true},
 		{name: "a person's message to the agent, quoting the loop's answer", handoff: message(person, quoted), kind: KindMessage},

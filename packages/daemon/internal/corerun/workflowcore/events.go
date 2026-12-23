@@ -66,12 +66,6 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
-// heldApply is the error of an apply the core refused for the hold of its issue's plan's unrecorded
-// needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
-// apply names it, and its caller answers it or reads it with errors.Is against
-// corerun.ErrSubjectHeld. No caller of an apply takes a held result for a taken one: the core
-// applied nothing and spent no key, so work finished on it is work lost. The delivery of an owe,
-// which the core alone holds, loads through the hold instead (Core.Load).
 func heldApply(result corerun.Result[composed.WorkflowEffect], what string) error {
 	if result.Held == "" {
 		return nil
@@ -100,9 +94,6 @@ func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.core.queueSharedReturn(ctx, tx, issue, target, report, text)
 }
 
-// storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
-// repository takes (ghrepo.Under): under pr's repository, then under the other name of the
-// configured rename that names it. A pull request the record holds under neither is an error.
 func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
 	stored, err := ghrepo.Under(c.flow.RepositoryRenames(), pr.Repo, func(name string) (*record.PullRequest, error) {
 		return c.store.PullRequestByNumber(ctx, tx, name, pr.Number)
@@ -211,9 +202,6 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	if err != nil {
 		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
 	}
-	// The delivery of an owe is the core's one event that loads through a hold (Core.Load), since
-	// the owe is the core's own and nothing reads it back from the record. A held answer here is
-	// therefore a defect of the load, not the hold at work, and the outbox must not finish the row.
 	return heldApply(result, fmt.Sprintf("tell the workflow core that the start effect %d of %s owed is finished", id, issue))
 }
 
@@ -297,10 +285,6 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	if err != nil {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
-	// A start the core refuses for the hold is answered as such (corerun.ErrSubjectHeld), never as
-	// a start the core made nothing of: no obligation of the core holds it, so the engine defers it
-	// (its giveStarts) and the version that ends the hold starts the task (its endSinksHold), where
-	// a start answered nothing would be gone.
 	if err := heldApply(result, fmt.Sprintf("hand the start of task %s of %s to the workflow core", task, issue)); err != nil {
 		return record.StartNothing, err
 	}
@@ -318,9 +302,6 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	return record.StartNothing, nil
 }
 
-// agentStart is the start of l's step at the core's place at as the core names it (workflow.Owe):
-// its claim (the core's claimOf: the line step's, but the issue's own architect's at the retro of a
-// task its owner does), role, task, place and phase.
 func (c Core) agentStart(issue record.Issue, l line, at int64) (workflow.Owe, error) {
 	if at < 1 || at > int64(len(l.phases)) {
 		return workflow.Owe{}, fmt.Errorf("hand the busy start of task %s of %s to the workflow core: its line holds no such place", l.task.Task, issue.Key)
@@ -337,9 +318,6 @@ func (c Core) agentStart(issue record.Issue, l line, at int64) (workflow.Owe, er
 	return workflow.Owe{Claim: claimed, Role: step.Role, Task: l.task.Task, Place: at, Phase: step.Phase}, nil
 }
 
-// claimAt is the claim a start of step, a step of l's line, runs on as the core reads it (its
-// claimOf): the line step's, but at the retro of a task whose owner does it, the issue's own
-// architect's.
 func claimAt(issue record.Issue, l line, step workflow.LineStep) (string, error) {
 	if step.Phase != workflow.Retro || !record.OwnersRetro(l.steps) {
 		return step.Claim, nil
@@ -348,12 +326,8 @@ func claimAt(issue record.Issue, l line, step workflow.LineStep) (string, error)
 	return string(own), err
 }
 
-// handOffKey is the context key of the start a Start hands the core.
 type handOffKey struct{}
 
-// handOff is the start a Start hands the core: its issue, task and the core's place, and begun, the
-// start whole, which the wait's carrier keeps on the task's row (keepAgentWait). An owe_task of it
-// has the engine make the start it handed (StartHandedStep).
 type handOff struct {
 	issue string
 	task  string
@@ -361,7 +335,6 @@ type handOff struct {
 	begun record.WaitedStart
 }
 
-// handedOff is the start ctx's Start hands the core for o's task and place of subject.
 func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bool) {
 	h, ok := ctx.Value(handOffKey{}).(handOff)
 	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place

@@ -62,7 +62,6 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	if err != nil || !found || got.State != supervise.StateSuspended || got.CompletedPhase != want {
 		t.Fatalf("the paused claim is %+v, found %v, error %v; want suspended with completion %+v", got, found, err, want)
 	}
-	// An explicit invalidation may clear the completion in the same pause transaction.
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"pause-loss"}}
 	c.WorkRevision = 1
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -16,12 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// satisfied is a kubernetes deployment that satisfies every deployment row, with its image probed.
 var satisfied = Deployment{
 	Runtime: "kubernetes", Probed: true, SecretsLogin: "issued", ModelFallback: bootprobe.ModelFallbackOn,
 }
 
-// states is a report by capability.
 func states(report []State) map[Name]State {
 	m := map[Name]State{}
 	for _, state := range report {
@@ -88,14 +86,11 @@ func TestTheCodeGraphRowIsPresentOnceProbedAndUncheckedBefore(t *testing.T) {
 	}
 }
 
-// measured is when the fixture sessions measured their rows; later is a later measurement.
 var (
 	measured = time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
 	later    = measured.Add(90 * time.Second)
 )
 
-// rows is a normalised report with every live row proved, its detail "<name> proved", except the
-// failing names, each not OK with the fact given.
 func rows(failing map[Name]string) []Row {
 	report := make([]Row, 0, len(Live()))
 	for _, name := range Live() {
@@ -108,8 +103,6 @@ func rows(failing map[Name]string) []Row {
 	return report
 }
 
-// podSession is a live session of role in an issue's pod — the pod legion-omp-<issue>'s one
-// container, `roles` — which measured at measuredAt and whose report fails the given rows.
 func podSession(issue string, role claim.Role, measuredAt time.Time, failing map[Name]string) Session {
 	token := claim.Token(fmt.Sprintf("legion-omp-%s-%s", issue, role))
 	return Session{Role: role, Issue: issue, Report: Report{
@@ -126,8 +119,6 @@ func podSession(issue string, role claim.Role, measuredAt time.Time, failing map
 	}}
 }
 
-// paneSession is a live session in a tmux pane, @3:%41, which measured at measuredAt and whose
-// report fails the given rows.
 func paneSession(issue string, role claim.Role, measuredAt time.Time, failing map[Name]string) Session {
 	token := claim.Token(fmt.Sprintf("legion-omp-%s-%s", issue, role))
 	return Session{Role: role, Issue: issue, Report: Report{
@@ -416,11 +407,6 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 	}
 }
 
-// noExtendedRunTime is the sentence BurstableLine adds for a Burstable issue pod and for no other
-// pod: the annotation the daemon leaves off such a pod and what GKE Autopilot does about it
-// (the sandbox renderer's podKind.asksExtendedRunTime). It is written out here rather than read
-// from the line it pins, so a change to the wording an operator reads shows as a diff in this
-// file.
 const noExtendedRunTime = ". A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation, so it shares a node instead of holding one of its own"
 
 // BurstableLine, which `legion config check` prints after its OK line, names the Burstable
@@ -526,8 +512,6 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 					t.Errorf("%s = %+v, want Report's %+v", state.Name, state, want)
 				}
 			}
-			// Every open row the check leaves out is boot's or the repository caches' to measure,
-			// and says so.
 			for _, state := range tc.deployment.openStates() {
 				if !slices.Contains(names, state.Name) && state.Source != SourceBoot && state.Source != SourceCaches {
 					t.Errorf("%s is open with Source %q and left out, want %q or %q on every open row the check leaves out", state.Name, state.Source, SourceBoot, SourceCaches)
@@ -573,9 +557,7 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 	fetchFull.AvailableBytes, fetchFull.Bytes, fetchFull.FetchOutOfSpaceAt = 512<<20, 19<<30, fetched
 	unreadable := Cache{Repo: "acme/widgets", Claim: claimOf("acme/widgets"), Read: true, Reported: true, VolumeError: "statfs /cache: input/output error",
 		Bytes: 20830591386, FetchOutOfSpaceAt: fetched, RepackOutOfSpaceAt: repacked}
-	// A cache on an older worker image answers its health with none of the room fields.
 	older := Cache{Repo: "acme/legacy", Claim: claimOf("acme/legacy"), Read: true, Bytes: 3 << 30}
-	// A cache whose /healthz could not be read, or that is not Ready, has no read.
 	unread := Cache{Repo: "acme/tools", Claim: claimOf("acme/tools")}
 	kubernetes := func(caches ...Cache) Deployment { return Deployment{Runtime: "kubernetes", Caches: caches} }
 	decided := kubernetes(roomy("acme/gadgets"), repackFull, roomy("acme/tools"))
@@ -584,9 +566,8 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 		name       string
 		deployment Deployment
 		status     string
-		// detail is the whole detail where it is pinned, "" where holds alone is checked.
-		detail string
-		holds  []string
+		detail     string
+		holds      []string
 	}{
 		{"tmux", Deployment{Runtime: "tmux"}, StatusPresent, "the tmux runtime runs no repository cache", nil},
 		{"kubernetes, no caches", kubernetes(), StatusPresent, "no repository cache is running", nil},

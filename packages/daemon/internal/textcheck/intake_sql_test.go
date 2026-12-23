@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// intakeTables are the tables whose statements intake owns.
 var intakeTables = []string{"consumer_positions", "processed_events"}
 
 var storeLayer = []string{"internal/record", "internal/store"}

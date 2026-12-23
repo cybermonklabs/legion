@@ -57,9 +57,6 @@ func codeSource(info *types.Info, x ast.Expr) (copiedCode, token.Pos) {
 	return copiedCode{}, token.NoPos
 }
 
-// Each comparison reads the codes that can reach its local operand along the
-// function's control flow. Report there, not at the copy, which could just
-// supply text or a return value. Calls and writes through pointers aren't copies.
 func copiedBoundaryCodes(info *types.Info, file *ast.File) (map[*ast.Ident][]copiedCode, map[token.Pos]bool) {
 	uses := make(map[*ast.Ident][]copiedCode)
 	copiedAt := make(map[token.Pos]bool)
@@ -141,7 +138,6 @@ func trackFunctionCodes(info *types.Info, start token.Pos, body *ast.BlockStmt, 
 					}
 					return true
 				})
-				// All right-hand sides read the same pre-assignment state.
 				updates := bindings[n]
 				if len(updates) != 0 {
 					values := make([][]copiedCode, len(updates))
@@ -179,8 +175,6 @@ func mergeCodes(dst, src []copiedCode) []copiedCode {
 	return dst
 }
 
-// assignedValues pairs single-value RHSs with their targets. A nil RHS
-// overwrites a previous value with an untracked value (e.g. a tuple result).
 func assignedValues(n ast.Node) func(func(ast.Expr, ast.Expr) bool) {
 	return func(yield func(ast.Expr, ast.Expr) bool) {
 		var lhs, rhs []ast.Expr
@@ -227,9 +221,6 @@ func (roots procRoots) hasPath(info *types.Info, x ast.Expr) bool {
 	return isProcPath(info, x) || roots[v]
 }
 
-// A package-local call can pass a proc path into a reader without the reader
-// spelling /proc. Follow copies through variables, fields, and parameters
-// until no new variable can hold a proc path. Field identity is type-wide.
 func passedProcRoots(pkg *testtypes.Package) procRoots {
 	info := pkg.Info
 	roots := make(procRoots)

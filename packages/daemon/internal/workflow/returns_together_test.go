@@ -181,8 +181,6 @@ func (w *returnWalk) onlyReturn(task string, place, returns int, reports ...stri
 
 func openReturnPlan(t *testing.T, back, checkFirst bool) (*returnWalk, record.Run, record.Run) {
 	t.Helper()
-	// The engine fixture takes the model's stored plan, independently of plan registration's
-	// restriction on a role at two places. Task 0's acceptance is the merge gate's owner step.
 	w := newReturnWalk(t,
 		planTask{id: returnsSink, steps: []string{"tester", "acceptance:owner"}, agents: []claim.Agent{"test-0", "architect"}, needs: []string{returnsInput, returnsOwner}, state: record.TaskWaiting},
 		planTask{id: returnsInput, steps: []string{"implementer", "tester", "implementer"}, agents: []claim.Agent{"impl-first", "test-1", "impl-last"}, state: record.TaskRunning, place: stepPlace(1)},

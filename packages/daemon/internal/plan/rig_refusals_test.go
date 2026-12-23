@@ -12,15 +12,8 @@ import (
 	"testing"
 )
 
-// rigRefusalsPath is the skill-scenario rig's table of plans, each with the cause for which
-// FromBlocks refuses it whole or none, read by relative path as the other shared fixtures of this
-// repository are. The rig copies FromBlocks (packages/pi-legion/scripts/skill-scenarios/
-// plan-refusal.ts), and the owner-cases scorer counts a run whose plan that copy refuses as a run
-// that wrote no plan, so a cause the table gains is one that copy must check too.
 const rigRefusalsPath = "../../../contracts/fixtures/whole-plan-refusals.json"
 
-// rigRefusalMarks is, for each cause the table names, words of the error FromBlocks gives for that
-// cause and no other.
 var rigRefusalMarks = map[string]string{
 	"no-id":             "has no id",
 	"id-on-two-blocks":  "so it names no one block",
@@ -30,8 +23,6 @@ var rigRefusalMarks = map[string]string{
 	"parent-cycle":      "place in the plan",
 }
 
-// rigRefusalTable is the table at rigRefusalsPath: the document each plan is read against, and
-// each plan's blocks in document order with the cause it is refused for, null where it is taken.
 type rigRefusalTable struct {
 	Description string `json:"description"`
 	Document    string `json:"document"`
@@ -117,8 +108,6 @@ func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 	}
 }
 
-// refusingReturns is how many return statements of FromBlocks's body in blocks.go refuse a plan:
-// each whose first result is the empty Plan{}.
 func refusingReturns(t *testing.T) int {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "blocks.go", nil, 0)

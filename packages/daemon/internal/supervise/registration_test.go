@@ -120,9 +120,7 @@ func TestAStreamClosedAfterAShutdownInterruptedRelaunchDoesNotCrash(t *testing.T
 func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// leave brings a harness to a launch that records no process and hands the hello and the
-		// registration of that launch's generation to the machine, returning what each answered.
+		name  string
 		leave func(t *testing.T) (h *harness, hello, register error)
 	}{
 		{
@@ -143,8 +141,6 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				case <-time.After(5 * time.Second):
 					t.Fatal("the launch never reached the runtime")
 				}
-				// The process the launch started says hello and registers while the launch still holds
-				// the claim, waiting on the runtime's answer; then the daemon stops.
 				helloed, registered := make(chan error, 1), make(chan error, 1)
 				go func() { helloed <- h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: 1}) }()
 				go func() { registered <- h.m.Handle(h.ctx, registration(1)) }()
@@ -196,8 +192,6 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 	}
 }
 
-// registration is the late agent's registration at generation: the claim's own session, which a
-// relaunch resumes, with a session file of its own.
 func registration(generation uint64) RequestRegister {
 	return RequestRegister{
 		Claim: testToken, Generation: generation, Session: session, SessionFile: "/sessions/late.jsonl",
@@ -247,21 +241,14 @@ func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing
 	h.launch()
 	alive := h.locator()
 
-	// Well inside the bound (launch + base + bound is 13×testBoot here): the hello arrives, and
-	// the deadline re-arms from it rather than continuing to count toward the wider bound.
 	h.advance(2 * testBoot)
 	h.connect()
 	h.wantState(StateShimConnected)
 	h.wantCalls("Suspend", 0)
 
-	// Just short of hello + base: not yet retired — a too-short re-arm (Boot alone, or one Probe
-	// interval) would already have fired by here.
 	h.advance(deadline - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 
-	// hello + base exactly (2×testBoot + deadline = 5×testBoot total), nowhere near launch + base
-	// + bound (13×testBoot): still retired, since the re-arm dropped the bound rather than adding
-	// to it.
 	h.advance(time.Nanosecond)
 	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
@@ -369,11 +356,9 @@ func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t 
 
 	h.restart()
 
-	// Just short of the base deadline alone: not yet retired.
 	h.advance(deadline - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 
-	// At the base deadline alone, nowhere near base+bound (11×testBoot here): retired.
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -399,11 +384,9 @@ func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.
 
 	h.restart()
 
-	// Just short of base+bound: not yet retired.
 	h.advance(deadline + 10*testBoot - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 
-	// At base+bound exactly: retired.
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -437,8 +420,6 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			alive := h.locator()
 
-			// Just short of the registration plus the deadline, and past any deadline armed before
-			// the registration: left alone.
 			h.advance(deadline - time.Nanosecond)
 			h.wantCalls("Suspend", 0)
 			h.wantState(StateRegistered)

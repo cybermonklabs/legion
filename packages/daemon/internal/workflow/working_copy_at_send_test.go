@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// earlierOpening is the continue line a task an earlier release composed opens with, for the issue
-// LEGION-208 titled root in reviewing, and the space after it, where that release put the working
-// copy line.
 const earlierOpening = "Continue root. Issue: LEGION-208. Phase: reviewing. "
 
 // A worker's task is kept as composed until send, when WorkingCopyAtSend replaces the working
@@ -44,7 +41,6 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	stepWalk := walkAt(t, Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}, phase.Reviewing)
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	// The reviewer's run stands on entry 3 and holds no task of it, so its round names no entry.
 	reviewer := record.Run{Entry: record.RunEntry{Entry: 3}}
 	standing := func(w Walk, pr *record.PullRequest) Standing {
 		at, err := standingText(composed, engine.cfg.WorkspaceDir, w, rows, planTold{}, pr)
@@ -53,23 +49,16 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 		}
 		return at
 	}
-	// numbered is today's standing with the task's pull request #42, which a start names after the
-	// report of the step before.
 	step, today, numbered := standing(stepWalk, nil), standing(todaysWalk(), nil), standing(todaysWalk(), &record.PullRequest{Number: 42})
-	// titled is the issue as composed under a Dispatch title, which the continue line holds: the
-	// person's words, after the daemon's working copy line.
 	titled := func(title string) record.Issue {
 		issue := composed
 		issue.Title = title
 		return issue
 	}
 	for _, tc := range []struct {
-		name string
-		kept string
-		// at is where the daemon's working copy line stands in the kept task: 0, its start, in this
-		// release's shape.
-		at int
-		// owners is whether the kept text holds the owner's text with its planted line.
+		name   string
+		kept   string
+		at     int
 		owners bool
 	}{
 		{name: "a start of an issue with no plan rows", kept: task(composed, numbered, handoff, "")},
@@ -105,8 +94,6 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 		})
 	}
 
-	// A text an earlier release composed: the continue line and no working copy line, with the
-	// owner's text after it, whose planted line is the owner's.
 	earlier := continueLine(composed, phase.Reviewing) + " Resume the existing phase work." + step.owners
 	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected); sent != earlier {
 		t.Fatalf("the earlier release's task sent after the correction = %q, want it as it was kept, %q", sent, earlier)

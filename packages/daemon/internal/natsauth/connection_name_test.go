@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 )
 
-// connectName runs a server that speaks NATS's handshake alone, and answers the name the CONNECT
-// of the one client that dials it carries: the name the server sees.
 func connectName(t *testing.T) (url string, name <-chan string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

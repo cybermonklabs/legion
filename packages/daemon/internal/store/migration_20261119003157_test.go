@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// conflictReadsVersion is the version of the migration this file tests, so the tests can migrate
-// through everything before it whatever lands beside it.
 const conflictReadsVersion = 20261119003157
 
 // The phase_ended rows queued before 20261119003157 are what it deletes: each tells a role its

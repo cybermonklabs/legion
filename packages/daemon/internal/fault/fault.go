@@ -81,7 +81,6 @@ func Unknown(boundary Boundary, op Op, err error) *Error {
 // BackoffMost is the longest wait Backoff gives: attempt six's and every later attempt's.
 const BackoffMost = time.Second << backoffDoublings
 
-// backoffDoublings is how often Backoff's one second doubles before it reaches BackoffMost.
 const backoffDoublings = 6
 
 // Backoff is the delay after a failed run. Attempt zero waits one second, and
@@ -124,8 +123,6 @@ type Operation struct {
 	Known     []KnownError
 }
 
-// A rule uses input as its recorded code unless code or codeFrom overrides it.
-// Only the last rule of a row may match every input. Class zero reports no failure.
 type rule[T any] struct {
 	input    string
 	class    Class
@@ -172,7 +169,6 @@ func classifyErrorValue[T any](boundary Boundary, op Op, err error, rows []ruleR
 	return classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
 }
 
-// An answer can be a failure even when there is no underlying Go error.
 func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], input T) Error {
 	if r == nil {
 		return *Unknown(boundary, op, err)

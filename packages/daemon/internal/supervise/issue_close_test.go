@@ -1,21 +1,5 @@
 package supervise
 
-// A child issue closed as done releases its volume at once (workflow's leave), so its claims are
-// closed rather than suspended: each ends as a tree close ends it. The session each recorded is
-// kept whole — the id and the resume path both — because a done issue is reopened, a person moving
-// it back or a production check failing, and its roles are then started again on the same issue; a
-// session dropped here would start each as a fresh agent that has read none of the work it is
-// continuing (dispatch://INFRA-714 R8, A10). The id is what the Sandbox-volume reap guard reads as
-// its evidence, and the path is the only handle either runtime resumes by, so dropping the path
-// would drop the resume whatever the id said.
-//
-// A store that has since lost the session is not the close's to guess at: a kept path costs one
-// resume, which the runtime answers runtime.ErrSessionFileMissing, and the same try then forgets
-// the session, spawns a fresh agent charged nothing, and reports the loss to the issue, its
-// architect and the controller (Machine.startFresh). Clearing the path at the close would reach
-// that same fresh agent silently, which is what R8 forbids. The workspace is not recovered either
-// way: the issue's next run provisions a disk of its own and resumes the agent's session on it.
-
 import (
 	"fmt"
 	"strings"
@@ -25,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// closingHarness is a harness over the queued claim, which is where every case here starts: the
-// claim has a session recorded and no process yet.
 func closingHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -170,7 +152,6 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 	t.Parallel()
 	var reported []string
 	h := newBareHarness(t)
-	// The hook is set before the machine is built, since the machine takes the deps it is given.
 	h.deps.SessionLost = func(_ Claim, _ SessionLoss, detail string) { reported = append(reported, detail) }
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)

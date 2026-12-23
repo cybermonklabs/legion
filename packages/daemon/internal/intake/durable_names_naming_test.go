@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// namingDiffers names each part of logical's naming in which creator differs from table: the
-// prefix, the fixed name, the metadata, or the key rule on any of keys (a nil CheckKey is the rule
-// consumernames.New gives it, consumernames.CheckKey).
 func namingDiffers(creator, table consumernames.Naming, logical string, keys []string) []string {
 	var differs []string
 	if got, want := creator.Prefix(logical), table.Prefix(logical); got != want {

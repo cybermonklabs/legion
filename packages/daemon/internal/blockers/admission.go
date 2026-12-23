@@ -18,15 +18,12 @@ import (
 // `waitingLine` is read from, the mirror rows and the facts each issue's `why` is read from, and
 // the live trees each member's quiet measure is shown for.
 type AdmissionJudgement struct {
-	Block record.AdmissionBlock
-	// Issues are the project's live records the line was judged from, which the slots reading
-	// reads its holders, its line's members and their tree roots from (SlotsInputs.Issues).
+	Block  record.AdmissionBlock
 	Issues []record.Issue
 	Line   []record.LineEntry
 	Rows   map[string]Row
 	Facts  record.LineFacts
-	// Live is the roots of the live trees (record.LiveRoots), which Block.Trees lists by key.
-	Live map[string]struct{}
+	Live   map[string]struct{}
 }
 
 // JudgeAdmission is project's admission block, judged from one read of tx: the project's live
@@ -115,8 +112,6 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 	}
 }
 
-// admissionRank reports the last decision, which orders the line while a fresh read is due, and
-// why that read is due.
 func admissionRank(facts record.LineFacts) record.AdmissionRank {
 	rank := record.AdmissionRank{Order: []string{}, Unread: facts.RankState.Unread}
 	decision := facts.RankState.Decision

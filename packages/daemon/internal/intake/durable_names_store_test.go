@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The fresh names' store and sentinel rows: what the daemon's selection store must hold before a
-// fresh daemon calls the server at all, and which project's sentinel each daemon reads.
-
 // On fresh names the daemon refuses every consumer call until the operator's convert has written
 // the cutover marker "done" into its database: with the table missing, the sentinel missing, the
 // cutover not run and after a rollback, the boot stops with the ERROR line, before any consumer is

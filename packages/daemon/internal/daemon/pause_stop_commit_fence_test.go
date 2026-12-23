@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A release's teardown reads the claims' machines on their published views under the runtime's pod
-// lock, and then the store's stopped rows in the transaction that commits the release
-// (store.Store.CommitIssueRelease's PauseStopFence). A stop whose record commits between the two
-// reads is read by the commit, which cancels the release; a stop after the commit finds the release
-// committed. A machine in a decision at the views' reading keeps the pod for that attempt, since the
-// decision can be a stop it has not published yet. The rig is stopReadRig's, the idle release of
-// P, which no stop covered when the pass marked it, so its check is the implementer's ordinary read.
-
 // The idle release of P over the implementer's ordinary read. The teardown reads the claims' views
 // under the runtime's pod lock and finds no stop and no machine in a decision; then, after that
 // reading and just before the transaction that commits the release (commitWatch.before), the stop
@@ -43,8 +35,7 @@ import (
 func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// stop is whether a stop row lands before the commit, and pod the pod it names, "" for none.
+		name  string
 		stop  bool
 		pod   string
 		keeps bool
@@ -171,10 +162,6 @@ func TestAPauseStopAfterTheCommitFindsTheReleaseCommitted(t *testing.T) {
 	}
 }
 
-// gatedBrokenStop is a project pause's stop transaction (supervise.Deps.PauseStopped) that holds
-// the machine that runs it in its decision: it signals entered, without waiting, as it begins,
-// waits until gate is closed, and then fails with a connection failure (brokenConnection), as the
-// store failed the stop in the reproduction, so the machine owes the stop.
 func gatedBrokenStop() (stop func(context.Context, supervise.Claim, supervise.PauseStop) error, entered <-chan struct{}, gate chan struct{}) {
 	began := make(chan struct{}, 1)
 	gate = make(chan struct{})
@@ -189,15 +176,6 @@ func gatedBrokenStop() (stop func(context.Context, supervise.Claim, supervise.Pa
 	return stop, began, gate
 }
 
-// decidingStop stages the tester's machine running in P beside the implementer, whose pause stop
-// is held inside the machine's decision: the stop's transaction waits until it is let go, and then
-// fails with a connection failure (brokenConnection), as the store failed it in the reproduction,
-// so the machine owes the stop, naming P. The tester's machine writes its claim to a store of its
-// own (outboxClaimStore), as owedStopDuringCheck's does, so the rig's store holds no row of the
-// tester. start opens a pause of LEGION, has its stop reach the tester on a goroutine of its own,
-// waits until the stop's transaction holds the decision open, and ends the pause: the machine is
-// in that decision, owes nothing yet and the store holds no row of the stop. finish lets the
-// transaction fail and waits for the decision to end with the stop owed.
 func decidingStop(t *testing.T, rig *idleRig) (start, finish func()) {
 	t.Helper()
 	flag := &orderPause{}

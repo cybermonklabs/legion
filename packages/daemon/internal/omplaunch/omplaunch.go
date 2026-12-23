@@ -20,22 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// miseInvocation is the one configured invocation shape the daemon launches through mise.
 var miseInvocation = regexp.MustCompile(`^mise x (\S+) -- omp$`)
 
-// keepPathHead is what `mise x` starts in OMP's place, OMP's path and arguments after it: a shell
-// that puts the first entry of the PATH the launch ran under back in front and then execs OMP.
-// Every launch runs the fragment under a PATH led by its launcher directory: a pane's shell
-// exports the PATH the daemon's boot held to that rule (tmux.CheckLauncherFirst), the boot gate
-// runs under the same PATH, and `legion controller start` under controllerEnvironment, which
-// leads with its own launcher directory (workerbin.Path). `mise x` puts the tool's directories
-// and each `_.path` entry of the mise config it reads ahead of that, and such an entry, a
-// dotfiles shims directory say, can hold a gh, git or jj that is not Legion's. The launch's
-// shell expands "${PATH%%:*}" before mise runs; the shell mise starts is /bin/sh by its absolute
-// path, since a lookup would read mise's PATH; and its exec leaves OMP in the process the launch
-// started, as mise's own exec does, so a pane's process, its marker and a search of /proc by
-// name still find OMP. The rest of the PATH stays as mise made it, the launcher directory in it
-// again where mise left the launch's.
 const keepPathHead = `/bin/sh -c 'PATH=$1:$PATH && shift && exec "$@"' sh "${PATH%%:*}"`
 
 // ResolveInvocation is the OMP launch fragment every pane and boot probe runs, resolved from
@@ -81,10 +67,6 @@ func ResolveInvocation(invocation string, env func(string) string) (string, erro
 	return shellprefix.Word(mise) + " x " + match[1] + " -- " + keepPathHead + " " + shellprefix.Word(omp), nil
 }
 
-// resolveMiseOmp resolves the configured tool's own OMP executable before any pane exists. `mise
-// x <tool> -- omp` alone is not enough: an operator's PATH can put an OMP wrapper ahead of mise's
-// activated bin. The pane still runs through `mise x` for the tool's declared environment, but it
-// names this executable directly, so its binary and the boot probe's binary cannot diverge.
 func resolveMiseOmp(mise, tool string) (string, error) {
 	where := exec.Command(mise, "where", tool)
 	where.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -100,8 +82,6 @@ func resolveMiseOmp(mise, tool string) (string, error) {
 	return omp, nil
 }
 
-// configuredPath reads a `LEGION_<TOOL>_PATH` override: unset or empty is no override, and a set
-// one must be absolute (configuredPath, environment.ts).
 func configuredPath(env func(string) string, variable string) (string, error) {
 	configured := env(variable)
 	if configured == "" {
@@ -113,8 +93,6 @@ func configuredPath(env func(string) string, variable string) (string, error) {
 	return configured, nil
 }
 
-// resolveMise is mise's absolute path: `LEGION_MISE_PATH`, else the first executable `mise` on the
-// daemon's PATH (resolveConfiguredOrFound and tmuxDaemonEnvironment, environment.ts).
 func resolveMise(env func(string) string) (string, error) {
 	missing := errors.New("Missing required daemon tool: mise (set LEGION_MISE_PATH to an absolute executable path)")
 	configured, err := configuredPath(env, "LEGION_MISE_PATH")
@@ -138,8 +116,6 @@ func resolveMise(env func(string) string) (string, error) {
 	return "", missing
 }
 
-// resolveExecutable is path's real path when it names an executable file
-// (defaultResolveExecutable, environment.ts).
 func resolveExecutable(path string) (string, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Mode().Perm()&0o111 == 0 {
@@ -204,11 +180,6 @@ func WithPrefixShown(prefix []string, invocation string) string {
 // ProgramNotShown stands for a launch prefix's first word that has no command's shape.
 const ProgramNotShown = "(a first word that is not shown)"
 
-// programShown is word, a launch prefix's first word, as PrefixShown names it: a NAME=value word
-// (assignment) as one, and otherwise its base name when that has a command's shape
-// (commandShaped), or ProgramNotShown: a credential pasted where the program goes, a path's last
-// part included (`/opt/bin/<token>`), is no command's name, and the launch it names cannot run,
-// so the boot gate's refusal would print it.
 func programShown(word string) string {
 	if _, ok := assignment(word); ok {
 		return "(a NAME=value word)"
@@ -219,17 +190,8 @@ func programShown(word string) string {
 	return ProgramNotShown
 }
 
-// commandName is a command's name: letters, digits, ".", "_", "+" and "-", from a letter or a
-// digit, 64 characters at most.
 var commandName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 
-// commandShaped reports whether name has a command's shape: commandName's, holding no token's run
-// in any case (redact.TokenShaped: no run of 8 or more hexadecimal digits, a hex key's, no run of
-// 10 or more letters and digits that holds a digit and no run of 16 or more letters and digits, a
-// token's or an access key id's), and not three or more "-"-separated segments that each hold a
-// digit (a token written in segments, `a1b2-c3d4-e5f6`). `env`, `nice`, `secrets`, `python3.12`,
-// `omp-proxy-wrapper` and `aarch64-linux-gnu-gcc-12` have it; the launch prefixes this repository's
-// tests, documents and deploy examples write run `env`, `secrets` and their paths.
 func commandShaped(name string) bool {
 	if !commandName.MatchString(name) || redact.TokenShaped(name) {
 		return false
@@ -295,14 +257,8 @@ func PrefixMasked(text string, prefix []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// variableName is the NAME of a NAME=value word: a shell variable's name.
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// assignment is the value of word when word sets a variable, as a shell reads a NAME=value word,
-// and ok false otherwise: its part before the first "=" is a variable's name, and its value is
-// more than "=" signs, which end a base64 token (`<token>==`) rather than set a variable to them.
-// Any other word holding "=" (`--key=<token>`, a base64 token) is a word whole, whose runs a line
-// may not hold.
 func assignment(word string) (value string, ok bool) {
 	name, value, found := strings.Cut(word, "=")
 	return value, found && variableName.MatchString(name) && strings.Trim(value, "=") != ""

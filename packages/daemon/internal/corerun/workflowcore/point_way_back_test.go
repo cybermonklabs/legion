@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// obligationsVersion is the migration that makes the project's obligation table
-// (20261217084904_core_obligations), whose way back drops it and keeps the runner's spent keys.
 const obligationsVersion = 20261217084904
 
 // A point the table asks after its migration's way back and a second upgrade still fires: the
@@ -62,8 +60,6 @@ func TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade(t *test
 		t.Fatal("no point key is spent after the way back: the case is not reached")
 	}
 
-	// The issue plans again, on the planner's entry 2, and the planner's report owes the implementer
-	// its task anew: the table's first obligation since the way back, with its work point.
 	recordtest.Seed(t, r.pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1},
 		phase.Planning)

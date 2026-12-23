@@ -15,19 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The makers of the reviews the pending-basis seed reads in these tests, beside basisSeedPerson
-// (alice): another person, a session and an App.
 var (
 	basisOtherPerson = dispatch.Actor{Kind: "user", ID: "bob"}
 	basisSession     = dispatch.Actor{Kind: "session", ID: "session-architect"}
 	basisApp         = dispatch.Actor{Kind: "github_app", ID: "legion-implement"}
 )
 
-// basisAt is the time of the n-th review of the ancestor's document, the newest the largest.
 func basisAt(n int) time.Time { return basisSeedApprovedAt.Add(time.Duration(n) * time.Hour) }
 
-// seedReview is a review of version of the ancestor's document in state by by, of kind, carrying
-// carries (0 for no carry), made at at, as dispatch.Client.Reviews lists it.
 func seedReview(version int, state string, by dispatch.Actor, kind string, carries int, at time.Time) dispatch.Review {
 	review := dispatch.Review{Version: version, State: state, Actor: by, At: at, Kind: new(kind), CarryKnown: true}
 	if carries > 0 {
@@ -36,52 +31,32 @@ func seedReview(version int, state string, by dispatch.Actor, kind string, carri
 	return review
 }
 
-// basisRead is the approval read that shows review, the newest of the document, at latest version
-// latest, as dispatch.Client.Approval answers it.
 func basisRead(review dispatch.Review, latest int) dispatch.Approval {
 	return dispatch.Approval{State: review.State, LatestVersion: latest, Version: new(review.Version), At: review.At, Seq: 60, By: review.Actor,
 		Kind: review.Kind, CarriesVersion: review.CarriesVersion, CarryKnown: true}
 }
 
-// testPendingBasisSeed is the pending-basis seed of the root's step waiting on version of the
-// ancestor's document, of generation, for the registration at registered.
 func testPendingBasisSeed(version int, generation uint64, registered time.Time) record.PendingBasisSeed {
 	return record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: basisSeedDoc, BasisVersion: version,
 		Ask: "ask-100", Generation: generation, RegisteredAt: registered}
 }
 
-// basisSeedRow is one row of the seed's tests: the step waits on version waits, the seed reads
-// approval and reviews, and comes to an outcome.
 type basisSeedRow struct {
-	name     string
-	waits    int
-	approval dispatch.Approval
-	reviews  []dispatch.Review
-	// ancestor is the ancestor's issue as Dispatch shows it, at work where nil.
-	ancestor *dispatch.Issue
-	// generation, replaced and failIssue make the seed's read one the workflow drops or one that
-	// fails after the approval read: the root moved to generation while the read was on the wire,
-	// the step's wait replaced by a later registration while it was, and a failed read of the
-	// ancestor's issue.
+	name       string
+	waits      int
+	approval   dispatch.Approval
+	reviews    []dispatch.Review
+	ancestor   *dispatch.Issue
 	generation uint64
 	replaced   bool
 	failIssue  bool
-	// retry is the approval read of a second run of the seed, for a row whose first run fails.
-	retry *dispatch.Approval
-	// fails says the seed's first run returns an error; outcome is the step afterwards: "open",
-	// "newer" (the wait ended as a newer version), "leave" (the wait ended by the ancestor's
-	// leave), or "pending".
-	fails   bool
-	outcome string
-	// reads is how many times the seed reads the document's reviews, -1 for a row that does not
-	// count them.
-	reads int
-	// lines is each review the rule's line names, "v<version> <actor> <kind>", in any order.
-	lines []string
+	retry      *dispatch.Approval
+	fails      bool
+	outcome    string
+	reads      int
+	lines      []string
 }
 
-// runBasisSeedRow runs row's seed over the root's pending step and holds it to row's outcome, and
-// answers the rule's lines the outbox's logger wrote, each as "v<version> <actor> <kind>".
 func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 	t.Helper()
 	rig := newBasisSeedRig(t)
@@ -98,10 +73,6 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 		client.failing, client.failure = basisSeedAncestor, errors.New("Dispatch is restarting")
 	}
 	rig.runner.dispatch = client
-	// The seed is of the wait that stands when it runs, since the executor reads nothing for a seed
-	// no step waits on (workflow.PendingBasisSeedWaits). A row whose read the workflow drops moves
-	// the root's generation, or replaces the step's registration, at the approval read, after that
-	// check and before the fact applies.
 	seed := testPendingBasisSeed(row.waits, 1, basis.RegisteredAt)
 	var staled error
 	if row.generation > 0 || row.replaced {
@@ -172,7 +143,6 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 	return lines
 }
 
-// assertBasisLines fails the test unless got and want hold the same lines, in any order.
 func assertBasisLines(t *testing.T, got, want []string) {
 	t.Helper()
 	got, want = slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))
@@ -260,8 +230,6 @@ func TestThePendingBasisSeedLogsTheNonPersonsApprovalItRefuses(t *testing.T) {
 	stale := basisRead(sessions4, 5)
 	stale.State = "stale"
 	awaiting := dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human", By: basisSession, Kind: new("person"), CarryKnown: true}
-	// visited is the carry's list with a session's, an App's and another session's approvals the
-	// scan passes over before the person's carry of 4 onto 5, and a session's below it.
 	visited := func(maker6, maker5a, maker5b dispatch.Actor, takes bool) []dispatch.Review {
 		list := []dispatch.Review{carry6of4, seedReview(6, "approved", maker6, "person", 0, basisAt(8)), seedReview(5, "approved", maker5a, "person", 0, basisAt(7)),
 			seedReview(5, "approved", maker5b, "person", 0, basisAt(6))}

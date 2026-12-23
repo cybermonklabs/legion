@@ -120,8 +120,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	for give := 1; given[branch]; give++ {
 		branch = claim.TaskBranchOfGive(task.issue, slug, give)
 	}
-	// The one name the generation can give again is the issue's branch, to the task a plan of one
-	// holds alone, so that name keeps its first row.
 	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task) values ($1, $2, $3, $4)
 		on conflict (issue, generation, branch) do nothing`, task.issue, int64(task.generation), branch, alone); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)

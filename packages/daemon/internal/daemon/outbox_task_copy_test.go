@@ -26,12 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// copyIssue is the issue whose working copies each test of this file removes.
 var copyIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 	Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A"}
 
-// copyRig is the executor of the removals of copyIssue's working copies on the daemon's host,
-// whose removal records each working copy it is handed (removed) and removes nothing.
 type copyRig struct {
 	pool    *store.Pool
 	records *record.Postgres
@@ -40,9 +37,6 @@ type copyRig struct {
 	removed []workspace.Workspace
 }
 
-// newCopyRig stores issue and its plan at the issue's generation, one task for each of tasks in
-// that order, each given its branch as its start gives it (record.Store.AssignTaskBranch): the
-// first takes the issue's own branch, each other legion/<KEY>.<id>.
 func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 	t.Helper()
 	ctx := context.Background()
@@ -90,7 +84,6 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 	return rig
 }
 
-// issueCopy is copyIssue's own working copy as Location names it on the rig's host.
 func (rig *copyRig) issueCopy(t *testing.T) workspace.Workspace {
 	t.Helper()
 	working, err := workspace.Location(rig.runner.stateDir, ghrepo.MustParse(copyIssue.Repo), copyIssue.Key)
@@ -100,8 +93,6 @@ func (rig *copyRig) issueCopy(t *testing.T) workspace.Workspace {
 	return working
 }
 
-// taskCopy is the working copy of the task whose branch is branch, beside copyIssue's own on the
-// rig's host (workspace.TaskLocation).
 func (rig *copyRig) taskCopy(t *testing.T, branch string) workspace.Workspace {
 	t.Helper()
 	working, err := workspace.TaskLocation(rig.issueCopy(t), branch)
@@ -111,7 +102,6 @@ func (rig *copyRig) taskCopy(t *testing.T, branch string) workspace.Workspace {
 	return working
 }
 
-// enqueue writes payload as a row of issue and answers it with the id the outbox gave it.
 func (rig *copyRig) enqueue(t *testing.T, issue string, payload record.OutboxPayload) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue, payload, time.Now())
@@ -225,7 +215,6 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		t.Fatalf("the removal with a delivery pending on b's branch = %v (removed %+v), want a wait and nothing removed", err, rig.removed)
 	}
 
-	// The claim's process goes with its tree's close, the expiry of the tree's linger.
 	until := time.Now().Add(-time.Minute)
 	closing := copyIssue
 	closing.Phase, closing.Status, closing.LingerUntil = phase.Done, "done", &until

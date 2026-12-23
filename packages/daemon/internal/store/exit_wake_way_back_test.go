@@ -58,8 +58,6 @@ func TestTheExitWakeWayBackLeavesNoStartTheReleaseBeforeRefuses(t *testing.T) {
 		}
 		return row, true
 	}
-	// The release before differs for these starts only in that it knows no exitWake key, which
-	// its strict decoder refuses as an unknown field.
 	refusedBefore := func(row record.OutboxRow) bool {
 		t.Helper()
 		var keys map[string]json.RawMessage

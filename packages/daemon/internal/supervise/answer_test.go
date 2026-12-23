@@ -52,9 +52,6 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	if got := h.m.LastAnswer(); got != (Answer{}) {
 		t.Fatalf("the answer of the fresh session before it answered = %+v, want none: b/2 answered the session before it", got)
 	}
-	// The registration is handled on its own HTTP request (api's claims register), while an
-	// answer of the replaced process waits behind the stream's queue and the claim's inbox, so the
-	// answer can reach the machine after the fresh session registered.
 	h.must(StreamAnswered{Claim: h.token, Model: "old/late", Generation: replaced})
 	if got := h.m.LastAnswer(); got != (Answer{}) {
 		t.Fatalf("the fresh session's answer after a late answer of the replaced launch = %+v, want none: old/late answered the session before it", got)
@@ -63,8 +60,6 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	if got := h.m.LastAnswer(); got.Model != "c/3" {
 		t.Fatalf("the fresh session's answer = %+v, want c/3", got)
 	}
-	// The shim reconnecting keeps the launch and its session, so an answer read on the connection
-	// the reconnect replaced, and handled after it, is still the session's.
 	h.conns.Remove(h.token)
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamAnswered{Claim: h.token, Model: "d/4", Generation: h.generation()})

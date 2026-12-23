@@ -15,22 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rigLauncherHello is the hello role's launcher of this release on the pod of sandbox name sends,
-// with the token the rig's role Secret holds: it says that its guard acts again after a give-up.
 func rigLauncherHello(g *rig, name, podUID string, role claim.Role) shimwire.LauncherHello {
 	return shimwire.LauncherHello{Token: string(g.secret(roleSecretName(name, role)).Data[LauncherTokenFile]),
 		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role), ActsAfterGiveUp: true}
 }
 
-// issueGuardSettings and controllerGuardSettings are a deployment's two memory guard blocks, every
-// number of one different from the other's, so an answer carrying one kind's settings is never
-// mistaken for the other's.
 var (
 	issueGuardSettings      = shimwire.LauncherMemoryGuard{ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 250}
 	controllerGuardSettings = shimwire.LauncherMemoryGuard{ActPercent: 80, FloorPercent: 15, WaitSeconds: 8, IntervalMilliseconds: 400}
 )
 
-// guardText is a memory guard member as a failure names it: its settings, or none.
 func guardText(g *shimwire.LauncherMemoryGuard) string {
 	if g == nil {
 		return "none"
@@ -38,14 +32,10 @@ func guardText(g *shimwire.LauncherMemoryGuard) string {
 	return fmt.Sprintf("%+v", *g)
 }
 
-// sameGuard reports whether got carries want's settings, none for none included.
 func sameGuard(got, want *shimwire.LauncherMemoryGuard) bool {
 	return (got == nil) == (want == nil) && (got == nil || *got == *want)
 }
 
-// resolvedGuards are the memory guard settings g's resolver answers the launchers of issue, an
-// issue pod, with, by role, and the controller's launcher on controller, the controller's pod. A
-// refused hello fails the test.
 func resolvedGuards(t *testing.T, g *rig, issue, controller runtime.Locator) (map[claim.Role]*shimwire.LauncherMemoryGuard, *shimwire.LauncherMemoryGuard) {
 	t.Helper()
 	accept := g.r.LauncherResolver()
@@ -271,7 +261,6 @@ func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *t
 		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: shimwire.MemoryGuardFloorDefault,
 			WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault}
 	}
-	// issueAt is issueGuardSettings, whose floor, wait and interval are no default's, at act.
 	issueAt := func(act int) *shimwire.LauncherMemoryGuard {
 		settings := issueGuardSettings
 		settings.ActPercent = act
@@ -342,8 +331,6 @@ func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *t
 	}
 }
 
-// memoryKillCall is one call of a runtime's MemoryGuardKilled receiver, and whether the context it
-// was called with carried a deadline.
 type memoryKillCall struct {
 	issue   string
 	token   claim.Token
@@ -352,8 +339,6 @@ type memoryKillCall struct {
 	bounded bool
 }
 
-// recordedMemoryKills is a MemoryGuardKilled receiver that records each call on the channel it
-// answers.
 func recordedMemoryKills() (runtime.MemoryGuardKilled, <-chan memoryKillCall) {
 	calls := make(chan memoryKillCall, 8)
 	return func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
@@ -363,8 +348,6 @@ func recordedMemoryKills() (runtime.MemoryGuardKilled, <-chan memoryKillCall) {
 	}, calls
 }
 
-// controllerMemoryKillCall is one call of a runtime's ControllerMemoryGuardKilled receiver, and
-// whether the context it was called with carried a deadline.
 type controllerMemoryKillCall struct {
 	token   claim.Token
 	podUID  string
@@ -372,8 +355,6 @@ type controllerMemoryKillCall struct {
 	bounded bool
 }
 
-// recordedControllerMemoryKills is a ControllerMemoryGuardKilled receiver that records each call
-// on the channel it answers.
 func recordedControllerMemoryKills() (runtime.ControllerMemoryGuardKilled, <-chan controllerMemoryKillCall) {
 	calls := make(chan controllerMemoryKillCall, 8)
 	return func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
@@ -383,16 +364,11 @@ func recordedControllerMemoryKills() (runtime.ControllerMemoryGuardKilled, <-cha
 	}, calls
 }
 
-// memoryKillReport is a kill report the frame's own rule accepts.
 func memoryKillReport(sequence uint64) shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-1", Sequence: sequence, PID: 4242, Executable: "python3",
 		SizeBytes: 812 << 20, ReadingBytes: 3 << 30, CounterBytes: 3<<30 + 1<<28, LimitBytes: 4 << 30, At: rigNow}
 }
 
-// serveLauncherPipe runs session's frame loop on one end of a pipe and answers a writer on the
-// other, the launcher's, and a channel closed once the loop has returned. A write to the pipe
-// returns once the loop has read it, after it has handled every earlier frame. Handling a memory
-// kill report queues its receiver call; it does not wait for that call to finish.
 func serveLauncherPipe(t *testing.T, session *launcherSession) (*shimwire.Writer, <-chan struct{}) {
 	t.Helper()
 	server, peer := net.Pipe()
@@ -405,8 +381,6 @@ func serveLauncherPipe(t *testing.T, session *launcherSession) (*shimwire.Writer
 	return shimwire.NewWriter(peer), done
 }
 
-// sendFrame writes frame on the launcher's end, failing the test where the daemon has closed the
-// connection.
 func sendFrame(t *testing.T, w *shimwire.Writer, frame shimwire.Frame) {
 	t.Helper()
 	if err := w.WriteFrame(frame); err != nil {
@@ -414,7 +388,6 @@ func sendFrame(t *testing.T, w *shimwire.Writer, frame shimwire.Frame) {
 	}
 }
 
-// nextMemoryKillCall is the receiver's next call, failing the test if none comes.
 func nextMemoryKillCall(t *testing.T, calls <-chan memoryKillCall) memoryKillCall {
 	t.Helper()
 	select {
@@ -493,8 +466,6 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 	if call != (controllerMemoryKillCall{token: controllerToken, podUID: "pod-c", report: report, bounded: true}) {
 		t.Fatalf("the controller's receiver was called with %+v, want the session's %s and pod-c, the report %+v, and a bounded context", call, controllerToken, report)
 	}
-	// The write returns once the loop has read it, after the report was queued. Its receiver
-	// call above is the independent evidence that the report reached the controller's receiver.
 	sendFrame(t, w, shimwire.LauncherState{})
 	select {
 	case call := <-issueCalls:
@@ -569,7 +540,6 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs lockedLog
-			// The runtime has the receiver of the other kind alone.
 			var issueKilled runtime.MemoryGuardKilled
 			var controllerKilled runtime.ControllerMemoryGuardKilled
 			var issueCalls <-chan memoryKillCall
@@ -584,8 +554,6 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			w, done := serveLauncherPipe(t, session)
 
 			sendFrame(t, w, memoryKillReport(1))
-			// Each write returns once the loop has read it, so the second state's write returns only
-			// once the report and the first state have been handled.
 			sendFrame(t, w, shimwire.LauncherState{})
 			sendFrame(t, w, shimwire.LauncherState{})
 

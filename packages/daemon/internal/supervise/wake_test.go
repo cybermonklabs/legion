@@ -1,11 +1,5 @@
 package supervise
 
-// The wake pacing as a consumer sees it: a daemon that must wake many claims at once lets them out
-// at the rate its operator set, one claim's wait never costs another its turn, and the requests a
-// person is waiting on never wait at all. These tests drive the real limiter (internal/wakepace)
-// through supervise.Deps.WakePace, which is how the daemon wires it, on the package's own
-// advanceable clock: nothing here sleeps.
-
 import (
 	"context"
 	"errors"
@@ -23,28 +17,16 @@ import (
 )
 
 const (
-	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
-	// wakePart is the jitter every paced release of these tests draws: half an interval, so a
-	// test reads an exact schedule out of a jittered limiter.
-	wakePart = wakeInterval / 2
+	wakePart     = wakeInterval / 2
 )
 
-// secondToken and thirdToken are the other claims a paced claim is paced against: the pacing is a
-// property of the daemon's whole queue, so no test of it has one claim only.
 const (
 	secondToken claim.Token = "legion-LEGION-209-tester"
 	thirdToken  claim.Token = "legion-LEGION-209-reviewer"
 )
 
-// pacedDeps sets a machine's pacing to one pacer over one limiter of rate wakes a minute in bursts
-// of one, every paced release spread by half an interval, on the harness's own clock, as the daemon
-// builds its pacer on the machines' clock (internal/daemon's run). A rate of zero is the pacing off,
-// and the machine is handed no Pacer at all, which is what the daemon hands it at that rate rather
-// than a pacer that paces nothing (the daemon's run, openSupervision): a harness that handed one
-// would take a path production never takes, and the line its wakes write would say paced=true of a
-// pacing that is off (reserveWake, wakeRan).
 func pacedDeps(rate int) func(*Deps) {
 	return func(d *Deps) {
 		d.WakePace = WakePace{Rate: rate, Burst: 1}
@@ -55,10 +37,6 @@ func pacedDeps(rate int) func(*Deps) {
 	}
 }
 
-// pacedHarness is a harness whose machines take their places in one such pacer (pacedDeps), which
-// a restart builds afresh (harness.pace). tune is whatever else the test's own Deps need, set
-// before the first machine exists, as the daemon sets them (openSupervision, then the machines it
-// builds): the stale-plugin refresh gate is set that way (plugin_refresh_gate_test.go).
 func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -75,9 +53,6 @@ func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	return h
 }
 
-// wakeClaim is another claim of the same daemon in state, with the session a resume relaunches: a
-// session of its own, since the daemon holds each session's id and file to the first claim that
-// recorded them (holdRecorded), and a resume of another claim's session is refused.
 func wakeClaim(token claim.Token, state ClaimState) Claim {
 	c := queuedClaim()
 	c.Token, c.State = token, state
@@ -91,16 +66,11 @@ func wakeClaim(token claim.Token, state ClaimState) Claim {
 	return c
 }
 
-// machineFor builds a second machine of the harness's daemon: the same store, clock, runtime and
-// wake limiter, over the claim given.
 func (h *harness) machineFor(c Claim) *Machine {
 	h.t.Helper()
 	return h.machineUnder(h.ctx, c)
 }
 
-// machineUnder is machineFor with the machine built on ctx, which a test ends for that machine
-// alone as a stopping daemon ends every machine's (shutdown); the claim is stored on the
-// harness's own.
 func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 	h.t.Helper()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -113,7 +83,6 @@ func (h *harness) machineUnder(ctx context.Context, c Claim) *Machine {
 	return m
 }
 
-// postTo hands m one event and waits for the decision it starts.
 func (h *harness) postTo(m *Machine, ev Event) error {
 	h.t.Helper()
 	err := m.Handle(h.ctx, ev)
@@ -121,7 +90,6 @@ func (h *harness) postTo(m *Machine, ev Event) error {
 	return err
 }
 
-// mustPostTo is postTo for an event the claim must take.
 func (h *harness) mustPostTo(m *Machine, ev Event) {
 	h.t.Helper()
 	if err := h.postTo(m, ev); err != nil {
@@ -129,7 +97,6 @@ func (h *harness) mustPostTo(m *Machine, ev Event) {
 	}
 }
 
-// starts is how many processes the runtime was asked to start for token, spawned or resumed.
 func (h *harness) starts(token claim.Token) int {
 	h.t.Helper()
 	started := 0
@@ -150,7 +117,6 @@ func (h *harness) wantStarts(token claim.Token, want int) {
 	}
 }
 
-// wantWakeLine is the one line a wake writes as it runs (wakeRan), for this claim and no other.
 func (h *harness) wantWakeLine(token claim.Token, fields ...string) string {
 	h.t.Helper()
 	lines := h.logs.lines(append([]string{"supervise: wake ran", "claim=" + string(token)}, fields...)...)
@@ -161,10 +127,6 @@ func (h *harness) wantWakeLine(token claim.Token, fields ...string) string {
 	return lines[0]
 }
 
-// wantWaitingWake is the wake the machine holds, of the kind given (WakeWaiting). A test of what
-// reaches a claim during its wait reads the moment here and reads it again after, because a wake
-// charged a second time is a fresh token at the back of the queue rather than the turn this claim
-// already holds (reserveWake, wantWakeDueAt).
 func (h *harness) wantWaitingWake(kind WakeKind) WakeWaiting {
 	h.t.Helper()
 	held := h.m.View().WakeWaiting
@@ -174,7 +136,6 @@ func (h *harness) wantWaitingWake(kind WakeKind) WakeWaiting {
 	return *held
 }
 
-// wantWakeDueAt is the claim still holding the wake it held, at the moment it was given.
 func (h *harness) wantWakeDueAt(want WakeWaiting) {
 	h.t.Helper()
 	if held := h.m.View().WakeWaiting; held == nil || *held != want {
@@ -513,8 +474,7 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// fresh is whether the store takes a mark of its own after the retry brought the claim back.
+		name  string
 		fresh bool
 		queue string
 	}{
@@ -526,7 +486,6 @@ func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
 			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
 			h.must(RequestSpawn{Claim: h.token})
-			// The daemon's write of the mark commits; the event it posts waits behind the retirement.
 			late := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-50*time.Minute))}
 			if late.At.IsZero() {
 				t.Fatal("fixture: the store took no mark of the suspended claim")
@@ -620,7 +579,7 @@ func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	h.must(RequestSpawn{Claim: h.token}) // Spend the burst.
+	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
 		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
@@ -955,8 +914,6 @@ func TestOnlyTheOperatorsResumeAndRetryAreLetPastThePacing(t *testing.T) {
 				c.Failure = "launch failures ran out"
 			}
 			second := h.machineFor(c)
-			// The harness's own claim takes the one token of the burst, so a paced wake behind it
-			// waits an interval and the part the jitter draws.
 			h.must(RequestSpawn{Claim: h.token})
 
 			h.mustPostTo(second, tc.ask)
@@ -1069,16 +1026,10 @@ func TestTheControllersClaimLaunchesAtOnce(t *testing.T) {
 	h.wantWakeLine(token, "kind=launch", "waited=false", "paced=false")
 }
 
-// waveToken is the token of the nth claim of a wave: a daemon that must wake forty claims at
-// once is what the pacing exists for, and each of them is a claim of its own.
 func waveToken(n int) claim.Token {
 	return claim.Token(fmt.Sprintf("legion-LEGION-209-worker-%02d", n))
 }
 
-// stalePluginClaim is c as a live worker of an earlier release, which is what a plugin wave finds:
-// ready, recording the process the stale-plugin lane decides and the session a relaunch resumes,
-// at the plugin contract its registration declared. The session is the claim's own (wakeClaim's),
-// since a resume of another claim's session is refused (holdRecorded).
 func stalePluginClaim(c Claim, contract int) Claim {
 	c.State = StateReady
 	c.Generation = 1
@@ -1297,7 +1248,6 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
-	// The walk to idle delivers a phase task and works it, so one prompt is already sent.
 	sent := len(h.prompts())
 	h.m.deps.PluginContract = PodUpdateContract + 1
 
@@ -1330,9 +1280,6 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 
 	h.relaunched()
 
-	// The stale process left no report the daemon took (a stale plugin's report is refused), so
-	// its let-go at the launch's turn recorded its background work as unknown, and the task
-	// carries that sentence in front of it (dispatch://INFRA-3276 R3).
 	ended := h.claim().EndedWork
 	if ended.Cause != endStalePlugin || !ended.Tells() {
 		t.Fatalf("the launch's turn recorded %+v, want an untold end of the stale plugin's process", ended)
@@ -1416,9 +1363,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 
-	// The launch parks over the process the agent is on, and that process takes a turn on the
-	// task it was already handed: the turn starts inside the wait and ends inside it, with Oh
-	// My Pi's result for the prompt still to come.
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
@@ -1465,13 +1409,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 
-	// The agent acknowledges a task, the sweep finds the claim's plugin stale and raises the
-	// relaunch, and that launch waits its turn over the process the agent is on. The turn of the
-	// task starts and ends inside the wait, with Oh My Pi's result still to come, so the launch's
-	// turn finds a confirmed task to take back. The daemon's contract moves between the task and
-	// the sweep, as it does in life: a task handed to a claim already stale is held rather than
-	// sent, since every `legion` call of that process is refused (sendPending's
-	// staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
@@ -1496,9 +1433,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 			got.PluginRelaunchFor)
 	}
 
-	// The agent of the process that was never replaced registers again, on the contract it is
-	// still running: the first stale registration this claim has had relaunched, so it is
-	// relaunched for free and refused as every stale registration is.
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
@@ -1508,7 +1442,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{})
 
-	// That relaunch waits its turn like the first, and marks the claim where it runs.
 	again := h.wantWaitingWake(WakeLaunch)
 	h.advance(again.At.Sub(h.clock.Now()))
 
@@ -1586,7 +1519,6 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.mustPostTo(behind, RequestSpawn{Claim: secondToken})
 
-	// The shim's connection closes behind the process the sweep found gone.
 	h.must(StreamClosed{Claim: h.token})
 
 	h.wantCalls("Probe", 0)
@@ -1624,16 +1556,10 @@ func TestTheBootIntervalOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t *testing
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateShimConnected)
 
-	// The shim said hello and the pod then went: the boot interval is armed from the launch, so
-	// what is left of it when the sweep reports the death is less than the wait the queue gives
-	// the relaunch. The queue is what makes that wait: the burst the limiter saved over the boot
-	// interval goes to a claim of the wave, so the relaunch waits a turn.
 	h.advance(testBoot - wakeInterval)
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 
-	// A claim whose agent never reported ready holds no task, so its death charges the launch
-	// alone and no death with work outstanding (chargeDeath).
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.wantCalls("Probe", 0)
@@ -1641,7 +1567,6 @@ func TestTheBootIntervalOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t *testing
 		t.Fatal("the boot interval of the dead process is armed, want the park to have disarmed it with the process's other timers")
 	}
 
-	// The process really is gone, so that is what the runtime answers anything that probes it.
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	h.advance(wakeInterval + wakePart/2)
 
@@ -1678,9 +1603,6 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateRegistered)
 
-	// The agent registered and never said it was ready; its deadline has nearly run out when the
-	// sweep finds the process gone, and a claim of the wave takes the burst the limiter saved
-	// meanwhile, so the relaunch waits a turn.
 	h.advance(deadline - wakeInterval)
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
@@ -1692,7 +1614,6 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 		t.Fatal("the registration deadline of the dead process is armed, want the park to have disarmed it with the process's other timers")
 	}
 
-	// The process really is gone, so that is what the runtime answers anything that probes it.
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	h.advance(wakeInterval + wakePart/2)
 
@@ -1779,8 +1700,6 @@ func TestARestartChargesADeathWhoseRelaunchWaitedNoSecondLaunchFailure(t *testin
 			}
 
 			h.restart()
-			// The restarted daemon's pacer is fresh, so a launch takes its bucket's one turn first
-			// and the relaunch raised again waits, as it waited in the queue the old daemon held.
 			queueAhead(h, 1)
 			row.again(h, dead)
 
@@ -1804,8 +1723,6 @@ func TestTheBootsReplayRelaunchesARecordedDeathInEveryStateItCanBeStoredIn(t *te
 			h.observe(runtime.Gone)
 			h.wantWaitingWake(WakeLaunch)
 			h.restart()
-			// The restarted daemon's pacer is fresh, so a launch takes its bucket's one turn first
-			// and the replay's relaunch waits, as it waited in the queue the old daemon held.
 			queueAhead(h, 1)
 			if restored := h.claim(); restored.State != state || !restored.DeathCharged || restored.Locator == nil {
 				t.Fatalf("the restored claim is %s, DeathCharged %v, recording %+v; want %s over its dead process with the death charged",
@@ -1899,11 +1816,8 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 	}
 	h.restart()
 	read := h.claim().Generation
-	// The sweep's report of the first death raises its relaunch, which runs at once.
 	h.must(first)
 	h.wantStarts(h.token, 2)
-	// That process dies too, and the lifecycle refuses its relaunch, so the claim stands charged
-	// over its dead process at the later generation with no launch raised.
 	h.m.deps.Store = refusing
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
 		t.Fatal("the relaunch the second death raised was taken, want the lifecycle recheck's refusal of it")
@@ -1918,9 +1832,6 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 	h.wantStarts(h.token, 2)
 }
 
-// firstAhead joins n places in pacer's first queue, none bound to a machine: the places the boot's
-// pass takes for the other charged deaths it relaunches, which wait in the first queue ahead of
-// whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
 		pacer.Join(wakepace.First)
@@ -1948,8 +1859,6 @@ func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *te
 	h.observe(runtime.Gone)
 	h.restart()
 	pacer := h.deps.WakePace.Pacer
-	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
-	// wait.
 	queueAhead(h, 1)
 	boot := pacer.Join(wakepace.First)
 	firstAhead(pacer, 3)
@@ -1983,10 +1892,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		paused bool
-		// early is a carried place taken before the queue ahead of the report, which the pacer
-		// lets out at its join an interval before the report; otherwise the carried place is
-		// taken after the report, behind it.
-		early bool
+		early  bool
 	}{
 		{name: "a place behind the report's"},
 		{name: "a place let out an interval or more ago", early: true},
@@ -2061,8 +1967,6 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 	h.wantWaitingWake(WakeLaunch)
 	place := h.m.wake.place
 
-	// The connection closes behind the process the sweep found gone. The runtime would answer
-	// that it cannot say what became of the pod, which is the answer that arms the interval.
 	h.rt.ScriptProbe(fake.ProbeResult{Err: errors.New("the node the pod ran on is unreachable")})
 	h.must(StreamClosed{Claim: h.token})
 
@@ -2075,9 +1979,6 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 
 	h.wantCalls("Probe", 0)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-	// A turn of the wave ahead ran inside the probe interval, and its jitter moved the moment of
-	// every place behind it, so the wake is read by its place: the same one, never a second place
-	// at the back of the queue.
 	if h.m.wake == nil || h.m.wake.place != place {
 		t.Fatalf("the claim holds wake %+v, want the wake it held, at the same place: nothing it met took a second place", h.m.wake)
 	}
@@ -2089,10 +1990,6 @@ func TestTheProcessAWaitingLaunchReplacesIsNotProbedInsideTheWait(t *testing.T) 
 	h.wantStarts(h.token, 2)
 }
 
-// queueAhead puts n claims of a wave in the queue, each taking the turn it is given, so that the
-// next wake that joins the pacing's second queue waits n turns more than it would at the head of an
-// empty queue. That is what a restart or a plugin wave does to one claim's wait, and it is what
-// puts a timer of the process a launch waits over inside that wait.
 func queueAhead(h *harness, n int) {
 	h.t.Helper()
 	for i := range n {
@@ -2100,12 +1997,6 @@ func queueAhead(h *harness, n int) {
 	}
 }
 
-// advanceToTurn moves the clock until the wake m holds now runs, step by step to the moment the
-// pacer estimates for its place, read afresh each step. An estimate counts one interval for each
-// place ahead and none of the jitter their turns are still to draw (wakepace.Place.Estimate), so
-// it is never later than the let-out and moves the clock no further than it, and by the last step
-// the place is the head, whose estimate is its turn. A wake the run raises after it is left
-// waiting.
 func (h *harness) advanceToTurn(m *Machine) {
 	h.t.Helper()
 	m.mu.Lock()
@@ -2162,12 +2053,6 @@ func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing
 	}
 }
 
-// unansweredCheckLaunchStore is a store whose lifecycle recheck fails while failing is set, with
-// a failure that is not the tree's — the store did not answer — which is the refusal a launch's
-// turn can meet over a process the claim still records and the one that clears by itself
-// (relaunchRefused, which answers a reserved cleanup differently). A test sets it after the
-// launch it means to refuse has parked, since every launch checks the lifecycle before the gate
-// as well (launchAfter).
 type unansweredCheckLaunchStore struct {
 	*memStore
 	failing bool
@@ -2201,8 +2086,6 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The runtime reports the process at another address, which relaunches it; the launch waits
-	// its turn over the process it is to replace, and the park takes that process's timers.
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	for _, kind := range []TimerKind{TimerBoot, TimerRegistration} {
@@ -2229,8 +2112,6 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 		}
 	}
 
-	// The store answers again, and the agent of that process never registers: its deadline
-	// retires the process and relaunches, which is the whole of what still watches the claim.
 	store.failing = false
 	h.advance(deadline)
 
@@ -2255,11 +2136,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
-	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
-	// over the process the agent is on. The contract moves between the two, as it does in life:
-	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
-	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2283,7 +2159,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 		t.Fatal("the acknowledged prompt the refusal kept waits for its turn on nothing, want the bound armed again")
 	}
 
-	// No turn starts within it, so the task goes back to waiting and the prompt is charged.
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
@@ -2292,15 +2167,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	}
 }
 
-// workingOverTheProcessItsRefusedRelaunchKept is the claim both tests below read: one working
-// for a turn whose process the runtime found gone, whose relaunch the pacing parked, and whose
-// turn the store could not answer the lifecycle recheck of (unansweredCheckLaunchStore). The
-// refusal keeps the dead process and the wake is spent, so the claim stands stored working
-// over a process nothing is replacing, and what the runtime last reported of that process is
-// the one fact that tells it from a claim in a turn (Claim.ProcessGone, reportedProcess).
-//
-// The store answers again before it returns, so what each path below does to that fact is the
-// path's own and not a second refusal's.
 func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := pacedHarness(t, wakeRate)
@@ -2369,14 +2235,10 @@ func TestWhatTheRuntimeLastReportedOfTheKeptProcessGoesWithEveryPathThatChangesI
 	t.Parallel()
 	for _, path := range []struct {
 		name string
-		// run takes the refused claim to the path's end, and want is what the claim reports of
-		// its process there.
 		run  func(t *testing.T, h *harness, dead runtime.Locator)
 		want bool
 	}{
 		{"the relaunch the next report of the process raises", func(t *testing.T, h *harness, _ runtime.Locator) {
-			// The sweep reports the dead process again, which raises the relaunch the refusal
-			// left owing; its turn starts the process that replaces it (letGo, launchNow).
 			h.observe(runtime.Gone)
 			waiting := h.wantWaitingWake(WakeLaunch)
 			h.advance(waiting.At.Sub(h.clock.Now()))
@@ -2386,10 +2248,6 @@ func TestWhatTheRuntimeLastReportedOfTheKeptProcessGoesWithEveryPathThatChangesI
 			h.observe(runtime.Alive)
 		}, false},
 		{"a report that finds it at a stale address", func(t *testing.T, h *harness, dead runtime.Locator) {
-			// The process is running, holding an address a process launched now is not handed,
-			// so the claim is relaunched over a live process and that launch waits its turn
-			// (repoint, reserveWake). Nothing let the process go, so the record is the report's
-			// own doing.
 			h.observe(runtime.StaleAddress)
 			h.wantWaitingWake(WakeLaunch)
 			if got := h.claim().Locator; got == nil || *got != dead {
@@ -2433,16 +2291,12 @@ func TestADeathReportedWhileALaunchWaitsItsTurnIsRecordedForTheClaimItMayLeave(t
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The process is alive at a stale address, so its relaunch is raised over a live process
-	// and parked, and the verdict clears the record (repoint, reportedProcess).
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	if h.claim().ProcessGone {
 		t.Fatal("the claim reports its process gone after a verdict that found it alive at a stale address")
 	}
 
-	// The process dies under the park. Nothing is acted on — the launch's turn replaces that
-	// process either way — and what the claim records of it is this verdict.
 	h.observe(runtime.Gone)
 
 	if !h.claim().ProcessGone {
@@ -2452,9 +2306,6 @@ func TestADeathReportedWhileALaunchWaitsItsTurnIsRecordedForTheClaimItMayLeave(t
 		t.Fatalf("the claim's waiting wake is %+v, want the parked relaunch the death did not touch", got)
 	}
 
-	// The park's turn comes and the store cannot answer its lifecycle recheck, so the relaunch
-	// is refused and the claim keeps the dead process with no launch coming for it (runWake,
-	// relaunchRefused).
 	store.failing = true
 	h.advance(waiting.At.Sub(h.clock.Now()))
 	store.failing = false
@@ -2487,9 +2338,6 @@ func TestARefusalOutsideAWakeArmsNoTimerTheFenceHasFired(t *testing.T) {
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
 
-	// The pod went while the agent was booting, so that is what the runtime answers the probe
-	// the boot interval makes, and the relaunch the death raises meets a store that cannot
-	// answer its lifecycle check.
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone}, fake.ProbeResult{Kind: runtime.Gone})
 	h.advance(testBoot)
 
@@ -2550,9 +2398,6 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 		t.Fatalf("the claim is marked for %d after its relaunch was refused, want 0: that relaunch started no process", got.PluginRelaunchFor)
 	}
 
-	// The agent of the process that was never replaced registers again, on the contract it is
-	// still running. It is the first stale registration this claim has had relaunched, so it is
-	// relaunched and charged nothing, and refused as every stale registration is.
 	store.failing = false
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
@@ -2563,8 +2408,6 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 	}
 	h.wantBudgets(Budgets{})
 
-	// That relaunch is paced like any other, so it waits its turn over the process it replaces
-	// and runs there, this time with nothing refusing it.
 	again := h.wantWaitingWake(WakeLaunch)
 	h.advance(again.At.Sub(h.clock.Now()))
 
@@ -2597,8 +2440,6 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The first stale registration of this claim: relaunched for free, and marked for the
-	// contract that relaunch is made for. Its turn replaces the process.
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.advance(waiting.At.Sub(h.clock.Now()))
@@ -2609,9 +2450,6 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 		t.Fatalf("the claim after the relaunch that ran is marked for %d, want 25", got.PluginRelaunchFor)
 	}
 
-	// The process that relaunch started speaks the old contract too — the plugin it was put on
-	// is itself behind this daemon — and registers while the store cannot answer the lifecycle
-	// check, so the charged relaunch it asks for is refused.
 	h.connect()
 	store.failing = true
 	staleRegister := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
@@ -2627,8 +2465,6 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 			got.PluginRelaunchFor)
 	}
 
-	// The store answers again and the same process registers again, still on the old contract.
-	// It is the second stale registration in a row of a relaunch that did run, so it is charged.
 	store.failing = false
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
@@ -2712,9 +2548,6 @@ func TestAnOperatorsDeliveryNeverWaitsForATurn(t *testing.T) {
 		}
 	}
 
-	// The queue behind them is untouched by the deliveries' launches: the burst let one wake out,
-	// and the rule's resume took the place behind it, which its delivery then gave up, so the
-	// claim raised after the two deliveries takes the turn that place would have taken.
 	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
@@ -2757,7 +2590,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 			got.State, got.Locator, StateReady)
 	}
 
-	// The task arrives part of the way into the wait, as a person's does.
 	h.advance(wakePart)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 
@@ -2783,8 +2615,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 		t.Fatalf("the prompts are %+v, want the operator's task at the process the launch started", sent)
 	}
 
-	// The launch took no turn of the pacing, so the claim behind takes the turn its place would
-	// have taken.
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
@@ -2838,8 +2668,6 @@ func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
 		t.Fatalf("the pending task is %+v, want the one the death took back, %+v: the refused task queued nothing", p, took)
 	}
 
-	// The sweep's next pass reports the same death again, and the wake still waiting over that
-	// process is what answers it: one death, charged once.
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
@@ -2878,8 +2706,6 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	replaced := h.locator()
 
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-	// The session reports at the turn's end that nothing of its own runs, as Oh My Pi's does, so
-	// the replacement below ends no work and the operator's task goes as it was given (recordEnd).
 	h.reportActivity()
 	owed := h.pending()
 	if !h.m.replaceable(&owed) {
@@ -2889,7 +2715,6 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	h.observe(runtime.StaleAddress)
 	h.wantWaitingWake(WakeLaunch)
 
-	// The task arrives part of the way into the wait, as a person's does.
 	h.advance(wakePart)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 
@@ -2910,8 +2735,6 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
-	// Only the owed task was ever prompted; the operator's goes at the ready of the process this
-	// launch started.
 	h.wantPrompts(1)
 	h.relaunched()
 
@@ -3003,8 +2826,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 		}
 	}
 
-	// The agent of that process never registers either: its deadline retires it and relaunches,
-	// where a claim left parked over a process nothing watches would stand there for ever.
 	h.advance(deadline)
 
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -3025,8 +2846,6 @@ func TestAnOperatorsDeliveryOverAHeldSuspensionLeavesTheLaunchParked(t *testing.
 	const task = "look at the production check"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
-	// A turn of the agent's own, on no task of the claim's: the claim is working with its
-	// delivery slot free, which is the one working claim an operator's task is queued on.
 	h.must(StreamTurnStart{Claim: h.token})
 
 	h.observe(runtime.StaleAddress)
@@ -3108,8 +2927,6 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 			got.State, got.PluginRelaunchFor, StateReady)
 	}
 
-	// The shim reconnects inside the wait and the agent registers again, on the plugin contract
-	// the process it is still running speaks.
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
@@ -3169,8 +2986,6 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 			stored.PluginRelaunchFor)
 	}
 
-	// The process that relaunch started speaks the old contract too — the plugin it was put on
-	// is itself behind this daemon — so its registration is the second stale one in a row.
 	h.connect()
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
@@ -3205,9 +3020,6 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
 
-	// The operator's suspend arrives in a turn and is held for that turn's end, and the stop the
-	// end runs is refused by the runtime, so the hold stands over a claim that still records its
-	// process (holdSuspension, suspendHeld).
 	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !suspensionHeld(err) {
 		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
 	}
@@ -3219,8 +3031,6 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 		t.Fatal("the suspension is no longer held; this test needs one held over a live process")
 	}
 
-	// The sweep finds the claim's plugin stale. The relaunch ends the held suspension rather
-	// than launching, and the write of that suspension fails.
 	h.store.fail("PutClaim", errBoom)
 	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); !errors.Is(err, errBoom) {
 		t.Fatalf("the stale-plugin relaunch whose suspension could not be written = %v, want the store's refusal", err)
@@ -3237,5 +3047,4 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
-// suspendHeld is whether err is the answer a suspension held for later gives its caller.
 func suspensionHeld(err error) bool { return errors.Is(err, ErrSuspendHeld) }

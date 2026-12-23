@@ -23,8 +23,6 @@ func runFixtureTx(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// openRun mints a stored reference, ends that row immediately, and returns an in-memory open
-// run worked by role for pure readers. Its stored row is not an OpenRuns answer.
 func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, token claim.Token) Run {
 	t.Helper()
 	run := start(t, tx, issue, StepPlace{Task: "t", Kind: PlaceStep, Place: place}, token, planGivenAt)
@@ -70,8 +68,6 @@ func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	}
 }
 
-// entryRun mints and ends a stored run, then returns an in-memory ended run with the requested
-// role and entry for pure readers. The stored row does not hold that entry.
 func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, entry int64) Run {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -181,11 +177,6 @@ func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
 	}
 }
 
-// phaseRowsStore is a Store whose Phases answers rows for every issue, whose EntryRuns answers runs
-// and whose MergePullRequestRow and MergeRunPullRequestRow answer no pull request, so a reader of an
-// issue's phases rows can be handed several rows of one role in any order, with the runs whose
-// starts raised its entries.
-// Every other method is the embedded store's, nil here: a reader that calls one fails the test.
 type phaseRowsStore struct {
 	Store
 	rows []PhaseRow

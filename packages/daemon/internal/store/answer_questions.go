@@ -250,7 +250,6 @@ func AnswerToolCallArgsTx(ctx context.Context, tx pgx.Tx, questions []string) (m
 
 const toolCallColumns = `question, seq, tool, args, app, owner, started_at, result, exit, finished_at`
 
-// scanToolCalls is rows of toolCallColumns, which it closes.
 func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
 	defer rows.Close()
 	var calls []AnswerToolCall
@@ -299,7 +298,6 @@ func (s *Store) AddAnswerSpend(ctx context.Context, project string, at time.Time
 	return nil
 }
 
-// utcDay is at's UTC calendar day, as a date column takes it.
 func utcDay(at time.Time) time.Time {
 	y, m, d := at.UTC().Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
@@ -327,7 +325,6 @@ type PassedQuestion struct {
 // first and at most limit of them, read through tx: each question with a QuestionPassedSource mark,
 // at the mark's time. It reads the columns PassedQuestion holds and no other: never the reply.
 func (s *Store) PassedQuestionsTx(ctx context.Context, tx pgx.Tx, project string, since time.Time, limit int) ([]PassedQuestion, error) {
-	// No column of processed_events shares a name with one of answer_questions.
 	rows, err := tx.Query(ctx, `select id, issue, role, session, handoff, pass_reason, processed_at
 		from answer_questions join processed_events on source = $1 and event_id = id
 		where project = $2 and processed_at >= $3
@@ -353,8 +350,6 @@ func (s *Store) PassedQuestionsTx(ctx context.Context, tx pgx.Tx, project string
 	return passed, nil
 }
 
-// scanQuestions reads each row's questionColumns, and, where inserted is not nil, the column after
-// them into inserted.
 func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 	defer rows.Close()
 	var found []AnswerQuestion

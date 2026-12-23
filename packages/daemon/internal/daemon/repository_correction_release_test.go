@@ -1,14 +1,5 @@
 package daemon
 
-// The window between a correction and the pod it replaces: Dispatch moved the
-// issue to another repository and the daemon's record followed it
-// (record.Store.CorrectIssueRepository), while the pod still running is a clone of the
-// repository the issue has left. The update round that replaces that pod opens on a later sweep
-// (supervision.reconcilePodUpdates), so there is a window in which the record and the pod name
-// two repositories, and this test forces a release into it. The idle rule holds such a pod
-// rather than releasing it (workflow.IdleHoldRepository): the pod is the update round's to
-// replace.
-
 import (
 	"context"
 	"testing"
@@ -18,26 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// correctedRepo is the repository Dispatch moved the rig's issue to, and correctedBranch its
-// default branch, which the pod the update round builds to replace the held one is built from.
-// The rig's issue starts on acme/widgets (newIdleRig), which is what its pod was built from.
 const (
 	correctedRepo   = "zeta/tools"
 	correctedBranch = "main"
 )
 
-// podBuiltFrom scripts the repository the issue's pod was built from, as the Kubernetes runtime
-// answers it from the pod's own workspace fetch (runtime.Runtime.PodRepository): one repository
-// for the whole issue, since every role of it runs in that one pod and works the one workspace
-// the fetch cloned.
 func (r *idleRig) podBuiltFrom(repo string) {
 	r.rt.ScriptPodRepository(r.token, repo)
 }
 
-// corrects moves the issue's record onto repo, as the workflow's own pass does when Dispatch
-// names another repository for the issue (workflow.(*Engine).ApplyRepositoryChange). Nothing of
-// the pod changes: the clone, the branch and the gh owner directories on its disk are still the
-// repository the issue has left, until an update round replaces it.
 func (r *idleRig) corrects(t *testing.T, repo, branch string) {
 	t.Helper()
 	correctRecord(t, r.pool, r.issues, r.issue.Key, repo, branch, time.Now().UTC())
@@ -60,8 +40,6 @@ func TestRepositoryCorrectionHoldsTheIdlePodUntilTheRoundReplacesIt(t *testing.T
 	}
 	rig.corrects(t, correctedRepo, correctedBranch)
 
-	// What the pass queued, not every row of the issue: the seeded idle implementer's own write
-	// queued its role-holder publication before any pass (queuedBy says why).
 	queued := rig.queuedBy(t, func() { rig.w.releaseIdlePod(ctx, rig.issue.Key) })
 
 	if rig.marked(t) {
@@ -74,8 +52,6 @@ func TestRepositoryCorrectionHoldsTheIdlePodUntilTheRoundReplacesIt(t *testing.T
 	if len(records.Holds) != 1 || records.Holds[0].Reason != workflow.IdleHoldRepository.String() {
 		t.Fatalf("holds = %+v, want the one %s", records.Holds, workflow.IdleHoldRepository)
 	}
-	// Nothing of the pod was touched: no workspace was read through it, no Sandbox was suspended,
-	// and the role that was idle in it is still idle in it.
 	rig.drain(t)
 	if read, suspended := rig.rt.reads(); len(read) != 0 || suspended != 0 {
 		t.Fatalf("workspace reads = %v and Sandbox teardowns = %d, want none of a pod the rule held", read, suspended)

@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// planEarlierGiversVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const planEarlierGiversVersion = 20261124033010
 
 // 20261124033010 adds issue_plans.earlier_givers, each owner that gave a version before the one it
@@ -27,7 +25,6 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, planEarlierGiversVersion-1)
 
-	// A version as a release before this migration writes it: its seven columns, named.
 	const before = `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, 1, 1, 'owner', '6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80', 'legion-legion-legion-208-architect', now())`
 	if _, err := store.Pool().Exec(ctx, before, "LEGION-501"); err != nil {
@@ -54,7 +51,6 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 	if got := read("LEGION-501"); len(got) != 0 {
 		t.Errorf("the version written before the migration reads earlier givers %q, want none: the migration back-fills nothing", got)
 	}
-	// The write of a release before this migration still succeeds over the new column.
 	if _, err := store.Pool().Exec(ctx, before, "LEGION-502"); err != nil {
 		t.Fatalf("the earlier release's write of a version after the migration: %v", err)
 	}
@@ -95,9 +91,6 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
 	plans := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	for _, project := range []string{"LEGION", "OTHER"} {
-		// plan_roles holds a foreign key on issue_plans, so the drop of issue_plans is refused while
-		// the table stands: each project's rollback runs the way back of plan_roles first, as that
-		// migration's header says. Its transaction runs again with no error.
 		runPlanRolesWayBack(t, store)
 		for _, block := range []struct{ name, sql string }{
 			{"the way back of the givers of a plan version", givers},

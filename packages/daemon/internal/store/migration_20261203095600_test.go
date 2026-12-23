@@ -7,26 +7,16 @@ import (
 	"testing"
 )
 
-// joinReportsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const joinReportsVersion = 20261203095600
 
-// joinReportsRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const joinReportsRelease = "the release that keeps the reports of the steps that run together"
 
-// planTaskBelow is the write of task $1 of the test's plan at generation 1 in the columns of
-// plan_tasks the release before names and no other: a task running at its step $2.
 const planTaskBelow = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass)
 	values ('LEGION-208', 1, $1, 1, 'Test and review the widget.', 'running', 'step', $2, 0)`
 
-// planTasksStand is each task of the plan, as text in task order, by the columns below this
-// migration: its state and its place.
 const planTasksStand = `select task || ' ' || state || ' ' || running_kind || ' ' || position::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// planTasksJoin is what each task of the plan keeps of the reports of the join at its place, as
-// text in task order: the places whose report the join took, and the step a failed report named.
 const planTasksJoin = `select task || ' reported ' || join_reported::text || ' returns to ' || join_return_to::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
@@ -130,8 +120,6 @@ func TestMigrationJoinReports(t *testing.T) {
 		t.Fatalf("the tasks after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the columns again: %v", err)
 	}

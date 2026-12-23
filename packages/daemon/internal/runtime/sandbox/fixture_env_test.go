@@ -38,13 +38,7 @@ func TestFixtureCommandsIgnoreAPlantedRepository(t *testing.T) {
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The planting target is made by a command that already has a clean environment, so what the
-	// test measures is what the rig's commands do, never what made the target.
 	fixturegit.Isolated(t, home).Run(dir, append([]string{realGit}, fixturegit.InitWorkTree(target, "")[1:]...)...)
-	// Everything a pod's environment carries that would move a git away from the directory it runs
-	// in: the repository and working tree themselves, and a command-scope credential helper. The
-	// plant goes on after newSetupRig below, which sets GIT_CONFIG_COUNT to 0 for its own purposes
-	// and would leave the block dead; t.Setenv restores each when the test ends.
 	plant := func() {
 		t.Helper()
 		t.Setenv("GIT_DIR", filepath.Join(target, ".git"))
@@ -54,9 +48,6 @@ func TestFixtureCommandsIgnoreAPlantedRepository(t *testing.T) {
 		t.Setenv("GIT_CONFIG_VALUE_0", "!planted-credential-helper")
 	}
 
-	// The target's fingerprint is the three things a stray git would change: its configuration, its
-	// refs and the files of it. Each reading command is isolated too, so the reading never writes
-	// and never follows the plant somewhere else.
 	fingerprint := func() map[string]string {
 		t.Helper()
 		env := fixtureenv.Isolated(home)
@@ -104,9 +95,6 @@ func TestFixtureCommandsIgnoreAPlantedRepository(t *testing.T) {
 			t.Errorf("the rig wrote into the planted repository: its %s is now\n%s\nwant the one it had before the rig ran\n%s", name, got, want)
 		}
 	}
-	// The other half of the proof: the rig's work has to have landed somewhere, and that somewhere is
-	// the rig's own clone. A fixture that followed the plant leaves this clone without a repository
-	// at all, since its `git init` reinitialised the planted one instead.
 	if _, err := os.Stat(filepath.Join(clone, ".git")); err != nil {
 		t.Fatalf("the rig's clone holds no repository of its own: %v", err)
 	}

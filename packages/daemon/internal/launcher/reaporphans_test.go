@@ -60,8 +60,6 @@ func TestOnlyTheSingleRoleShimIsToldToReapOrphans(t *testing.T) {
 			_ = process.status.Close()
 			_ = process.write.Close()
 		})
-		// The control: what this reads is role-init's command, which carries the shim's argv
-		// whole at its end, so a flag added to it would be read here.
 		if args := process.cmd.Args; len(args) < len(shim) || !slices.Equal(args[len(args)-len(shim):], shim) {
 			t.Fatalf("role-init's command %q does not end with the shim's argv %q", args, shim)
 		}

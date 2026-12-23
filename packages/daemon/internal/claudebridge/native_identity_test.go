@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// recordedInput is the input UUID of the recorded lines below (stop-310/stdout.jsonl), which
-// identityLine replaces with the UUID the bridge wrote.
 const recordedInput = "0547e889-7355-4a40-ac5b-51e618223ee9"
 
 const backgroundFailure = `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"errors":["background-provider-failure"],"user_message_uuids":["background-input"]}`
@@ -86,7 +84,6 @@ func identityPending(t *testing.T, ch <-chan InboxAnswer) {
 	}
 }
 
-// identityReports points b's turn reports at a stub daemon and returns what it receives.
 func identityReports(t *testing.T, b *bridge) <-chan claim.TurnOutcomeRequest {
 	t.Helper()
 	reports := make(chan claim.TurnOutcomeRequest, 4)
@@ -115,7 +112,6 @@ func identityReport(t *testing.T, reports <-chan claim.TurnOutcomeRequest) claim
 	}
 }
 
-// identityFrames is every frame b wrote for the shim.
 func identityFrames(t *testing.T, b *bridge) []map[string]any {
 	t.Helper()
 	var frames []map[string]any

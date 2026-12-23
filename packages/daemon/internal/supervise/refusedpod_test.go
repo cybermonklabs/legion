@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The pods these tests start processes in and refuse launches for: the pod a refusal names, and
-// two others, the one that replaced it and one more.
 const (
 	refusedPod  = "0d4e7a1c-5b38-4f62-9c07-3e1a8b5d2f94"
 	replacedPod = "8f2c6b0e-1d47-4a93-b5e8-7c0a2d9f3e61"
 	anotherPod  = "5a9e3c1d-7f02-4b68-8d4c-2e6f0b1a9c37"
 )
 
-// refusedFor is the runtime's refusal of a launch into pod for want of its update round
-// (runtime.AwaitingPodRound), naming that pod.
 func refusedFor(pod string) func(context.Context) error {
 	return func(context.Context) error {
 		return fmt.Errorf("launch %s: %w", testToken, &runtime.AwaitingPodRound{Pod: podProcess(pod, 1),
@@ -29,10 +25,6 @@ func refusedFor(pod string) func(context.Context) error {
 	}
 }
 
-// wantRegistered holds the set of pods an agent of the claim registered a session in
-// (Claim.RegisteredPods) to want, as Claim, View and the accessor the daemon's sweep reads
-// (Machine.RegisteredPods) each report it, and holds the store to none of it: the set is memory
-// only.
 func (h *harness) wantRegistered(want RegisteredPods, when string) {
 	h.t.Helper()
 	for name, got := range map[string]RegisteredPods{

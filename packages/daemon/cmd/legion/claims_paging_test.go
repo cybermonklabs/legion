@@ -16,17 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// pagedClaims is the operator list the paging tests serve: three claims in token order, the two
-// failed ones on the first page and on the second, and the sweep's record.
 var pagedClaims = []api.OperatorClaim{
 	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: "ready", Generation: 1},
 	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: "failed", Generation: 1},
 	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: "failed", Generation: 1},
 }
 
-// listDaemon serves the operator list of claims: in pages of two with next where paged, else, as a
-// daemon before pages does, every claim to every request whatever it asks. It answers a retry with
-// the claim it names, and records each request as `<method> <path>?<query>`.
 func listDaemon(t *testing.T, paged bool, claims []api.OperatorClaim) (port string, requests func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -84,7 +79,6 @@ func listDaemon(t *testing.T, paged bool, claims []api.OperatorClaim) (port stri
 	return parsed.Port(), func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(seen) }
 }
 
-// claimsAgainst runs `legion claims <sub>` against the daemon on port with the operator's bearer.
 func claimsAgainst(t *testing.T, port, sub string, extra ...string) (int, string, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
@@ -147,8 +141,7 @@ func TestClaimsListJSONWritesWhatTheDaemonServed(t *testing.T) {
 		`"next":"` + architect + `"}` + "\n"
 	secondPage := `{"claims":[{"token":"` + implementer + `","shiny":2}],"pod_update_rounds":{"swept":false,"later":"second"}}` + "\n"
 	for _, testCase := range []struct {
-		name string
-		// pages is each page the daemon serves, by the `after` that asks for it.
+		name  string
 		pages map[string]string
 		want  string
 	}{

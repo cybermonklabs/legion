@@ -90,22 +90,12 @@ import (
 )
 
 const (
-	// retroWait bounds each wait for something the daemon must do: long enough for a loaded
-	// runner, short enough that the proof against main, where none of the retros come, ends in
-	// minutes, each step failing at the assertion that its retro task came.
-	retroWait = 20 * time.Second
-	// retroPoll is how often a wait asks its question.
-	retroPoll = 50 * time.Millisecond
-	// retroCap is the admission cap: a slot for each of the four roots and for every child that
-	// runs at once.
-	retroCap = 12
-	// retroLinger is the linger every root's park or close begins, the project's default: long
-	// enough that T's and R2's lingers outlast the proof, and R3's and R4's are brought forward by
-	// hand.
+	retroWait   = 20 * time.Second
+	retroPoll   = 50 * time.Millisecond
+	retroCap    = 12
 	retroLinger = 72 * time.Hour
 )
 
-// Clauses checked by the retro-after-close cases.
 const (
 	retroNowhereClause = "the retro moves it nowhere"
 	retroSkillClause   = "steps that move work back do not apply"
@@ -113,52 +103,32 @@ const (
 	retroPendingClause = "another open child of the same parent carries is pending and goes to no one"
 )
 
-// retroArchitectWakeOpening is the opening of the daemon's wake task to the root architect of a
-// tree that left the workflow (workflow's retroArchitectWakeTask).
 const retroArchitectWakeOpening = "Your tree left the workflow, and the daemon stopped your session with it. A retro Legion runs after the close of an issue ran in your tree within the last hour"
 
-// retroStepFailure is what a step's assertion ends the step with: the assertion that did not hold.
 type retroStepFailure struct{ at string }
 
-// retroLive is one run of the proof: the booted daemon, the four roots it runs, the processes the
-// driver plays for the claims, and the stand-ins each step reads the daemon's writes back from.
 type retroLive struct {
 	liveProof
-	rt       *fake.Runtime
-	built    *built
-	github   *stepRecordsGitHub
-	links    *linkedDispatch
-	listener *idleRigListener
-	natsURL  string
-	// tree is the test root T, whose children each step closes; r2 and r3 are the two more roots
-	// steps 12 and 13 park and close, and r4 the root whose child's retro step 23 leaves open past
-	// r4's linger. Each is seeded at admitted with its design gate approved, so the boot starts its
-	// first phase.
+	rt               *fake.Runtime
+	built            *built
+	github           *stepRecordsGitHub
+	links            *linkedDispatch
+	listener         *idleRigListener
+	natsURL          string
 	tree, r2, r3, r4 string
 	root             *retroAgent
-	// seq is the Dispatch sequence the next envelope the driver publishes carries; number is the
-	// next pull request number; issues numbers the issues the steps make.
-	mu     sync.Mutex
-	seq    int64
-	number int
-	issues int
-	// agents is the process of each claim the driver plays now, and registrations counts every
-	// process it has played, so a mark says which came after it.
-	agents        map[claim.Token]*retroAgent
-	registrations int
-	// failed names each step that did not hold.
-	failed []string
-	// member is step 3's started child, closed by a person, whose retro agent leaves its retro
-	// unreported until step 10; memberAgent is that agent.
-	member      string
-	memberAgent *retroAgent
-	// child is step 1's child C, whose implementer pushed a head and which step 2 closes, and
-	// childArchitect is C's own architect, which step 1 registers and step 2's task must not name.
-	child          string
-	childArchitect *retroAgent
-	// lastMember is step 20's started child, closed by a person, whose retro after the close is left
-	// open past T's close, so that it is the last open retro of T's tree that step 21's todo ends.
-	lastMember string
+	mu               sync.Mutex
+	seq              int64
+	number           int
+	issues           int
+	agents           map[claim.Token]*retroAgent
+	registrations    int
+	failed           []string
+	member           string
+	memberAgent      *retroAgent
+	child            string
+	childArchitect   *retroAgent
+	lastMember       string
 }
 
 // TestTheRetroRunsAfterTheCloseLive drives the proof's steps against one booted daemon: steps 1 to 9,
@@ -197,10 +167,6 @@ func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	}
 }
 
-// newRetroLive boots the daemon over the script's broker with the four roots recorded, and
-// registers and readies the test root's architect. The Envoy listener starts first: it creates the
-// notification stream with its own subjects, which the daemon's consumers then bind, as a
-// deployment rolls them in.
 func newRetroLive(t *testing.T) *retroLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -250,10 +216,6 @@ func newRetroLive(t *testing.T) *retroLive {
 	return r
 }
 
-// seedRoot records key as the daemon holds a root the moment its architect's spec is approved: at
-// admitted, handed to Legion, its gate opened, its lifecycle under the workflow, and its
-// architect's claim a launch a previous daemon began and never recorded, which the boot relaunches.
-// The boot's admission pass then starts its first phase, which is the start of its run.
 func (r *retroLive) seedRoot(key, rank string) {
 	t := r.t
 	t.Helper()
@@ -286,9 +248,6 @@ func (r *retroLive) seedRoot(key, rank string) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// run is one step of the proof: it prints `== name`, then `ok name` or `FAIL name at <assertion>`.
-// The body runs on a goroutine of its own, so that an assertion that does not hold, or a helper
-// that stops the test's goroutine, ends this step alone.
 func (r *retroLive) run(name string, body func()) {
 	fmt.Printf("== %s\n", name)
 	started := time.Now()
@@ -322,12 +281,10 @@ func (r *retroLive) run(name string, body func()) {
 	}
 }
 
-// fail ends the step with the assertion that did not hold.
 func (r *retroLive) fail(format string, args ...any) {
 	panic(retroStepFailure{at: fmt.Sprintf(format, args...)})
 }
 
-// until waits up to bound for cond to hold, and ends the step with what it waited for otherwise.
 func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 	r.t.Helper()
 	if !testwait.Holds(bound, retroPoll, cond) {
@@ -335,16 +292,6 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 	}
 }
 
-// ---- the steps -----------------------------------------------------------------------------------
-
-// grandchild-closed (A1): T's architect releases child C and C's first phase starts; C's planner
-// runs C into implementing; C's architect files and releases grandchild G and G's first phase
-// starts; C's implementer pushes a head; C's architect writes done on G. A parent starts no phase
-// while a Dispatch child of it is open (main's awaiting_children, #4592): G's filing moves C, its
-// implementer in the middle of its phase, into awaiting_children, and the implementer pushes what
-// it has, as the move tells it to, and stops; G's close brings C back to implementing. G's retro
-// agent gets one task after the close, whose text holds each clause of R2 and names T's architect's
-// role topic, not C's; the retro completes with a plan rating; G's status stays done.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
@@ -373,18 +320,12 @@ func (r *retroLive) grandchildClosed() {
 	r.note("read back: one retro task went to %s (the implementer of %s, %s) after the close: %s", agent.token, g, r.launchKind(agent.token), firstLine(task.Message))
 	r.completesRetro(g, agent, mark, 4)
 	r.requireStatusStays(g, "done", mark)
-	// With no open child left, C goes back to implementing, and its implementer takes the task the
-	// return gives it, so the close of step 2 finds it idle.
 	r.waitPhase(c, phase.Implementing)
 	implementer.next()
 	implementer.endTurn()
 	r.note("read back: with %s closed, %s came back to implementing and its implementer took the task of the return", g, c)
 }
 
-// child-closed (A1): T's architect writes done on C, whose implementer pushed a head. The same as
-// the grandchild's: one task, whose text holds each clause of R2 and names T's architect's role
-// topic, not that of C's own architect, which step 1 registered; a retro that completes; C's status
-// stays done; and a backward move of C with the retro agent's grant is refused BACKWARD_REFUSED.
 func (r *retroLive) childClosed() {
 	c := r.child
 	if c == "" || r.childArchitect == nil {
@@ -406,8 +347,6 @@ func (r *retroLive) childClosed() {
 	r.requireStatusStays(c, "done", mark)
 }
 
-// person-closed: a second started child, closed by a person's done: one task to its retro agent.
-// The retro is left unreported; it completes in step 10, after the test root's close.
 func (r *retroLive) personClosed() {
 	c := r.todoChild(r.tree)
 	mark := r.markOf(c, claim.RoleImplementer)
@@ -420,9 +359,6 @@ func (r *retroLive) personClosed() {
 	r.note("read back: one retro task went to %s after the close: %s; its retro row started and is left open", agent.token, firstLine(task.Message))
 }
 
-// backlog-then-closed: a third child runs into implementing, so its implementer has launched and has
-// a session, and a person moves it to backlog: no retro task. A person's done then gets one task to
-// the implementer, resumed in its kept session; the retro completes.
 func (r *retroLive) backlogThenClosed() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Implementing)
@@ -450,8 +386,6 @@ func (r *retroLive) backlogThenClosed() {
 	r.completesRetro(c, agent, mark, 4)
 }
 
-// retro-had: a fourth child runs its plan through its retro, which completes; it then merges and
-// closes on its checks, which hold none here, and no task follows that close.
 func (r *retroLive) retroHad() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -473,8 +407,6 @@ func (r *retroLive) retroHad() {
 	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
 }
 
-// never-started: a fifth child, held by a blocked_by link to an open issue, is closed by a person
-// before its first phase: no retro task.
 func (r *retroLive) neverStarted() {
 	c := r.heldChild(r.tree)
 	mark := r.markOf(c, claim.RoleImplementer)
@@ -485,10 +417,6 @@ func (r *retroLive) neverStarted() {
 	r.note("read back: %s closed before its first phase, and over %s no retro task, row or launch of its implementer", c, liveSettle)
 }
 
-// parent-closed: a test parent P on the default steps is held short of its first phase by a
-// blocked_by link to an open issue of the test, while its child PC's first phase starts; a person's
-// done on P while PC runs gets one task, to P's implementer, which the daemon launches for it (a
-// Spawn); the retro completes.
 func (r *retroLive) parentClosed() {
 	p := r.heldChild(r.tree)
 	pc := r.newKey()
@@ -507,12 +435,6 @@ func (r *retroLive) parentClosed() {
 	r.completesRetro(p, agent, mark, 3)
 }
 
-// closed-in-retro: a sixth child stands in its retro, and a person's done comes while that turn
-// runs. The agent's grant, which its `legion` tool mints for the operation it is about to make, is
-// minted before the close. The step first sends the retro's completion with a rating and records the
-// answer, whatever its code, then holds that from the close to the answer the turn kept its claim
-// and session (no suspend, no Resume and no Spawn of it), no second retro task came, and the retro
-// completes.
 func (r *retroLive) closedInRetro() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -559,10 +481,6 @@ func (r *retroLive) closedInRetro() {
 	r.note("read back: no second retro task came, the retro row ended passed with the plan rating, and %s stays done", c)
 }
 
-// merged-early: a seventh child's pull request merges before its merging phase. While the issue
-// is open, its retro task names report_defect and omits the root architect's role topic. The retro
-// completes, the child reaches merging with its merge made, closes on its checks, and no retro
-// task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -591,9 +509,6 @@ func (r *retroLive) mergedEarly() {
 	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
 }
 
-// sent-back-then-closed (step 17): another child runs to its retro, which moves the work back; a
-// move back takes no rating, so the retro's row ends failed with none. A person's done then gets no
-// task: a retro row of that run started before the close.
 func (r *retroLive) sentBackThenClosed() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -619,11 +534,6 @@ func (r *retroLive) sentBackThenClosed() {
 	r.note("read back: a person closed %s, and over %s no retro task, row or launch followed: a retro row of its run began before the close", c, liveSettle)
 }
 
-// todo-ends-retro: another child is closed: one task after the close and its retro row's start.
-// The retro is left open, and a person confirms in Dispatch that the child's work never merged, a
-// backlog and then a todo (backlogThenTodo), while T is in the workflow: the row ends
-// stopped with no rating. The re-entered child, held before its second run's first phase, is closed
-// again: no retro task follows, since a retro row of its first run began before it.
 func (r *retroLive) todoEndsRetro() {
 	c := r.todoChild(r.tree)
 	mark := r.markOf(c, claim.RoleImplementer)
@@ -651,13 +561,6 @@ func (r *retroLive) todoEndsRetro() {
 	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch over %s", c, liveSettle)
 }
 
-// retro-task-held-at-close (step 18): another child runs to accepting, and its implementer, idle
-// since its push, starts a turn of its own (it reports streaming); T's architect's sign-off then
-// moves the child into its retro, whose task the daemon queues on that claim behind the running
-// turn, so no turn has taken it. A person closes the child while that task waits. The close keeps
-// the retro's turn and claim, and the task it holds, of the retro phase the done child has left,
-// is held rather than dropped: once the agent's own turn ends it reaches the agent, the retro
-// completes, and no other retro task comes.
 func (r *retroLive) retroTaskHeldAtClose() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -696,14 +599,6 @@ func (r *retroLive) retroTaskHeldAtClose() {
 	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came over %s", c, liveSettle)
 }
 
-// todo-drops-held-task (step 19): another child runs into implementing, and its implementer, idle
-// since its task, starts a turn of its own (it reports streaming). A person closes the child, so the
-// task of its retro after the close waits on that claim behind the turn, unsent; a person then
-// confirms that the child's work never merged, a backlog and then a todo (backlogThenTodo) under T,
-// held at admitted by a blocked_by link to an open issue, which ends
-// that retro stopped. Once the agent's own turn ends, no retro task reaches it: the todo dropped the
-// task the claim held. The child is closed again at the end, so that T's own first phase can start
-// before step 11.
 func (r *retroLive) todoDropsHeldTask() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Implementing)
@@ -749,16 +644,10 @@ func (r *retroLive) todoDropsHeldTask() {
 	}
 }
 
-// member-left-open (step 20): before T's close, another started child of T is closed by a person,
-// and its retro after the close is left open, so that it outlives T's own retro (step 11) and step
-// 3's (step 10) and is the last open retro of T's lingering tree, which step 21's todo ends.
 func (r *retroLive) memberLeftOpen() {
 	r.lastMember = r.leaveRetroOpen(r.tree)
 }
 
-// leaveRetroOpen is a person's done on a new started child of root: one retro task to the child's
-// implementer after the close, and its retro row started, which the step leaves open. It answers
-// the child.
 func (r *retroLive) leaveRetroOpen(root string) string {
 	r.t.Helper()
 	c := r.todoChild(root)
@@ -771,12 +660,6 @@ func (r *retroLive) leaveRetroOpen(root string) string {
 	return c
 }
 
-// root-closed (A2): a person's done on the test root after its first phase: one task to T's retro
-// agent. T's architect, suspended by the close, is resumed in its kept session when the retro agent
-// publishes one finding to its role topic through the real Envoy listener, which keeps the message
-// for the role no live session holds and reports the wake. The driver stands in for the resumed
-// session: it registers with the listener as the holder of T's architect's role, reads the kept
-// finding delivered to it and receives the daemon's one retro wake task. T's retro completes.
 func (r *retroLive) rootClosed() {
 	t := r.tree
 	token := r.root.token
@@ -797,9 +680,6 @@ func (r *retroLive) rootClosed() {
 	r.completesRetro(t, agent, mark, 5)
 }
 
-// publishFinding is the retro agent's finding of root's retro, published to the role topic of
-// architect, root's architect, through the real Envoy listener, which answers that it keeps the
-// message for a role no live session holds. It answers the finding's text.
 func (r *retroLive) publishFinding(root string, architect claim.Token, agent *retroAgent) string {
 	r.t.Helper()
 	finding := "a requirement the retro of " + root + " found unmet"
@@ -818,11 +698,6 @@ func (r *retroLive) publishFinding(root string, architect claim.Token, agent *re
 	return finding
 }
 
-// wokenArchitect waits for the daemon to resume root's architect, token, from its kept session
-// file on the listener's wake for the finding, in a launch other than the one boot named, and plays
-// the resumed session: it registers with the listener as the holder of the architect's role, is
-// delivered the kept finding once, and receives the daemon's one retro wake task. It answers the
-// resumed process.
 func (r *retroLive) wokenArchitect(root string, token claim.Token, file, boot, finding string) *retroAgent {
 	r.t.Helper()
 	r.until("the daemon resuming "+string(token)+" in its kept session on the listener's wake", retroWait, func() bool {
@@ -842,8 +717,6 @@ func (r *retroLive) wokenArchitect(root string, token claim.Token, file, boot, f
 	return resumed
 }
 
-// member-open-at-root-close: step 3's child C2 left its retro unreported while the test root
-// closed; the retro's agent kept its claim, and the report is taken although the tree lingers.
 func (r *retroLive) memberOpenAtRootClose() {
 	c, agent := r.member, r.memberAgent
 	if c == "" || agent == nil {
@@ -856,14 +729,6 @@ func (r *retroLive) memberOpenAtRootClose() {
 	r.completesRetro(c, agent, taskMark{}, 4)
 }
 
-// todo-ends-lingering-trees-last-retro (step 21): after T's close, T's own retro (step 11) and
-// step 3's (step 10) have ended, so step 20's child holds the last open retro after a close of T's
-// lingering tree; T's architect, woken for the finding in step 11, ends its turn. A person labels
-// that child and confirms that its work never merged, a backlog and then a todo (backlogThenTodo):
-// T lingers, so admission takes the child as an orphan and re-admits it into a tree of its own,
-// which ends that retro stopped. That end stops T's architect
-// as a report of the tree's last retro would: the daemon suspends it, and queues the stop for the
-// hour after the end (a linger_close row of T carrying retrosEnded).
 func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	c := r.lastMember
 	if c == "" {
@@ -898,23 +763,10 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	r.root.end()
 }
 
-// root-closed-in-linger: a second root R2 runs into implementing with its architect live, a person
-// moves it to icebox and then closes it inside its linger: one task to its implementer, resumed in
-// its kept session. R2's retro is the one open retro of its tree: its agent publishes one finding to
-// R2's architect's role topic through the Envoy listener and reports at once, so the report ends
-// the tree's last open retro before the daemon has woken anyone for the finding. The retro completes,
-// and R2's architect, suspended by the park, is still resumed in its kept session and gets the
-// finding and the daemon's retro wake task.
 func (r *retroLive) rootClosedInLinger() {
 	r.parkedRootClosed(r.r2, "icebox", false)
 }
 
-// woken-root-stops (step 22): after step 12, R2's architect, which the finding woke while R2
-// lingers, ends its turn. The report of R2's retro, the last open retro of its tree, came before
-// that wake, so it stopped nothing then and queued the stop for the hour after its end: a
-// linger_close row of R2 carrying retrosEnded, due an hour after the end it names. The driver then
-// makes that hour pass (passHourAfterRetros), and once the row comes due the daemon suspends the
-// architect.
 func (r *retroLive) wokenRootStops() {
 	token := r.token(r.r2, claim.RoleArchitect)
 	r.mu.Lock()
@@ -940,9 +792,6 @@ func (r *retroLive) wokenRootStops() {
 	if err != nil {
 		r.fail("%s's linger_close row carries retrosEnded %q, which is no time: %v", r.r2, endedText, err)
 	}
-	// The payload carries the end as JSON text, to the nanosecond, and next_at is a timestamptz, to
-	// the microsecond, so the row's due time is held to an hour after that end within a second
-	// rather than to the instant.
 	if after := due.Sub(ended); (after - time.Hour).Abs() > time.Second {
 		r.fail("%s's linger_close row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
 			r.r2, due.UTC().Format(time.RFC3339Nano), after, endedText)
@@ -958,25 +807,10 @@ func (r *retroLive) wokenRootStops() {
 	r.note("read back: the daemon suspended %s (suspended by %s) once that row came due; %s stands %s", token, held.SuspendedBy, r.r2, r.d.state().Issues[r.r2].Phase)
 }
 
-// expired-root-closed: a third root R3 runs into implementing and a person moves it to triage; the
-// driver brings R3's linger end forward, so that T's and R2's lingers keep the default, and the
-// linger's end retires R3's claims. A person's done then gets one task to its retro agent,
-// relaunched in its kept session in a reopened lifecycle; the retro completes.
 func (r *retroLive) expiredRootClosed() {
 	r.parkedRootClosed(r.r3, "triage", true)
 }
 
-// past-linger-todo-reserves-cleanup (step 23): a fourth root R4, its architect live, gets a started
-// child, which a person closes and whose retro after the close is left open (leaveRetroOpen); a
-// person then closes R4 after its first phase, and R4's own retro completes, so the child's is the
-// last open retro after a close of R4's tree. The driver brings R4's linger end forward (endLinger,
-// as step 13 does R3's), which retires R4's claims but leaves the child's and reserves no cleanup
-// while that retro is open. A person labels the child and confirms that its work never merged, a
-// backlog and then a todo (backlogThenTodo): admission
-// re-admits it into a tree of its own, which ends R4's last open retro and queues the close owed
-// the hour after that end (a linger_close row of R4 carrying retrosEnded). The driver makes that
-// hour pass (passHourAfterRetros), and once the row comes due R4's tree cleanup is reserved
-// (tree_lifecycles.cleanup_started).
 func (r *retroLive) pastLingerTodoReservesCleanup() {
 	root := r.r4
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
@@ -1027,10 +861,6 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	}
 }
 
-// parkedRootClosed is steps 12 and 13: root runs into implementing, a person parks it at status,
-// and a person's done follows, inside its linger or, when expired, after the linger's end. Inside
-// its linger (step 12), root's architect is live before the park, and its retro's agent publishes
-// a finding to it and reports at once.
 func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
 	var architect *retroAgent
@@ -1095,29 +925,22 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
 }
 
-// ---- the processes the driver plays --------------------------------------------------------------
-
-// retroAgent plays a registered claim over its shim connection and keeps the prompts it receives.
-// An architect works a prompt on its own when the driver has no turn running. For other roles,
-// the driver ends the turns.
 type retroAgent struct {
-	r       *retroLive
-	token   claim.Token
-	issue   string
-	tree    string
-	role    claim.Role
-	session string
-	file    string
-	boot    string
-	secret  string
-	sh      *shim
-	n       int
-	// writing serialises frames from the reader, the architect's turns and the driver.
-	writing sync.Mutex
-	mu      sync.Mutex
-	prompts []shimwire.Prompt
-	open    []string
-	// openSince is the time before the first pending prompt's agent_start was written.
+	r          *retroLive
+	token      claim.Token
+	issue      string
+	tree       string
+	role       claim.Role
+	session    string
+	file       string
+	boot       string
+	secret     string
+	sh         *shim
+	n          int
+	writing    sync.Mutex
+	mu         sync.Mutex
+	prompts    []shimwire.Prompt
+	open       []string
 	openSince  time.Time
 	inTurn     bool
 	aloneTurns aloneTurnQueue
@@ -1125,10 +948,6 @@ type retroAgent struct {
 	taken      int
 }
 
-// register brings the launched claim of role on issue to ready, as its pane's shim and its agent
-// do: it waits for a launch of it that no process of the driver's holds yet, dials the worker stream
-// with that launch's boot token, registers the session (the one the claim kept, where it has one) and
-// reports it ready.
 func (r *retroLive) register(issue, tree string, role claim.Role) *retroAgent {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -1151,7 +970,6 @@ func (r *retroLive) register(issue, tree string, role claim.Role) *retroAgent {
 	return r.bring(issue, tree, role, session, spec)
 }
 
-// bring is register for the launch spec.
 func (r *retroLive) bring(issue, tree string, role claim.Role, session string, spec runtime.SpawnSpec) *retroAgent {
 	t := r.t
 	t.Helper()
@@ -1192,10 +1010,6 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	return a
 }
 
-// serve reads the shim connection and answers protocol negotiations and state probes. It
-// acknowledges prompts and starts the turns the driver ends. It runs each prompt an idle
-// architect takes (turnAlone) on a goroutine of its own, so the reader can still answer
-// while an activity report waits on the daemon.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
 	for {
@@ -1246,9 +1060,6 @@ func (a *retroAgent) serve() {
 	}
 }
 
-// turnAlone plays one architect turn. Its report waits until the daemon records the start. The
-// state probe stops reading the turn streaming before its agent_end is written, so a probe the
-// daemon sends once it has read that end does not find a turn it never sees end.
 func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
 	if a.connectionEnded() {
 		return
@@ -1264,9 +1075,6 @@ func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
 	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
-// awaitTurnStart waits for the store to hold a start of the claim's turn at or after since, or
-// returns false if the test ends the connection. It reads the store, whose read returns its error,
-// since an architect's prompt turn (turnAlone) waits here on a goroutine that is not the test's.
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if a.connectionEnded() {
@@ -1280,9 +1088,6 @@ func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	return !a.connectionEnded()
 }
 
-// reportActivity posts the turn-end report unless the connection has ended (connectionEnded).
-// It logs a refused report and continues because the plugin reports activity on a best-effort
-// basis.
 func (a *retroAgent) reportActivity() {
 	if a.connectionEnded() {
 		return
@@ -1292,7 +1097,6 @@ func (a *retroAgent) reportActivity() {
 	}
 }
 
-// connectionEnded says whether the proof closed the connection or began its cleanup.
 func (a *retroAgent) connectionEnded() bool {
 	if a.sh.ending() {
 		return true
@@ -1302,15 +1106,12 @@ func (a *retroAgent) connectionEnded() bool {
 	return a.closed
 }
 
-// send writes one frame to the daemon, and says whether the connection took it.
 func (a *retroAgent) send(frame shimwire.Frame) bool {
 	a.writing.Lock()
 	defer a.writing.Unlock()
 	return a.sh.writer.WriteFrame(frame) == nil
 }
 
-// answer is the agent's model answering, which Oh My Pi's message_end names as message.provider and
-// message.model.
 func (a *retroAgent) answer() {
 	provider, model, _ := strings.Cut(stepRecordsModel, "/")
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
@@ -1320,7 +1121,6 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn reports the end of the running prompt turn and sends its end and prompt results.
 func (a *retroAgent) endTurn() {
 	a.mu.Lock()
 	running, since := len(a.open) > 0, a.openSince
@@ -1339,8 +1139,6 @@ func (a *retroAgent) endTurn() {
 	}
 }
 
-// end is the agent's process ending: its shim's connection closes with it, which frees the claim's
-// worker stream for the hello of the process that replaces it.
 func (a *retroAgent) end() {
 	a.mu.Lock()
 	a.closed = true
@@ -1348,7 +1146,6 @@ func (a *retroAgent) end() {
 	_ = a.sh.conn.Close()
 }
 
-// next waits for the next prompt of this agent the step has not read, and answers it.
 func (a *retroAgent) next() shimwire.Prompt {
 	a.r.t.Helper()
 	var prompt shimwire.Prompt
@@ -1365,7 +1162,6 @@ func (a *retroAgent) next() shimwire.Prompt {
 	return prompt
 }
 
-// promptsFrom is the prompts of this agent from the n-th on.
 func (a *retroAgent) promptsFrom(n int) []shimwire.Prompt {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1375,8 +1171,6 @@ func (a *retroAgent) promptsFrom(n int) []shimwire.Prompt {
 	return slices.Clone(a.prompts[n:])
 }
 
-// grant is a capability grant minted for this session now, as its `legion` tool mints one per
-// operation: in its tree, for its own issue.
 func (a *retroAgent) grant() string {
 	a.r.t.Helper()
 	status, body := a.r.d.request(http.MethodPost, "/legion/v1/grants",
@@ -1391,23 +1185,18 @@ func (a *retroAgent) grant() string {
 	return granted.GrantID
 }
 
-// post sends one request of this agent's and answers the status and body.
 func (a *retroAgent) post(path string, body any) (int, string) {
 	a.r.t.Helper()
 	status, answered := a.r.d.request(http.MethodPost, path, body, false)
 	return status, string(answered)
 }
 
-// complete reports this role's completion, as the `legion` tool's handoff_complete does, with a
-// grant minted for it now: the status and the answer.
 func (a *retroAgent) complete(req api.HandoffCompleteRequest) (int, string) {
 	a.r.t.Helper()
 	req.GrantID = a.grant()
 	return a.post("/legion/v1/handoff/complete", req)
 }
 
-// completeRetroInPhase is the retro of an open issue, whose completion names the head the issue
-// stands on and rates the plan, and the end of its turn.
 func (a *retroAgent) completeRetroInPhase(rating int) {
 	a.r.t.Helper()
 	status, body := a.complete(api.HandoffCompleteRequest{Summary: "retro written", Commit: stepRecordsHead, PlanRating: new(rating), PlanReason: new("The plan fit the work.")})
@@ -1417,7 +1206,6 @@ func (a *retroAgent) completeRetroInPhase(rating int) {
 	a.endTurn()
 }
 
-// ownTurn runs an architect turn before sign-off and waits for the claim to return to idle.
 func (a *retroAgent) ownTurn() {
 	a.r.t.Helper()
 	a.beginOwnTurn()
@@ -1425,9 +1213,6 @@ func (a *retroAgent) ownTurn() {
 	a.r.waitState(a.token, supervise.StateIdle)
 }
 
-// beginOwnTurn waits for every prompt turn the architect works alone to finish writing its
-// frames. It starts a turn no prompt of the daemon's started and returns once the
-// store records its start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
 	a.r.until("no prompt turn running on "+string(a.token), retroWait, func() bool {
@@ -1446,7 +1231,6 @@ func (a *retroAgent) beginOwnTurn() {
 	}
 }
 
-// endOwnTurn answers with the model, reports activity and ends the turn beginOwnTurn started.
 func (a *retroAgent) endOwnTurn() {
 	a.r.t.Helper()
 	a.answer()
@@ -1457,22 +1241,17 @@ func (a *retroAgent) endOwnTurn() {
 	a.send(shimwire.AgentEnd{})
 }
 
-// waitState waits for the daemon's listing to hold the claim in state.
 func (r *retroLive) waitState(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
 	r.until(string(token)+" in state "+string(state), retroWait, func() bool { return r.d.claim(token).State == string(state) })
 }
 
-// retroEnvoy is the resumed root architect as a session of the real Envoy listener: its own NATS
-// connection, subscribed to the relay subject the listener publishes each message of its durable
-// consumer on, as a plugin in consumer mode is (idle_rig_agent_test.go's idleRigRoleProcess).
 type retroEnvoy struct {
 	mu       sync.Mutex
 	messages []string
 	seen     map[uint64]bool
 }
 
-// got is how many times the session was delivered a message holding text.
 func (e *retroEnvoy) got(text string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1485,8 +1264,6 @@ func (e *retroEnvoy) got(text string) int {
 	return n
 }
 
-// joinEnvoy registers agent's session with the listener on the proof's broker and claims the role
-// of its claim, which makes the listener hand the session the messages it kept for that role.
 func (r *retroLive) joinEnvoy(agent *retroAgent) *retroEnvoy {
 	t := r.t
 	t.Helper()
@@ -1548,12 +1325,8 @@ func (r *retroLive) joinEnvoy(agent *retroAgent) *retroEnvoy {
 	return e
 }
 
-// ---- what a step drives --------------------------------------------------------------------------
-
-// userActor is the actor of a person's move on Dispatch's dashboard.
 var userActor = map[string]string{"kind": "user", "id": "operator"}
 
-// newKey is the key of the next issue the proof makes.
 func (r *retroLive) newKey() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1561,7 +1334,6 @@ func (r *retroLive) newKey() string {
 	return fmt.Sprintf("%s-%d", r.cfg.Project, r.issues)
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *retroLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -1571,11 +1343,6 @@ func (r *retroLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
-// none), blocked_by blockers, on the next sequence, as actor's move makes one, and answers its event
-// id, dispatch-<id>. The event stands for a write already on Dispatch's board, so the board shows
-// it first and stores the event (publishDispatch), and Dispatch's reads of key answer its links
-// (linkedDispatch). A root carries the Legion label.
 func (r *retroLive) publishIssue(actor map[string]string, key, status, parent string, blockers []string, handed bool) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
@@ -1601,19 +1368,11 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 	})
 }
 
-// person is a person's move of key to status from the Dispatch dashboard.
 func (r *retroLive) person(key, status, parent string, handed bool) {
 	r.t.Helper()
 	r.publishIssue(userActor, key, status, parent, r.links.of(key), handed)
 }
 
-// backlogThenTodo is a person's confirmation in Dispatch that the work of a closed issue never
-// merged, and the todo that follows it: the one path that brings such an issue back when the
-// daemon's records hold no merge of it. Without the backlog first, that todo starts nothing and
-// clears nothing: it waits for the read of the merge, so the issue's retro after its close stays
-// open. Each move is a person's own Dispatch event, and the daemon takes both before the step reads
-// anything back. The retro after the close is still open over liveSettle once the backlog is taken,
-// so a late end the backlog caused is caught there: the todo, not the backlog, is what ends it.
 func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, handed bool) {
 	r.t.Helper()
 	r.waitProcessedAny(r.publishIssue(userActor, key, "backlog", parent, blockers, handed))
@@ -1624,9 +1383,6 @@ func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, hande
 	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, blockers, handed))
 }
 
-// sessionWrite is by's own write of status on key in Dispatch, as Dispatch delivers it: the issue
-// as the board holds it, with by's session as its actor. An architect writes a status in Dispatch
-// itself with `dispatch issue-update`, and the daemon reads that write only from this event.
 func (r *retroLive) sessionWrite(by *retroAgent, key, status string) {
 	r.t.Helper()
 	r.board.mu.Lock()
@@ -1635,7 +1391,6 @@ func (r *retroLive) sessionWrite(by *retroAgent, key, status string) {
 	r.publishIssue(map[string]string{"kind": "session", "id": by.session}, key, status, issue.parent, r.links.of(key), issue.handed)
 }
 
-// echo publishes the event of the daemon's own status write on key as Dispatch delivers it.
 func (r *retroLive) echo(key string) {
 	r.t.Helper()
 	r.board.mu.Lock()
@@ -1644,8 +1399,6 @@ func (r *retroLive) echo(key string) {
 	r.publishIssue(map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, key, issue.status, issue.parent, r.links.of(key), issue.handed)
 }
 
-// releaseBy is by's release_children of keys, as POST /legion/v1/waves/release with a grant by's
-// session buys now, and the daemon's write of todo to each child echoed back as Dispatch delivers it.
 func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	r.t.Helper()
 	status, body := by.post("/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys})
@@ -1660,10 +1413,6 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	}
 }
 
-// todoChild is a person's move of a new child under parent to todo, which starts its first phase;
-// it answers the child's key once it is planning. The proof reads the retro of the line of the
-// release before the retro beside the merge, whose sign-off moves the child into its retro, so the
-// child's run is one of that release (keepTodaysLine).
 func (r *retroLive) todoChild(parent string) string {
 	r.t.Helper()
 	key := r.newKey()
@@ -1673,8 +1422,6 @@ func (r *retroLive) todoChild(parent string) string {
 	return key
 }
 
-// heldChild is a person's move of a new child under parent to todo with a blocked_by link to an open
-// issue Legion does not work: it waits at admitted, its first phase not started.
 func (r *retroLive) heldChild(parent string) string {
 	r.t.Helper()
 	blocker, key := r.newKey(), r.newKey()
@@ -1686,13 +1433,11 @@ func (r *retroLive) heldChild(parent string) string {
 	return key
 }
 
-// startsPlanning waits for key's first phase to start: the daemon shows it in planning.
 func (r *retroLive) startsPlanning(key string) {
 	r.t.Helper()
 	r.waitIssue(key+" in planning", key, func(i api.Issue) bool { return i.Phase == phase.Planning })
 }
 
-// waitIssue waits for GET /legion/v1/state to show key as want says.
 func (r *retroLive) waitIssue(what, key string, want func(api.Issue) bool) {
 	r.t.Helper()
 	var last api.Issue
@@ -1715,7 +1460,6 @@ func (r *retroLive) waitStatus(key, want string) {
 	r.waitIssue(key+" at "+want, key, func(i api.Issue) bool { return i.Status == want })
 }
 
-// waitProcessedAny waits for the daemon's processed_events row of the envelope eventID.
 func (r *retroLive) waitProcessedAny(eventID string) {
 	r.t.Helper()
 	r.until("the daemon taking the envelope "+eventID, retroWait, func() bool {
@@ -1727,16 +1471,6 @@ func (r *retroLive) waitProcessedAny(eventID string) {
 	})
 }
 
-// ---- the walk of an issue through its steps ------------------------------------------------------
-
-// walkTo plays key, an issue whose first phase started, through its steps up to the phase to: the
-// planner's plan, the implementer's push, the tester's pass, the reviewer's turn and its own
-// approval, and the architect's sign-off. Each role's process registers when the daemon launches
-// its claim and takes the task the daemon sends it. The reviewer ends its turn without completing
-// and approves the pull request with a review of its own: the review App's, whose Legion footer
-// names the session the reviewer's claim registered and the head (workflow's byReviewer). That
-// review ends the round with no completion, where a person's approval waits for one (workflow's
-// reviewRound).
 func (r *retroLive) walkTo(key string, to phase.Phase) {
 	r.t.Helper()
 	tree := r.treeOf(key)
@@ -1787,7 +1521,6 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 	}
 }
 
-// treeOf is the tree key belongs to: a root's own, the test root's for every child.
 func (r *retroLive) treeOf(key string) string {
 	if key == r.r2 || key == r.r3 {
 		return key
@@ -1795,7 +1528,6 @@ func (r *retroLive) treeOf(key string) string {
 	return r.tree
 }
 
-// registerTask brings role's claim on key up and answers it once the daemon has sent it its task.
 func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent {
 	r.t.Helper()
 	agent := r.register(key, tree, role)
@@ -1803,8 +1535,6 @@ func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent 
 	return agent
 }
 
-// complete plays role's turn on key: it takes the task, completes with its handoff report of word
-// (none for word ""), which the daemon writes to Dispatch under its session, and ends its turn.
 func (r *retroLive) complete(key, tree string, role claim.Role, word string, req api.HandoffCompleteRequest) {
 	r.t.Helper()
 	agent := r.registerTask(key, tree, role)
@@ -1817,7 +1547,6 @@ func (r *retroLive) complete(key, tree string, role claim.Role, word string, req
 	agent.endTurn()
 }
 
-// openPullRequest opens key's pull request on its issue branch at the head the implementer pushes.
 func (r *retroLive) openPullRequest(key string) {
 	r.t.Helper()
 	r.mu.Lock()
@@ -1827,7 +1556,6 @@ func (r *retroLive) openPullRequest(key string) {
 	r.github.open(claim.IssueBranch(key), number)
 }
 
-// pullRequestOf is the number of key's pull request.
 func (r *retroLive) pullRequestOf(key string) int {
 	r.t.Helper()
 	for place, answer := range r.github.pullRequests(false) {
@@ -1848,8 +1576,6 @@ func (r *retroLive) pullRequestOf(key string) int {
 	return 0
 }
 
-// signOff is the test root's architect answering in a turn of its own and signing off issue, a
-// member of its tree, through its own route; issue then reaches its retro.
 func (r *retroLive) signOff(issue string) {
 	r.t.Helper()
 	r.root.ownTurn()
@@ -1860,7 +1586,6 @@ func (r *retroLive) signOff(issue string) {
 	r.waitPhase(issue, phase.Retro)
 }
 
-// mergeOf waits for the merger's launch and publishes GitHub's merge of key's pull request.
 func (r *retroLive) mergeOf(key string) {
 	r.t.Helper()
 	token := r.token(key, claim.RoleMerger)
@@ -1870,13 +1595,6 @@ func (r *retroLive) mergeOf(key string) {
 	r.publishMergeOf(number, key, stepRecordsHead, "main")
 }
 
-// ---- what a step reads ---------------------------------------------------------------------------
-
-// taskMark is what the driver held of a claim's process when an issue closed, so that what came after
-// the close is told from what came before it: the process the claim had (nil for none), how many
-// prompts it held, how many launches the claim had had, how many processes the driver had played,
-// how many status writes Dispatch's stand-in held, and how many of the issue's run_retros rows held
-// a retro after a close (retrosAfterClose).
 type taskMark struct {
 	agent         *retroAgent
 	prompts       int
@@ -1886,7 +1604,6 @@ type taskMark struct {
 	retros        int
 }
 
-// markOf is the mark of role's claim on issue now.
 func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -1901,8 +1618,6 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	return mark
 }
 
-// retrosAfterClose is how many of issue's run_retros rows hold a retro after a close, and how many
-// of those are open, read through SQL. A database with no run_retros table, main's, holds none.
 func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1920,8 +1635,6 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	return opened, open
 }
 
-// retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt
-// naming the phase retro, and, for a retro after a close, saying that the issue is closed.
 func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark, closed bool) int {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -1952,10 +1665,6 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 	return count
 }
 
-// retroTask waits for the retro task the daemon sends issue's implementer after its close, and
-// answers the process that was given it and the prompt: the claim's process the driver holds, or the
-// one it plays now for a launch the close made, a spawn of a claim that never launched or a resume of
-// one the close or the park suspended.
 func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, shimwire.Prompt) {
 	r.t.Helper()
 	token := r.token(issue, claim.RoleImplementer)
@@ -1997,16 +1706,12 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	return found, task
 }
 
-// requireTaskOnce holds that, after the settle, the implementer of issue was given exactly one retro
-// task after mark (requireOneRetroTask).
 func (r *retroLive) requireTaskOnce(issue string, mark taskMark) {
 	r.t.Helper()
 	time.Sleep(liveSettle)
 	r.requireOneRetroTask(issue, mark)
 }
 
-// requireOneRetroTask holds that the implementer of issue has been given exactly one retro task
-// after mark, now.
 func (r *retroLive) requireOneRetroTask(issue string, mark taskMark) {
 	r.t.Helper()
 	if got := r.retroTasksSince(issue, claim.RoleImplementer, mark, true); got != 1 {
@@ -2014,9 +1719,6 @@ func (r *retroLive) requireOneRetroTask(issue string, mark taskMark) {
 	}
 }
 
-// requireNoRetro holds that nothing of a retro came to issue after mark: no retro task to its
-// implementer, no launch of it, and no retro row: its run_retros rows hold no retro after a close
-// that they did not hold at mark, and none open (what is the cause names).
 func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 	r.t.Helper()
 	token := r.token(issue, claim.RoleImplementer)
@@ -2032,9 +1734,6 @@ func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 	}
 }
 
-// requireR2 holds that task, the retro task after issue's close, says each clause of R2 and names
-// the root architect's role topic of tree; owning is each other architect whose role topic it must
-// not name: the architect of the issue above, or the issue's own.
 func (r *retroLive) requireR2(issue, tree, task string, owning ...*retroAgent) {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(tree, claim.RoleArchitect))
@@ -2046,8 +1745,6 @@ func (r *retroLive) requireR2(issue, tree, task string, owning ...*retroAgent) {
 	}
 }
 
-// requireTaskHolds holds that task says each of wants, naming the first it does not, with what it
-// is.
 func (r *retroLive) requireTaskHolds(issue, task, what string, wants ...string) {
 	r.t.Helper()
 	for place, want := range wants {
@@ -2060,9 +1757,6 @@ func (r *retroLive) requireTaskHolds(issue, task, what string, wants ...string) 
 	}
 }
 
-// requireStatusStays holds that key stands in the status the close left it: done in the daemon's
-// state and on the board, with no status write of the daemon's after mark, the moment before the
-// close.
 func (r *retroLive) requireStatusStays(key, status string, mark taskMark) {
 	r.t.Helper()
 	got := r.d.state().Issues[key]
@@ -2083,7 +1777,6 @@ func (r *retroLive) requireStatusStays(key, status string, mark taskMark) {
 	r.note("read back: %s stays %s in the daemon's state and on Dispatch's board", key, status)
 }
 
-// launchOf is the spec of the claim's latest launch.
 func (r *retroLive) launchOf(token claim.Token) runtime.SpawnSpec {
 	launches := launchesSince(r.rt, token, 0)
 	if len(launches) == 0 {
@@ -2092,7 +1785,6 @@ func (r *retroLive) launchOf(token claim.Token) runtime.SpawnSpec {
 	return launches[len(launches)-1].Spec
 }
 
-// launchKind is whether the claim's latest launch was a Spawn or a Resume.
 func (r *retroLive) launchKind(token claim.Token) string {
 	launches := launchesSince(r.rt, token, 0)
 	if len(launches) == 0 {
@@ -2101,8 +1793,6 @@ func (r *retroLive) launchKind(token claim.Token) string {
 	return launches[len(launches)-1].Method
 }
 
-// retroRows is every retro record of issue the daemon wrote to the Dispatch stand-in, in the order of
-// their first write, each as its fields stand.
 func (r *retroLive) retroRows(issue string) []map[string]any {
 	b := r.board
 	b.mu.Lock()
@@ -2122,16 +1812,11 @@ func (r *retroLive) retroRows(issue string) []map[string]any {
 	return rows
 }
 
-// retroRowWant is what a retro's row must show: its result, and, for a retro that rated the plan, the
-// rating (none for a rating of 0, which no row carries).
 type retroRowWant struct {
 	result string
 	rating int
 }
 
-// awaitRetroRow waits for a retro record of issue after the first `from` to show its start, its end
-// with want's result and, for a rated retro, the plan rating the daemon recorded with it; a row that
-// ends with a result of its own and carries no rating must say none.
 func (r *retroLive) awaitRetroRow(issue string, from int, want retroRowWant) {
 	r.t.Helper()
 	var last []map[string]any
@@ -2156,8 +1841,6 @@ func (r *retroLive) awaitRetroRow(issue string, from int, want retroRowWant) {
 	}
 }
 
-// requireRetroStarted holds that issue has a retro record after the first `from` that started and
-// has not ended.
 func (r *retroLive) requireRetroStarted(issue string, from int) {
 	r.t.Helper()
 	var rows []map[string]any
@@ -2171,12 +1854,6 @@ func (r *retroLive) requireRetroStarted(issue string, from int) {
 	}
 }
 
-// completesRetro is the retro of issue completing, as its agent's report: the completion with a plan
-// rating and its reason, from the process that was given the task, answered 200; the retro's row
-// ending passed with the rating the daemon recorded for it; and then the retro's task, once,
-// counted from mark, the one the agent was given (requireOneRetroTask). The count is read once the
-// retro has ended, so no settle of its own is spent on it: a second task would have come while
-// the completion and the row were waited for, and none comes after the end.
 func (r *retroLive) completesRetro(issue string, agent *retroAgent, mark taskMark, rating int) {
 	r.t.Helper()
 	before := len(r.retroRows(issue))
@@ -2190,7 +1867,6 @@ func (r *retroLive) completesRetro(issue string, agent *retroAgent, mark taskMar
 	r.note("read back: the retro's completion by %s was answered 200; Dispatch's retro row of %s shows its start and its end passed, rated %d; it was given the one retro task", agent.token, issue, rating)
 }
 
-// lifecycleEpoch is the epoch of root's tree lifecycle now.
 func (r *retroLive) lifecycleEpoch(root string) int64 {
 	r.t.Helper()
 	var epoch int64
@@ -2200,8 +1876,6 @@ func (r *retroLive) lifecycleEpoch(root string) int64 {
 	return epoch
 }
 
-// treeCleanup is whether the cleanup of root's tree lifecycle is reserved (cleanup_started), and
-// the lifecycle's epoch, read through SQL.
 func (r *retroLive) treeCleanup(root string) (bool, int64) {
 	r.t.Helper()
 	var started bool
@@ -2212,9 +1886,6 @@ func (r *retroLive) treeCleanup(root string) (bool, int64) {
 	return started, epoch
 }
 
-// retrosEndedRows is how many of root's linger_close rows the outbox holds that name the end of
-// its tree's last retro after a close (the payload's retrosEnded): the stop or the close the hour
-// after that end owes, read through SQL.
 func (r *retroLive) retrosEndedRows(root string) int {
 	r.t.Helper()
 	var n int
@@ -2225,12 +1896,6 @@ func (r *retroLive) retrosEndedRows(root string) int {
 	return n
 }
 
-// passHourAfterRetros makes the hour after the end of the last retro after a close of root's tree
-// pass, as the record and the queued rows read it, through SQL: the ends of the tree's retros
-// (run_retros.ended_at) and the retrosEnded of root's linger_close rows that name one move 61
-// minutes back together, and those rows come due now. Bringing a row due alone would not do: its
-// fact waits until its retrosEnded plus the hour. The outbox can take a few sweeps to run the row,
-// so a step waits up to retroWait*3 for what the row does.
 func (r *retroLive) passHourAfterRetros(root string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -2244,8 +1909,6 @@ func (r *retroLive) passHourAfterRetros(root string) {
 	}
 }
 
-// queuedRetroStarts is how many supervise start rows of issue's retro phase the outbox still
-// holds, read through SQL: a start the outbox has run is gone from it.
 func (r *retroLive) queuedRetroStarts(issue string) int {
 	r.t.Helper()
 	var n int

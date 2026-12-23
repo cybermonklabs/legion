@@ -150,7 +150,6 @@ func TestReadGroupSecretPointer(t *testing.T) {
 		refused(t, write("own-0604", 0o604), ownerRefusal("0604"))
 		refused(t, fifo, "nats_nkey_seed_file names %s, which is not a regular file")
 	})
-	// The test's files are its own; the seams make them read as another uid's.
 	asReader := func(t *testing.T, uid int) {
 		self := readerUID
 		readerUID = func() int { return uid }
@@ -288,12 +287,8 @@ func TestReadMemoryInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
 	}
 }
 
-// instructionsContent is the instructions file instructionsDir writes as memory.md.
 const instructionsContent = "Read the tree's memory before you plan.\n\n- write what you learned\n"
 
-// instructionsDir is a test's own directory, made the working directory, holding memory.md
-// (instructionsContent), a blank.md of white space alone and a directory sub. Its path holds
-// capitals, so it has no path's shape, and a path relative to it does.
 func instructionsDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -372,8 +367,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadVariantInstructions: %v", err)
 	}
-	// Two arms whose flat `<experiment>-<variant>` names would be one and the same file, and the
-	// memory arm as `experiments.memory` declares it, which is no arm of the block.
 	for _, tc := range []struct{ experiment, variant string }{
 		{"memory", "memory"}, {"plan", "length-long"}, {"plan-length", "long"},
 	} {
@@ -394,7 +387,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 		}
 	}
 
-	// The block's own arm, read in the block's words as boot reads it.
 	blockContents, err := ReadMemoryInstructions(source)
 	if err != nil {
 		t.Fatalf("ReadMemoryInstructions: %v", err)

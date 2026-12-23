@@ -9,7 +9,6 @@ func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 	const forkSlug = "outside-author/sample-project"
 	const missingSlug = "outside-author/no-such-repository"
 	const rootSlug = "acme/sample-project"
-	// The public source stays the same even when the direct parent is not public or is missing.
 	source := RepositoryUpstream{FullName: rootSlug, Visibility: Public}
 	for _, tc := range []struct {
 		file, slug string

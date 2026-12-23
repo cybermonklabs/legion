@@ -8,13 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
 )
 
-// stepFn is a step of the table: StepTable, or a planted fault of it.
 type stepFn func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table, []daemon.TableEffect)
 
-// alertBreaks is how a run of step from start breaks R7's alert point, as the Lean copy's
-// alert_once states it: a step tells the controller; an alert names a
-// recipient, or answers anything but the alert point event of an open entry not yet alerted, at or
-// after that point; or an entry open at its alert point event is alerted other than once in the run.
 func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent) []string {
 	var breaks []string
 	alerts := map[daemon.ID]int{}
@@ -71,9 +66,6 @@ func TestNoStepTellsTheControllerAndEachOpenObligationIsAlertedOnce(t *testing.T
 	}
 }
 
-// alertFaults are the planted faults of the alert point: 0d2156a2's controller notice at its
-// controller point (the same time as the alert point), a second alert for one obligation, and an
-// alert before the alert point.
 var alertFaults = map[string]stepFn{
 	"today's controller notice at the controller point": func(l daemon.Limits, t daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
 		next, effects := daemon.StepTable(l, t, e)

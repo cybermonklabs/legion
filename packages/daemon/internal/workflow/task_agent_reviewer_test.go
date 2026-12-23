@@ -44,7 +44,6 @@ func TestTheReviewerReadersOfATaskReadItsOwnReviewer(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// The round the reviewer approved, whose stuck merge state the role message tells.
 		row.Decision = &record.ReviewDecision{State: "approved", Head: ownTaskHeadB}
 		return engine.tellStuckMergeState(ctx, tx, s, row, stuck, "the reviewer")
 	})
@@ -79,8 +78,6 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 	engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 	revB := agentClaim(t, "LEGION-208", "rev-b")
 
-	// Record a due deferred review on task b's reviewer row (entry 1), while task a's reviewer row
-	// (entry 2, seeded by twoAgentTasks) stands as the role's row now.
 	seedPhase(t, pool, record.PhaseRow{
 		Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: revB,
 		StepTask: "b", StepPlace: 3, Entry: 1,

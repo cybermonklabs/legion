@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// versionTimeout bounds the host check's one `--version` run.
 const versionTimeout = 30 * time.Second
 
 // HostOMP is the Oh My Pi on the daemon's own host that every answer runs: Invocation, the launch

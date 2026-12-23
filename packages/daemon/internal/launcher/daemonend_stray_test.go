@@ -73,9 +73,6 @@ func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
 	again.acknowledge()
 	pod.conns[podRoles[0]] = again
 
-	// Each read runs on a goroutine of its own, and the stray's cleanup closes the connection, so a
-	// read that never ends is blocked only until then. The wait is testwait.Eventually, which the
-	// rig before the daemon end had too, so this file still builds against that rig.
 	for name, conn := range map[string]net.Conn{"another rig's launcher": otherRig, "another launcher's token": another} {
 		type read struct {
 			line []byte

@@ -78,12 +78,6 @@ func ReadSecretPointer(variable, file string) (string, error) {
 	return secret, nil
 }
 
-// unreadable is a secret's file that could not be read, refused naming variable, the key or
-// variable that names it, and why in fileerr's words (`it does not exist`), never the path or err's
-// own text, which repeats it: a pointer is where a person who pasted the secret itself puts it, an
-// nkey seed or a token, and such a refusal printed it whole, twice. It unwraps to err, so
-// errors.Is(err, fs.ErrNotExist) still holds. fileerr is the daemon's one reading of such an
-// error.
 func unreadable(variable string, err error) error {
 	return fmt.Errorf("%s names a file that could not be read: %w", variable, fileerr.Err(err))
 }
@@ -117,15 +111,10 @@ func ReadGroupSecretPointer(variable, file string) (string, error) {
 	})
 }
 
-// readerUID is the uid reading the file: when it is root, a root-owned file is its own, held to
-// 0600. Tests replace it.
 var readerUID = os.Geteuid
 
-// mountOwner is the uid a kubelet's Secret files belong to, root; tests replace it.
 var mountOwner uint32 = 0
 
-// secretMode is the mode a secret file must keep: forbidden holds the permission bits refused, and
-// says and fix word the refusal.
 type secretMode struct {
 	forbidden os.FileMode
 	says, fix string
@@ -136,9 +125,6 @@ var (
 	groupMount = secretMode{0o027, "is writable by its group or open to others", "chmod g-w,o-rwx it, or mount it with defaultMode: 0440"}
 )
 
-// readSecretFile is ReadPrivateSecretPointer's open, check, and read, refusing the bits of the mode
-// modeFor answers for the open file. A file that could not be opened, examined or read is named by
-// variable and why alone (unreadable); one that was opened is named by its path too.
 func readSecretFile(variable, file string, modeFor func(os.FileInfo) secretMode) (string, error) {
 	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -180,12 +166,6 @@ func (c ControllerConfig) ReadInstructions() ([]byte, error) {
 	return readDeploymentInstructions(c.InstructionsPath, c.instructionsUnshaped)
 }
 
-// readDeploymentInstructions is the operator's instructions file at path, refused when it is
-// missing, unreadable, or blank: a configured file with nothing in it is a misconfiguration, not
-// an empty fragment. The refusal names the path, and the read's error, which repeats it, where the
-// file writes `instructions` in a path's shape (pathShape); where it does not (unshaped), it names
-// the key and why in fileerr's words (unreadable), never the path, since the loader takes any word
-// there, a token pasted where the path goes among them. It writes nothing.
 func readDeploymentInstructions(path string, unshaped bool) ([]byte, error) {
 	contents, err := os.ReadFile(path)
 	switch {
@@ -233,21 +213,12 @@ func WriteDeploymentInstructions(contents []byte, stateDir, legionID string) err
 	}
 	target := DeploymentInstructionsCopy(stateDir)
 	body := fmt.Sprintf("# Deployment instructions (%s)\n\n%s", legionID, contents)
-	// The copy is the daemon's own: it composes every system prompt from it and no pane reads
-	// it, so it takes the zero Modes even under a pane user.
 	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the deployment instructions' copy in the state directory", err)
 	}
 	return nil
 }
 
-// writeFailure is a failed write under the state directory: `<what> <path>: <cause>` where the
-// path has a path's shape (pathShape), what being `create state directory` or `write`, and
-// otherwise unshaped, which says what failed without its path, and the cause. The cause is err's
-// alone (osCause) in both, since an os error's own text repeats a path: the path, or the
-// temporary file writeAtomically renames onto it, `.<base>.<random text>`, whose random text can
-// hold a token's run. The path holds the state directory, a path the operator writes, and a
-// variant's copy's path its experiment's and its own name.
 func writeFailure(what, path, unshaped string, err error) error {
 	if pathShape(path) {
 		return fmt.Errorf("%s %s: %w", what, path, osCause(err))
@@ -255,8 +226,6 @@ func writeFailure(what, path, unshaped string, err error) error {
 	return fmt.Errorf("%s: %w", unshaped, osCause(err))
 }
 
-// osCause is err's cause where err is an os error that repeats its path (*fs.PathError,
-// *os.LinkError), and err otherwise.
 func osCause(err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
@@ -284,17 +253,6 @@ func (c Config) ReadPlanGuidance() ([]byte, error) {
 	return readPlanGuidance(c.PlanGuidancePath, c.planGuidanceUnshaped)
 }
 
-// readPlanGuidance is the operator's plan guidance file at path (`plan_guidance`), refused when it
-// is missing, unreadable, or blank: a configured file with nothing in it is a misconfiguration, not
-// an empty guidance. A path that is not a regular file (a directory, a FIFO, a device such as
-// /dev/zero) and a file over PlanGuidanceMaxBytes are refused naming the key, so boot never reads
-// forever and no owner launch is refused for a prompt the guidance made too long. Each refusal
-// names the path, and a read's error, which repeats it, where the file writes `plan_guidance` in a
-// path's shape (pathShape); where it does not (unshaped), it names the key alone, with why in
-// fileerr's words for a file that could not be read (unreadable), never the path, since the loader
-// takes any word there, a token pasted where the path goes among them, as it does for
-// `instructions` (readDeploymentInstructions). It writes nothing, so boot reads it with every other
-// refusal before it writes anything, and `legion config check` refuses what boot refuses.
 func readPlanGuidance(path string, unshaped bool) ([]byte, error) {
 	cannotRead := func(err error) error {
 		if unshaped {
@@ -302,7 +260,6 @@ func readPlanGuidance(path string, unshaped bool) ([]byte, error) {
 		}
 		return fmt.Errorf("plan guidance file %s could not be read: %w", path, err)
 	}
-	// O_NONBLOCK so that the open of a FIFO with no writer returns, and the Stat below refuses it.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, cannotRead(err)
@@ -391,14 +348,8 @@ func ReadMemoryInstructions(instructionsPath string) ([]byte, error) {
 	return nil, fmt.Errorf("memory instructions file %s is empty", instructionsPath)
 }
 
-// tokenNameShown stands, in what ReadVariantInstructions and WriteVariantInstructions print, for
-// an experiment's or a variant's name that holds a token's run (tokenShaped), which
-// experimentNamePattern takes: those are handed the two names alone, not always their places.
 const tokenNameShown = "[a name that holds a token's run]"
 
-// variantNamed is the variant variant of the experiment experiment as a refusal names them by
-// their names alone: each name where it holds no token's run, and tokenNameShown in its place
-// where it holds one.
 func variantNamed(experiment, variant string) string {
 	shown := func(name string) string {
 		if tokenShaped(name) {
@@ -466,10 +417,6 @@ func definedRolePromptField(role claim.Role) string {
 	return rolesKey + "." + string(role) + ".prompt_file"
 }
 
-// readPromptFile is the words of the prompt file at path, which key names, refused naming key and
-// path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
-// no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
-// the path. It is the one reader of hook and role prompt files.
 func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
 	contents, err := read(path)
 	switch {
@@ -492,8 +439,6 @@ func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, 
 
 var errPromptNotRegular = errors.New("not a regular file")
 
-// readRegularPromptFile follows symlinks but does not wait for a writer on a named pipe.
-// Check and read the same descriptor so the source cannot change type between those operations.
 func readRegularPromptFile(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -533,17 +478,12 @@ func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment st
 	if variant.MemoryBlock {
 		header = fmt.Sprintf("# Memory instructions (%s)", legionID)
 	}
-	// The copy is the daemon's own, as the deployment's is (WriteDeploymentInstructions).
 	if err := writeAtomically(target, header+"\n\n"+string(contents), paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the instructions' copy of "+variantCopyNamed(experiment, variant), err)
 	}
 	return nil
 }
 
-// variantCopyNamed is the variant of experiment whose copy WriteVariantInstructions writes, as a
-// refusal names it without its path: the memory block for the block's arm; the variant's path in
-// the file, which names a name that holds a token's run by its place, for an arm of the declared
-// list (Variant.ConfigFilesField, less `.config_files`); and otherwise its names (variantNamed).
 func variantCopyNamed(experiment string, variant Variant) string {
 	if variant.MemoryBlock {
 		return "the memory block"
@@ -554,7 +494,6 @@ func variantCopyNamed(experiment string, variant Variant) string {
 	return variantNamed(experiment, variant.Name)
 }
 
-// rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
 const rolePromptsDir = "role-prompts"
 
 // RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the

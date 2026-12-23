@@ -9,21 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// newsBasis is the ancestor's approval the root's architect registered its spec on: a person's
-// approval of version 7 of LEGION-100's primary document.
 func newsBasis() record.GateBasis {
 	return record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 7,
 		Approval: record.EventMark{Seq: 40}, Approver: "user:alice", Reason: "The root delivers P2.", Session: "ses-architect",
 		RegisteredAt: time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)}
 }
 
-// newsBasisSentence is what news of a version that stands open on newsBasis says of that basis.
 const newsBasisSentence = "The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 7."
 
-// basisGates is newsGates with the spec's version 5 standing open on an ancestor's approval
-// (record.OpenOnBasis): the root's architect registered it on a person's approval of version 7 of
-// LEGION-100's primary document (newsBasis), and no person approved version 5 of the root's own
-// spec.
 func basisGates() map[record.DesignStep]record.DesignGate {
 	gates := newsGates()
 	spec := gates[record.DesignStepSpec]
@@ -32,8 +25,6 @@ func basisGates() map[record.DesignStep]record.DesignGate {
 	return gates
 }
 
-// firstBasisGates is basisGates where no person approved any version of the root's own spec
-// before the basis opened version 5: version 5 is the first version that stands approved.
 func firstBasisGates() map[record.DesignStep]record.DesignGate {
 	gates := newsGates()
 	spec := gates[record.DesignStepSpec]

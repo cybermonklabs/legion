@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// designNewsAgentsVersion is the migration that keys holder records by agent.
 const designNewsAgentsVersion = 20261201070351
 
-// designNewsAgentsReleaseBeforeVersion is the newest migration in legion-v26.80.1 (84720ebc),
-// the release before legion-v26.80.2 added 20261201070351_design_news_agents.
 const designNewsAgentsReleaseBeforeVersion = 20261202072700
 
-// designNewsAgentsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
 // 20261201070351 keys each holder record of design_news_told by its agent, on a database of
@@ -68,8 +63,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 	if !embedded[designNewsAgentsReleaseBeforeVersion] {
 		t.Fatalf("the embedded migrations hold no legion-v26.80.1 newest migration %d", designNewsAgentsReleaseBeforeVersion)
 	}
-	// legion-v26.80.1 carries every embedded version through its newest except these.
-	// The list is closed: a migration written later takes a later stamp.
 	notInRelease := map[int]bool{
 		20261121103000: true, 20261128145835: true, 20261128145838: true,
 		designNewsAgentsVersion: true,
@@ -181,12 +174,6 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 
 	exec("run the way back of "+treeRunRelease, wayBackOf(t, treeRunVersion, treeRunRelease))
 	exec("run the way back", wayBackOf(t, designNewsAgentsVersion, designNewsAgentsRelease))
-	// What the way back drops (the last paragraph of the migration's header) is gone: design_news_told's
-	// three columns, without which its key (issue, audience, agent) cannot stand; the table
-	// design_news_inherited; pending_task_deliveries' two marks and the sequence they are drawn from;
-	// each function this migration creates under a name or arguments 20261119203047 gave none; and
-	// this migration's version of each of the three reads it replaces, whose result names each row's
-	// agent. So is the migration's version row. Each row the query answers names an object that stands.
 	const dropped = `select 'column ' || table_name || '.' || column_name from information_schema.columns
 		where table_schema = current_schema() and table_name || '.' || column_name in ('design_news_told.agent',
 			'design_news_told.session', 'design_news_told.opening_mark', 'pending_task_deliveries.news_mark',

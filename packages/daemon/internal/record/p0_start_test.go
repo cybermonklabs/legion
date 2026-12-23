@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ruleWith is MainRule under name with change applied to it, its phases a copy so no change
-// reaches MainRule's own: the one way a test of this package builds a rule other than the daemon's.
 func ruleWith(name string, change func(*SlotRule)) SlotRule {
 	rule := MainRule
 	rule.Name = name
@@ -17,7 +15,6 @@ func ruleWith(name string, change func(*SlotRule)) SlotRule {
 	return rule
 }
 
-// beforeP0 is MainRule with no issue started outside the cap (StartsNow off).
 func beforeP0() SlotRule {
 	return ruleWith("before-p0", func(rule *SlotRule) { rule.StartsNow = false })
 }
@@ -97,9 +94,6 @@ func TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest(t *testing.T) {
 	}
 }
 
-// countedUnder is held as the cap and a P0 bound count it under rule: the holders the cap counts
-// (SlotRule.CapCounted), and the rest, the P0 holders that started outside it. It is no heldUnder,
-// which names the outbox's lease test in store_outbox_leases.go.
 func countedUnder(rule SlotRule, held SlotHolders) SlotHolders {
 	capped := rule.CapCounted(held)
 	return SlotHolders{Capped: capped, P0: held.Total() - capped}

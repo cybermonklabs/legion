@@ -1,13 +1,5 @@
 package supervise
 
-// A process the runtime reports StaleAddress — alive, but holding an address a process launched now
-// is not handed (LEGION-592: an address the daemon hands its processes moved, as the worker stream
-// does when the daemon restarts with advertise_host, bind with no advertise_host, or
-// worker_stream_port changed) — is not a death: these tests pin that the claim is relaunched at once
-// through the launch path a death uses (a Resume of its recorded session, or a Spawn when it has
-// none), that the stale observation itself is never charged though a relaunch the runtime refuses
-// is, and that a held suspension ends in a suspension instead.
-
 import (
 	"errors"
 	"testing"
@@ -66,8 +58,7 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// up walks a claim to where the replacement is raised, and answers what raises it.
-		up func(*testing.T) (*harness, func())
+		up   func(*testing.T) (*harness, func())
 	}{
 		{"a stale address", func(t *testing.T) (*harness, func()) {
 			h := controllerUp(t)
@@ -280,10 +271,6 @@ func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *test
 	}
 }
 
-// profileStale is the runtime finding the claim's process at the one address that leaves it
-// working, the role profile it was launched on (runtime.Observation.AfterTurn), as the Sandbox
-// runtime's address record and the controller keeper's claim_launches row report a switch of
-// `role_profile`.
 func profileStale(h *harness) RuntimeObservation {
 	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now(),
 		AfterTurn: true, Detail: "LEGION_ROLE_PROFILE legacy, now rebuilt"}}

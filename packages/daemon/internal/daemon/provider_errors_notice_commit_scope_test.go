@@ -37,8 +37,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A controller that is registered, since an unregistered one is told nothing (admit's
-	// wakeController).
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +61,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	var seenAtWake []int
 	log := slog.New(slog.DiscardHandler)
 	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(string, record.OutboxKind) {
-		// What the woken lane would find: the notices committed by the moment of the wake.
 		visible := notices()
 		mu.Lock()
 		seenAtWake = append(seenAtWake, visible)
@@ -111,7 +108,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 		name      string
 		issue     string
 		role      claim.Role
-		architect string // whose architect topic hears it; "" for none
+		architect string
 	}{
 		{name: "a phase worker's run", issue: "LEGION-1", role: claim.RoleImplementer, architect: "LEGION-1"},
 		{name: "the tree architect's own run", issue: "LEGION-1", role: claim.RoleArchitect},
@@ -147,7 +144,6 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 
 			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
 				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
-			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
 				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
@@ -214,9 +210,7 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
 	keyed, own := mustClaimToken(t, "LEGION-1", claim.RoleImplementer), mustClaimToken(t, "LEGION-1", claim.RoleTester)
 	for _, tc := range []struct {
-		name string
-		// token is the claim whose turns keep ending in a provider error, and named the claim the
-		// controller's notice names for it.
+		name         string
 		token, named claim.Token
 	}{
 		{name: "key a's agent on the tester's step", token: keyed, named: keyed},
@@ -233,8 +227,6 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 				t.Fatalf("open the store: %v", err)
 			}
 			defer st.Close()
-			// A controller that is registered, since an unregistered one is told nothing (admit's
-			// wakeController).
 			token, err := claim.ProjectToken("LEGION")
 			if err != nil {
 				t.Fatal(err)
@@ -255,7 +247,6 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 
 			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleTester, Generation: 1}, reason)
-			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
 				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {

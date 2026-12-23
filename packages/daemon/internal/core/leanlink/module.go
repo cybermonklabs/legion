@@ -26,15 +26,10 @@ import (
 // (initialize_cores_<module>), and the functions it exports. LoadFn and StepFn are nil for a
 // module with no state, such as the shared leaf's.
 type Module struct {
-	// Name is the Lean module, for messages.
-	Name string
-	// InitFn is lean_object* (*)(uint8_t builtin).
-	InitFn unsafe.Pointer
-	// LoadFn is lean_object* (*)(lean_object* bytes): Option State.
-	LoadFn unsafe.Pointer
-	// StepFn is lean_object* (*)(lean_object* state, lean_object* bytes): Option (State × ByteArray).
-	StepFn unsafe.Pointer
-	// RoundTripFn is lean_object* (*)(uint32_t kind, lean_object* bytes): Option ByteArray.
+	Name        string
+	InitFn      unsafe.Pointer
+	LoadFn      unsafe.Pointer
+	StepFn      unsafe.Pointer
 	RoundTripFn unsafe.Pointer
 }
 

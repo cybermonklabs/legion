@@ -18,13 +18,9 @@ import (
 // repository of github.com that each transfer presents a credential for. It stops when the test
 // ends.
 type GitHost struct {
-	// Host is the name the certificate is for, which a URL of the host names.
 	Host string
-	// Root is the directory whose bare repositories the host serves, each at its path under Root.
 	Root string
-	// Env is what a git's environment needs to reach the host as Host: its CA as GIT_SSL_CAINFO,
-	// and the proxy as https_proxy, with no host left out of it.
-	Env []string
+	Env  []string
 
 	git string
 }

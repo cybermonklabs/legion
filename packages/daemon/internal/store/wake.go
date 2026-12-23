@@ -16,18 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// wakeClaimSelect reads a claim of this daemon's project as a wake reads it. It is deliberately
-// not claimSelect: a wake reads no delivery and no launch state, only who the claim is, the
-// session it kept, the run it was serving, and its state with the source of a suspension, which
-// together say whether a wake brings it back (supervise.Claim.Released).
 const wakeClaimSelect = `select token, project, tree, issue, role, session, serving_generation, state, suspended_by
 	from claims where project = $1`
 
-// releasedClaimSelect reads the released claims among them: suspended with the source `released`
-// (supervise.Claim.Released), which is the one state a wake acts on. Every other suspended claim
-// is somebody else's to resume — an operator's, a close's, the next boot's for a claim the
-// project release stopped — and a path that takes a released claim over (an operator's suspend,
-// a linger, the project release) re-stamps its source, which takes it out of every read of it.
 const releasedClaimSelect = wakeClaimSelect + ` and state = $2 and suspended_by = $3`
 
 func scanWakeClaims(rows pgx.Rows) ([]supervise.Claim, error) {
@@ -80,8 +71,6 @@ func (p *PodRecords) ClaimBySession(ctx context.Context, tx pgx.Tx, session stri
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return supervise.Claim{}, false, err
 	}
-	// The digest is claims_session's key and the literal `session <> ''` its predicate, so a
-	// generic plan of this statement can read the index; `session = $2` keeps the answer exact.
 	return p.listenerClaim(ctx, tx, `and md5(session) = md5($2) and session = $2 and session <> ''`, session, "session")
 }
 
@@ -188,27 +177,6 @@ func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row in
 	return mark, err
 }
 
-// markClaimSignOffTx marks the claim token for the merger's start that start row row, made at at,
-// carries after the owner's sign-off of the merger's phase entry entry (claims.sign_off_mark_row,
-// sign_off_mark_at, sign_off_mark_entry), and answers the mark the claim holds once it has run,
-// whether or not it stands: the zero Row for none, and a row with the zero time for a mark that has
-// ended. Only a row newer than the claim's marks it, so a retry of an older row never replaces the
-// mark of a newer one, and a retry of the row whose mark ended never marks it again (PutClaim keeps
-// that row). The machine reads whether the answer stands against the start rows it has run
-// (supervise.Claim.SignOffMarked): its last start row can be ahead of the store's where its own
-// write of that row is still owed.
-//
-// A retired claim takes the mark too, since the start that brings it back is the row the mark is
-// of, and the outbox marks it before that start launches anything. A token of no claim takes none.
-//
-// A machine writes the whole claim it holds in memory (PutClaim), so a mark written with the claim
-// would be undone by the next write of a machine that read the claim before the mark was made.
-//
-// It runs the update first, and where the update writes nothing, it reads the mark the claim holds
-// in a statement of its own, as MarkClaimMessageTx reads its mark. An update that waited on another
-// transaction's write of the claim, a newer row's mark among them, checks its condition again
-// against the row that transaction commits, while a read in its own statement would answer the
-// claim as it stood before that commit. tx runs at read committed.
 func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, row int64, at time.Time, entry int64) (supervise.SignOffMarked, error) {
 	mark := supervise.SignOffMarked{Claim: token}
 	var markAt *time.Time
@@ -259,8 +227,6 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, t
 	return nil
 }
 
-// backstopsOf matches this claim, including a legacy row that spells its own token as an empty
-// claim and its slot as the role. A role the agent acquired later does not change that identity.
 func backstopsOf(project, issue string, token claim.Token) (string, []any) {
 	const open = `project = $1 and issue = $2 and not fired`
 	if token == "" {
@@ -381,8 +347,6 @@ func (s *Store) ArmPodBackstop(ctx context.Context, b PodWakeBackstop) error {
 }
 
 func armPodBackstop(ctx context.Context, tx pgx.Tx, b PodWakeBackstop) error {
-	// The store's own refusal, of the type the claim write of a pause's stop reads as refused
-	// (supervise.RulePauseStop): that stop arms its backstop here (RecordPauseStopTx).
 	if b.Project == "" || b.Issue == "" || b.Claim == "" || b.Role == "" || b.ArmedAt.IsZero() || b.DueAt.IsZero() {
 		return refusedRow(supervise.RulePauseStop, "a pod wake backstop needs its project, issue, claim, role, arm time and due time")
 	}
@@ -551,19 +515,12 @@ func issuesReleasedForWait(ctx context.Context, tx pgx.Tx, keys []string) (map[s
 // is the pause that holds the wake, 0 for none; a held wake pairs with no release
 // (pod_resumes_held_wake_pairs_with_no_release), so its caller passes release 0.
 func RecordPodWakeTx(ctx context.Context, tx pgx.Tx, res PodResume) (id int64, taken bool, err error) {
-	// The store's own refusals, of the type the claim write of a pause's stop reads as refused
-	// (supervise.RulePauseStop): that stop takes its owed launch's wake here (PodRecords.TakePodWake).
 	if res.Project == "" || res.Issue == "" || res.Claim == "" || res.Kind == "" {
 		return 0, false, refusedRow(supervise.RulePauseStop, "a pod resume record needs its project, issue, claim and wake kind")
 	}
 	if res.Pause < 0 || (res.Pause > 0 && res.Release != 0) {
 		return 0, false, refusedRow(supervise.RulePauseStop, "a wake held by pause %d of %s pairs with release 0, not %d", res.Pause, res.Issue, res.Release)
 	}
-	// The release the wake was taken after, of whatever kind, which is what the heal of a stuck
-	// resume compares against (newestPodRelease, ClosePodGoneResume). It is read here, in the
-	// take's own transaction, so the row answers the heal's question with the reading the heal
-	// makes, and the two cannot drift. It is not res.Release, the release this wake ends, which
-	// is read with the roles filter the woken share rests on (LatestPodRelease).
 	seen, err := newestPodRelease(ctx, tx, res.Project, res.Issue)
 	if err != nil {
 		return 0, false, err
@@ -581,20 +538,6 @@ func RecordPodWakeTx(ctx context.Context, tx pgx.Tx, res PodResume) (id int64, t
 	return id, true, nil
 }
 
-// newestPodRelease is the newest recorded release of issue of whatever kind, or 0 when the issue
-// has none. It is the one reading of "a release of this issue's pod was recorded": a wake records
-// it as the release it was taken after (RecordPodWakeTx), and the heal asks whether a release has
-// been recorded since (ClosePodGoneResume), so the writer and the healer read the same thing.
-//
-// It reads pod_releases alone. A release whose teardown gave up on its record took the pod too,
-// and writes a pod_release_give_ups row in place of the record. No resume holds the id of that
-// row, so the heal compares the row's time with the resume's own (ClosePodGoneResume), as the two
-// reads of a pause's stop compare it with the stop's end (podReleaseEnded).
-//
-// It counts a release that suspended no role, where LatestPodRelease below passes over one. The
-// two answer different questions: this one is whether a recorded release took the pod away, and
-// every release takes the pod away, while that one is which release a wake ends, which a release
-// that woke nobody never is.
 func newestPodRelease(ctx context.Context, tx pgx.Tx, project, issue string) (int64, error) {
 	var id int64
 	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from pod_releases
@@ -665,11 +608,9 @@ func (s *Store) WokenClaim(ctx context.Context, project, issue string, token cla
 	return found, nil
 }
 
-// wokenClaimQuery is WokenClaim's read, of project, issue and claim.
 const wokenClaimQuery = `select exists (select 1 from pod_resumes
 	where project = $1 and issue = $2 and claim = $3 and closed_at is null)`
 
-// openPodResume reads the selected claim's resume, regardless of its current role.
 func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {
 	err = tx.QueryRow(ctx, `select id, coalesce(pause_id, 0) from pod_resumes
 		where project = $1 and issue = $2 and claim = $3 and first_turn_at is null and closed_at is null
@@ -914,10 +855,6 @@ func (p *PodRecords) ClaimInReleaseByToken(ctx context.Context, tx pgx.Tx, token
 	return claimInRelease(ctx, tx, `c.token = $2`, p.project, token, "role token")
 }
 
-// claimInRelease is the one claim of project that where selects, in a live state, whose issue's
-// release mark stands in issue_releases, with the mark's marked_at, and whether there is one. A
-// claim that is suspended, failed or retired is no release's to hold back: a released claim is a
-// wake's to take, and a claim another source suspended is that source's.
 func claimInRelease(ctx context.Context, tx pgx.Tx, where, project, value, what string) (supervise.Claim, time.Time, bool, error) {
 	if value == "" {
 		return supervise.Claim{}, time.Time{}, false, nil

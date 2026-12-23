@@ -74,8 +74,6 @@ func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project str
 	if err != nil {
 		return "", err
 	}
-	// An absent claim can be created with the check's role. An existing claim issues
-	// report grants for its own role, not the role of the step it ran.
 	if held := claims[worker]; held == nil || held.Role == check.Role {
 		return worker, nil
 	}

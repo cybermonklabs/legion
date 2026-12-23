@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// standInImageGit points imageGit at a stand-in for the image's git wrapper, a script in a new
-// directory, until the test ends, and answers that directory.
 func standInImageGit(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,7 +29,6 @@ func standInImageGit(t *testing.T) string {
 	return dir
 }
 
-// otherGitDir is a new directory that holds an executable git that is not the image's.
 func otherGitDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -41,8 +38,6 @@ func otherGitDir(t *testing.T) string {
 	return dir
 }
 
-// standInImageJJ points imageJJ at a stand-in for the image's jj wrapper, a script in a new
-// directory, until the test ends, and answers that directory.
 func standInImageJJ(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -56,7 +51,6 @@ func standInImageJJ(t *testing.T) string {
 	return dir
 }
 
-// otherJJDir is a new directory that holds an executable jj that is not the image's.
 func otherJJDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -66,7 +60,6 @@ func otherJJDir(t *testing.T) string {
 	return dir
 }
 
-// entryNames is the names of what dir holds, in order.
 func entryNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

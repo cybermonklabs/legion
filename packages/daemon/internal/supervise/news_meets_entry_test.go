@@ -14,36 +14,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases here are where news of the approved design meets the work an entry hands a role
-// (dispatch://INFRA-175 meeting dispatch://INFRA-2614): which of a task of news alone and a task
-// of an entry a worker is sent first, what a task of news alone raises of the claim's entry and
-// handshake, and what a resent task of an entry records of the news its own prompt carried.
-
-// newsAloneTask is the task a start queued for news of the approved design alone hands token's
-// claim (RequestDeliver.NewsOnly, the daemon's news-only start): of the run at generation, naming
-// phase p (none for an architect, whose starts name none), and carrying no entry.
 func newsAloneTask(token claim.Token, row int64, generation uint64, p phase.Phase) RequestDeliver {
 	return RequestDeliver{Claim: token, ID: fmt.Sprintf("outbox:%d", row), Row: row, Phase: p, Generation: generation,
 		Task: "The approved design of LEGION-208 changed.", News: []byte(newsOnlyNews), NewsOnly: true}
 }
 
-// newsRole is one claim a task of news alone can reach, and the phase its starts name.
 type newsRole struct {
 	name  string
 	claim Claim
 	phase phase.Phase
 }
 
-// newsRoles is the two kinds of claim a task of news alone reaches: a tree's root architect, which
-// is told the summary of its tree, and a phase worker, which is told its own issue's news.
 var newsRoles = []newsRole{
 	{"a tree's root architect", rootClaim(), ""},
 	{"a phase worker", queuedClaim(), phase.Implementing},
 }
 
-// newsHolding is one way a claim comes to hold a task of news alone that no turn has taken, with
-// no send of it in flight and no prompt of it waiting on a result, and how its agent then comes to
-// take the next prompt.
 type newsHolding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
@@ -51,14 +37,11 @@ type newsHolding struct {
 }
 
 var newsHoldings = []newsHolding{
-	// The start's task reached a claim whose launch has not come up, so nothing has sent it.
 	{"queued while the launch runs", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.launch()
 		h.must(task)
 	}, bringUp},
-	// The task was sent into a turn of the agent's own, which answered it busy: the claim works
-	// that turn, and the turn's end makes the next send.
 	{"sent into a turn of the agent's own and answered busy", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
@@ -72,8 +55,6 @@ var newsHoldings = []newsHolding{
 		h.conn.SetStreaming(false)
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	}},
-	// The task was sent and acknowledged, no turn took it, and its process went, and with it the
-	// wait for that prompt's result (letGo); the claim relaunches holding it.
 	{"sent and acknowledged, then its process went before any turn", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)

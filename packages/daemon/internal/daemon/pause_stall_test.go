@@ -108,9 +108,6 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	if got := len(r.rt.launchesOf(architect)); got != before {
 		t.Fatalf("the resume or round launched the architect %d times, want none", got-before)
 	}
-	// The round's read before its replacement is the first read of the disk: no read is made while
-	// the pause stands, and the round on the claim keeps the unowned release from reading the pod
-	// until the round ends (workflow.UnownedPodRelease).
 	reads := r.rt.CallsOf("PodWorkspaceWork")
 	if len(reads) == 0 || !reads[0].AllHeads {
 		t.Fatalf("disk reads = %+v, want the round's read before its replacement to read every head", reads)

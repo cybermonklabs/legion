@@ -136,11 +136,6 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			t.Fatalf("premise: the first next change of %s starts from %+v at %+v, want #42 at %s", root.Key, first.NextChangeStart, at, own42.HeadSHA)
 		}
 
-		// The first change's run merges acme/deploy#7001 alone. The facts leave the issue in
-		// merging, since no merge of its own moves it out (closeAwaitingMerge), and no fact of this
-		// rig ends the change there, so the test ends it (Issue.NextChange) and stands the issue in
-		// verifying at that merge, as verifiesAtTheLinkedMerge does, where the judge of a close
-		// starts the next change (startChangeIfDue).
 		late := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
 		lateMerged := intake.PullRequestMerged{Repo: late.Repo, Number: late.Number, MergeSHA: "merge-7001", HeadSHA: "head-7001",
 			MergedAt: nine.Add(3 * time.Hour)}
@@ -186,10 +181,6 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 	})
 }
 
-// verifiesAtTheLinkedMerge stands key, whose own pull request closed with no merge and whose linked
-// merge stands in its run, in verifying at the status testing with that linked merge as its merge
-// snapshot, where the judge of a close starts a next change (startChangeIfDue). The facts leave it
-// in merging with its architect told, since no merge of its own moves it out (closeAwaitingMerge).
 func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, linked intake.PullRequestMerged) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -205,11 +196,6 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 	})
 }
 
-// startsAtNoBranch fails the test unless change, a next change whose run merged nothing in the
-// issue's own repository, starts at no branch: its branch row starts from no merge, it has no
-// start at the branch, and its first phase, started through the engine with its approved design
-// kept, queues the branch row with no merge and at least one start of a role of the change's
-// generation, none carrying a start at the branch.
 func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change record.Issue) {
 	t.Helper()
 	if from := record.IssueBranchOf(change).From; from != nil {

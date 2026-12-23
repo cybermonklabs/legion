@@ -72,9 +72,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// The link's target is a private directory of this user holding a public entry, so the
-		// link alone makes the entry untrusted. Every t.TempDir is made 0777 less the umask, and one
-		// that others can read would be refused for its mode whatever the link.
 		"symlinked directory": func(t *testing.T, path, dir string) {
 			target := t.TempDir()
 			if err := os.Chmod(target, 0o700); err != nil {
@@ -112,8 +109,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// A FIFO where the guard's state directory or its entry should be is no state: the read
-		// refuses it at once, where an open that waits for a writer would hang every push.
 		"fifo in place of the directory": func(t *testing.T, _, dir string) {
 			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 				t.Fatal(err)
@@ -319,7 +314,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 		if err != nil || dirInfo.Mode().Perm() != 0o700 {
 			t.Errorf("dir mode = %v, %v; want 0700", dirInfo, err)
 		}
-		// Private entry is written under RoleState and nowhere under XDG_STATE_HOME.
 		if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
 			t.Errorf("XDG_STATE_HOME entries = %v, %v; want nothing written there", entries, err)
 		}
@@ -927,9 +921,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 	})
 }
 
-// boundPastAWait is a test's bound with room for the guard's wait for a near reset of at most
-// rateLimitWaitBound and the reads after it, which the guard waits only where the caller's bound
-// leaves (waitFits). The test clock's wait itself takes no time.
 func boundPastAWait(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), rateLimitWaitBound+lsRemoteBound+time.Minute)
@@ -976,10 +967,7 @@ func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
 func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
-		// in; git is what the stand-in git does after it records its call, gitRuns how many times
-		// it runs, and want the answer of the call, empty where the call is refused.
+		name    string
 		graphql func(record string) string
 		git     string
 		gitRuns int
@@ -1059,8 +1047,7 @@ func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		limited *rateLimitError
-		// says is what the refusal says of the reset.
-		says string
+		says    string
 	}{
 		{
 			name:    "a reset ten minutes away",
@@ -1126,8 +1113,7 @@ func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	for _, tc := range []struct {
-		name string
-		// state is the XDG_STATE_HOME the guard's environment names, none where it is "".
+		name  string
 		state string
 	}{
 		{name: "no XDG_STATE_HOME"},
@@ -1142,7 +1128,6 @@ func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 				env = append(env, "XDG_STATE_HOME="+tc.state)
 			}
 			var reads int
-			// A role state of the guard's own: the tests beside it keep answers in roleStateBase.
 			guard := New(Options{Env: env, RoleState: t.TempDir(), Visibility: func(context.Context, string) (Visibility, error) {
 				reads++
 				return Public, nil

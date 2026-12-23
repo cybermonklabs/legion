@@ -43,15 +43,11 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 		return fact
 	}
 	for _, row := range []struct {
-		name string
-		// fact is the fact applied; key is its issue, whose copy row stands at applied sequence 5
-		// unless unseeded.
+		name               string
 		fact               Fact
 		key                string
 		unseeded, recorded bool
 		handed             bool
-		// marked is the applied sequence the handed fact carries as outdating it
-		// (DispatchIssue.OutdatedBy).
 		marked, outdatedBy int64
 	}{
 		{name: "an event below the applied sequence", key: "LEGION-901", fact: event("LEGION-901", 4), handed: true, marked: 5, outdatedBy: 5},

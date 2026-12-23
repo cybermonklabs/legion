@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The virtual clone takes its refs as an issue pod's checkout takes them (fetchIssuePod), so the
-// release's reads answer the same of the same work: the default branch GitHub's HEAD names when
-// the recorded one is gone, every branch of the issue's family with its tasks' branches, and no
-// ref of a family branch GitHub deleted. Each case holds a virtual provision of the issue to the
-// answer an ordinary checkout of the same refs gives, which is its control.
-
-// readsIn is the release's read run in dir, as the shim runs it.
 func readsIn(dir string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		command := exec.Command(args[0], args[1:]...)
@@ -35,8 +28,6 @@ func readsIn(dir string) func(args ...string) (string, error) {
 	}
 }
 
-// readableVirtual makes the virtual workspace's clone readable where the layout derives it from
-// the rig's temporary workspace root (TestUnpushedWorkCheckOnVirtualWorkspace says why).
 func readableVirtual(t *testing.T, working Workspace) {
 	t.Helper()
 	derived, err := layoutWorkspace(working.Dir)
@@ -51,8 +42,6 @@ func readableVirtual(t *testing.T, working Workspace) {
 	}
 }
 
-// checkoutOf is an ordinary checkout of the rig's issue from the remote as it stands, on the
-// issue volume at state, reading no cache (virtualRig.checkoutSource).
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	t.Helper()
 	request := r.request

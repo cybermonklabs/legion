@@ -76,7 +76,6 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 				}
 			}
 			assertNoFirstMessageClaim(t, r, tester)
-			// The remaining role is the reviewer, which reviews only a recorded pull request.
 			recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 			text := "REMAINING-ROLE-" + issue
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue, rigLaunchSession); err != nil {

@@ -64,7 +64,6 @@ Exit 0 for CLEAR, 1 when it lists projects that need checking, 3 for UNKNOWN, or
 	return cmd
 }
 
-// rankReaderProject reads only the presence of the admission and rank objects and the stored time.
 type rankReaderProject struct {
 	Project   string `json:"project"`
 	Admission *struct {
@@ -86,8 +85,7 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := http.Client{
-		Timeout: 15 * time.Second,
-		// The check makes one read. Do not send the bearer to a redirect target.
+		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)

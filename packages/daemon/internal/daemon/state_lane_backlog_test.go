@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stateProgressNotices records each publish through the rig's publisher before reporting its
-// progress, so a producer can wait for the drain without reading the publisher without its lock.
 type stateProgressNotices struct {
 	outboxNotices
 	afterPublish func(context.Context)
@@ -55,8 +53,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		want.oversized = i == backlogTransactions/2 || i == backlogTransactions+concurrentTransactions/2
 		want.messages = 1
 		if want.oversized {
-			// Two blocks fit in a message and a third does not. The issue key identifies the
-			// transaction and cap identifies each event's position within it.
 			for j := range 4 {
 				block, err := json.Marshal(map[string]any{"cap": j + 1, "waiting": slices.Repeat([]string{key}, 25_000)})
 				if err != nil {
@@ -123,8 +119,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	r.runner.notices = &stateProgressNotices{outboxNotices: r.publisher, afterPublish: func(ctx context.Context) {
 		if publishedCount() == 50 {
 			close(publishing)
-			// Hold this publish until the first live transaction commits, so overlap does not
-			// depend on how quickly the scheduler runs the producer.
 			select {
 			case <-firstCommit:
 			case <-producerDone:
@@ -185,8 +179,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 			}
 			break
 		}
-		// A commit may follow the drain's empty read. Wait for that commit or the producer's
-		// end, then drain again, including one final drain after observing the producer end.
 		select {
 		case <-producerDone:
 			if producerErr != nil {

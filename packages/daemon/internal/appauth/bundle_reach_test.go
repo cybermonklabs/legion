@@ -80,7 +80,6 @@ func TestAMovedAwayOwnerWithAnInstallationKeepsItsOwnLease(t *testing.T) {
 	}
 }
 
-// leaseOwner is the owner a fake lease token is minted on.
 func leaseOwner(token string) (string, bool) {
 	for _, mark := range []string{"-token-for-", "-read-for-"} {
 		_, owner, found := strings.Cut(token, mark)
@@ -92,7 +91,6 @@ func leaseOwner(token string) (string, bool) {
 	return "", false
 }
 
-// dirNames is the keys of m, for a failure that says what the bundle held.
 func dirNames[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for key := range m {

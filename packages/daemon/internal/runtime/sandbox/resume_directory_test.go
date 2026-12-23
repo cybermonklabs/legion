@@ -1,13 +1,5 @@
 package sandbox
 
-// Every Oh My Pi resume carries --resume-in-cwd (agentArgv), so the session runs in the issue
-// workspace and not in the directory it was saved in. A launch keeps a live pod that may run an
-// Oh My Pi without the flag only where that pod is on another image than the configured one and
-// its record of its maker is below the task-branch-adoption entry, whose image already pins an
-// Oh My Pi with the flag (Contracts.BelowResumeInCWD). Such a resume is refused before anything is
-// touched (resumeDirectoryUnknown), and the claim's machine starts a fresh agent in its place,
-// whose Spawn installs the current plugin pair into the kept pod (runtime.SpawnSpec.InPlaceOfResume).
-
 import (
 	"errors"
 	"slices"
@@ -21,17 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// resumeInCWDContracts reads pod records against the shipped task-branch-adoption entry: its
-// image already pins an Oh My Pi that takes --resume-in-cwd, so pods alive at rollout at or above
-// it can resume without losing their conversations.
 var resumeInCWDContracts = Contracts{
 	Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 	ResumeInCWD: api.DaemonAPITaskBranchAdoption(),
 }
 
-// keptPodRecordedAt is a rig over the tester's pod whose Sandbox records its maker at recorded
-// ("" for no record), read by a daemon restarted under resumeInCWDContracts and configured with
-// image, or with the pod's own image where image is "".
 func keptPodRecordedAt(t *testing.T, recorded, image string) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil)
@@ -49,7 +35,6 @@ func keptPodRecordedAt(t *testing.T, recorded, image string) (*rig, *Runtime, ru
 	return g, r2, loc
 }
 
-// startsTo are the start commands token's launcher was sent.
 func startsTo(g *rig, token claim.Token) int {
 	n := 0
 	for _, frame := range g.sent(token) {
@@ -60,7 +45,6 @@ func startsTo(g *rig, token claim.Token) int {
 	return n
 }
 
-// resumedFromFile is spec resumed at generation 2 on the recorded session file.
 func resumedFromFile(spec runtime.SpawnSpec) runtime.SpawnSpec {
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-"+string(spec.Claim)+"-g2", resumeSession
 	return spec

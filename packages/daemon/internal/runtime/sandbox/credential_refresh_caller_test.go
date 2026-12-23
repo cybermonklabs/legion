@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// refreshKinds is the caller kind of each context a mint was handed (githubrate.CallerOf).
 type refreshKinds struct {
 	mu    sync.Mutex
 	kinds []string
@@ -33,7 +32,6 @@ func (k *refreshKinds) take() []string {
 	return kinds
 }
 
-// kindTokens mints as staticTokens does, noting the caller kind of each mint.
 type kindTokens struct{ seen *refreshKinds }
 
 func (k kindTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {

@@ -29,8 +29,7 @@ func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		pending supervise.Delivery
-		// works is whether the pending task is the work of the phase.
-		works bool
+		works   bool
 	}{
 		{name: "a task of news alone", pending: newsTask},
 		{name: "the phase's own task", pending: phaseTask, works: true},

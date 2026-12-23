@@ -22,12 +22,6 @@ import (
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// scripted is a composed runner of a new adapter over a step that leaves the state as mutate makes
-// of a copy of it and emits effects, each under the next id (workflowcore.ScriptedRunner): the
-// adapter's Load, Save and Carry run over Postgres as the core's step drives them, for an effect or
-// a field whose case the core's own tests hold. As the core's owe opens its obligation right after
-// it (stepping.owe, and the agent wait's open), an Open with no episode takes the id of the effect
-// before it, and an Open with no owner takes the issue's owner.
 func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	step := func(s workflow.State, _ workflow.Event) (workflow.State, []workflow.Effect) {
 		next := clone(r.t, s)
@@ -51,21 +45,16 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 	return workflowcore.ScriptedRunner(r.facts, r.adapter(), step).WithClock(r.clock)
 }
 
-// opens is the Open the core emits right after owing o (stepping.owe): o's step obligation, under
-// the delivery bound.
 func opens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: workflow.ObligationStep,
 		Subject: fmt.Sprintf("%s/%s/%d/%s/%d", issueKey, o.Task, o.Place, o.Role, o.Entry), WorkLimit: core.DeliverBound}}
 }
 
-// waitOpens is the Open the core emits right after an agent wait of o (agent_wait.go): the start
-// obligation of its agent wait, under the start bound.
 func waitOpens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: "start",
 		Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issueKey, o.Task, o.Place, o.Role), WorkLimit: core.StartBound}}
 }
 
-// carry applies, under key, the scripted step of mutate and effects.
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {
 	r.t.Helper()
 	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.Event{})); err != nil {
@@ -85,7 +74,6 @@ func clone(t *testing.T, s workflow.State) workflow.State {
 	return copied
 }
 
-// payloads is the payload of each outbox row of the issue of kind, in order, decoded as T.
 func payloads[T any](r *rig, kind record.OutboxKind) []T {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select payload from outbox where issue = $1 and kind = $2 order by id`, issueKey, string(kind))
@@ -107,7 +95,6 @@ func payloads[T any](r *rig, kind record.OutboxKind) []T {
 	return decoded
 }
 
-// completed writes row as the completed phases row of its role on task default.
 func (r *rig) completed(row record.PhaseRow) {
 	r.t.Helper()
 	row.Issue, row.StepTask, row.CompletedAt = issueKey, "default", epoch.Add(-time.Minute)
@@ -278,8 +265,6 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			Lacking: []workflow.Input{{Key: "a", Head: "head-a"}}},
 			says: "task default head h1 does not contain every input it needs: inputs not contained: a=head-a. " +
 				"Merge those heads into the task's branch, keep your own commits, and hand off again."},
-		// The core names the inputs in key order (a before a-b); main sorts the key=head strings, where
-		// '-' sorts before '='.
 		{name: "a read lacking inputs, sorted as main sorts them", failed: workflow.FailedInput{Task: "default", Place: 1,
 			Input: "default", Head: "h1", Lacking: []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "a-b", Head: "head-ab"}}},
 			says: "inputs not contained: a-b=head-ab, a=head-a."},

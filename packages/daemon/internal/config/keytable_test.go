@@ -12,29 +12,14 @@ import (
 	"testing"
 )
 
-// requiredBy is the vocabulary a descriptor's RequiredBy is held to, the Dispatch settings table's
-// (packages/envoy/cmd/dispatch/settings.go) and the one its generator already enforces.
 var requiredBy = regexp.MustCompile(`^(yes|no|when .+)$`)
 
-// keyName is the shape of a key's own name, the last part of the path an operator writes it
-// under. Every name the key table holds is lowercase snake_case; the pattern accepts a capital
-// as well, which no row uses, so it refuses only a name that is no key name at all.
 var keyName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
-// loaderKeys is what the loader's own source says about its keys, read from every non-test file of
-// internal/config: the nestedKeys group every describedMembers(...) site names, with the site that
-// named it. The top-level keys are no part of it: the loader dispatches each of them through the
-// key table and nothing else (readKeys over topLevelByName), so the table is the list and a second
-// reading of the source would only read the table back.
 type loaderKeys struct {
-	// groups are the nestedKeys paths describedMembers(...) sites name.
 	groups map[string]string
 }
 
-// readLoaderKeys parses every non-test file of internal/config. A test file's own helpers are not
-// the loader, so they are left out; everything the loader itself compiles is read. It globs *.go,
-// the only files it reads: a Go test's data holds no BUILD file or document of its package
-// (bazel/go/defs.bzl, test_files).
 func readLoaderKeys(t *testing.T) loaderKeys {
 	t.Helper()
 	fileSet := token.NewFileSet()
@@ -66,17 +51,12 @@ func readLoaderKeys(t *testing.T) loaderKeys {
 	return keys
 }
 
-// loaderSource is the parsed package, with the package-level string constants a call site's
-// argument may name.
 type loaderSource struct {
 	fileSet   *token.FileSet
 	files     []*ast.File
 	constants map[string]string
 }
 
-// readConstants collects the package's string constants. They are resolved until nothing more
-// resolves, since one is written from another (agentSecretsKey = kubernetesKey +
-// ".agent_secrets").
 func (s *loaderSource) readConstants() {
 	for again := true; again; {
 		again = false
@@ -104,8 +84,6 @@ func (s *loaderSource) readConstants() {
 	}
 }
 
-// text is a string expression's value: a literal, a constant the package declares, or the two
-// joined with +.
 func (s *loaderSource) text(expression ast.Expr) (string, bool) {
 	switch node := expression.(type) {
 	case *ast.BasicLit:
@@ -130,7 +108,6 @@ func (s *loaderSource) text(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-// readFile collects one file's describedMembers(...) sites.
 func (s *loaderSource) readFile(t *testing.T, file *ast.File, path string, keys *loaderKeys) {
 	t.Helper()
 	for _, declaration := range file.Decls {
@@ -185,8 +162,6 @@ func TestNoKeyBypassesTheKeyTable(t *testing.T) {
 		if row.Read == nil {
 			t.Errorf("%s: no Read, so the loader dispatches the key to nothing", row.Name)
 		}
-		// A positive-integer key resolves into one field of the configuration, and its default
-		// is the number the table renders its line from.
 		if p := row.Positive; p != nil {
 			if (p.Duration == nil) == (p.Count == nil) {
 				t.Errorf("%s names a Positive naming neither one duration field nor one count field", row.Name)
@@ -195,8 +170,6 @@ func TestNoKeyBypassesTheKeyTable(t *testing.T) {
 				t.Errorf("%s names the positive default %d", row.Name, p.Value)
 			}
 		}
-		// A key the loader classifies is a key it does not dispatch: it is refused, or accepted
-		// and read for nothing, so a row for it would describe a key no value reaches.
 		for _, class := range []struct {
 			name string
 			why  map[string]string
@@ -210,9 +183,6 @@ func TestNoKeyBypassesTheKeyTable(t *testing.T) {
 	checkNestedKeys(t, keys, described)
 }
 
-// checkDescriptor holds one row, top-level or nested, to the vocabulary and to one line of prose.
-// label is the key as an operator writes it, which a failure names; name is the key's own last
-// part, which carries the shape.
 func checkDescriptor(t *testing.T, label, name, required, description string) {
 	t.Helper()
 	if !keyName.MatchString(name) {
@@ -226,13 +196,6 @@ func checkDescriptor(t *testing.T, label, name, required, description string) {
 	}
 }
 
-// checkNestedKeys holds the nested half of the table: every group belongs to a top-level key and
-// is named by a describedMembers site, and every member carries a line. It holds groups, not
-// mappings: describedMembers reads a mapping against the one group its site names, so a name
-// described under one group never stands in for the same name under another, and every mapping
-// read against one group shares that group's lines. readObjectSource's one site reads an item of
-// the `items` of every Secret and ConfigMap source, a volume's own and a projected one's alike,
-// against `secret.items[]`, so this holds the lines of those four mappings' items once, there.
 func checkNestedKeys(t *testing.T, keys loaderKeys, described map[string]bool) {
 	t.Helper()
 	for _, group := range nestedKeys {

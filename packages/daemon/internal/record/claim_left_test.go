@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// sameClaimLeft is whether two entries of issues.claim_left say the same: the same holder and
-// reason, at the same moment, read back from jsonb in whatever location it hands back.
 func sameClaimLeft(a, b *ClaimLeft) bool {
 	if a == nil || b == nil {
 		return a == b

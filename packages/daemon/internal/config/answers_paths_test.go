@@ -63,18 +63,14 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 		t.Fatal(err)
 	}
 	writeRoutesFile(t, "models.yml", routesYAML)
-	// Load resolves the GitHub Apps' keys, which kubernetesFile's commands refuse, so the
-	// Kubernetes file here carries the keys themselves, as minimalFile does.
 	kubernetes := kubernetesWith(
 		"  implement: { app_id: \"1\", private_key_command: \"exit 1\" }\n  review: { app_id: \"2\", private_key_command: \"exit 1\" }\n",
 		"  implement: { app_id: \"1\", private_key: implement-test-key }\n  review: { app_id: \"2\", private_key: review-test-key }\n")
 
 	for _, tc := range []struct {
 		name, body string
-		// fields are the settled paths cfg names the file by, each to be the relative name
-		// dsnFile under the working directory.
-		fields  func(cfg Config) map[string]string
-		dsnFile string
+		fields     func(cfg Config) map[string]string
+		dsnFile    string
 	}{
 		{
 			name: "kubernetes postgres, a relative dsn_file",

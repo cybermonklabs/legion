@@ -18,12 +18,6 @@ type AcceptanceWrite struct {
 	Sequence int64
 }
 
-// statusWriteKey is the Idempotency-Key of one request of a marked status write
-// (HTTPClient.SetStatusMarked): legion:status-write:<writeID>:<readSeq>:<keyRound>. A request at
-// another sequence, or after a refusal that wrote nothing (keyRound), is another request with a
-// key of its own, and every retry of one request carries the same key and the same body. With a
-// UUID, a sequence and a round of the store's integer it is at most 87 characters, well inside
-// IdempotencyKeyMax.
 func statusWriteKey(writeID string, readSeq int64, keyRound int) string {
 	return "legion:status-write:" + writeID + ":" + strconv.FormatInt(readSeq, 10) + ":" + strconv.Itoa(keyRound)
 }
@@ -68,8 +62,6 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Unsettled
 	case status/100 == 3:
 		return Unsettled
-	// An echoed 401 is no outcome of the key: the keyed layer releases the key on it, and it can
-	// come after the handler committed.
 	case status == http.StatusUnauthorized:
 		return Unsettled
 	case retriesUnderKey(status, code):
@@ -84,7 +76,6 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Unsettled
 	case code == IdempotencyKeyReused:
 		return Refused
-	// The fresh-handler clause: no code of the keyed layer's own is a handler's stored answer.
 	case code == IdempotencyKeyInFlight:
 		return Unsettled
 	default:
@@ -92,9 +83,6 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 	}
 }
 
-// retriesUnderKey is the contracts' rule of the same name
-// (packages/contracts/src/dispatch-api-constants.ts): an answer Dispatch does not store, a 5xx but
-// 503 CheckStatesUnsettled, a 408 or a 429, or a key whose first request still runs.
 func retriesUnderKey(status int, code string) bool {
 	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
 		return false
@@ -103,10 +91,6 @@ func retriesUnderKey(status int, code string) bool {
 		status == http.StatusConflict && code == IdempotencyKeyInFlight
 }
 
-// storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
-// key's answer on every route: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled
-// (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
-// failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
 func storedKeyAnswer(status int, code string) bool {
 	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
 }

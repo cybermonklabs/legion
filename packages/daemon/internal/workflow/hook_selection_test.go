@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// firedAt is the counts hook has fired at so far, oldest first: one number for each firing, read
-// off the role messages the firings wrote (fireHook). Each hook below names one role, so each
-// firing is one row.
 func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 	t.Helper()
 	counts := []int{}
@@ -50,11 +47,8 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	seedWorkBackIssue(t, pool, headOne)
 
 	for _, step := range []struct {
-		// moved says what the step drives and what it leaves the counts at, in the failure
-		// message's own words.
-		moved string
-		drive func()
-		// everyMove and reviewLoop are the counts each hook has fired at by the end of the step.
+		moved                 string
+		drive                 func()
 		everyMove, reviewLoop []int
 	}{
 		{
@@ -132,8 +126,6 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 		}
 	}
 
-	// What each hook counted, read off the issue's own counts: the every-move hook's 10 is every
-	// move somebody made, and the review-loop hook's 6 is the reviews alone.
 	moves := backwardMoves(t, pool)
 	counted := 0
 	for _, count := range moves {
@@ -152,8 +144,6 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	}
 }
 
-// nonNil is counts as an empty slice rather than a nil one, so that a step that expects no firing
-// is compared against a slice of no numbers.
 func nonNil(counts []int) []int {
 	if counts == nil {
 		return []int{}

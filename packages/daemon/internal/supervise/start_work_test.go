@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// startOfPhase is the work of a workflow start of testing on run 1, which the outbox's start row
-// names and its request carries (StartWork).
 var startOfPhase = StartWork{Phase: phase.Testing, Generation: 1}
 
-// stepStandsAnswering sets a machine's StepStands to answer *holds for every delivery, and counts
-// its calls in *asked where the test gives a counter to read.
 func stepStandsAnswering(holds *bool, asked *int) func(*Deps) {
 	return func(d *Deps) {
 		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
@@ -29,9 +25,6 @@ func stepStandsAnswering(holds *bool, asked *int) func(*Deps) {
 	}
 }
 
-// wantNoTimerFaults fails t where a timer's decision of the claims' machines logged a fault
-// (`supervise: timer`, fire), or answered that a decision moved a claim outside its row's end
-// states (errOutsideRow), which a timer's answer of a start left logs whole at Debug (fire).
 func (h *harness) wantNoTimerFaults() {
 	h.t.Helper()
 	if lines := append(h.logs.lines("supervise: timer"), h.logs.lines(errOutsideRow.Error())...); len(lines) != 0 {
@@ -686,8 +679,6 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 	}
 }
 
-// joinOf is an error that joins errs as errors.Join does, which also builds the empty join that
-// errors.Join never returns.
 type joinOf []error
 
 func (j joinOf) Error() string   { return fmt.Sprintf("%d errors", len(j)) }
@@ -862,9 +853,6 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 				}
 				return
 			}
-			// The released claim is at launch 1; the boot's relaunch is launch 2, which fails and is
-			// the one recorded; its retry, launch 3, starts. A failure must name its own launch, so a
-			// later delayed write of it cannot overwrite launch 3's (the store's generation fence).
 			if calls != 1 || got != tc.identity || launch != 2 || h.claim().Generation != 3 {
 				t.Fatalf("recorded %d failures for %+v at launch %d (claim now at %d), want one for the original obligation %+v at the failed launch 2",
 					calls, got, launch, h.claim().Generation, tc.identity)

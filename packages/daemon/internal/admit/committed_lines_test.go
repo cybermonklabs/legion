@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// committedLine is one owner branch of admission whose line says what its transaction wrote:
-// seed builds the fixture and answers the one fact that reaches the branch, applied through the
-// handlers a daemon applies it through, admission last; wrote reads the branch's durable write;
-// line is the line's message as the text handler writes it, and detail, where set, a field the
-// committed line carries. holds is whether the branch also clears an in-memory hold as the hook
-// of its commit (Admission.Held).
 type committedLine struct {
 	name   string
 	line   string
@@ -91,8 +85,6 @@ func committedLines() []committedLine {
 				if released := issue(t, pool, key); released.ReleasedForWaitAt == nil || holdsSlot(t, pool, key) {
 					t.Fatalf("%s = %+v, want it released for its wait: the case's premise", key, released)
 				}
-				// The blocker's own event, through the mirror first as the daemon applies it: the wait
-				// ends in the transaction that gives the row back.
 				return "dispatch", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 						Status: "done", Title: blocker, Rank: "Z"},
 					[]intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
@@ -109,9 +101,6 @@ func committedLines() []committedLine {
 					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
-		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's
-		// decodeDispatchIssueEvent drops any other): the suspend of the claims of the tree it leaves
-		// builds each role's claim token from that key (workflow's claimTargets).
 		{name: "an orphan the record holds as a child", line: `msg="admission orphan" issue=LEGION-77`,
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 1, log)
@@ -189,9 +178,6 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 	}
 }
 
-// cutBeforeCommit runs apply against pool's database through a proxy whose fault cuts the
-// connection of the first fact transaction (its take of the project barrier, legion_take_exclusive) as
-// its COMMIT leaves, so PostgreSQL rolls it back, and answers what apply returned.
 func cutBeforeCommit(t *testing.T, pool *pgxpool.Pool, apply func(faulted *pgxpool.Pool) error) error {
 	t.Helper()
 	proxied, fault := testdb.CommitFaults(t, pool.Config().ConnString())

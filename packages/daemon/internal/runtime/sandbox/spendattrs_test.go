@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// operatorSpendAttributes is the live deployment's OTEL_RESOURCE_ATTRIBUTES, with a placeholder
-// person, the attributes every pod of it is billed under before any launch adds its own: the
-// project, the lane, the credential the gateway bills and the person who owns the spend. Every
-// test of the composition starts from this value, so what the tests read is the shape an operator
-// writes rather than one invented here.
 const operatorSpendAttributes = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 
 // Every launch carries the operator's own spend attributes with its own issue and role written
@@ -36,8 +31,6 @@ func TestEveryLaunchCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	// testTree is the issue these specs name as well as the tree (testSpec), and the tester and
-	// the controller are the roles they run.
 	for name, tc := range map[string]struct {
 		spec runtime.SpawnSpec
 		want string

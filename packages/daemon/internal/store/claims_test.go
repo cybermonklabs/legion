@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// at is a time Postgres stores exactly: timestamptz keeps microseconds.
 func at(minute int) time.Time {
 	return time.Date(2026, 9, 22, 18, minute, 7, 123456000, time.UTC)
 }
@@ -47,38 +46,26 @@ func tmuxClaim(token claim.Token) supervise.Claim {
 			Incarnation: "31001:900001",
 			Tmux:        &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 		},
-		State:           supervise.StateIdle,
-		Budgets:         supervise.Budgets{LaunchFailures: 1, Deaths: 2, PromptFailures: 2, PromptRetires: 1},
-		BootTokenHash:   supervise.HashBootToken("boot-" + string(token)),
-		CapabilityHash:  []byte{0xca, 0xfe, 0x01},
-		UncertainStreak: 3,
-		// The columns a restart reads to fence a stop, to attribute a completion and to refuse a
-		// retried start's task: a daemon that rebuilt this claim without them would suspend a run
-		// that had already replaced the one its stop names, refuse the completion of the worker it
-		// is waiting on, and queue a task the claim was already given.
+		State:             supervise.StateIdle,
+		Budgets:           supervise.Budgets{LaunchFailures: 1, Deaths: 2, PromptFailures: 2, PromptRetires: 1},
+		BootTokenHash:     supervise.HashBootToken("boot-" + string(token)),
+		CapabilityHash:    []byte{0xca, 0xfe, 0x01},
+		UncertainStreak:   3,
 		LastStartRow:      7,
 		ServingGeneration: 4,
-		// The look of the production check this claim's worker last took, which says its next
-		// turn's completion is a report on that look rather than a phase completion.
-		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: at(3)},
-		DeliveredRows:    []int64{5, 6},
+		ServingCheckLook:  supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		DeliveredRows:     []int64{5, 6},
 	}
 }
 
-// sameClaim compares two claims field by field, with the delivery's times compared as instants:
-// Postgres hands a timestamptz back in the session's zone, not the one it was written in.
 func sameClaim(t *testing.T, got, want supervise.Claim) {
 	t.Helper()
 	gotPending, wantPending := got.Pending, want.Pending
 	got.Pending, want.Pending = nil, nil
-	// The served look's check instance is a timestamptz, handed back in the session's zone, so it
-	// is compared as an instant and left out of the whole-struct comparison, as the moment the
-	// claim failed and the delivery's times are below.
 	gotOpened, wantOpened := got.ServingCheckLook.OpenedAt, want.ServingCheckLook.OpenedAt
 	got.ServingCheckLook.OpenedAt, want.ServingCheckLook.OpenedAt = time.Time{}, time.Time{}
 	gotFailed, wantFailed := got.FailedAt, want.FailedAt
 	got.FailedAt, want.FailedAt = time.Time{}, time.Time{}
-	// The handshake's two moments are timestamptz columns too, compared the same way.
 	gotHandshake, wantHandshake := got.Handshake, want.Handshake
 	got.Handshake.QueuedAt, got.Handshake.ConfirmedAt = time.Time{}, time.Time{}
 	want.Handshake.QueuedAt, want.Handshake.ConfirmedAt = time.Time{}, time.Time{}
@@ -101,8 +88,6 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	if gotPending == nil {
 		return
 	}
-	// Every field but the times is compared whole, so a field added to the delivery is read back
-	// or this fails; the times are compared below as instants.
 	untimed := func(d supervise.Delivery) supervise.Delivery {
 		d.QueuedAt, d.DeliveredAt, d.ConfirmedAt, d.CheckLook.OpenedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		return d
@@ -125,10 +110,6 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	}
 }
 
-// everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
-// in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
-// after it writes. The daemon itself never reads every row of claims, nor every claim of a project
-// (projectClaimsForTest), so this read lives in the tests alone.
 func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, claimSelect+" order by c.token")
@@ -163,9 +144,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 		Interrupted: true,
-		// The prompt that set the mark, since re-queued under delivery-1: a restart judges a late
-		// refusal against it.
-		MarkedBy: "delivery-0",
+		MarkedBy:    "delivery-0",
 	}
 
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -309,9 +288,6 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 			got, failing.SendFailures, failing.LastSendFailureAt)
 	}
 
-	// The send that reached a turn clears all three (supervise's confirmCarrying), through the
-	// same upsert: a delivery read back still counting failures an earlier turn got past would name
-	// a stall that is over.
 	confirmed := failing
 	confirmed.DeliveredAt, confirmed.MarkedBy, confirmed.ConfirmedAt = at(6), failing.ID, at(7)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
@@ -411,8 +387,6 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 			t.Fatalf("the delivery read back = %+v, want %s with the fact %v", got, put.ID, put.RoundNamed)
 		}
 	}
-	// The release before writes a delivery naming no round_named, so a delivery it writes on a
-	// claim that holds none takes the column's default.
 	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
@@ -491,8 +465,6 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 			t.Fatalf("the delivery read back = %+v, want %s with the look id %q", got, put.ID, put.LookID)
 		}
 	}
-	// The release before writes a delivery naming no look_id, so a delivery it writes on a claim
-	// that holds none leaves the column null.
 	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
@@ -523,7 +495,6 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// What promptFailed does: the same task re-put under its id, unconfirmed and unread.
 	retaken := queued
 	retaken.Prompted = true
 	if err := store.PutDelivery(ctx, c.Token, retaken); err != nil {
@@ -610,7 +581,6 @@ func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 		t.Fatalf("delivery read back = %+v, want three sends counted and the sentence %q", p, note)
 	}
 
-	// A task no provider error has taken back carries neither.
 	fresh := supervise.Delivery{ID: "delivery-2", Task: "test the change", Phase: phase.Testing, QueuedAt: at(2)}
 	if err := store.PutDelivery(ctx, c.Token, fresh); err != nil {
 		t.Fatalf("put the newer delivery: %v", err)
@@ -700,7 +670,6 @@ func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testin
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
-	// Each statement is what a write of the release before the column does to these columns.
 	want.State, want.WakePlace = supervise.StateRetired, nil
 	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
 	want.State, want.WakePlace = supervise.StateQueued, &place
@@ -772,7 +741,6 @@ func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsI
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
-	// Each statement is what a write of the release before the column does to these columns.
 	want.Session, want.AnsweredModel = "old-release-session", ""
 	stale("the old release's session write", "update claims set session = 'old-release-session' where token = $1")
 	want.State, want.AnsweredModel = supervise.StateSuspended, ""
@@ -1123,8 +1091,6 @@ func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 		t.Fatalf("the claim read back its death at %v and its start failure at %v, want %v and %v",
 			got.LastDeathAt, got.LastStartFailureAt, at(3), at(5))
 	}
-	// earlierWrite is that release's write of the two causes: their text, and neither column
-	// this release dates them with.
 	earlierWrite := func(death, startFailure string) supervise.Claim {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, `update claims set last_death_cause = $1, last_start_failure = $2 where token = $3`,
@@ -1156,7 +1122,6 @@ func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 	}
 }
 
-// putAndRead writes c and reads it back as the only claim.
 func putAndRead(t *testing.T, store *Store, c supervise.Claim) supervise.Claim {
 	t.Helper()
 	if err := store.PutClaim(context.Background(), c); err != nil {
@@ -1214,8 +1179,6 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	// The launch that replaces that process clears it with the process it lets go (supervise's
-	// letGo), and the claim it writes records a process charged nothing.
 	want.DeathCharged = false
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
@@ -1239,7 +1202,6 @@ func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	// The round ends, which is the one thing that clears it.
 	want.UpdateRound = ""
 	want.UpdateLeftRound = ""
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -1572,8 +1534,6 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// The claim the refused retire carries is rolled back with it: the delivery and the run the
-	// claim serves move together or not at all.
 	stale := c
 	stale.ServingGeneration = 99
 	err := store.RetireDelivery(ctx, stale, "delivery-old")
@@ -1613,8 +1573,6 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("the refusal of a row holding nothing also reads as one holding another delivery: %v", err)
 	}
 
-	// The write of another delivery committed after its answer was cut off: the row holds that
-	// delivery while the caller is retiring the one it holds.
 	other := supervise.Delivery{ID: "delivery-other", Task: "review it again", QueuedAt: at(8)}
 	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
 		t.Fatalf("put the other delivery: %v", err)
@@ -1633,8 +1591,6 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		}
 	}
 
-	// Neither refusal wrote anything: the claim it carried went back with the delete, and the
-	// delivery the row holds is where it was.
 	c.Pending = &other
 	sameClaim(t, onlyClaim(t, store), c)
 }
@@ -1664,8 +1620,6 @@ func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 
 	working := c
 	working.State = supervise.StateWorking
-	// A generation no bigint holds: the delivery's write is refused, inside the transaction that
-	// carries the claim's.
 	confirmed := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1),
 		DeliveredAt: at(2), ConfirmedAt: at(3), Generation: math.MaxUint64}
 	if err := store.PutClaimAndDelivery(ctx, working, confirmed); err == nil {
@@ -1914,8 +1868,6 @@ func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
 	}
 }
 
-// storedActivity is the four activity columns of token's claim row, which no claim read carries:
-// the report lives on the row alone, and only the idle view reads it back.
 func storedActivity(t *testing.T, store *Store, token claim.Token) (at time.Time, background bool, kinds string, reminder time.Time) {
 	t.Helper()
 	var read, due *time.Time
@@ -1940,7 +1892,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 		t.Fatalf("put claim: %v", err)
 	}
 
-	// The end-of-turn report: a background job of the session's own is running.
 	due := at(20)
 	newest := claim.SessionActivity{
 		At:             at(10),
@@ -1951,8 +1902,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 		t.Fatalf("PutClaimActivity of the newest report = %t, %v", known, err)
 	}
 
-	// The reading taken before the job started, which the five-second timer sent first and which
-	// arrives second.
 	stale := claim.SessionActivity{At: at(9)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, stale); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the stale report = %t, %v", known, err)
@@ -1963,8 +1912,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 			gotAt, background, kinds, reminder)
 	}
 
-	// A report of the same instant is the same reading sent twice, and is written: a retry must
-	// not be refused.
 	same := claim.SessionActivity{At: at(10)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, same); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the repeated report = %t, %v", known, err)
@@ -1974,7 +1921,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 			background, kinds, reminder)
 	}
 
-	// A newer one is written whole, the armed reminder cleared with the rest.
 	newer := claim.SessionActivity{At: at(11)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, newer); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the newer report = %t, %v", known, err)
@@ -2006,17 +1952,11 @@ func TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt(t *testing.T
 	}
 	after := time.Now().UTC()
 	stored, _, _, _ := storedActivity(t, store, c.Token)
-	// The receipt the row kept is a timestamptz, which holds microseconds, so the stored
-	// instant is the Go instant of the receipt with its nanoseconds dropped: it can sit up to
-	// a microsecond below the window's own lower bound, which is what the window is truncated
-	// for. The report's time, two hours ahead, is outside the window either way, so this still
-	// fails on a report that was stored unbounded.
 	if stored.Before(before.Truncate(time.Microsecond)) || stored.After(after) {
 		t.Fatalf("a report dated %s was stored as %s, want the daemon's receipt time between %s and %s",
 			ahead.At, stored, before, after)
 	}
 
-	// The session's next honest report is written, which is what the unbounded time cost.
 	honest := claim.SessionActivity{At: time.Now().UTC()}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, honest); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the honest report = %t, %v", known, err)
@@ -2042,9 +1982,6 @@ func TestAnActivityReportOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	}
 }
 
-// activityReport is one reader's answer about the four activity columns of a claim. The
-// role-claim read carries no kinds — a rule over a run asks whether such work is running and
-// never what it is (record.RoleClaim) — so a reader that does not carry them leaves them nil.
 type activityReport struct {
 	at         time.Time
 	background bool
@@ -2074,8 +2011,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	if err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)
 	}
-	// The report the dying process made at the end of its turn: a background task of its own is
-	// running, with the phase reminder armed in that same session.
 	dead := activityReport{at: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), background: true,
 		kinds: []string{"claude-background-task"}}
 	dead.reminder = dead.at.Add(10 * time.Minute)
@@ -2165,16 +2100,12 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 
 	whole(t, dead, "while the process that made it is the one running")
 
-	// Another state write of the same process keeps the generation, and the report with it.
 	worker.State = supervise.StateIdle
 	if err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker gone idle: %v", err)
 	}
 	whole(t, dead, "after a write that kept the generation")
 
-	// The pod is replaced: the launch of the worker in the pod that replaced it moves the
-	// claim's generation on and persists it (supervise's launchNow), and the new process has
-	// reported nothing yet.
 	worker.Generation++
 	worker.State = supervise.StateLaunching
 	if err := st.PutClaim(ctx, worker); err != nil {
@@ -2182,9 +2113,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 	none(t, "after the launch that replaced the process that made it")
 
-	// The replacement's first report is dated before the dead process's — a host clock behind
-	// the old pod's — and is written whole: the dead report is gone, and with it the ordering
-	// guard it would have held over every report dated before it.
 	first := activityReport{at: dead.at.Add(-time.Minute), background: true, kinds: []string{"async-job", "subagent"}}
 	first.reminder = first.at.Add(5 * time.Minute)
 	if known, err := st.PutClaimActivity(ctx, token, worker.Generation, claim.SessionActivity{At: first.at,
@@ -2232,7 +2160,6 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 			at, background, kinds, reminder)
 	}
 
-	// The new launch's own report is written.
 	current := claim.SessionActivity{At: time.Now().UTC().Add(-time.Second)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, current); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the current launch's report = %t, %v", known, err)
@@ -2275,8 +2202,6 @@ func TestAnActivityReportKeepsOnlyTheKnownKinds(t *testing.T) {
 	}
 }
 
-// storedStep is the eight step columns of token's claim row, read from the row itself: a claim
-// read carries the same record back, and the tests below compare the two.
 func storedStep(t *testing.T, store *Store, token claim.Token) supervise.StepRecord {
 	t.Helper()
 	var step supervise.StepRecord
@@ -2292,8 +2217,6 @@ func storedStep(t *testing.T, store *Store, token claim.Token) supervise.StepRec
 	return step
 }
 
-// sameStep compares two records, the times as instants: Postgres hands a timestamptz back in the
-// session's zone, not the one it was written in.
 func sameStep(t *testing.T, got, want supervise.StepRecord, what string) {
 	t.Helper()
 	if got.Tool != want.Tool || got.CallID != want.CallID ||
@@ -2317,8 +2240,6 @@ func sameStep(t *testing.T, got, want supervise.StepRecord, what string) {
 	}
 }
 
-// A bash call of a worker, as the stream's two frames leave it on the claim: the turn's start
-// first, then the call, with the length and the hash of its arguments and no text of them.
 func aBashStep() supervise.StepRecord {
 	return supervise.StepRecord{
 		At:        at(3),
@@ -2384,7 +2305,6 @@ func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 		t.Fatalf("PutClaimStep = %t, %v", known, err)
 	}
 
-	// The machine, which never read the record, persists its next state.
 	c.State = supervise.StateWorking
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim again: %v", err)
@@ -2419,8 +2339,6 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	}
 	sameStep(t, storedStep(t, store, c.Token), newest, "the step record after the older step")
 
-	// A step of the same instant is the same frame sent twice, and is written: a retry must not
-	// be refused.
 	same := supervise.StepRecord{At: at(10), Tool: "read", CallID: "toolu_turn1_1",
 		ArgsBytes: 64, ArgsHash: "aabbccddeeff0011", StartedAt: at(10)}
 	if known, err := store.PutClaimStep(ctx, c.Token, same); err != nil || !known {
@@ -2428,7 +2346,6 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	}
 	sameStep(t, storedStep(t, store, c.Token), same, "the step record after the repeated step")
 
-	// A newer one is written whole, the call it names replacing the one before it.
 	newer := supervise.StepRecord{At: at(11), Tool: "write", CallID: "toolu_turn1_2",
 		ArgsBytes: 900, ArgsHash: "2233445566778899", StartedAt: at(11)}
 	if known, err := store.PutClaimStep(ctx, c.Token, newer); err != nil || !known {
@@ -2487,7 +2404,6 @@ func TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames(t *testing.T) {
 		t.Fatalf("PutClaimStep of the call that hung = %t, %v", known, err)
 	}
 
-	// The daemon ended the process and relaunched the claim; the replacement starts a turn.
 	if known, err := store.PutClaimStep(ctx, c.Token, supervise.StepRecord{TurnStartedAt: at(20)}); err != nil || !known {
 		t.Fatalf("PutClaimStep of the recovered turn's start = %t, %v", known, err)
 	}
@@ -2514,7 +2430,6 @@ func TestALaterCallOverwritesEveryFieldOfTheStepRecord(t *testing.T) {
 		t.Fatalf("PutClaimStep of the first call = %t, %v", known, err)
 	}
 
-	// Every field differs from the first call's, the still-open end among them.
 	next := supervise.StepRecord{At: at(12), Tool: "eval", CallID: "toolu_turn2_5",
 		ArgsBytes: 7, ArgsHash: "1314151617181920", StartedAt: at(12)}
 	if known, err := store.PutClaimStep(ctx, c.Token, next); err != nil || !known {
@@ -2655,7 +2570,6 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	recordSlotsReadingHolder(t, st, time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC))
-	// start is the time of the write that last moved the claim into its start.
 	var start time.Time
 	for i, step := range []struct {
 		state supervise.ClaimState
@@ -2689,8 +2603,6 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		}
 	}
 
-	// since is the time the slots reading dates the holder of read alone by
-	// (record.HolderClaimFacts, record.HolderStateOf).
 	since := func(read record.HolderClaim) *time.Time {
 		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
 		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)

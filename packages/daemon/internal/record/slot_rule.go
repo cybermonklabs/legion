@@ -21,42 +21,13 @@ import (
 // Two readers outside them read MainRule, the daemon's own rule: blockers.WaitedOn, the
 // controller tick's choice of what it reads again, and the API's restartedIssue (KeepsSlot).
 type SlotRule struct {
-	// Name is the rule's name, which a test's failure names it by. The zero value's empty name is
-	// the daemon's own rule (OrMain).
-	Name string
-	// KeepsSlotIn is every phase in which an issue the daemon has started can keep its slot
-	// (SlotRule.PhaseKeepsSlot). A phase it leaves out holds none, and the start of that phase's
-	// worker waits for no slot (workflow.StartOrOwe). KeepsSlotAt reads the issue as well.
-	KeepsSlotIn []phase.Phase
-	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
-	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
-	// The engine writes the binding at that approval under such a rule alone. A parent held
-	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
-	BindsPastReview bool
-	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
-	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
-	// waits on its open Dispatch children, and a started issue whose worker's declared wait stands,
-	// give their slots back for the wait under every rule.
+	Name              string
+	KeepsSlotIn       []phase.Phase
+	BindsPastReview   bool
 	LinkWaitGivesBack bool
-	// Order is the order of the waiting line (Waiting) within each priority's band.
-	Order LineOrder
-	// StartsNow says whether an issue that admission reads as P0 (Issue.StartsNow) starts outside
-	// the cap: the cap counts only the holders below P0, so the pass that would start such an
-	// issue but for the cap starts it, whatever the number of slots in use, while fewer P0 issues
-	// than the P0 bound in force hold a slot, or always where none is in force; and every other
-	// hold on a start holds it all the same. Every reader reads it through StartsOutsideCap and
-	// CapCounted (p0_start.go). It is on in MainRule; under a rule where it is off a P0 issue
-	// waits for a slot of the cap as any issue does and the cap counts every holder.
-	StartsNow bool
-	// Signals is the mode in which a pass under the rule admits below P0 by signals
-	// (signals.Ceiling: the cap becomes a ceiling, and a start needs each signal that has a limit
-	// under it), read through SignalsLet by admit's capLets. The pass reads the signals from the
-	// snapshot its caller supplied (admit's UseSignals); with none, or one that is off, the pass
-	// admits under the cap as the daemon's own rule does. signals.Off, the daemon's own, names no
-	// mode, so the pass takes the snapshot's, which no caller supplies in the daemon until it is
-	// turned on.
-	Signals signals.Mode
+	Order             LineOrder
+	StartsNow         bool
+	Signals           signals.Mode
 }
 
 // LineOrder is the order of the waiting line, a SlotRule's choice.
@@ -122,8 +93,6 @@ func (r SlotRule) PhaseKeepsSlot(at phase.Phase) bool {
 	return slices.Contains(r.OrMain().KeepsSlotIn, at)
 }
 
-// pastReviewSlotPhases is the set of phases whose slots depend on an approval binding under
-// a rule with BindsPastReview set.
 var pastReviewSlotPhases = [...]phase.Phase{phase.Accepting, phase.Retro, phase.Merging}
 
 // PastReviewSlotPhase reports whether at is one of the phases where a rule with BindsPastReview

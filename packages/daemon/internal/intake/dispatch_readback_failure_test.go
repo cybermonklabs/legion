@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// errFeedUnanswered is the failure of a read of Dispatch's event feed: neither a hit nor a miss.
 var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 
 // A read of a Dispatch event that fails is no evidence either way: the message is naked to come
@@ -72,8 +71,6 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		}
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
-		// The server's own transport, so no other test's server closes its connections
-		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -203,8 +200,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name string
-		// stores is whether Dispatch stores the event by the replay.
+		name    string
 		stores  bool
 		outcome ReplayOutcome
 		closed  record.IntakeClosedHow
@@ -256,9 +252,6 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.fail(errFeedUnanswered)
-		// Stored 30 s inside the stream's 72 hours: its next delivery, a nak delay later, falls past
-		// the stream's age less RetentionMargin, as the row "a first failure the stream deletes
-		// before the next delivery" of TestTheGiveUpRule stores it.
 		retained := readBackNow.Add(-(notificationStreamMaxAge - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))
 		r.requireReads(t, pair.asked())

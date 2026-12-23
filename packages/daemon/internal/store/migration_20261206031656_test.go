@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nextChangeFollowsRepoVersion is the version of the migration that adds the repository of the
-// merge an issue's newest next change follows (issues.next_change_follows_repo), so a test can
-// migrate through everything before it whatever lands beside it.
 const nextChangeFollowsRepoVersion = 20261206031656
 
-// nextChangeFollowsRepoRelease names the migration whose way back the header of
-// nextChangeFollowsRepoVersion carries, and its release, as a failure to read that block names it.
 const nextChangeFollowsRepoRelease = "the repository of the merge a next change follows, of the pull requests by repository and number"
 
 // The way back that the header of 20261206031656 carries gives the release before the issues table

@@ -43,18 +43,14 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 	t.Parallel()
 	token := mustClaimToken(t, pathRoot, claim.RoleArchitect)
 	for _, held := range []struct {
-		name string
-		// newsOnly is whether the untaken task the architect holds is one of news alone, rather
-		// than the task of the entry before carrying the news.
+		name     string
 		newsOnly bool
 	}{
 		{"a task of news alone", true},
 		{"the task of the entry before, carrying the news", false},
 	} {
 		for _, became := range []struct {
-			name string
-			// gone is whether the task was sent and acknowledged and its process then went, and
-			// confirmed whether a turn took it before that.
+			name            string
 			gone, confirmed bool
 		}{
 			{name: "never sent"},
@@ -68,8 +64,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				var conn *fake.Conn
 				var newsTask supervise.Delivery
 				if held.newsOnly {
-					// The architect takes its entry-1 task before what changed is recorded, so
-					// that task carries no news, and is then sent the news alone.
 					r.architectRow(1, "Take the tree up.")
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
 					r.run(startOf(pathRoot, claim.RoleArchitect, false))
@@ -117,9 +111,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				newsTask = *p
 				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
 
-				// The prompts the architect's connection carried before the newer entry's start: a
-				// process that went is replaced by one whose connection has carried none, and an
-				// architect never connected has none either.
 				before := 0
 				if conn != nil && !became.gone {
 					before = len(conn.Prompts())
@@ -215,8 +206,6 @@ func TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames(t *testing.T) {
 	}
 }
 
-// architectRow writes the root architect's phases row at entry, with task as that entry's work,
-// as the architect's start that raised it writes it (workflow.Engine.EnterArchitect).
 func (r *newsPathRig) architectRow(entry int64, task string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -225,9 +214,6 @@ func (r *newsPathRig) architectRow(entry int64, task string) {
 	})
 }
 
-// queueArchitectStart queues a start of the root architect of the root's run carrying what request
-// carries (its task and entry, or the mark of a start for news alone), as the workflow and the
-// reconcile queue one.
 func (r *newsPathRig) queueArchitectStart(request record.SuperviseRequest) {
 	r.t.Helper()
 	request.Op, request.Tree, request.Role, request.Generation = "start", r.root, claim.RoleArchitect, 1
@@ -240,8 +226,6 @@ func (r *newsPathRig) queueArchitectStart(request record.SuperviseRequest) {
 	})
 }
 
-// recordArchitectChanges records what changed in the root's spec from version 4 to version 5, as
-// the reconcile records what Dispatch read, so a start can carry the architect's summary of it.
 func (r *newsPathRig) recordArchitectChanges() {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

@@ -34,16 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// packsStart is the time each packsRig's clock starts at, which its cache's first switch reads
-// unless the row moves the clock first.
 var packsStart = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
-// packsRig is one cache of acme/widgets that keeps its packs in the test bucket of a double of its
-// own, in emulator mode, as the real-binary harness runs it: driven refresh by refresh with the
-// real git against a local remote, its switches and retirement reading a fake clock, its handler
-// served over real HTTP on a loopback address of its own, and the double read apart from the
-// cache's code (reader) at a clock of the test's (doubleClock), which the double checks a signed
-// download's expiry by.
 type packsRig struct {
 	remote      string
 	run         *testRunner
@@ -58,7 +50,6 @@ type packsRig struct {
 	url         string
 }
 
-// newPacksRig is a rig whose cache has not refreshed yet.
 func newPacksRig(t *testing.T) *packsRig {
 	t.Helper()
 	remote := newRemote(t)
@@ -78,8 +69,6 @@ func newPacksRig(t *testing.T) *packsRig {
 	return r
 }
 
-// restart puts a new process's cache on the rig's volume in place of the one it had, its switches
-// reading clk, and serves its handler.
 func (r *packsRig) restart(t *testing.T, clk *clocktest.Fake) {
 	t.Helper()
 	c := cacheOn(t, r.opts)
@@ -88,8 +77,6 @@ func (r *packsRig) restart(t *testing.T, clk *clocktest.Fake) {
 	r.c, r.clock, r.url = c, clk, serveHandler(t, c.handler())
 }
 
-// serveHandler serves handler on a loopback address of the test's own (testport.ListenLoopback)
-// until the test ends, and answers its base address.
 func serveHandler(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -102,7 +89,6 @@ func serveHandler(t *testing.T, handler http.Handler) string {
 	return "http://" + listener.Addr().String()
 }
 
-// refresh runs one refresh of the cache, failing the test where it fails.
 func (r *packsRig) refresh(t *testing.T) {
 	t.Helper()
 	if err := r.c.refresh(testwait.Context(t)); err != nil {
@@ -110,13 +96,10 @@ func (r *packsRig) refresh(t *testing.T) {
 	}
 }
 
-// repackDue makes the next refresh repack the clone, as a repackEvery since the last repack does.
 func (r *packsRig) repackDue() {
 	r.c.lastRepack = time.Now().Add(-repackEvery - time.Hour)
 }
 
-// get is GET path of the cache, presenting bearer where it is not empty: the status, the headers
-// and the body read whole.
 func (r *packsRig) get(t *testing.T, path, bearer string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, r.url+path, nil)
@@ -138,7 +121,6 @@ func (r *packsRig) get(t *testing.T, path, bearer string) (int, http.Header, []b
 	return response.StatusCode, response.Header, body
 }
 
-// packs is GET /packs with the cache's token: its status, and its manifest where it is 200.
 func (r *packsRig) packs(t *testing.T) (int, workspace.PackManifest) {
 	t.Helper()
 	status, _, body := r.get(t, "/packs", testCacheToken)
@@ -151,8 +133,6 @@ func (r *packsRig) packs(t *testing.T) (int, workspace.PackManifest) {
 	return status, manifest
 }
 
-// requirePacks is /packs's manifest, failing the test unless it answered 200 with a manifest every
-// object of which is whole in the bucket with its pair (requireWhole).
 func (r *packsRig) requirePacks(t *testing.T) workspace.PackManifest {
 	t.Helper()
 	status, manifest := r.packs(t)
@@ -163,10 +143,6 @@ func (r *packsRig) requirePacks(t *testing.T) workspace.PackManifest {
 	return manifest
 }
 
-// requireWhole fails the test unless every pack manifest lists has its index listed beside it and
-// every index its pack, and every object it lists is in the double whole, as the double's JSON API
-// reads it apart from the cache: the size and sha256 metadata the manifest states. It is the one
-// invariant every answer must hold: no pack without its index, and no object that is not uploaded.
 func (r *packsRig) requireWhole(t *testing.T, manifest workspace.PackManifest) {
 	t.Helper()
 	if manifest.Bucket != testBucket {
@@ -192,13 +168,11 @@ func (r *packsRig) requireWhole(t *testing.T, manifest workspace.PackManifest) {
 	}
 }
 
-// requireStill fails the test unless /packs answers want, whole, while what holds.
 func (r *packsRig) requireStill(t *testing.T, want listing, what string) {
 	t.Helper()
 	requireListing(t, listingOf(t, r.requirePacks(t)), want, what)
 }
 
-// requireServes fails the test unless /tar streams a whole tar and /healthz answers ready.
 func (r *packsRig) requireServes(t *testing.T, what string) Health {
 	t.Helper()
 	if status, _, body := r.get(t, "/tar", testCacheToken); status != http.StatusOK || len(body) == 0 {
@@ -212,17 +186,12 @@ func (r *packsRig) requireServes(t *testing.T, what string) Health {
 	return health
 }
 
-// stray makes the double hold an object under name, as an upload that is not this process's would
-// leave it, with the sha256 metadata of its bytes, and answers its generation.
 func (r *packsRig) stray(t *testing.T, name string) int64 {
 	t.Helper()
 	content := randomContent(t, 4<<10)
 	return r.reader.seed(t, name, content, map[string]string{sha256Metadata: sha256Of(content)})
 }
 
-// lose deletes name's object from the double behind the cache's back, as a lifecycle rule of the
-// bucket or another writer would, through the double's JSON API apart from the cache's code,
-// and fails the test unless the double deleted it.
 func (r *packsRig) lose(t *testing.T, name string) {
 	t.Helper()
 	target := r.running.URL() + "/storage/v1/b/" + testBucket + "/o/" + url.PathEscape(name)
@@ -236,8 +205,6 @@ func (r *packsRig) lose(t *testing.T, name string) {
 	}
 }
 
-// firstPack is the first pack, in byte order, of the objects l lists, failing the test where it
-// lists none.
 func firstPack(t *testing.T, l listing) string {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(l.objects)) {
@@ -249,8 +216,6 @@ func firstPack(t *testing.T, l listing) string {
 	return ""
 }
 
-// requireHeldAsInClone fails the test unless the double holds name's object with the bytes of the
-// clone's file of that name, by the size, CRC32C and MD5 the double computed of what it stored.
 func (r *packsRig) requireHeldAsInClone(t *testing.T, name, what string) {
 	t.Helper()
 	local, err := os.ReadFile(filepath.Join(r.c.dir, "objects", "pack", strings.TrimPrefix(name, testPrefix)))
@@ -264,7 +229,6 @@ func (r *packsRig) requireHeldAsInClone(t *testing.T, name, what string) {
 	requireHolds(t, res, local)
 }
 
-// present reports whether the double holds name, as its JSON API reads it apart from the cache.
 func (r *packsRig) present(t *testing.T, name string) bool {
 	t.Helper()
 	switch status, _ := r.reader.resource(t, name); status {
@@ -278,8 +242,6 @@ func (r *packsRig) present(t *testing.T, name string) bool {
 	}
 }
 
-// requirePresent fails the test unless the double holds each of names as want says, while what
-// holds.
 func (r *packsRig) requirePresent(t *testing.T, want bool, what string, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -289,8 +251,6 @@ func (r *packsRig) requirePresent(t *testing.T, want bool, what string, names ..
 	}
 }
 
-// strayName is an object name of the test repository's prefix the cache writes, for a pack whose
-// file no clone holds: one an interrupted upload, or another process, left in the bucket.
 func strayName(t *testing.T) string {
 	t.Helper()
 	id := make([]byte, 20)
@@ -300,15 +260,11 @@ func strayName(t *testing.T) string {
 	return testPrefix + "pack-" + hex.EncodeToString(id) + ".pack"
 }
 
-// listing is what a /packs answer lists, its addresses aside, or what a clone holds as one must
-// list it: each ref by its path, with its bytes, and each pack and index by its object name, with
-// its size and SHA-256 ("<size> <sha256>").
 type listing struct {
 	refs    map[string]string
 	objects map[string]string
 }
 
-// listingOf is manifest's listing, failing the test where it names a ref path or an object twice.
 func listingOf(t *testing.T, manifest workspace.PackManifest) listing {
 	t.Helper()
 	l := listing{refs: map[string]string{}, objects: map[string]string{}}
@@ -327,10 +283,6 @@ func listingOf(t *testing.T, manifest workspace.PackManifest) listing {
 	return l
 }
 
-// cloneListing is what the bare clone at dir holds as a /packs answer must list it, read from its
-// files apart from the cache's code: each file the clone's tar streams (workspace.CacheEntry), a
-// ref with its exact bytes, and a pack or an index under its object name with its size and the
-// SHA-256 of its bytes.
 func cloneListing(t *testing.T, dir string) listing {
 	t.Helper()
 	l := listing{refs: map[string]string{}, objects: map[string]string{}}
@@ -369,7 +321,6 @@ func cloneListing(t *testing.T, dir string) listing {
 	return l
 }
 
-// requireListing fails the test unless got is want, naming what held then.
 func requireListing(t *testing.T, got, want listing, what string) {
 	t.Helper()
 	if !maps.Equal(got.refs, want.refs) {
@@ -380,7 +331,6 @@ func requireListing(t *testing.T, got, want listing, what string) {
 	}
 }
 
-// added is the names want lists that was does not.
 func added(was, want listing) []string {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(want.objects)) {
@@ -391,11 +341,8 @@ func added(was, want listing) []string {
 	return names
 }
 
-// pair is the names of a pack and its index in byte order, the index first, as added answers
-// them, stem being the object name less its extension.
 func pair(stem string) []string { return []string{stem + ".idx", stem + ".pack"} }
 
-// formatInt is n in decimal, as Cloud Storage writes a size and a generation.
 func formatInt(n int64) string { return strconv.FormatInt(n, 10) }
 
 // TestCachePublishesCompletePackSets holds the cache's publishing of its packs (R2): after the first
@@ -428,9 +375,6 @@ func TestCachePublishesCompletePackSets(t *testing.T) {
 	}
 }
 
-// testFirstCloneListed: before the first clone /packs is 503; after it, the bucket holds every pack
-// and index of the clone, each uploaded once, and /packs lists exactly the clone's refs and those
-// objects.
 func testFirstCloneListed(t *testing.T) {
 	r := newPacksRig(t)
 	if status, _ := r.packs(t); status != http.StatusServiceUnavailable {
@@ -447,8 +391,6 @@ func testFirstCloneListed(t *testing.T) {
 	}
 }
 
-// testFetchListed: a fetch that brings a commit adds one pack and its index, which the next answer
-// lists, with the refs at the new commit and the first clone's objects still listed.
 func testFetchListed(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -474,10 +416,6 @@ func testFetchListed(t *testing.T) {
 	}
 }
 
-// testRepackHeld: with the clone in two packs, a due repack writes one new pack; its upload is held
-// in the double before the object becomes visible, then, once released and whole, its index's is
-// held. Throughout, /packs answers the old refs and the whole old set, and /tar and /healthz
-// answer; once the index is released, the next answer lists the repack's pack and index alone.
 func testRepackHeld(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -530,9 +468,6 @@ func testRepackHeld(t *testing.T) {
 	requireListing(t, listingOf(t, r.requirePacks(t)), next, "once the repack's index was whole,")
 }
 
-// testUploadFailureKeepsTheSet: the upload of a fetch's pack refused (403, which no client retries)
-// is logged and leaves the first clone's set listed with its refs, while /healthz answers the
-// fetch's head and /tar its clone; the refresh itself succeeds, and the next one lists the clone.
 func testUploadFailureKeepsTheSet(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -551,12 +486,6 @@ func testUploadFailureKeepsTheSet(t *testing.T) {
 	requireListing(t, listingOf(t, r.requirePacks(t)), cloneListing(t, r.c.dir), "at the refresh after the failed upload,")
 }
 
-// testLoneFilesLeftOut: a pack without its index and an index without its pack, which git reads
-// nothing of, planted in the clone beside a fetch's new pack, are left out of the set: the sync
-// installs the clone's current refs with every complete pair, uploads the fetch's pack and index
-// alone, and neither lists nor uploads either lone file, each logged once over two syncs. An object
-// of the lone index's name already in the bucket is not deleted while the clone holds the file,
-// at the second sync an hour on.
 func testLoneFilesLeftOut(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -622,10 +551,6 @@ func testLoneFilesLeftOut(t *testing.T) {
 	}
 }
 
-// testBucketOpenTriedAgain: a bucket the cache cannot open (a STORAGE_EMULATOR_HOST it refuses) is
-// logged at the sync, sends nothing, and is no failure of the refresh: /packs answers 503 and /tar
-// and /healthz answer. With the variable right, the next refresh opens the bucket and lists the
-// clone.
 func testBucketOpenTriedAgain(t *testing.T) {
 	r := newPacksRig(t)
 	t.Setenv(emulatorHostEnv, "storage.googleapis.com:443")
@@ -645,15 +570,8 @@ func testBucketOpenTriedAgain(t *testing.T) {
 	requireListing(t, listingOf(t, r.requirePacks(t)), cloneListing(t, r.c.dir), "at the refresh after the bucket could not be opened,")
 }
 
-// uploadedCount is the count of objects a sync's log line says it uploaded: the number just before
-// "uploaded" ("2 of them uploaded now", "0 uploaded").
 var uploadedCount = regexp.MustCompile(`\b(\d+) (?:of them )?uploaded\b`)
 
-// testRestartCountsNoUpload: a new process's cache on the same volume, whose bucket already holds
-// every pack and index of the clone, lists them all at its first sync and sends Cloud Storage no
-// upload (put reuses each object); the line that says what the sync listed counts as uploaded what
-// Cloud Storage was sent, none, so a reader of the cache's log after a restart, a daemon roll or an
-// autoscaler move is not told the cache wrote its whole clone to the bucket again.
 func testRestartCountsNoUpload(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -682,10 +600,6 @@ func testRestartCountsNoUpload(t *testing.T) {
 	}
 }
 
-// testLostObjectsPutBack: once the first clone's set is listed, its pack and that pack's index,
-// deleted from the bucket behind the cache's back, are uploaded again at the next sync, which
-// brings nothing and keeps the same set: one upload each, the bucket holding each with the clone's
-// own bytes again, a log line naming each, and /packs answering the set it answered before, whole.
 func testLostObjectsPutBack(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -713,11 +627,6 @@ func testLostObjectsPutBack(t *testing.T) {
 	}
 }
 
-// testLostPackPutBackAtASwitch: a pack of the first clone's set, deleted from the bucket behind the
-// cache's back, is uploaded again by the next sync, a fetch's, which switches to a set that lists
-// it still beside the fetch's own pack and index: the switch lists the clone whole, the bucket
-// holds the lost pack with the clone's bytes again, a log line names it, and the switch's line
-// counts it among the three objects it uploaded.
 func testLostPackPutBackAtASwitch(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -780,11 +689,6 @@ func TestCacheRetiresOnlyUnlistedPacks(t *testing.T) {
 	}
 }
 
-// testRetiredFromThirtyMinutes: with the clone in two packs, a due repack's switch, at a time of
-// its own, leaves both packs and their indexes out; they are in the bucket at the switch and at
-// 29m59s after it, and gone at 30m, the repack's pack and index kept. The refreshes at 29m59s and
-// 30m bring nothing, so each keeps the repack's set listed, the same pointer, and its retirement
-// still counts from the repack's switch.
 func testRetiredFromThirtyMinutes(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -823,9 +727,6 @@ func testRetiredFromThirtyMinutes(t *testing.T) {
 	}
 }
 
-// testHeldByOneSide: retire, run by itself at the switch and at 30m and 60m after it, keeps an
-// object the clone's inventory alone holds (byClone), or the listed set alone (not byClone), and
-// deletes in the same runs an object neither holds, which shows it ran.
 func testHeldByOneSide(t *testing.T, byClone bool) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -855,11 +756,6 @@ func testHeldByOneSide(t *testing.T, byClone bool) {
 	r.requirePresent(t, true, "an hour on,", slices.Collect(maps.Keys(inventory))...)
 }
 
-// testReappearingPackStartsAfresh: a repack's switch leaves the clone's two packs out; 20 minutes
-// later the first pack's files are back in the clone, and that refresh lists it again, which ends
-// its clock; at 30m the second pack, never back, is deleted and the first kept; at 40m the first
-// pack's files go, and that switch starts its clock afresh, so it is kept then (a clock counted
-// from the repack would delete it), kept at 69m59s, and deleted at 70m.
 func testReappearingPackStartsAfresh(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -911,7 +807,6 @@ func testReappearingPackStartsAfresh(t *testing.T) {
 	r.requirePresent(t, false, "30m after the switch that left it out again,", comeBack...)
 }
 
-// copyFile copies the file from to to, read-only, as git leaves a pack.
 func copyFile(t *testing.T, from, to string) {
 	t.Helper()
 	body, err := os.ReadFile(from)
@@ -923,9 +818,6 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
-// testTwoSwitchesTwoClocks: an object first found left out at a switch 1m after the start and
-// another at a switch 10m after that each retire 30m after their own switch: at the first's 30m
-// the first is gone and the second kept, the second kept at its own 29m59s and gone at its 30m.
 func testTwoSwitchesTwoClocks(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -950,8 +842,6 @@ func testTwoSwitchesTwoClocks(t *testing.T) {
 	r.requirePresent(t, false, "30m after the second switch,", late)
 }
 
-// testFailedDeleteTriedAgain: the delete of an object due at 30m refused (403, which no client
-// retries) is logged and leaves it; the next sync deletes it.
 func testFailedDeleteTriedAgain(t *testing.T) {
 	r := newPacksRig(t)
 	name := strayName(t)
@@ -969,10 +859,6 @@ func testFailedDeleteTriedAgain(t *testing.T) {
 	r.requirePresent(t, false, "at the sync after its delete failed,", name)
 }
 
-// testRestartCountsFromItsOwnSwitch: an object created two hours before, first found left out at a
-// switch, outlives a restart 20m later: the new process's first switch starts its clock again, so
-// it is kept 30m after the first process's switch, and 29m59s after the new process's first, and
-// deleted 30m after that one. Neither its creation nor the first process's record moves it earlier.
 func testRestartCountsFromItsOwnSwitch(t *testing.T) {
 	r := newPacksRig(t)
 	r.doubleClock.Set(packsStart.Add(-2 * time.Hour))
@@ -996,11 +882,6 @@ func testRestartCountsFromItsOwnSwitch(t *testing.T) {
 	r.requirePresent(t, false, "30m after the restart's first switch,", name)
 }
 
-// testOtherPrefixesUntouched: with objects of another repository of the owner, of one whose name
-// begins with this one's, of this one's names in their configured case, and a file under the
-// prefix that is no pack, beside a stray pack of the cache's own, syncs over two hours delete the
-// stray alone, send no other delete, leave each other object at its generation, and log the file
-// that is no pack once.
 func testOtherPrefixesUntouched(t *testing.T) {
 	r := newPacksRig(t)
 	file := strings.TrimPrefix(strayName(t), testPrefix)
@@ -1046,13 +927,6 @@ func testOtherPrefixesUntouched(t *testing.T) {
 	}
 }
 
-// testFailedListDropsHeldRecords: a sync whose list of the bucket fails, at a fetch's switch
-// (switches) or with nothing new, so that it keeps the set, drops the absence record of an object
-// the set it leaves listed holds and of a lone pack the clone alone holds, as retire would, so a
-// later set that leaves either out counts its 30 minutes from that switch; and it keeps the record
-// of an object neither holds as it was. The list fails at a front of the double that answers the
-// cache's list requests 403, which the Storage client does not retry, and hands every other
-// request to the double.
 func testFailedListDropsHeldRecords(t *testing.T, switches bool) {
 	r := newPacksRig(t)
 	var refuseLists atomic.Bool
@@ -1128,8 +1002,6 @@ func TestPacksAuthenticatesAndSignsAWholeSet(t *testing.T) {
 	}
 }
 
-// requireNoManifest fails the test unless body, an answer that is no manifest, holds no part of
-// one: no object, no ref and no address.
 func requireNoManifest(t *testing.T, body []byte, what string) {
 	t.Helper()
 	for _, part := range []string{`"objects"`, `"refs"`, "X-Goog-", testPrefix} {
@@ -1139,9 +1011,6 @@ func requireNoManifest(t *testing.T, body []byte, what string) {
 	}
 }
 
-// testPacksBearer: no bearer and another bearer are 401 with no repository header and no manifest;
-// once the token file holds a new token, the old one is 401 and the new one 200, naming the
-// repository.
 func testPacksBearer(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1171,9 +1040,6 @@ func testPacksBearer(t *testing.T) {
 	}
 }
 
-// testPacksUnserved: a cache told no bucket, run by Serve with STORAGE_EMULATOR_HOST naming a
-// double, answers /packs with the mux's plain 404 and no repository header, with its token or none,
-// as a cache of an earlier release does, serves /tar, and sends the double nothing.
 func testPacksUnserved(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
@@ -1200,9 +1066,6 @@ func testPacksUnserved(t *testing.T) {
 	}
 }
 
-// testPacksUnready: /packs answers 503, naming the repository, before the first clone, and while
-// the first sync's first upload is held in the double, when /tar and /healthz already answer; once
-// released, 200.
 func testPacksUnready(t *testing.T) {
 	r := newPacksRig(t)
 	status, header, body := r.get(t, "/packs", testCacheToken)
@@ -1228,12 +1091,6 @@ func testPacksUnready(t *testing.T) {
 	r.requirePacks(t)
 }
 
-// testPacksWholeSnapshot: with the clone in two packs, an answer lists its exact refs and every
-// pack and index, under their names, with the sizes and SHA-256 of the local files; each address
-// is path style on the double, GOOG4-RSA-SHA256 over the host alone, signed as the cache's
-// identity, stating 900 s, and the double serves it, with no credential, the local file's exact
-// bytes. Each answer signs every address afresh, one signBlob each, and the log holds no address
-// and no token.
 func testPacksWholeSnapshot(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1290,11 +1147,6 @@ func testPacksWholeSnapshot(t *testing.T) {
 	}
 }
 
-// testPacksAnswerEncoding: an answer's bytes are exactly what json.Marshal writes of the
-// workspace.PackManifest they decode to, its refs encoded once when the set was made; and the wire
-// form servePacks encodes (packsAnswer) writes the bytes json.Marshal writes of the manifest for
-// refs that are none (null), that are empty ([]), and whose path and bytes hold characters
-// json.Marshal escapes.
 func testPacksAnswerEncoding(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1331,9 +1183,6 @@ func testPacksAnswerEncoding(t *testing.T) {
 	}
 }
 
-// testPacksAddressRefused: one address of an answer, which the double serves as it is, is refused
-// (403) with its credential's scope changed, with another signed header named, and with another
-// listed object's path; it is served 899 s past its X-Goog-Date and refused at 900 s.
 func testPacksAddressRefused(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1390,8 +1239,6 @@ func testPacksAddressRefused(t *testing.T) {
 	}
 }
 
-// testPacksSignerFailure: with IAM refusing to sign, /packs answers 503 with no part of a manifest,
-// and logs the failure; once IAM signs again, 200.
 func testPacksSignerFailure(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1408,7 +1255,6 @@ func testPacksSignerFailure(t *testing.T) {
 	r.requirePacks(t)
 }
 
-// hookSigner is a signer that runs hook before each signature it hands on to inner.
 type hookSigner struct {
 	inner signer
 	hook  func()
@@ -1419,9 +1265,6 @@ func (s hookSigner) Sign(ctx context.Context, payload []byte) ([]byte, error) {
 	return s.inner.Sign(ctx, payload)
 }
 
-// testPacksSwitchWhileSigning: the first signature of an answer runs a refresh that brings a commit
-// and switches the listed set to it; the answer is 503 with none of the old set's addresses, the
-// answer counted no /tar stream meanwhile, and the next answer lists the new set.
 func testPacksSwitchWhileSigning(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1458,9 +1301,6 @@ func testPacksSwitchWhileSigning(t *testing.T) {
 	requireListing(t, listingOf(t, r.requirePacks(t)), cloneListing(t, r.c.dir), "at the answer after the switch,")
 }
 
-// testPacksUnchangedWhileSigning: the first signature of an answer runs a refresh that brings
-// nothing; that refresh keeps the listed set, the same pointer, so the answer is 200, whole, and
-// lists the clone.
 func testPacksUnchangedWhileSigning(t *testing.T) {
 	r := newPacksRig(t)
 	r.refresh(t)
@@ -1568,9 +1408,6 @@ func TestSignedPackFetchMatchesTar(t *testing.T) {
 	}
 }
 
-// fillSteps is each git command of argvs that names a path under root, the clone a fill fills, as
-// its subcommand and the first flag after it: git's `-c` pairs and --git-dir set aside, so the
-// steps of two fills into two clones compare.
 func fillSteps(argvs [][]string, root string) []string {
 	var steps []string
 	for _, argv := range argvs {
@@ -1800,8 +1637,6 @@ func TestAStalledPacksReaderHoldsTheGateNoLongerThanItsWriteDeadline(t *testing.
 	}
 	requireListing(t, listingOf(t, r.requirePacks(t)), cloneListing(t, r.c.dir), "after the publication the stalled answer held up,")
 
-	// The server closes the connection whose write failed; the deadline, which a closed pipe
-	// refuses, only bounds the read where it did not.
 	_ = reader.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if n, err := reader.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Errorf("the stalled reader read %d bytes (%v) after the answer's write failed, want none and the connection closed", n, err)
@@ -1853,16 +1688,10 @@ func TestAPacksAnswerThatCannotBoundItsWriteWritesNothingUnderTheGate(t *testing
 	}
 }
 
-// flushOnlyWriter is a ResponseWriter that flushes but has no write deadline of its own and no
-// Unwrap, so http.ResponseController's SetWriteDeadline answers http.ErrNotSupported for it, as for
-// a wrapper that forwards flushing alone.
 type flushOnlyWriter struct{ http.ResponseWriter }
 
 func (w flushOnlyWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
 
-// holdAnswerUntilAPublicationWaits makes the cache's next /packs answer, once past its last check,
-// close checked and wait, holding packsGate's read side, until a change of what /packs may answer
-// finds the gate held and closes blocked.
 func (r *packsRig) holdAnswerUntilAPublicationWaits() (checked, blocked chan struct{}) {
 	checked, blocked = make(chan struct{}), make(chan struct{})
 	var checkedOnce, blockedOnce sync.Once
@@ -1876,9 +1705,6 @@ func (r *packsRig) holdAnswerUntilAPublicationWaits() (checked, blocked chan str
 	return checked, blocked
 }
 
-// publishBehindTheAnswer brings a commit to the remote and runs a refresh, whose publication of the
-// new set stops at packsGate behind the held answer: it waits for blocked, and answers the channel
-// the refresh's error comes on.
 func (r *packsRig) publishBehindTheAnswer(t *testing.T, blocked <-chan struct{}) <-chan error {
 	t.Helper()
 	advance(t, r.remote, "moved")
@@ -1889,9 +1715,6 @@ func (r *packsRig) publishBehindTheAnswer(t *testing.T, blocked <-chan struct{})
 	return done
 }
 
-// pipePacksRequest serves handler on an http.Server over a net.Pipe, which buffers nothing, sends it
-// GET /packs with the cache's token, and answers the client's end, which reads nothing until the
-// caller reads it. Both ends and the server close when the test ends.
 func pipePacksRequest(t *testing.T, handler http.Handler) net.Conn {
 	t.Helper()
 	serverEnd, reader := net.Pipe()
@@ -1905,8 +1728,6 @@ func pipePacksRequest(t *testing.T, handler http.Handler) net.Conn {
 	return reader
 }
 
-// pipeListener hands an http.Server one connection, the server's end of a net.Pipe, then answers
-// net.ErrClosed once it is closed.
 type pipeListener struct {
 	conns  chan net.Conn
 	closed chan struct{}
@@ -1935,13 +1756,11 @@ func (l *pipeListener) Close() error {
 
 func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
 
-// pipeAddr is a pipeListener's address, which names no network.
 type pipeAddr struct{}
 
 func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "pipe" }
 
-// requireNoPacks fails the test unless /packs answers 503 with no manifest, naming what held then.
 func (r *packsRig) requireNoPacks(t *testing.T, what string) {
 	t.Helper()
 	status, _, body := r.get(t, "/packs", testCacheToken)

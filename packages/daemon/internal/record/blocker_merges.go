@@ -12,15 +12,14 @@ import (
 // BlockerMerge is what one controller read saw of a blocker: one Dispatch read at the blocker's
 // sequence and the GitHub reads of its pull requests. Only a complete read can prove a merge.
 type BlockerMerge struct {
-	Issue           string    `json:"-"`
-	ReadAt          time.Time `json:"-"`
-	Seq             int64     `json:"seq"`
-	Known           bool      `json:"known"`
-	Repo            string    `json:"repo"`
-	Partner         string    `json:"partner,omitempty"`
-	LegionRun       bool      `json:"legionRun"`
-	LocalGeneration uint64    `json:"localGeneration"`
-	// GenerationObserved says whether Dispatch has a generation report from the daemon's current run.
+	Issue               string              `json:"-"`
+	ReadAt              time.Time           `json:"-"`
+	Seq                 int64               `json:"seq"`
+	Known               bool                `json:"known"`
+	Repo                string              `json:"repo"`
+	Partner             string              `json:"partner,omitempty"`
+	LegionRun           bool                `json:"legionRun"`
+	LocalGeneration     uint64              `json:"localGeneration"`
 	GenerationObserved  bool                `json:"generationObserved"`
 	GenerationClearedAt time.Time           `json:"generationClearedAt,omitzero"`
 	CreatedAt           time.Time           `json:"createdAt,omitzero"`
@@ -60,7 +59,7 @@ type BlockerTaskMerge struct {
 type BlockerPull struct {
 	Repo          string           `json:"repo"`
 	Number        int              `json:"number,omitempty"`
-	Attributed    bool             `json:"attributed,omitempty"` // Includes explicit links; not branch-only candidates.
+	Attributed    bool             `json:"attributed,omitempty"`
 	HeadRepo      string           `json:"headRepo,omitempty"`
 	Branch        string           `json:"branch,omitempty"`
 	Base          string           `json:"base,omitempty"`
@@ -125,7 +124,6 @@ func (m *BlockerMerge) MergedAt(at time.Time) bool {
 }
 
 func (m *BlockerMerge) planAt(at time.Time) *BlockerPlan {
-	// A clear invalidates the current report, not merge windows before it.
 	if m.CurrentGenerationUnknown() && (m.GenerationClearedAt.IsZero() || !at.Before(m.GenerationClearedAt)) {
 		return nil
 	}
@@ -303,8 +301,6 @@ func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []
 		return nil
 	}
 	for _, read := range reads {
-		// If Dispatch did not answer, there is no sequence to fence the failed read with.
-		// Let it invalidate older evidence without moving the sequence fence backwards.
 		tag, err := tx.Exec(ctx, `insert into blocker_merge_reads as held (project, issue, dispatch_seq, read_at, evidence)
 			values ($1, $2, coalesce(nullif($3::bigint, 0), (select dispatch_seq from dispatch_issues where key = $2), 0), $4, $5)
 			on conflict (project, issue) do update set dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
@@ -353,8 +349,6 @@ func (s *Postgres) ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx
 	if !s.BlockerMergesEnabled() || len(refuted)+len(unread)+len(done) == 0 {
 		return nil, nil
 	}
-	// The update and delete touch disjoint rows: an unread blocker either has no clock yet
-	// or has an expired clock, and the pass puts each blocker in only one list.
 	rows, err := tx.Query(ctx, `with remembered as (
 		update blocker_merge_acceptances
 		set reopen_seen_at = case when blocker = any($5::text[]) then $3::timestamptz end

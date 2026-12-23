@@ -45,7 +45,6 @@ func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) 
 		t.Fatalf("the write before the moved rendering went out stored the shim record as %+v, want it unknown", stored.ShimRecord)
 	}
 
-	// The daemon restarts with the send in flight.
 	h.clock.dropAll()
 	h.start(h.store.load(h.token))
 	restarted := fake.NewConn()
@@ -82,11 +81,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 		h    *harness
 		task string
 	}
-	// acknowledgedTwice sends the task's first prompt, which Oh My Pi acknowledges and whose turn
-	// does not start within the wait, then, with the record of the approved design moved or not,
-	// the sweep's second prompt of the same id. The shim dropped its record of the first in
-	// between (a refusal this daemon never read, as a reconnect's bounded backlog can lose), so
-	// the second reached Oh My Pi as a real prompt.
 	acknowledgedTwice := func(t *testing.T, moved bool) twoPrompts {
 		t.Helper()
 		tc := newsCarryingStarts()[0]
@@ -176,7 +170,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h := path.drive(t, moved)
 				first := newsCarryingStarts()[0].start.News
-				// The confirmation's own write, which a result that confirms the task retires after.
 				stored, confirmed := h.store.lastConfirmed(testToken)
 				switch {
 				case !moved && !confirmed:
@@ -186,9 +179,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 				case moved && confirmed && len(stored.Carried) != 0:
 					t.Fatalf("the confirmation credited %s; two prompts of the id carried different news, so it must credit none", stored.Carried)
 				case moved && !confirmed && h.claim().Pending == nil:
-					// A task whose credit is unknown reads to a restart as news no acknowledged prompt
-					// carried (unsentNews), so the restart's question takes no turn for it: it must
-					// still be owed, to go again, never dropped.
 					t.Fatal("the task was neither confirmed nor kept pending")
 				}
 			})

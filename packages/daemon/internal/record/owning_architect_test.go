@@ -89,7 +89,6 @@ func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T
 	}
 }
 
-// architectToken is the claim token of issue's architect in project legion.
 func architectToken(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)

@@ -102,7 +102,6 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 
 func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The Envoy listener answers an unauthenticated publish with 401 (packages/envoy/cmd/listener/apiauth.go).
 		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -110,13 +109,9 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 			t.Fatalf("request = %s %s, want POST /v1/messages/publish", r.Method, r.URL.Path)
 		}
-		// The body is read as the listener's publish route reads it. The daemon keeps its own
-		// queue of notices, so it asks the listener to keep nothing and to answer a role nobody
-		// holds with its 404 (ErrNoHolder). A missing keep would read as the listener's default,
-		// which is to keep.
 		var body listenerwire.PublishRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			w.WriteHeader(http.StatusBadRequest) // the listener answers "invalid json"
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if body.Topic != "notifications.legion.LEGION.LEGION-208" || body.Message != "worker-died on LEGION-208" || body.DedupeKey != "legion-outbox:42" {
@@ -183,8 +178,6 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 
 func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The listener writes the JetStream publish error as {"error": ...} with 500
-		// (packages/envoy/cmd/listener/api.go publishHandler); the log line is the only place it surfaces.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":"nats: no response from stream"}`))

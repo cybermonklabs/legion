@@ -281,9 +281,6 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 	})
 }
 
-// rankReadBack uses the existing delivery rig with both real HTTP readers. Answers come from the
-// capture files. An empty project page retries, unlike the empty issue-feed answer.
-// The mutex protects answers and request records shared with the HTTP server.
 type rankReadBack struct {
 	*readBack
 	projectAnswer, issueAnswer []byte
@@ -297,7 +294,6 @@ func newRankReadBack(t *testing.T, daemon string) *rankReadBack {
 	return newRankReadBackOn(t, daemon, migratedPool(t))
 }
 
-// newRankReadBackOn is newRankReadBack on the database raw, which another daemon's rig may share.
 func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankReadBack {
 	t.Helper()
 	r := &rankReadBack{readBack: newReadBackOn(t, raw), projectAnswer: readBackCapture(t, "log-beyond-horizon.json"),

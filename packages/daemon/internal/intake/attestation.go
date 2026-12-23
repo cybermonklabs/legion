@@ -23,7 +23,6 @@ func LateAttestationReport(stored *record.StoredPlan, task string, position int,
 		row.Decision.State == "changes_requested" && row.Decision.Head == head && head != ""
 }
 
-// lateAttestationPlace holds the report to the standing step, or to a later step joined to it.
 func lateAttestationPlace(steps []record.PlanStep, standing record.TaskPlace, position int) bool {
 	if standing.Kind != record.PlaceStep || standing.Position < 1 || position < standing.Position {
 		return false

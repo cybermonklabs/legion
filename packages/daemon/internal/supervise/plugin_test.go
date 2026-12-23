@@ -1,14 +1,5 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — re-adopted at boot with an
-// earlier daemon's contract (or none at all), or registering again still stale after its first
-// relaunch — is relaunched onto the current plugin the way one holding a moved address is
-// (repoint): these tests pin that it is relaunched at once through the launch path a death uses,
-// charged nothing the first time, charged as any launch failure the next time the relaunch was
-// already made for this daemon's contract and still did not land on it, ignored while a claim is
-// still launching (its own registration decides it), and that a current registration clears the
-// mark the relaunch left.
-
 import (
 	"context"
 	"errors"
@@ -72,8 +63,6 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	// m.deps.PluginContract stays at the harness default, which register() above already recorded
-	// for the claim: it is current from the start.
 
 	if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 		t.Fatalf("StalePlugin while current = %v, want nil", err)
@@ -162,8 +151,6 @@ func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNot
 	}
 }
 
-// refusableCheckLaunchStore wraps memStore's CheckLaunch so a test can make the launch path's
-// lifecycle recheck refuse on demand, the same way a reserved tree cleanup refuses a live launch.
 type refusableCheckLaunchStore struct {
 	*memStore
 	refuse bool
@@ -281,9 +268,6 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 	h.m.deps.Limits.LaunchFailures = 2
-	// Each relaunch replaces a process that still runs, which the fake waits out as the tmux runtime
-	// does (fake.Runtime.RefuseRunningPrevious): a relaunch that did not stop it first would charge a
-	// launch failure of its own on top of the one the second registration is charged.
 	h.rt.RefuseRunningPrevious = true
 
 	register := func() error {
@@ -458,7 +442,6 @@ func TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching(t 
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
-	// PluginRelaunchable is left at its zero value, false: the daemon knows no plugin source.
 
 	if err := h.handle(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// draftFlow answers the three reads the loader's pullRequestOf asks of the engine, CommentReviews
-// with comment; any other call panics on the nil Engine it embeds.
 type draftFlow struct {
 	workflowcore.Engine
 	comment bool

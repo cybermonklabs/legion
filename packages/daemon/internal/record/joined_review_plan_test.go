@@ -16,21 +16,12 @@ import (
 )
 
 const (
-	// joinedReviewIssue runs `implementer tester+reviewer acceptance:owner` (joinedPlan), and
-	// joinedCheckIssue `implementer tester+checker acceptance:owner`: each stores a join and stands
-	// at its first step, and only the first joins the reviewer's step.
 	joinedReviewIssue = "LEGION-6000"
 	joinedCheckIssue  = "LEGION-6001"
 )
 
-// serialRunKey is the key of the n-th issue of seedJoinedReviewRuns whose plan joins nothing, from
-// number 10000 up, clear of joinedReviewIssue and joinedCheckIssue whatever the count.
 func serialRunKey(n int) string { return fmt.Sprintf("LEGION-%d", 10000+n) }
 
-// seedJoinedReviewRuns stores serial issues in testing whose plans join nothing, each
-// `implementer tester reviewer acceptance:owner` running at its tester's step 2, and
-// joinedReviewIssue and joinedCheckIssue, each at generation 1, then analyzes the tables the
-// issue list reads, so the planner plans over the rows as they stand.
 func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 	t.Helper()
 	ctx := context.Background()

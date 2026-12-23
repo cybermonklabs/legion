@@ -100,9 +100,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	t.Parallel()
 	name, claimName := SandboxName(workerToken), IssueClaimName(workerToken)
 	kept := keptVolumes(SandboxMicroVM)
-	// launched is a rig of config that logs to log, with the tester's first pod launched and its
-	// process then stopped, as TestRelaunchReplacesAPodWhoseInitKeepsFailing starts. It returns the
-	// first launch's locator and the Sandbox that the launch made.
 	launched := func(t *testing.T, config func(*Options), log *logBuffer) (*rig, runtime.Locator, *sandbox) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(config), withLog(log))
@@ -112,14 +109,10 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}
 		return g, old, g.sandbox(name)
 	}
-	// fail edits the issue's pod as edit says, and waits until the pod store holds the edit.
 	fail := func(t *testing.T, g *rig, edit func(*corev1.Pod)) {
 		t.Helper()
 		g.editPod(name, "the pod store to see the failed init container", edit)
 	}
-	// goesOnSuspension makes the cluster finish the end of the issue's pod, which the test marked as
-	// being deleted, when a patch suspends its Sandbox. The rig's controller ends only the pods that
-	// it began to end itself.
 	goesOnSuspension := func(t *testing.T, g *rig) {
 		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			patch := a.(k8stesting.PatchAction)
@@ -129,8 +122,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			return false, nil, nil
 		})
 	}
-	// next is the issue's next launch of the tester, at its next generation, with the actions
-	// before it cleared.
 	next := func(t *testing.T, g *rig) runtime.Locator {
 		t.Helper()
 		g.clearActions()
@@ -138,9 +129,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		spec.Generation = 2
 		return g.spawn(spec)
 	}
-	// replacements are the lines of log that a replacement of the issue's Sandbox wrote.
 	replacements := func(log *logBuffer) []string { return linesHolding(log.String(), "replacing the issue's Sandbox") }
-	// patches are the bodies of g's patches of the issue's Sandbox.
 	patches := func(g *rig) []string {
 		var bodies []string
 		for _, w := range g.writes() {
@@ -150,18 +139,10 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}
 		return bodies
 	}
-	// mark is the reset mark on the issue's Sandbox as the API holds it, and whether it has one.
 	mark := func(g *rig) (string, bool) {
 		value, marked := g.sandbox(name).Annotations[volumeResetAnnotation]
 		return value, marked
 	}
-	// reset fails the test unless the launch that answered loc reset the kept volume of before,
-	// the Sandbox as the launch found it, whose pod oldPod failed in container. Its writes are, in
-	// order: the Suspended patch where before is Running, the delete of the Sandbox, the create of
-	// one with a new uid that owns the kept template of before, the Secrets, the pod template and
-	// the Running patch. The new Sandbox carries no mark and owns the tester's Secret. Its new pod
-	// mounts the claim. The log holds one replacement line, which names the issue, the old uid, the
-	// claim and container.
 	reset := func(t *testing.T, g *rig, log *logBuffer, loc runtime.Locator, before *sandbox, oldPod, container string) {
 		t.Helper()
 		want := []string{"delete sandbox", "create sandbox", "secrets", "write template", "run", "record addresses"}
@@ -170,8 +151,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}
 		var got []string
 		for _, step := range steps(t, g.writes(), name) {
-			// The rig has no garbage collector, so the provisioning Secret of the deleted Sandbox
-			// can still be there for the launch to replace: each write of it is one step.
 			if strings.HasSuffix(step, " secret") {
 				step = "secrets"
 			}
@@ -222,9 +201,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			}
 		}
 	}
-	// keeps fails the test unless the launch that answered loc kept before, the Sandbox as the
-	// launch found it, with its uid, deleted and created no Sandbox, and logged no replacement.
-	// Where podReplaced is set, the launch runs in a new pod in place of oldPod.
 	keeps := func(t *testing.T, g *rig, log *logBuffer, loc runtime.Locator, before *sandbox, oldPod string, podReplaced bool) {
 		t.Helper()
 		if made := sandboxRemakes(g, name); len(made) > 0 {
@@ -240,10 +216,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			t.Fatalf("the launch kept the pod %s, whose init container failed", oldPod)
 		}
 	}
-	// takeDowns are the two acts that take a kept pod down and leave the issue in the workflow: the
-	// update round's ReplacePod, and the release. later names the annotation that each patch after
-	// the suspension writes: the release records, once it has deleted the Secrets, that it deleted
-	// them (secretsReleasedAnnotation).
 	takeDowns := []struct {
 		name  string
 		act   func(*testing.T, *rig, runtime.Locator)
@@ -262,30 +234,23 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			}
 		}, []string{secretsReleasedAnnotation}},
 	}
-	// ended is an init container that ended with code and reason after restarts restarts.
 	ended := func(container string, restarts, code int32, reason string) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: container, RestartCount: restarts, State: corev1.ContainerState{
 			Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason},
 		}}
 	}
-	// restarting is an init container that the kubelet restarts after restarts restarts, the last
-	// of which ended with code.
 	restarting := func(container string, restarts, code int32) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: container, RestartCount: restarts,
 			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: "Error"}},
 		}
 	}
-	// initFailed is workspace-init ended 1 past its restart grace, which is the pod's death: an end
-	// inside the grace, in a Pending pod, is the pod still provisioning (startingAgain).
 	initFailed := ended(initContainer, initRestartGrace+1, 1, "Error")
-	// status sets the pod's phase and its init containers' statuses.
 	status := func(phase corev1.PodPhase, statuses ...corev1.ContainerStatus) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
 			p.Status = corev1.PodStatus{Phase: phase, InitContainerStatuses: statuses}
 		}
 	}
-	// deleting is edit on a pod that is being deleted.
 	deleting := func(edit func(*corev1.Pod)) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
 			edit(p)
@@ -301,9 +266,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		{"workspace-init ended 1", initContainer, status(corev1.PodPending, initFailed)},
 		{"workspace-init failed with 1 past its restart grace", initContainer,
 			status(corev1.PodPending, restarting(initContainer, initRestartGrace+1, 1))},
-		// The kubelet's end of a container it lost is exit 137 with the reason ContainerStatusUnknown,
-		// which keeps the volume (TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost). The rule
-		// reads the reason, so an exit 137 with the reason Error resets the volume.
 		{"workspace-init ended 137 with the reason Error", initContainer, status(corev1.PodPending, ended(initContainer, initRestartGrace+1, 137, "Error"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,11 +310,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		})
 	}
 
-	// A launch that resets the kept volume of a Sandbox already Suspended has no suspension patch
-	// to carry the mark. So it writes the mark in a patch of its own before it waits the pod out
-	// and deletes the Sandbox. The second rig runs no controller, so the failed pod never goes and
-	// the launch stops in its wait, before its delete. The mark is then on the Sandbox, and the next
-	// launch, which reads no pod, resets the volume on it.
 	t.Run("workspace-init ended 1 under a Sandbox already Suspended, and the launch stopped before its delete", func(t *testing.T) {
 		first, old, _ := launched(t, kept, &logBuffer{})
 		fail(t, first, status(corev1.PodPending, initFailed))
@@ -381,8 +338,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		g.eventually("the pod store to lose the failed pod", func() bool { return g.r.storedPod(name) == nil })
 		g.clearActions()
 		spec.Generation = 3
-		// The rig runs no controller, so this launch fails after its reset, in a wait for an
-		// object that the controller makes. Its writes are what this case reads.
 		_, _ = g.r.Spawn(g.ctx, spec)
 		if made := sandboxRemakes(g, name); !slices.Equal(made, []string{"delete", "create"}) {
 			t.Fatalf("the next launch wrote %v of the Sandbox, want the reset's delete and create", made)
@@ -392,14 +347,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}
 	})
 
-	// A launch that fails once its Running patch was sent suspends the Sandbox again
-	// (suspendFailedLaunch), and the pod that the patch made goes with that suspension. When the
-	// init container of that pod failed on the kept volume first, the next launch reads no pod. So
-	// the suspension writes the reset mark from the pod, and the next launch resets the volume on
-	// the mark. A failed launch whose pod shows no such failure writes no mark, and the next launch
-	// keeps the volume. Each rig suspends the Sandbox of its first launch, so that the next launch
-	// sends a Running patch. The API server applies that patch, and the launch loses its answer once
-	// the pod store holds the pod that the patch made, with edit applied to it.
 	for _, tc := range []struct {
 		name   string
 		edit   func(*corev1.Pod)
@@ -470,11 +417,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
 	})
 
-	// A pod that is being deleted, or that the kubelet ended itself, keeps its volume: the init
-	// container ended because the pod ended, and that move is what the volume is kept for. The
-	// kubelet's eviction for a storage limit sets status.reason Evicted and writes no condition. A
-	// graceful node shutdown sets status.reason Terminated and writes the condition DisruptionTarget
-	// with reason TerminationByKubelet (kubernetes v1.33.0, pkg/kubelet).
 	for _, tc := range []struct {
 		name     string
 		deleting bool
@@ -501,7 +443,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// failed is a kept rig whose pod failed as tc says.
 			failed := func(t *testing.T, log *logBuffer) (*rig, runtime.Locator, *sandbox) {
 				t.Helper()
 				g, old, before := launched(t, kept, log)
@@ -530,9 +471,6 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		})
 	}
 
-	// The taint manager marks a pod with the condition DisruptionTarget and its own reason before
-	// it deletes the pod. That condition is no end of the kubelet's own, so a pod that carries it
-	// and is not being deleted resets the volume.
 	t.Run("a DisruptionTarget of another reason, workspace-init ended 1", func(t *testing.T) {
 		log := &logBuffer{}
 		g, old, _ := launched(t, kept, log)

@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases of this file are dispatch://INFRA-4508's R4: a turn that ran no prompt of the
-// daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage — has no
-// prompt result, so the daemon judges it from its producer's report, which is marked unprompted
-// and carries the status the provider refused it with where the provider library gave one
-// (turnOutcome, unpromptedTurnEnded).
-
-// pluginTurn is one such turn as its producer reports it, at the claim's current generation:
-// refused with status, 0 where the library gave none, or clean. No prompt result follows it.
 func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 	h.t.Helper()
 	r := RequestTurnOutcome{
@@ -31,10 +23,6 @@ func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 	h.must(r)
 }
 
-// idleClaim is an implementer that has finished its task's turn and owes nothing, which is where a
-// phase worker is when its plugin's reminder fires. set changes the dependencies before the
-// machine is built, as workingClaim's does, which is how a case hears the notice at
-// providerErrorRunTold (Deps.ProviderErrorRunReached).
 func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -51,14 +39,10 @@ func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	return h
 }
 
-// countNotices is a dependency change that counts the calls of Deps.ProviderErrorRunReached,
-// each the notice of a run of provider-error turns, into told.
 func countNotices(told *int) func(*Deps) {
 	return func(d *Deps) { d.ProviderErrorRunReached = func(Claim, string) { *told++ } }
 }
 
-// wantNotices fails the case unless the run has been handed on want times after turn: told counts
-// the calls of Deps.ProviderErrorRunReached (countNotices).
 func wantNotices(t *testing.T, turn, told, want int) {
 	t.Helper()
 	if told != want {
@@ -225,13 +209,11 @@ func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testi
 		t.Fatalf("the run was handed on %d times, want never: the run never reached %d", told, providerErrorRunTold)
 	}
 
-	// The refused report of turn 9 arrives before the clean report of turn 8, prompted.
 	h.pluginTurn(providerErrorRunTold+3, true, 529)
 	h.report(providerErrorRunTold+2, false, "")
 	if got := h.claim().ProviderErrorRun; got != 2 {
 		t.Fatalf("the run of provider errors is %d after an earlier turn's clean prompted report arrived late, want the 2 it was", got)
 	}
-	// And the same with the late clean report unprompted: turn 11's refusal, then turn 10 clean.
 	h.pluginTurn(providerErrorRunTold+5, true, 529)
 	h.pluginTurn(providerErrorRunTold+4, false, 0)
 	if got := h.claim().ProviderErrorRun; got != 3 {
@@ -276,7 +258,6 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 			}
 			h.wantRefusedRun(0)
 			wantNotices(t, 1, told, 0)
-			// Turns 3 to 9: runs of 1 to 7, told once, at turn 8's run of six.
 			for turn := 3; turn <= providerErrorRunTold+3; turn++ {
 				h.pluginTurn(uint64(turn), true, 529)
 				run := turn - 2
@@ -538,8 +519,6 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	}
 	h.wantState(StateFailed)
 
-	// A clean report whose decision another event's follows at once: the prompt result's 400
-	// fails the claim between this report's decision and the return of HandleTurnOutcome.
 	p := workingClaim(t)
 	p.m.turnOutcomeDecided = func() {
 		p.m.turnOutcomeDecided = nil

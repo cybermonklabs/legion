@@ -55,8 +55,6 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateBehind), false},
 		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateBehind), false},
 		{"an approval of a head the branch has left", reviewing, approved("h1"), pullRequest(record.MergeStateBehind), false},
-		// The push event reached the daemon before the synchronize that moves the head, so the
-		// approval is of code on its way out (CodeOnItsWay).
 		{"an approval of a head a push is on its way from", reviewing, approved(head),
 			with(record.MergeStateBehind, func(pr *record.PullRequest) { pr.Pushes = []record.ClassifiedPush{{SHA: "h3", Before: head}} }), false},
 		{"an approval of a head GitHub reports clean", reviewing, approved(head), pullRequest(record.MergeStateClean), false},
@@ -66,12 +64,10 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 			with(record.MergeStateUnknown, func(pr *record.PullRequest) { pr.State = record.PullRequestMerged }), false},
 		{"an approval of the head of a closed pull request", reviewing, approved(head),
 			with(record.MergeStateBehind, func(pr *record.PullRequest) { pr.State = record.PullRequestClosed }), false},
-		// GitHub answered `dirty` twice, a minute apart: the record holds the head conflicting.
 		{"an approval of a head held in a confirmed conflict", reviewing, approved(head),
 			with(record.MergeStateDirty, func(pr *record.PullRequest) { pr.ConflictingHead = head }), false},
 		{"an approval of a dirty head whose first conflicting read waits for its second", reviewing, approved(head),
 			with(record.MergeStateDirty, func(pr *record.PullRequest) { pr.ConflictRead = &record.ConflictRead{Head: head, Base: "main"} }), true},
-		// What holds the head is a rule the daemon cannot read past; the merger's enqueue answers it.
 		{"an approval of a blocked head that is MERGEABLE, its checks concluded and no review asked for", reviewing, approved(head), pullRequest(record.MergeStateBlocked), false},
 		{"an approval of a blocked head whose first conflicting read waits", reviewing, approved(head),
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.ConflictRead = &record.ConflictRead{Head: head, Base: "main"} }), true},
@@ -122,7 +118,6 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 		change(&pr)
 		return pr
 	}
-	// null is a run of that many null reads of the head, the first at read and the latest span after it.
 	null := func(reads int, span time.Duration) func(*record.PullRequest) {
 		return func(pr *record.PullRequest) {
 			pr.Mergeability, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince = record.MergeabilityUnknown, record.HeadChecksUnread, reads, read
@@ -147,17 +142,12 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 		{"blocked with no rollup read", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), read, MergeWaitsQuietly},
 		{"blocked with no count read", base(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), read, MergeWaitsQuietly},
 		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), read, MergeWaitsQuietly},
-		// Evidence a release before 20261124130001 left beside a read of its own, at a new head or
-		// the same one: none open and nothing running, of an older read. It is read as unread.
 		{"blocked with an older read's evidence", base(older), read, MergeWaitsQuietly},
 		{"blocked with an older read's review request", base(func(pr *record.PullRequest) { older(pr); pr.ReviewsRequested = &one }), read, MergeWaitsQuietly},
 		{"blocked with a first null read", base(null(1, 0)), read.Add(time.Minute), MergeWaitsQuietly},
-		// A second null read 30 seconds after the first is the climb after a push to the base,
-		// meeting GitHub's routine recompute: below the floor it tells nothing.
 		{"blocked with a second null read below the floor", base(null(2, 30*time.Second)), read.Add(30 * time.Second), MergeWaitsQuietly},
 		{"blocked with a second null read just below the floor", base(null(2, floor-time.Second)), read.Add(floor - time.Second), MergeWaitsQuietly},
 		{"blocked with a second null read at the floor", base(null(2, floor)), read.Add(floor), MergeWaitsToldNullMergeable},
-		// A read that failed at 90 s answered no null: the floor is measured between the reads.
 		{"blocked with null reads at 0 and 30 s and a fact at the floor", base(null(2, 30*time.Second)), read.Add(floor), MergeWaitsQuietly},
 		{"blocked with a first null read the bound old", base(null(1, 0)), read.Add(NullMergeableTellAfter), MergeWaitsToldNullMergeable},
 		{"blocked with a first null read just inside the bound", base(null(1, 0)), read.Add(NullMergeableTellAfter - time.Second), MergeWaitsQuietly},

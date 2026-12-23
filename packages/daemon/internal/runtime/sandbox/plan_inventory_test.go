@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// inventoryStore keeps the rig's claim/lifecycle stand-ins but reads the slot inventory through
-// production SQL. No precomputed map can conceal a difference from the workflow's placement rule.
 type inventoryStore struct {
 	Store
 	plans *store.Store
@@ -92,7 +90,6 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 				t.Fatal("the pod has no prober Secret")
 			}
 			owner := string(secret.Data[GitHubDefaultKey])
-			// The rig's leases are refusingOwnerTokens': a role of the type testing acts as the review App.
 			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != "ghs_"+string(appauth.Review)+"_"+strings.ToLower(owner)+"_write" {
 				t.Fatalf("the prober's credential = %q, %v, want the review App's write lease on %s", token, err, owner)
 			}

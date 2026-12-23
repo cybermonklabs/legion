@@ -11,21 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// mergerCompletionSource is the processed-event source the receipt of a merger's completion of
-// issue, sent by claim token at commit, is kept under (MarkMergerCompletion), and read back by
-// (ReadMergerCompletion). The completion is the source, and each event under it is one generation
-// and entry it was taken at (mergerCompletionEvent), so a read of one completion looks up the
-// table's primary key, whose first column is the source, and reads no other completion's rows.
-// An issue key and a claim token hold no colon (claim's issueKey and AgentToken), so the commit,
-// last, is read whole whatever it holds. The source is the text as the store keeps it
-// (storetext.Text): the workflow writes it from a fact intake.ApplyFact gave through the same
-// rule, and the completion route reads it from the commit as the request carried it.
 func mergerCompletionSource(issue string, token claim.Token, commit string) string {
 	return storetext.Text(fmt.Sprintf("merger-completed:%s:%s:%s", issue, token, commit))
 }
 
-// mergerCompletionEvent is the event of a receipt: the generation the completion was of, then the
-// entry of the merger's row it was recorded on.
 func mergerCompletionEvent(generation uint64, entry int64) string {
 	return fmt.Sprintf("%d:%d", generation, entry)
 }

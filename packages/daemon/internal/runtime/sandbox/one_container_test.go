@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rolesLocator is a recorded role process locator in its issue pod's one container, `roles`.
 func rolesLocator(token claim.Token, uid string) runtime.Locator {
 	loc := sandboxLocator(token, uid)
 	loc.Sandbox.Container = "roles"
@@ -89,9 +88,6 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 			}
 		}
 	}
-	// The volumes that belong under the home are mounted under HomeMountsDir at the same relative
-	// path, so the home carries no mount: each role's namespace overlays it, which Linux refuses
-	// over a lower layer with mounts under it, and binds each back at its own path (role-init).
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
@@ -168,25 +164,15 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 	if cluster == nil || cluster.EmptyDir == nil || cluster.EmptyDir.Medium != corev1.StorageMediumDefault {
 		t.Errorf("the test database's volume is %+v, want an emptyDir on the node's disk", cluster)
 	}
-	// The start command names `postgres`, the one database the server of every worker image
-	// serves, rather than the database this daemon's own build creates: the deployment pins the
-	// daemon and the worker image apart, so a pod whose image predates a change of the served
-	// database would otherwise be told of a database nothing in that pod creates. A pod whose
-	// launcher serves another database replaces this value in every generation it starts (the
-	// launcher package's testPGEnv), so each daemon and image pairing tells a role a DSN its own
-	// pod's server holds. The DSN is written out here rather than read from testPGStartDSN, so
-	// that a change of that constant to the launcher's own `legion_test` DSN fails this test.
 	const served = "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable"
 	if value := envValue(r.mainEnvironment(l), launcher.TestPGVariable); value != served {
 		t.Errorf("an issue pod's role is told %s=%q, want %q, the database an older image's server serves",
 			launcher.TestPGVariable, value, served)
 	}
-	// The controller's pod runs no tests and is told nothing: its launcher serves no server.
 	controller := r.mainEnvironment(launchOf(t, r, controllerSpec(t)))
 	if value := envValue(controller, launcher.TestPGVariable); value != "" {
 		t.Errorf("the controller is told %s=%q, want nothing", launcher.TestPGVariable, value)
 	}
-	// An operator may not point that name anywhere, whether or not this deployment serves one.
 	refused := CheckPod(Pod{Env: map[string]string{launcher.TestPGVariable: "postgres://x@127.0.0.1:5433/postgres"}}, claim.Roles, nil,
 		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange)
 	if refused == nil || !strings.Contains(refused.Error(), launcher.TestPGVariable) {
@@ -230,7 +216,6 @@ func TestTheImageProbeProvesTheTestPostgres(t *testing.T) {
 	}
 }
 
-// envValue is name's value among env, "" when it holds none.
 func envValue(env []corev1.EnvVar, name string) string {
 	for _, entry := range env {
 		if entry.Name == name {
@@ -240,7 +225,6 @@ func envValue(env []corev1.EnvVar, name string) string {
 	return ""
 }
 
-// sameRequirements is whether two requirements hold the same quantities, however each is spelled.
 func sameRequirements(a, b corev1.ResourceRequirements) bool {
 	same := func(x, y corev1.ResourceList) bool {
 		if len(x) != len(y) {
@@ -295,9 +279,6 @@ func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 	}
 }
 
-// toEarlierLayout edits a stored issue pod into the layout before one container: one container per
-// workflow role, each named for its role and running a single-role launcher on the stream a pod
-// created now is handed, all running.
 func toEarlierLayout(p *corev1.Pod) {
 	var containers []corev1.Container
 	for _, role := range claim.Roles {
@@ -603,7 +584,6 @@ func TestARolesQuoteIsItsNewestLinesOfALogPastTheBound(t *testing.T) {
 	}
 }
 
-// servedTail answers a pod log read as the kubelet does: the last TailLines lines of log.
 func servedTail(t *testing.T, action k8stesting.Action, log []string) []byte {
 	t.Helper()
 	options, ok := action.(k8stesting.GenericAction).GetValue().(*corev1.PodLogOptions)
@@ -627,7 +607,6 @@ func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// 2000 lines of 64 KiB, the most the launcher's line bound lets a role write into the tail.
 	padding := strings.Repeat("x", 64<<10)
 	log := make([]string, 0, sharedLogLines)
 	for i := range sharedLogLines {
@@ -645,8 +624,6 @@ func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
-	// The first read reaches the bound inside the tail's 128th line, so it held 127 whole ones and
-	// the second asks for half of them.
 	if len(tails) != 2 || tails[0] != sharedLogLines || tails[1] != 63 {
 		t.Fatalf("the log was read with TailLines %v, want [%d 63]", tails, sharedLogLines)
 	}
@@ -668,8 +645,6 @@ func TestASharedLogStillPastTheBoundOnItsSecondReadSaysSo(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// 1000 short lines, then 1000 of 64 KiB: the first read holds the short ones and about 127
-	// long ones, and half that many lines, all long, are past the bound again.
 	padding := strings.Repeat("x", 64<<10)
 	log := make([]string, 0, sharedLogLines)
 	for i := range sharedLogLines {
@@ -764,8 +739,6 @@ func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// Whole lines of 32 KiB up to the read bound, then one the bound falls inside, just after the
-	// start of a URL's user name, then the lines the container wrote after it.
 	padding := strings.Repeat("x", 32<<10)
 	var log strings.Builder
 	last := -1
@@ -777,8 +750,6 @@ func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 		log.WriteString(line)
 		last = i
 	}
-	// The read takes sharedLogReadBytes+1 bytes off the API, so the unfinished line is filled for
-	// those to end with the start of the URL.
 	head, url := "tester: unfinished ", " https://planted-user"
 	log.WriteString(head + strings.Repeat("y", sharedLogReadBytes+1-log.Len()-len(head)-len(url)) + url)
 	log.WriteString("-1@example.com/path?token=planted-query-token-1\ntester: newest\n")
@@ -947,9 +918,6 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 	for _, path := range []string{
 		"/tmp", "/var/tmp", "/run/lock", "/var/lock", "/dev/shm", "/run", "/dev", "/var/run/legion/roles", "/var/run/legion/roles/tester", "/var/run/legion/roles/.homes",
 		"/var/run/lock", "/run/shm", "/var/run/shm", "/var/run", "/run/legion/roles", "/run/legion/roles/tester/gh", "/run/legion/home",
-		// The rest of what role-init mounts, binds or covers: its home overlay and config home,
-		// its binds of each role's own directories, and its covers of the roles and home mounts
-		// directories, each at, under and above.
 		"/home", "/home/legion", "/home/legion/.config", "/home/legion/.config/jj", "/var/run/legion",
 		"/var/run/legion/gh", "/var/run/legion/gh/x", "/var/run/legion/private", "/var/run/legion/state", "/var/run/legion/agent-secrets",
 		"/var/run/legion/home", "/var/run/legion/home/.config",

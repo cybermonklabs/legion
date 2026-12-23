@@ -19,11 +19,6 @@ type Slot struct {
 	Issue      string
 	Index      int
 	AdmittedAt time.Time
-	// WaitsSince is when the holder began to wait on another issue while it keeps the slot
-	// (blockers.KeptWaits), and nil while it waits on none or where the record holds no such
-	// time. The admission pass writes it when the holder's waits go from none to some and clears
-	// it when they end (Store.MarkSlotWait), on a row of slot_waits that goes with the slot's.
-	// PutSlot never writes it.
 	WaitsSince *time.Time
 }
 
@@ -135,10 +130,6 @@ func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue stri
 	return nil
 }
 
-// slotReleased reads the index and the time a release's delete of issue's slot returned (deleted),
-// keeps that the release wrote a record admission reads (noteRecordWrite), and with the state
-// events on queues the state change naming the slot (queueSlotRelease). A delete that found no
-// slot returns no row, keeps nothing and queues nothing.
 func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, deleted pgx.Row) error {
 	var index int
 	var due time.Time
@@ -156,18 +147,11 @@ func (s *Postgres) slotReleased(ctx context.Context, tx pgx.Tx, issue string, de
 	return s.queueSlotRelease(ctx, tx, state, issue, index, due)
 }
 
-// queueSlotRelease queues the state change of a release of issue's slot, carrying state's run: the
-// slot, from index, the index the release's delete took, to null, due at due, the time that delete
-// returned. A slot names its issue by key alone, so the change is queued on the lane of the
-// project the key names (keyProject).
 func (s *Postgres) queueSlotRelease(ctx context.Context, tx pgx.Tx, state *statePublication, issue string, index int, due time.Time) error {
 	return s.queueStateChange(ctx, tx, state, keyProject(issue), issue,
 		[]StateFieldChange{{Field: StateFieldSlot, Old: json.RawMessage(strconv.Itoa(index)), New: stateevent.Null}}, due)
 }
 
-// keyProject is the Dispatch project of an issue key, the part before its hyphen, read as DueRows
-// reads a row's generated project column. A slot names its issue by key alone,
-// so its state change is queued on the lane of the project the key names.
 func keyProject(key string) string {
 	project, _, _ := strings.Cut(key, "-")
 	return project

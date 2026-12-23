@@ -21,12 +21,9 @@ func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 	t.Parallel()
 	const boot = 120 * time.Second
 	for _, tc := range []struct {
-		name string
-		// unstarted is how long after its creation the read finds a pod its node never started,
-		// 0 for a pod that started; kept is whether the issue keeps its volume.
-		unstarted time.Duration
-		kept      bool
-		// change is what the row does to the launched Sandbox or pod, named name.
+		name            string
+		unstarted       time.Duration
+		kept            bool
 		change          func(t *testing.T, g *rig, name string)
 		live, annotated bool
 	}{
@@ -119,8 +116,6 @@ func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 	}
 }
 
-// editStoredSandbox rewrites the Sandbox name in the API's tracker with edit and waits until the
-// runtime's store holds what stored checks, which what says.
 func editStoredSandbox(t *testing.T, g *rig, name, what string, edit func(*unstructured.Unstructured), stored func(*unstructured.Unstructured) bool) {
 	t.Helper()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)

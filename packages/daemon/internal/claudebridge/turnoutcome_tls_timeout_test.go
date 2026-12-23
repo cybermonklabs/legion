@@ -55,8 +55,6 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 		}
 		return err
 	}
-	// The same report through a client with no record, beside it, so the two wait out their 10 s at
-	// once.
 	bare := make(chan error, 1)
 	go func() { bare <- report(&http.Client{}) }()
 	recorded := report(reports.client)

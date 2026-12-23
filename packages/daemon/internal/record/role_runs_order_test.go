@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// startMidRead commits, behind the first statement a read sends, the pair the run of a retired
-// claim's start commits: the claim's new state, and then, in a transaction of its own, the
-// delete of the start row that carried it. That is the order the outbox writes them in — the row
-// runs through the claim's machine, which persists the state, and the row is finished after that
-// (internal/daemon's outbox) — and the two commits land between the statements of the read
-// whatever order the read sends them in.
-//
-// The writes go through a pool of their own, so they are another session's transactions and not
-// the read's, and they are not themselves traced.
 type startMidRead struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
@@ -94,8 +85,6 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 		t.Fatalf("record the stopped claim: %v", err)
 	}
 	records := NewStore()
-	// The start as a re-admission writes it: one row, which brings the retired claim back and
-	// carries the phase's task (workflow.StartOrOwe).
 	start := SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1,
 		Phase: phase.Implementing, Task: "Continue. Reason: the tree came back.", ResumeTask: true, NeedsSlot: true}
 	var row int64
@@ -106,8 +95,6 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 		must(t, tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue).Scan(&row))
 	})
 
-	// The writer's own pool, and the read's, which traces its statements. dsn came from Clone, so
-	// PoolBounded already gave both the pool_max_conns LEGION_TEST_PG_DSN names.
 	writer, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the writer's pool: %v", err)

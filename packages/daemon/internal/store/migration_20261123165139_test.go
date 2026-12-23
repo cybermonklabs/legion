@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// experimentAssignmentPlanVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const experimentAssignmentPlanVersion = 20261123165139
 
 // 20261123165139 adds experiment_assignments.plan, how the issue a row was drawn for is done, and
@@ -31,7 +29,6 @@ func TestMigrationExperimentAssignmentPlan(t *testing.T) {
 			values ('LEGION-501', 'LEGION-501', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1)`,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-502', 'LEGION-502', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1)`,
-		// A draw as a release before this migration writes it: its seven columns, named.
 		`insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, carried)
 			values ('LEGION-501', 'planning', 'issue', 'b', 'random', now(), false)`,
 	} {
@@ -63,7 +60,6 @@ func TestMigrationExperimentAssignmentPlan(t *testing.T) {
 		t.Error("an assignment of the plan 'alone' was written, want the check to refuse a word that is none of the plans")
 	}
 
-	// The write of a release before this migration still succeeds over the new column.
 	if _, err := store.Pool().Exec(ctx, `insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, carried)
 		values ('LEGION-502', 'planning', 'issue', 'a', 'random', now(), false)`); err != nil {
 		t.Fatalf("the earlier release's write of a draw after the migration: %v", err)

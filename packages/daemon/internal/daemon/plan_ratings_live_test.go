@@ -44,18 +44,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// plansAnswerEnv names the file a run keeps the answer of the person's plans read in, for a run
-// that later serves a recorded answer of Dispatch's plans route in its place. With it set,
-// readByProject reads `dispatch plans --project <PROJECT>` through plansKept, writes the body
-// Dispatch answered that read with to the file once every check of the step has held, and prints
-// the body in the driver's output (plansAnswerBlock), which a reader of the run's log decodes.
-// Unset, the read is plans', and nothing is written or printed.
 const plansAnswerEnv = "PLAN_RATINGS_PLANS_ANSWER"
 
-// The lines that print the kept answer, each a whole line of the driver's output with no prefix:
-// plansAnswerBegin, the body in standard base64 with padding in lines of plansAnswerWidth
-// characters (the last one shorter or equal), plansAnswerEnd, then plansAnswerSum followed by the
-// body's sha256 in lower-case hex.
 const (
 	plansAnswerBegin = "plans answer begin"
 	plansAnswerEnd   = "plans answer end"
@@ -63,8 +53,6 @@ const (
 	plansAnswerWidth = 76
 )
 
-// planRatingsLive is one run of the proof: the walk's rig over four issues of one project, and the
-// person's CLI.
 type planRatingsLive struct {
 	*stepRecordsLive
 }
@@ -87,27 +75,11 @@ func TestPlanRatingsLive(t *testing.T) {
 	l.step("a-retro-with-no-rating-is-taken", l.ratingTaken)
 }
 
-// readByProject is the read of a project's finished issues by a person: the rig's first
-// three issues walk to done, the first with one failed review, and their retros rate the plan 3, 4
-// and 5 with a reason. `dispatch plans --project <PROJECT>` run as a person of the project then
-// prints the three, newest close first, each with the default plan, its one rating with its
-// reason, its time and its count of failed steps, 1, 0 and 0. The read after the merge,
-// scripts/e2e/plan-ratings-read.sh, judges the same command's output for the first issue and
-// passes, naming its rating and reason; its control names the fourth issue, which is not
-// finished, and the script must fail on it. The control of the read deletes the failed review's
-// record from Dispatch's own store, its node and every tuple that names it, and the same parse of
-// the same command must then report the first issue's failed steps 0 where 1 is wanted. With
-// plansAnswerEnv set, the first `dispatch plans` goes through plansKept, and the body Dispatch
-// answered it with is kept (keepPlansAnswer) once the step's every check, the controls among them,
-// has held.
 func (l *planRatingsLive) readByProject() {
 	t := l.t
 	want := l.walkThreeRated()
 	l.note("%s, %s and %s walked to done, the first with one failed review; their retros rated the plan %d, %d and %d",
 		want[0].key, want[1].key, want[2].key, want[0].rating.Rating, want[1].rating.Rating, want[2].rating.Rating)
-	// The ratings and the closes ride the outbox, so the read by project holds them a moment after
-	// the walks end: GET /api/v1/projects/{key}/plans is waited on for the whole of what it must
-	// list before the CLI reads it once.
 	l.waitPlans("the three finished issues, each rated", want)
 
 	keep := os.Getenv(plansAnswerEnv)
@@ -143,8 +115,6 @@ func (l *planRatingsLive) readByProject() {
 	}
 	l.note("control: scripts/e2e/plan-ratings-read.sh %s %s, which is not finished, exit 1: %s", l.cfg.Project, unfinished, lastLine(out))
 
-	// stepsHold passed over want[0].steps, and it refuses a read that holds no record of step 4
-	// attempt 1 (stepRecordsTen), so this find answers that record's id.
 	deleted := want[0].steps.find("step", 4, 1).ID
 	l.deleteNode(deleted)
 	l.note("control: deleted %s's failed review's record %s from Dispatch's database (its workflow_nodes row and its workflow_tuples rows)", want[0].key, deleted)
@@ -165,13 +135,6 @@ func (l *planRatingsLive) readByProject() {
 	}
 }
 
-// ratingTaken is the rule of the rating (retroRatingOptionalContract): a retro is never refused
-// for the rating it leaves out. The rig's fourth issue walks to its retro on the line of the
-// release before the retro beside the merge (walkTodaysLine), whose sign-off moves the issue into
-// its retro, and the implementer's completion of the retro with no rating, from a claim at this
-// daemon's contract, is taken: the issue moves to merging. The merge then closes it, and the read
-// by project lists it, closed, with no rating. Restoring the refusal of a retro with no rating fails
-// the step at that completion.
 func (l *planRatingsLive) ratingTaken() {
 	l.on(l.issues[3].key)
 	l.walkTodaysLine()
@@ -199,22 +162,11 @@ func (l *planRatingsLive) ratingTaken() {
 	l.note("the read by project lists %s closed with no rating", l.key)
 }
 
-// plans runs `dispatch plans --project <PROJECT>` as the person and returns both streams and its
-// exit code.
 func (l *planRatingsLive) plans() (string, int) {
 	l.t.Helper()
 	return l.cli("plans", "--project", l.cfg.Project)
 }
 
-// plansKept runs `dispatch plans --project <PROJECT>` as the person, as plans does, with the CLI's
-// Dispatch a proxy of the test's own: it passes each request to the run's Dispatch as it came and
-// each answer back as it went, and keeps the answer Dispatch gave the CLI's
-// GET /api/v1/projects/<PROJECT>/plans. That one request goes to Dispatch with Accept-Encoding
-// identity, so Dispatch answers it with the plain body, and the CLI is sent the bytes that are kept:
-// Go's transport neither asks for a compression nor decodes one for a request that sets the header
-// itself. It returns both streams, the exit code and that body. It fails the test unless the CLI
-// made that read once, and Dispatch answered it 200 with a body and no Content-Encoding but
-// identity.
 func (l *planRatingsLive) plansKept() (string, int, []byte) {
 	t := l.t
 	t.Helper()
@@ -274,17 +226,12 @@ func (l *planRatingsLive) plansKept() (string, int, []byte) {
 	return out, code, read.body
 }
 
-// keptPlansRead is one answer of GET /api/v1/projects/<PROJECT>/plans as plansKept's proxy passed
-// it to the CLI: its status, its body as Dispatch sent it, and the error that the reading met, or
-// that plainCoding found in its headers.
 type keptPlansRead struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// plainCoding is nil for an answer whose headers name no Content-Encoding but identity, and
-// otherwise an error naming the Content-Encoding the answer carries.
 func plainCoding(header http.Header) error {
 	codings := header.Values("Content-Encoding")
 	for _, coding := range codings {
@@ -295,8 +242,6 @@ func plainCoding(header http.Header) error {
 	return nil
 }
 
-// keepPlansAnswer writes answer, the body of the person's plans read, to file, which plansAnswerEnv
-// names, and prints plansAnswerBlock of it in one write.
 func (l *planRatingsLive) keepPlansAnswer(file string, answer []byte) {
 	t := l.t
 	t.Helper()
@@ -307,9 +252,6 @@ func (l *planRatingsLive) keepPlansAnswer(file string, answer []byte) {
 	l.note("kept the answer of the person's plans read, %d bytes, in %s, which %s names, and printed it above", len(answer), file, plansAnswerEnv)
 }
 
-// plansAnswerBlock is the lines that print answer, each ended by a newline: plansAnswerBegin,
-// answer in standard base64 with padding, plansAnswerWidth characters a line, plansAnswerEnd, and
-// plansAnswerSum followed by answer's sha256 in lower-case hex.
 func plansAnswerBlock(answer []byte) string {
 	encoded := base64.StdEncoding.EncodeToString(answer)
 	sum := sha256.Sum256(answer)
@@ -325,9 +267,6 @@ func plansAnswerBlock(answer []byte) string {
 	return block.String()
 }
 
-// readScript runs scripts/e2e/plan-ratings-read.sh <PROJECT> issue in the person's shell, as the
-// operator runs it after the merge, and returns both streams and its exit code. The `dispatch` on
-// its PATH runs this checkout's CLI under bun, as the installed command does.
 func (l *planRatingsLive) readScript(issue string) (string, int) {
 	t := l.t
 	t.Helper()
@@ -336,12 +275,6 @@ func (l *planRatingsLive) readScript(issue string) (string, int) {
 	return string(out.stdout) + string(out.stderr), code
 }
 
-// personsDispatchPATH writes the `dispatch` command of the person's shell into the bin directory
-// of cliHome: root's CLI run under bun, as the installed command runs it. The command names bun
-// by the path hosttool reads under the test's own HOME, since the shell runs it under the
-// person's home, where a version manager's shim of bun finds no version. It writes it with
-// execfile.Write, since the daemon forks panes while the shell runs it. It answers the PATH
-// setting that finds that command first.
 func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	t.Helper()
 	cli := dispatchCLI(root)
@@ -359,7 +292,6 @@ func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
-// lastLine is the last line of out.
 func lastLine(out string) string {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	return lines[len(lines)-1]

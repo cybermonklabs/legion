@@ -98,158 +98,28 @@ type ReviewRead struct {
 // retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
 // facts are joined for state.
 type PhaseRow struct {
-	Issue string
-	Role  claim.Role
-	Claim claim.Token
-	// HandoffCommit is the commit the role's completion of its current phase reported: for the
-	// planner, the implementer's implementing round, the tester and the reviewer the head their
-	// handoff record names, the commit their work was done against, which they report beside that
-	// record and which the implementer's plugin holds to be its pushed @- on
-	// legion/<issue>@origin; and the commit retro and merging stand on.
-	HandoffCommit string
-	// Pass counts the moves the issue has made back to an earlier step of its task (by the task's
-	// order, workflow's Walk.MovesBack), each of which runs the task's steps again from the step it
-	// went back to. It tells one pass through a phase from the last, which is what the handoff
-	// completion key is built on (internal/api's handoffPosition), and so it is never reset while
-	// the record of the work stands: a completion at a commit an earlier pass already reported has
-	// to be a fact of its own.
-	Pass int
-	// HandoffRecord and HandoffVersion are the Dispatch handoff record the daemon wrote for the
-	// role's completion of its current phase, for a phase with a handoff (phase.Handoff), and that
-	// record's version among its phase's records. HandoffReport is that record's body, the report
-	// the completion carried, and HandoffSession the session the record was written for, the
-	// completing claim's: the next worker's task carries all four (workflow's startReport). Empty
-	// and zero for a phase that writes none.
+	Issue          string
+	Role           claim.Role
+	Claim          claim.Token
+	HandoffCommit  string
+	Pass           int
 	HandoffRecord  string
 	HandoffVersion int
 	HandoffReport  string
 	HandoffSession string
-	// BackwardMoves is how many times the issue moved back by each kind of move, keyed
-	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
-	// "reviewing-implementing", "merging-implementing" and the rest. It is counted on the
-	// implementer's row alone, beside Pass and in the same place (workflow's recordPass), and the
-	// two count the same moves to different ends: Pass rises on every move back, because a phase
-	// completion's idempotency key is built from it (api's handoffPosition), while this
-	// map says what kind each move was, which is what a hook reads. A move with an open,
-	// unwithdrawn merge request raises Pass but counts under no pair and fires no hook.
-	// The map starts empty when the migration lands and is never filled in from the past, so an
-	// issue already in flight reads counts that add up to less than its Pass.
-	BackwardMoves map[string]int
-	Verdict       string
-	// Summary is what the role reported with its completion, which the architect is told when the
-	// phase ends.
-	Summary string
-	// Decision is the review round's decision, on the reviewer's row: the newest review the
-	// reviewer submitted through the daemon (told from any other review-App review by the daemon's
-	// record of it, SubmittedReview) or an account with write access to the repository submitted
-	// for the round that carried one (workflow's DecidesRound), kept until the round ends, since
-	// the reviewer's completion can come after the review it posted. Nil until a review decides.
-	Decision *ReviewDecision
-	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
-	// review of the entry that stood: the head the daemon posted a review that approved or
-	// requested changes at, submitted for the claim the daemon starts the reviewer under
-	// (SubmittedReview; workflow's review, byReviewer and reviewersClaim), in the first round as in
-	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
-	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
-	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
-	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
-	// the reviewer did not read that commit; neither does a review-App review the daemon did not
-	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
-	// entering agent's newest head on this task, not another agent's head or a head from another task
-	// (enter, stepRunRow): Reviews keeps every agent's record even when another agent enters and
-	// reviews at this same place, and entry resolution copies forward the agent's own record
-	// without changing the entry at which it reviewed. Unlike Decision it outlives its round:
-	// no entry into a phase clears it (workflow's clearHandoff, whose list of fields does not hold
-	// it), so the task of the same agent's next round names it (workflow's namingTheReviewRound).
-	// Another agent can read it only as another agent's review (AnotherAgentsReview).
-	// Only a review of the entry that stands moves it: the reviewer's run holds the task of an
-	// entry (RunEntry.Task), and the claim submitted the review while it served that entry
-	// (RunEntry.Entry, SubmittedReview.Entry). No time is compared. A review submitted while the
-	// claim served no entry, or another one, decides its round and leaves the commit where it
-	// stands, so the next round reads from an older commit or the whole change. A new generation
-	// clears it and Reviews (Store.ClearGeneration), and empties the entry's task on the runs until
-	// the next start.
-	// Thus the first review of a re-admitted root, rerun child or adopted member reads the whole
-	// change, and an old entry's review moves nothing, however late it is applied.
-	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
-	// every row written before the column existed.
-	ReviewedHead string
-	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
-	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
-	// RecordReview clone before a write. A new place inherits no map; entry resolution takes
-	// only its entering agent's newest record on the same task and role. A legacy ReviewedHead
-	// with no map stays uncredited unless stored review provenance establishes its owner and entry.
-	Reviews map[claim.Token]ReviewRead
-	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
-	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
-	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can
-	// be stale: a daemon older than migration 0026 writes a completion without it, and
-	// Store.ClearGeneration resets the row without it. Behind a completion an old daemon wrote,
-	// a stale time at worst makes a review read as the reviewer's answer: one extra review-stuck
-	// notice.
-	CompletedAt time.Time
-	// Entry is the number of the phase entry the architect's row is on: the architect runs no step,
-	// so its entry stays on its own row. A root architect's start of work it was not on raises it
-	// by one and writes the fields below beside it, in its
-	// own transaction (workflow's EnterArchitect, through StartArchitect and ResumeAwaitedRoot).
-	// The claim's given entry is compared with it (workflow's resumeOwed, admit's architect stall).
-	// Zero on a row no entry has been raised on: a root's architect a release before this one never
-	// handed work, which the admission pass raises an entry for (admit's raiseArchitectEntry).
-	//
-	// A phase worker's entry is its run's (RunEntry, Run.Entry): each start of the worker's step
-	// raises it one above the highest the role holds and writes it on the run alone (workflow's
-	// enter), and every reader of a worker's entry reads the run of the step it means. A worker's
-	// row keeps the number a release before this one raised there, which the raise and row-now
-	// selection read (PhaseRowsEntry), and no write of this release changes it (Store.PutPhase).
-	// The number is never reset: Store.ClearGeneration leaves it and clears the entry's task.
-	Entry int64
-	// EntryTask is the work of the architect's entry, the task text it is told, written beside the
-	// number in the same transaction. The resume writes the text it rendered here all the same,
-	// though this release never sends it for an entry that holds a wait: its one reader is a
-	// rollback to the release before this change's entry, 20261125181104. The rollback block in
-	// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md (contract entry 20261125181104) marks each entry that holds a wait
-	// (phases.entry_verbatim), and that release sends a marked entry's task as this field holds
-	// it, as it did before this release. So the write is no dead code: it goes only when that
-	// rollback block goes. Empty on a row no entry has been raised on, and on one a new generation
-	// reset (Store.ClearGeneration). A worker's row keeps what a release before wrote.
-	EntryTask string
-	// EntryAwaiting is the wait a person answered, as the resume of a root raised the architect's
-	// entry on it (workflow's ResumeAwaitedRoot), and nil on every entry anything else raised. It is
-	// what the resume's start was built from, and the record keeps it rather than the text that
-	// start was rendered into: the text names the person's review as the gate stood at the raise,
-	// and a person can approve or review again before the work is sent. So the sweep's send of the
-	// entry again (workflow's SendArchitectStart) builds the resume's own start from it, which the
-	// send renders from the record as it stands then (workflow.ResumeAwaitedRootTask, through the
-	// daemon's rootTask), and it never sends EntryTask for such an entry.
-	//
-	// Every other raise of the architect's entry clears it (workflow's enter), and
-	// Store.ClearGeneration resets it with the task. Nil is a task the derivation of a root
-	// architect's first task wrote, or no task at all, which that send derives again from the
-	// record as it stands: a kept decision is claimed by the outbox row that names it, so a text
-	// composed once and sent again could name one another telling has claimed since. An entry a
-	// release before this one raised by a resume holds the empty wait (store migration
-	// 20261118073048_phase_entry_awaiting), since that release kept only the text, and the resume
-	// renders it as a person's act on the root with no detail.
-	EntryAwaiting *Awaiting
-	// EntryRaisedAt is when the architect's entry was raised, read from the transition's own clock.
-	// It is what tells how long the architect has been owed the work its entry names (admit's
-	// architect stall). Zero on a row no entry has been raised on. A worker's entry was raised when
-	// its run started (Run.StartedAt).
-	EntryRaisedAt time.Time
-	// StepTask and StepPlace are the step this row runs, for an issue with plan rows: the plan's
-	// task (PlanTask.Task) and the step's place in it, from 1 for a step and 0 for the retro on the
-	// implementer's row and for the merge on the merger's row, written by the start that raises the
-	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
-	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
-	// and each row's handoff, completion and decision above are the facts of its step's runs, whose
-	// entry the runs hold (PhaseRowAt reads the row of a step). An issue with no plan rows keeps ""
-	// and 0, one row for each role, and so does every row the release before the column wrote, and
-	// the architect's, which runs no step. A new generation folds the rows of each role into its
-	// row now (RoleRowNowRun) and clears both fields with the entry's task (ClearGeneration), since the
-	// task ids belong to one generation's plan; a carried hand-over keeps its rows, and the step with
-	// them.
-	StepTask  string
-	StepPlace int
+	BackwardMoves  map[string]int
+	Verdict        string
+	Summary        string
+	Decision       *ReviewDecision
+	ReviewedHead   string
+	Reviews        map[claim.Token]ReviewRead
+	CompletedAt    time.Time
+	Entry          int64
+	EntryTask      string
+	EntryAwaiting  *Awaiting
+	EntryRaisedAt  time.Time
+	StepTask       string
+	StepPlace      int
 }
 
 // Completed says whether the role completed the phase of this row's run: its completion reported a
@@ -268,13 +138,7 @@ func (p PhaseRow) Completed() bool {
 type PhaseEntry struct {
 	Entry    int64
 	RaisedAt time.Time
-	// Resumed is whether the row carries PhaseRow.EntryAwaiting: the entry was raised by the
-	// resume of a root a person answered, and its work is that answer. The sweep's reach over a
-	// root's architect reads it (workflow.ArchitectAtWork): such an entry, while its claim has not
-	// been given it, keeps a root the answer's own pass promoted past admitted in the reach, in
-	// every phase that carries a run but awaiting_person, where the answer to the new wait raises
-	// an entry of its own.
-	Resumed bool
+	Resumed  bool
 }
 
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's

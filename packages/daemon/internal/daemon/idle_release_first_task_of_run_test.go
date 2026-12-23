@@ -42,15 +42,12 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 	t.Parallel()
 	for _, writer := range []struct {
 		name string
-		// arm runs the writer, and answers the pause whose stop it recorded, 0 for the release,
-		// which records none.
-		arm func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64
+		arm  func(r *pauseRig, issue record.Issue, implementer supervise.Claim) int64
 	}{
 		{name: "the release", arm: func(r *pauseRig, _ record.Issue, implementer supervise.Claim) int64 {
 			r.putClaim(implementer)
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			// The issue as the release's teardown reads it, with its running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				r.t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
@@ -77,24 +74,16 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 		}},
 	} {
 		for _, c := range []struct {
-			name string
-			// generation is the run LEGION-208 stands at, and servingGeneration the run the
-			// claim's row records it retired (supervise.Claim.ServingGeneration), 0 for a claim
-			// that has retired no run. The claim has confirmed no task of run generation.
+			name                          string
 			generation, servingGeneration uint64
 			rowEntry                      int64
 			completed                     bool
 			backstop                      bool
 			why                           string
-			// noServedEntry leaves a kept claim having served no entry, level with its row's entry,
-			// in place of the entry below its row's.
-			noServedEntry bool
-			// The task the claim holds in place of the first task of the run unconfirmed: none
-			// (noTask), that task confirmed by a turn (confirmed), or, unconfirmed, a task of run
-			// taskGeneration or of phase taskPhase.
-			noTask, confirmed bool
-			taskGeneration    uint64
-			taskPhase         phase.Phase
+			noServedEntry                 bool
+			noTask, confirmed             bool
+			taskGeneration                uint64
+			taskPhase                     phase.Phase
 		}{
 			{name: "the sixth control: a claim that has retired no run holds the first task of run 1",
 				generation: 1, servingGeneration: 0, rowEntry: 1, backstop: true,
@@ -168,8 +157,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopForTheUndeliveredFirstTask
 				}
 				r.putPhaseRow(claim.RoleImplementer, c.rowEntry, c.completed)
 
-				// A pause writer records the stop in every case, owing no launch, so a case that arms
-				// none is a stop that read the backstop's rule and not one that never ran.
 				if held := writer.arm(r, issue, implementer); held != 0 {
 					if got := r.stops(held, claim.RoleImplementer); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
 						t.Fatalf("the implementer's stops = %+v, want one stopped and owed no launch", got)

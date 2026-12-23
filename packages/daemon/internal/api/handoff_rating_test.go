@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// pluginContractOf is the contract the plugin of token's claim declared at its registration, as
-// the completion route reads it (supervise.Claim.PluginContract).
 func pluginContractOf(t *testing.T, h *harness, token claim.Token) int {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -38,7 +36,6 @@ func pluginContractOf(t *testing.T, h *harness, token claim.Token) int {
 	return machine.Claim().PluginContract
 }
 
-// ratedAs is whether fact carries the rating score with reason.
 func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 	return fact.PlanRating != nil && *fact.PlanRating == (record.PlanRating{Rating: score, Reason: reason})
 }
@@ -89,10 +86,9 @@ func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 // is written, and none carries a rating.
 func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		at   phase.Phase
-		role claim.Role
-		// request is the completion before the grant and the rating are added.
+		name    string
+		at      phase.Phase
+		role    claim.Role
 		request func(c liveClaim) HandoffCompleteRequest
 	}{
 		{name: "the tester in testing", at: phase.Testing, role: claim.RoleTester, request: func(c liveClaim) HandoffCompleteRequest {
@@ -106,8 +102,6 @@ func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// post answers where the issue stands once its worker's completion is taken, rated or
-			// not, on a daemon of its own, and how many step records the completion wrote.
 			post := func(rated bool) (phase.Phase, int) {
 				t.Helper()
 				h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -400,7 +394,6 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 			implementer, run := tc.open(t, h)
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "the retro of the run", Commit: headSHA}))
-			// The fact carries no rating: a nil PlanRating, as a report that gives none.
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run}
 			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v, with no rating", got, want)
@@ -427,8 +420,6 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 	}
 }
 
-// stepRecordPayloads is the text of every step record row key's outbox holds, in the order they
-// were written: what the workflow sends Dispatch of each run of a step, a retro's rating among it.
 func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload::text from outbox where issue = $1 and kind = $2 order by id`,
@@ -523,9 +514,6 @@ func TestHandoffCompleteRequestRatedGolden(t *testing.T) {
 	})
 }
 
-// planRatingCase is one row of plan-rating-cases.json: the rating and the reason a retro's
-// completion carries, a member left out of the body where its pointer is nil, and the verdict the
-// completion route answers it with, `accepted` or the code of its refusal.
 type planRatingCase struct {
 	Name       string  `json:"name"`
 	PlanRating *int    `json:"planRating,omitempty"`
@@ -616,12 +604,6 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 	}{Cases: cases})
 }
 
-// unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
-// transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
-// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
-// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
-// after the completion route read the issue held and before the fact took the lock every fact
-// applies under. So the route reads one phase and the workflow core another.
 type unholding struct {
 	workflowcore.CompletionRunner
 	pool  store.TxPool
@@ -645,7 +627,6 @@ func (u unholding) Apply(ctx context.Context, subject, key string, e composed.Wo
 	return u.CompletionRunner.Apply(ctx, subject, key, e)
 }
 
-// ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
 func ratedStepRecords(t *testing.T, h *harness, key string) int {
 	t.Helper()
 	rated := 0
@@ -671,8 +652,6 @@ func ratedStepRecords(t *testing.T, h *harness, key string) int {
 //   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
 //     held issue (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
-	// standing is how the issue stands when its completion is sent: held from its phase, or held
-	// from it and retried inside the fact's transaction before the workflow reads it.
 	type standing int
 	const (
 		held standing = iota
@@ -764,9 +743,6 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	}
 }
 
-// runPhaseOf is the phase a completion of token on key is of as the record reads it now: the
-// phase (record.Run.Phase) of the run token runs, or last ran, at the issue's generation
-// (record.Store.RunOfClaim), and whether it runs or ran one there whose phase is known.
 func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.Phase, bool) {
 	t.Helper()
 	var at phase.Phase

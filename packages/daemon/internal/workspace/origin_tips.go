@@ -25,20 +25,10 @@ import (
 // it weighs it (internal/runtime/sandbox's leaveOutOriginHeld). An error is never a partial set.
 type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[string]bool, error)
 
-// originTipsAnswerBytes is the most of origin's answer the read takes. One ref is a line of at most
-// a few hundred bytes, and GitHub answers a repository of about 20,000 branches and tags in 1.6 MB,
-// so a longer answer, about 20 times that, is an origin gone wrong, refused before it fills the
-// daemon's memory.
 const originTipsAnswerBytes = 32 << 20
 
-// originTipsTimeout bounds one read of origin's branches and tags, the request and its whole
-// answer, within whatever bound the caller's context holds: GitHub answers a repository of about
-// 20,000 branches and tags in under a second.
 const originTipsTimeout = time.Minute
 
-// originTransport is the transport each OriginTips clones: http.DefaultTransport as the process
-// started, read in a package variable's initializer as bucketClient reads it, since a test binary
-// puts it under a type of its own before its tests run (envoy's testtransport.Install).
 var originTransport = http.DefaultTransport.(*http.Transport).Clone()
 
 // NewOriginTips is the OriginTips of origin: one git protocol v2 ls-refs request (POST
@@ -76,13 +66,9 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 	}, nil
 }
 
-// lsRefsRequest is the body of the ls-refs request: the command, the delimiter, and its arguments,
-// `peel` for an annotated tag's commit and the two prefixes of a branch and a tag, then the flush.
 var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
 	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") + "0000"
 
-// lsRefs posts the ls-refs request to url with token and answers the commit of every ref origin
-// lists (lsRefsAnswer).
 func lsRefs(ctx context.Context, client *http.Client, url, token string) (map[string]bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest))
 	if err != nil {
@@ -103,13 +89,6 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (map[st
 	return lsRefsAnswer(io.LimitReader(response.Body, originTipsAnswerBytes))
 }
 
-// lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
-// annotated tag, ` peeled:<id>`, then a flush. It answers each id of a branch or a tag, the tag's
-// own and its commit's. A server may list refs outside the request's prefixes (gitprotocol-v2's
-// ref-prefix), so a ref under neither refs/heads/ nor refs/tags/, such as GitHub's
-// refs/pull/<n>/head, is passed over. An ERR line, a line that is no ref, and an answer that ends
-// before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
-// id is copied out of its line, so the set holds the ids alone.
 func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 	reader := bufio.NewReader(answer)
 	tips := map[string]bool{}
@@ -143,10 +122,6 @@ func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 	}
 }
 
-// readPktLine reads one pkt-line: four hexadecimal digits of length, which counts themselves, then
-// the payload. It answers the payload, or flush for 0000; any other length under 4 (a delimiter or
-// a response end) has no place in an ls-refs answer and is an error, and so is an answer that ends
-// before a line does.
 func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
@@ -168,14 +143,10 @@ func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	return strings.TrimSuffix(string(payload), "\n"), false, nil
 }
 
-// pktLine is payload as one pkt-line: its length with the four digits that hold it, in
-// hexadecimal, then payload.
 func pktLine(payload string) string {
 	return fmt.Sprintf("%04x%s", len(payload)+4, payload)
 }
 
-// objectID is whether value is a git object id: 40 lowercase hexadecimal digits, or 64 for a
-// repository of SHA-256 objects.
 func objectID(value string) bool {
 	if len(value) != 40 && len(value) != 64 {
 		return false

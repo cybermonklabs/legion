@@ -25,12 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// These cases drive a close through newsPathRig's workflow, outbox and stored supervise machines.
-// A claim kept in a phase turn hears that its phase work stops; a retro or look turn hears nothing.
-
-// The words of the notice, as a worker reads them: the sentence every notice says, the sentence a
-// notice to a retro's agent adds (with the issue's key), the sentence that ends every notice, and
-// the person every case's close names.
 const (
 	turnStops          = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
 	retroFollows       = " The retro of %s follows as a task of its own: Legion keeps this role's claim for it."
@@ -38,9 +32,6 @@ const (
 	closedBy           = "the person alice"
 )
 
-// newCloseNoticeRig is newNewsPathRig's tree, its spec approved at version 1, with the engine and
-// admission built over cfg (a root's linger, a project's production check) on the rig's project,
-// repositories and gated steps, and the outbox applying its rows' facts through those two.
 func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember) *newsPathRig {
 	t.Helper()
 	r := newNewsPathRig(t, 1, members...)
@@ -53,17 +44,12 @@ func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember)
 	return r
 }
 
-// childCloseRig is newCloseNoticeRig with the root in implementing and the child at at.
 func childCloseRig(t *testing.T, cfg workflow.Config, at phase.Phase) *newsPathRig {
 	t.Helper()
 	return newCloseNoticeRig(t, cfg, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: at})
 }
 
-// markRunStarted records key's first run as started an hour ago, as the workflow records a run at
-// its first phase's start (record.Store.MarkRunStarted). The rig places each member straight into
-// a phase, which records no run, and a done of a run Legion never started owes no retro. The row
-// it writes walks the line of the retro beside the merge (record.RunRetro.RetroBesideMerge).
 func (r *newsPathRig) markRunStarted(key string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -71,7 +57,6 @@ func (r *newsPathRig) markRunStarted(key string) {
 	})
 }
 
-// runRetroOf is the record of key's first run as the store holds it now, nil for none.
 func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 	r.t.Helper()
 	var run *record.RunRetro
@@ -83,10 +68,6 @@ func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 	return run
 }
 
-// openRetroBesideTheMerge records the retro of key's first run open beside its merge, by agent, as
-// the move into merging opens it on a run whose row walks that line (workflow's
-// giveRetroBesideMerge): its step started a minute ago, and the retro of no phase open on the run,
-// bound RetroAfterCloseBound after that start. The run's start wrote the row (markRunStarted).
 func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	r.t.Helper()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
@@ -101,8 +82,6 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	}
 }
 
-// workerTurn is a worker of the rig in a turn: its claim's machine, the connection its prompts
-// reach, its claim token, and the task that turn works.
 type workerTurn struct {
 	machine *supervise.Machine
 	conn    *fake.Conn
@@ -110,8 +89,6 @@ type workerTurn struct {
 	task    supervise.Delivery
 }
 
-// startedTurn runs the one start row of role on key that match finds, brings the worker that
-// start launched up on its process, and begins the turn of the task it was sent, which confirms it.
 func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRow) bool) workerTurn {
 	r.t.Helper()
 	if got := r.run(match); len(got) != 1 {
@@ -123,8 +100,6 @@ func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRo
 	return workerTurn{machine: machine, conn: conn, token: mustClaimToken(r.t, key, role), task: task}
 }
 
-// implementingTurn is the planner of key, which stands in planning, completing its phase, and the
-// implementer its completion starts beginning the turn of its implementing task.
 func (r *newsPathRig) implementingTurn(key string) workerTurn {
 	r.t.Helper()
 	r.complete(key)
@@ -138,8 +113,6 @@ func (r *newsPathRig) implementingTurn(key string) workerTurn {
 	return turn
 }
 
-// retroStartOf matches a start of role on issue that carries the run of a retro of no phase
-// (record.SuperviseRequest.RetroRun): the retro after a close, or the retro beside the merge.
 func retroStartOf(issue string, role claim.Role) func(pathRow) bool {
 	return func(row pathRow) bool {
 		request, ok := row.payload.(record.SuperviseRequest)
@@ -147,7 +120,6 @@ func retroStartOf(issue string, role claim.Role) func(pathRow) bool {
 	}
 }
 
-// roleMessagesTo matches every role message to token's role topic.
 func roleMessagesTo(token claim.Token) func(pathRow) bool {
 	return func(row pathRow) bool {
 		message, ok := row.payload.(record.RoleMessage)
@@ -155,8 +127,6 @@ func roleMessagesTo(token claim.Token) func(pathRow) bool {
 	}
 }
 
-// publishesTo is every publish the rig's Envoy took on token's role topic, in order, a refused one
-// among them.
 func (r *newsPathRig) publishesTo(token claim.Token) []outboxPublish {
 	var found []outboxPublish
 	for _, published := range r.notices.publishes() {
@@ -167,8 +137,6 @@ func (r *newsPathRig) publishesTo(token claim.Token) []outboxPublish {
 	return found
 }
 
-// recordedClosePublisher records each attempt before sending it through the HTTP publisher to a
-// storingListener. The listener's stored keys count logical deliveries, not successful calls.
 type recordedClosePublisher struct {
 	outboxNotices
 	attempts *outboxPublisher
@@ -181,14 +149,8 @@ func (p *recordedClosePublisher) Publish(ctx context.Context, topic, message str
 	return p.outboxNotices.Publish(ctx, topic, message, payload, key)
 }
 
-// movedAt is the span a fact was applied in: every moment the engine read while applying it lies
-// between from and to.
 type movedAt struct{ from, to time.Time }
 
-// personMoves is the person alice moving key to status in Dispatch, as the event reaches the daemon
-// under id: the issue as it stands, with Legion's label, at the next sequence its record has not
-// applied, applied through the engine and then admission. It answers the fact and the span it was
-// applied in.
 func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue, movedAt) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
@@ -205,8 +167,6 @@ func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue,
 	return fact, movedAt{from: from, to: time.Now()}
 }
 
-// closeMark is what a case reads before a close, to count what the close wrote and published after
-// it: the newest outbox row the rig has seen, and how many publishes token's role topic took.
 type closeMark struct {
 	row       int64
 	published int
@@ -217,11 +177,6 @@ func (r *newsPathRig) markFor(token claim.Token) closeMark {
 	return closeMark{row: r.lastRowID(), published: len(r.publishesTo(token))}
 }
 
-// wantTurnStops fails the test unless body is the notice of key's move to status by the person
-// alice: that key left the workflow, who moved it where, and the moment, in RFC 3339 in UTC within
-// moved, then the sentence that the turn's phase work stops, the retro's sentence exactly where
-// retro says the claim is kept for the retro, and last the sentence that the notice stops no task
-// of a retro or a look.
 func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro bool) {
 	t.Helper()
 	opening := fmt.Sprintf("%s left the workflow: %s moved it to %s at ", key, closedBy, status)
@@ -241,9 +196,6 @@ func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro 
 	}
 }
 
-// toldTurnStops fails the test unless the close after mark wrote one role message to token's role
-// topic, which the outbox's run of the role messages publishes once, under its row's key
-// (record.OutboxPublishKey), as the notice of key's move to status (wantTurnStops).
 func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, status string, moved movedAt, retro bool) {
 	r.t.Helper()
 	rows := r.seenSince(mark.row, roleMessagesTo(token))
@@ -264,8 +216,6 @@ func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, stat
 	wantTurnStops(r.t, published[0].message, key, status, moved, retro)
 }
 
-// toldNothing fails the test unless the close after mark wrote no role message to token's role
-// topic, and the outbox's run of every role message it holds publishes nothing to it.
 func (r *newsPathRig) toldNothing(mark closeMark, token claim.Token, why string) {
 	r.t.Helper()
 	if rows := r.seenSince(mark.row, roleMessagesTo(token)); len(rows) != 0 {
@@ -277,10 +227,6 @@ func (r *newsPathRig) toldNothing(mark closeMark, token claim.Token, why string)
 	}
 }
 
-// closedBehindItsTurn is the child closed by the person's done while its implementer's turn of
-// implementing runs: the run started, so the done owes the run's retro and
-// keeps the implementer, the retro's agent, whose retro start it queues. It answers the rig, the
-// implementer's turn, what was read before the done and the span the done was applied in.
 func closedBehindItsTurn(t *testing.T) (*newsPathRig, workerTurn, closeMark, movedAt) {
 	t.Helper()
 	r := childCloseRig(t, workflow.Config{}, phase.Planning)
@@ -291,9 +237,6 @@ func closedBehindItsTurn(t *testing.T) (*newsPathRig, workerTurn, closeMark, mov
 	return r, turn, mark, moved
 }
 
-// retroQueuedBehind runs the start of the retro the child's done opened, which the outbox hands
-// the implementer behind the turn it is in: the claim holds the retro's task unconfirmed and stays
-// in that turn, and no prompt reaches the turn.
 func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
 	r.t.Helper()
 	if got := r.run(retroStartOf(pathChild, claim.RoleImplementer)); len(got) != 1 {
@@ -310,9 +253,6 @@ func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
 	}
 }
 
-// retroBesideTheMergeTurn is the child standing in merging beside its retro, whose start the move
-// into merging queued for the implementer, which never ran before it: the implementer in the turn
-// of the retro's own task, of run 1 and of no phase.
 func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	t.Helper()
 	r := childCloseRig(t, workflow.Config{}, phase.Merging)
@@ -331,8 +271,6 @@ func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	return r, turn
 }
 
-// lookTurn is the child that the merge stands in verifying, whose first read of its checks after
-// the merge opens the production check, and the tester in the turn of that check's first look.
 func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	t.Helper()
 	r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Merging)
@@ -354,9 +292,6 @@ func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	return r, tester
 }
 
-// taskQueuedBehind gives turn's claim an operator's own task while its turn runs. The task waits
-// behind the turn unconfirmed, and the turn's own task is retired onto the claim, which that turn
-// still serves (supervise's Machine.queue). It answers the claim as it then stands.
 func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	r.t.Helper()
 	if err := turn.machine.Handle(r.ctx, supervise.RequestDeliver{Claim: turn.token, Task: "an operator's task"}); err != nil {
@@ -383,7 +318,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("1 a person's done of a root while its implementer's phase turn runs tells that turn once", func(t *testing.T) {
 		t.Parallel()
-		// The root's close keeps the implementer for the retro while its tree lingers.
 		r := newCloseNoticeRig(t, workflow.Config{Linger: time.Hour}, pathMember{key: pathRoot, at: phase.Planning})
 		r.markRunStarted(pathRoot)
 		turn := r.implementingTurn(pathRoot)
@@ -432,8 +366,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r := childCloseRig(t, workflow.Config{}, phase.Planning)
 		r.markRunStarted(pathChild)
 		turn := r.implementingTurn(pathChild)
-		// Later phases reached merging before the implementing turn ended. The retro beside
-		// that merge keeps the same agent, still working its confirmed implementing task.
 		child := readIssue(t, r.pool, pathChild)
 		child.Phase = phase.Merging
 		putOutboxIssue(t, r.pool, r.records, *child)
@@ -474,7 +406,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		if tester.task.Phase != phase.Testing {
 			t.Fatalf("the tester's task = %+v, want its testing task", tester.task)
 		}
-		// The pull request merges while the tester's turn runs.
 		applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
 			MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
 		var pr *record.PullRequest
@@ -488,19 +419,13 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 		mark := r.markFor(tester.token)
 		_, moved := r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
-		// The tester is kept as the checking role's worker, not as the retro's agent, which is
-		// the implementer.
 		r.toldTurnStops(mark, tester.token, pathChild, record.DoneStatus, moved, false)
 	})
 
 	t.Run("4 a done while the issue's retro runs in its agent's turn tells that turn nothing", func(t *testing.T) {
 		t.Parallel()
-		// The run walks Legion's own retro and merge (record.RunRetro.RetroBesideMerge false), and
-		// the issue stands in its retro, whose phase the operator's restart starts again.
 		r := childCloseRig(t, workflow.Config{}, phase.Retro)
 		r.inTx(func(tx pgx.Tx) error {
-			// The run's row first, as the workflow's markRunStartedAtRetro writes a run's first start at
-			// its retro, then the retro's own start.
 			started := time.Now().Add(-time.Hour).UTC()
 			if err := r.records.MarkRunStarted(r.ctx, tx, pathChild, 1, pathRoot, started, false); err != nil {
 				return err
@@ -561,7 +486,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		mark := r.markFor(turn.token)
 		done, moved := r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 
-		// The same event is delivered again, and a later event of the same status follows it.
 		again, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "close-"+pathChild, done, r.engine, r.admission)
 		if err != nil || !again.Duplicate {
 			t.Fatalf("the close event delivered again = %+v, %v; want it answered as one already applied", again, err)
@@ -573,8 +497,6 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 		key := rowKey(t, r.pool, rows[0].id)
 
-		// The listener stores the first publish but answers 503 maybe_stored. The retry passes
-		// through the production HTTP publisher and is answered as a duplicate of that key.
 		listener := &storingListener{stored: map[string]bool{}}
 		server := httptest.NewServer(listener)
 		t.Cleanup(server.Close)

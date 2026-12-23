@@ -35,15 +35,13 @@ const FileName = "legions.json"
 // host, or under another state home, reads another file; the daemon's claim on its project in its
 // database is the store's hold (store.ProjectLock), which the boot takes once its store opens.
 type Entry struct {
-	Team       string `json:"team"`
-	ConfigPath string `json:"configPath"`
-	PID        int    `json:"pid"`
-	Port       int    `json:"port"`
-	Bind       string `json:"bind"`
-	// StateDir is the absolute, cleaned state directory: the worker stream socket, the panes'
-	// secret files, and their home all live under it, so two live legions never share one.
-	StateDir  string    `json:"stateDir"`
-	StartedAt time.Time `json:"startedAt"`
+	Team       string    `json:"team"`
+	ConfigPath string    `json:"configPath"`
+	PID        int       `json:"pid"`
+	Port       int       `json:"port"`
+	Bind       string    `json:"bind"`
+	StateDir   string    `json:"stateDir"`
+	StartedAt  time.Time `json:"startedAt"`
 }
 
 // Path is where the registry lives: `legion/legions.json` under the state home every Go reader of
@@ -184,15 +182,10 @@ func Alive(pid int) bool {
 	if err != nil {
 		return true
 	}
-	// argv[0]'s own name, not the whole command line: this checkout is /home/ubuntu/src/legion,
-	// so a `go build`, an editor or a jj invocation carries "legion" in its arguments, and a
-	// recycled pid belonging to one of them would take the SIGTERM `legion stop` sends.
 	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
 	return filepath.Base(string(argv0)) == "legion"
 }
 
-// write replaces the registry by rename, so a reader sees the whole file or the previous one,
-// never a half-written list of the legions running on this box.
 func write(path string, entries []Entry) error {
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Team, b.Team) })
 	if entries == nil {
@@ -227,10 +220,6 @@ func write(path string, entries []Entry) error {
 	return nil
 }
 
-// withLock serializes the read-modify-write, because two legions starting at once are two
-// processes rewriting one file and the loser's entry would be the one that vanished. The lock is
-// its own file: the registry's inode changes on every write, so a lock held on it would lock
-// nothing. A process that dies holding the lock releases it — the kernel closes the descriptor.
 func withLock(path string, change func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

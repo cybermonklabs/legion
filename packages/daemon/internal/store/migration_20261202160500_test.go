@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// branchRefusalsVersion is the version of the migration this file tests, so the test can name the
-// store of the release before it whatever lands beside it.
 const branchRefusalsVersion = 20261202160500
 
-// branchRefusalsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const branchRefusalsRelease = "the release that ends a branch row GitHub refuses for good"
 
 // The way back of the release that ends a branch row GitHub refuses for good, run as the

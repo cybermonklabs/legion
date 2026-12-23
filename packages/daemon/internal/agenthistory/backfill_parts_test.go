@@ -30,12 +30,10 @@ func TestBackfillRecordsAnOMPSessionOhMyPiItselfWroteToTheTable(t *testing.T) {
 	}
 	path := "/home/legion/.omp/agent/sessions/--work--/ses-tester.jsonl"
 	tester := token(t, "LEGION-7", claim.RoleTester)
-	// Replace is the Go mirror of Oh My Pi's own writeFull: content '', the bytes in parts.
 	content := ompSession("ses-tester", "", "", string(tester))
 	if err := ompsessions.Replace(ctx, conn, path, ompsessions.Absent, []byte(content), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	// Oh My Pi under SQL storage keeps the title in the row's column.
 	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

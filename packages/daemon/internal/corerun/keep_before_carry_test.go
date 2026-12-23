@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
-// keptAtCarry is the tally core whose step keeps a second ask beside the first (twoAsks) and whose
-// carrier reads, as it carries each effect, the ids the runner keeps for the subject at that
-// moment: what an apply of the same subject in the transaction, which a carrier may make
-// (ApplyIn), would load as kept.
 type keptAtCarry struct {
 	tally
 	seen map[core.EffectID][]core.EffectID
@@ -41,7 +37,6 @@ func (c *keptAtCarry) Carry(ctx context.Context, tx pgx.Tx, subject string, at c
 	return c.tally.Carry(ctx, tx, subject, at, f)
 }
 
-// twoAsks is the tally step with a second ask kept in the same apply as the first.
 func twoAsks(s tallyState, e tallyEvent) (tallyState, []tallyEffect) {
 	s, out := tallyStep(s, e)
 	if e.Kind == "add" && e.Ask {

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// tasksAToE is the tasks of planOfTasksAToE, where c needs b, d needs a and c, and e needs d, and
-// where task b says merges when bMerges is true.
 func tasksAToE(t *testing.T, bMerges bool) []Task {
 	t.Helper()
 	tasks := planOfTasksAToE(t).Tasks

@@ -54,20 +54,15 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-rule"
 	type row struct {
-		// target is "issue" (LEGION-300, with record), "spawn" (OTHER-7, an operator's spawn of a key
-		// with no record of the project) or "controller".
 		target         string
 		record         runtime.GatewayClass
 		boot           int64
 		label, counter string
-		// writes is whether the write sends a patch; high and after are the template's label and
-		// counter after it ("" for none); raised are the raises the Store saw; recordAfter is the
-		// record's counter after it.
-		writes      bool
-		high        bool
-		after       string
-		raised      []gatewayClassRaise
-		recordAfter int64
+		writes         bool
+		high           bool
+		after          string
+		raised         []gatewayClassRaise
+		recordAfter    int64
 	}
 	raise := func(seq int64, high bool) []gatewayClassRaise {
 		return []gatewayClassRaise{{project: testProject, issue: "LEGION-300", templateSeq: seq, templateHigh: high}}
@@ -262,8 +257,6 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 				if record, _ := l.store.fakeStore.GatewayClass(context.Background(), testProject, testTree); record.Seq != tc.after {
 					t.Errorf("the record's counter after the launch is %d, want %d", record.Seq, tc.after)
 				}
-				// The write over the row's template is the launch's first (step 1) or second (step
-				// 2) write of its Sandbox, testing the counter it read.
 				writes := l.g.markWrites(l.name)
 				nth := map[string]int{"step 1": 0, "step 2": 1}[step]
 				if step == "step 2" && tc.raised == nil {
@@ -585,14 +578,6 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	})
 }
 
-// removalAndFirstHighRecord holds a removal and a first high record on one Sandbox whose template
-// carries the label at counter ("" for none): a target with no record takes the label and the
-// counter off in one patch that tests the uid, the counter read and the resourceVersion read; a
-// first high record's row at counter 1, run before the removal, after it, and between the
-// removal's read and its patch, and the record's row held between its read and its patch while the
-// removal lands, each end at the record's class with the template's counter never older than the
-// record's; and a template rewrite with the same counter between the removal's read and its patch
-// fails the removal, which then reads the record and writes nothing.
 func removalAndFirstHighRecord(t *testing.T, counter string) {
 	const uid = "uid-sandbox-removal"
 	key, sandboxName, labels := markTargetOf(t, "spawn")
@@ -601,8 +586,6 @@ func removalAndFirstHighRecord(t *testing.T, counter string) {
 		logs := &testlog.Buffer{}
 		return newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, gatewayClassHigh, counter)}, withoutController(), withJSONLog(logs)), logs
 	}
-	// recordEnd fails t unless the template carries the record's class, high, at a counter no
-	// older than the record's.
 	recordEnd := func(t *testing.T, g *rig) {
 		t.Helper()
 		record, _ := g.store.GatewayClass(g.ctx, testProject, key)
@@ -758,7 +741,6 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 			patches = append(patches, body)
 			switch len(patches) {
 			case 1:
-				// The demotion commits while the patch is out.
 				inner.setGatewayClass(key, p1(3))
 				maps.Copy(w.Header(), tooMany.header())
 				w.WriteHeader(tooMany.Code)
@@ -932,12 +914,9 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 	}
 }
 
-// heldMarkStore holds the record's read (GatewayClass) or the raise of its counter
-// (RaiseGatewayClass) until the call's context ends, while hold names that call, and otherwise
-// answers as the fake store it wraps.
 type heldMarkStore struct {
 	*fakeStore
-	hold atomic.Value // string: "read", "raise" or ""
+	hold atomic.Value
 }
 
 func (s *heldMarkStore) held(ctx context.Context, call string) error {
@@ -1022,8 +1001,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-attempts"
 	timedOut := func() error { return apierrors.NewTimeoutError("the request did not complete in time", 0) }
-	// attempts is a rig over the issue's Sandbox with its log, the order of its requests, and the
-	// issue's key and the Sandbox's name.
 	type attempts struct {
 		g    *rig
 		logs *testlog.Buffer
@@ -1031,8 +1008,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		key  string
 		name string
 	}
-	// newAttempts is an attempts over the issue's Sandbox, unmarked with no counter, whose record is
-	// P0 at 2; answer answers its nth patch (from 1), or lets it through with false.
 	newAttempts := func(t *testing.T, answer func(g *rig, nth int, a k8stesting.Action) (bool, error)) attempts {
 		t.Helper()
 		key, sandboxName, labels := markTargetOf(t, "issue")
@@ -1056,8 +1031,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		})
 		return a
 	}
-	// check fails t unless the write's lines are want, one per attempt, every attempt a send that a
-	// read of the Sandbox and the record came before, and no line is resend's or of another kind.
 	check := func(t *testing.T, a attempts, want ...string) []logLine {
 		t.Helper()
 		lines := markLines(t, a.logs)
@@ -1239,10 +1212,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		check(t, a, markOverloadedLine, markGoneLine)
 	})
 
-	// launchCheck fails t unless the launch's lines are want, every attempt's line carrying the
-	// mark's fields and saying that a fresh write follows where one does, no line resend's or of
-	// another kind, and each create and write of the mark sent after a read of the Sandbox and then
-	// of the record, the write-back after the Running patch after a read of the Sandbox alone.
 	launchCheck := func(t *testing.T, l *markLaunch, seq *markSequence, want ...string) {
 		t.Helper()
 		l.wantLines(t, want...)
@@ -1283,10 +1252,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 			}
 		}
 	}
-	// launchAttempts is a launch of the issue of rootSpec over objects, whose record is P0 at 2,
-	// each of whose requests of its own Sandbox (not its repository cache's) is recorded in seq as
-	// its kind (a get, a create, a template, a mark, running, or another patch) and answered by
-	// answer, by its order among its kind (from 1), or let through with false.
 	launchAttempts := func(t *testing.T, objects []k8sruntime.Object, answer func(l *markLaunch, kind string, nth int) (bool, error)) (*markLaunch, *markSequence) {
 		t.Helper()
 		l := newMarkLaunch(t, rootSpec(t), objects)
@@ -1383,11 +1348,6 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		l.beforeRunning.arm()
 		l.start(t)
 		l.beforeRunning.awaitReached(t)
-		// The write-back is fenced to the resourceVersion of its read (markFence), since the template
-		// the test leaves carries no counter, so the test waits for the controller stand-in's report
-		// of the current generation (awaitSuspendedReport) before it takes the mark off;
-		// setTemplateMark writes the tracker directly and leaves the generation as it is, so no report
-		// follows it.
 		l.awaitSuspendedReport(t)
 		l.g.setTemplateMark(t, l.name, "", "")
 		l.beforeRunning.letGo()
@@ -1414,7 +1374,6 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answer  string
 		counter string
-		// move is what lands while the patch is out, before Kubernetes' answer.
 		move    func(t *testing.T, g *rig, sandboxName string)
 		outcome runtime.GatewayClassOutcome
 		lines   []string
@@ -1489,12 +1448,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 		})
 	}
 
-	// A row's read of its Sandbox that Kubernetes refused, overloaded or not, or whose answer was
-	// lost, answers refused for the uid the row names, so the outbox's follow-up comes at its fixed
-	// pace, after one Warn line naming the target and the answer or error, and no patch is sent.
 	for name, read := range map[string]func(t *testing.T) error{
-		// The captured 429 is the API server's plain-text body, no Status, so the overloaded read is
-		// client-go's error for a 429 with a Retry-After of one second.
 		"too-many-requests": func(*testing.T) error {
 			return apierrors.NewTooManyRequests("the server has received too many requests and has asked us to try again later", 1)
 		},
@@ -1527,13 +1481,9 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 	}
 
 	type launchRow struct {
-		answer string
-		// counter is the template's counter where the row's patch is sent; move is what lands
-		// while that patch is out, before Kubernetes' answer.
-		counter string
-		move    func(t *testing.T, l *markLaunch)
-		// lands is whether the launch goes on to its pod; due is whether its try ends with the
-		// refused-mark callback.
+		answer     string
+		counter    string
+		move       func(t *testing.T, l *markLaunch)
 		lands, due bool
 		lines      []string
 	}
@@ -1590,9 +1540,6 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 		for name, tc := range rows {
 			t.Run("the launch's "+step+", "+name, func(t *testing.T) {
 				t.Parallel()
-				// Step 1 writes the P0 record's mark at 2 over the template's counter; for step 2 and
-				// the write-back it writes 1 over a template with none, step 2 then writes 2 over
-				// step 1's 1, and the write-back writes 1 again over a removal of it.
 				counter := tc.counter
 				if step != "step 1" {
 					counter = ""
@@ -1702,17 +1649,17 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 		return planted{name: name, uid: uid, labels: map[string]string{labelProject: testProject, labelProbe: "image"}, mode: modeRunning, label: label}
 	}
 	sandboxes := []planted{
-		issue("LEGION-301", "uid-301", "", ""),                // 1: P0 without the mark
-		issue(longRecord, "uid-302", gatewayClassHigh, "1"),   // 2: P1 with it, a long key its record names
-		issue(longSpawn, "uid-303", gatewayClassHigh, "0"),    // 3: an operator's spawn of another project's key, a claim and no record
-		issue(longSecret, "uid-304", "", "2"),                 // 4: P0 without the mark, a long key its Secrets name
-		issue(unmapped, "uid-305", gatewayClassHigh, ""),      // 5: nothing maps it to a key
-		issue("LEGION-306", "uid-306", "", "2"),               // 6: P0, its label taken off, its counter the record's
-		issue("LEGION-307", "uid-307", gatewayClassHigh, "2"), // 7: P1, a label put on, its counter the record's
-		issue("LEGION-308", "uid-308", "", "5"),               // 8: P1 agreeing, its counter above the record's
-		issue("LEGION-310", "uid-310", "", ""),                // an earlier release's P1, no mark and no counter
-		issue("OTHER-311", "uid-311", gatewayClassHigh, "2"),  // a key with no record, marked at counter 2
-		issue("LEGION-314", "uid-314", "", "1"),               // P1 agreeing, whose pod carries its own high
+		issue("LEGION-301", "uid-301", "", ""),
+		issue(longRecord, "uid-302", gatewayClassHigh, "1"),
+		issue(longSpawn, "uid-303", gatewayClassHigh, "0"),
+		issue(longSecret, "uid-304", "", "2"),
+		issue(unmapped, "uid-305", gatewayClassHigh, ""),
+		issue("LEGION-306", "uid-306", "", "2"),
+		issue("LEGION-307", "uid-307", gatewayClassHigh, "2"),
+		issue("LEGION-308", "uid-308", "", "5"),
+		issue("LEGION-310", "uid-310", "", ""),
+		issue("OTHER-311", "uid-311", gatewayClassHigh, "2"),
+		issue("LEGION-314", "uid-314", "", "1"),
 		cache("legion-legion-cache-acme-widgets-0a1b2c3d", "uid-cache-marked", gatewayClassHigh),
 		cache("legion-legion-cache-acme-gadgets-4e5f6a7b", "uid-cache-unmarked", ""),
 		probe(probeSandboxName, "uid-probe-marked", gatewayClassHigh),
@@ -1918,8 +1865,6 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	}
 }
 
-// markTargetOf is the key, the Sandbox's name and its labels of a target of the mark tests: "issue"
-// (LEGION-300), "spawn" (OTHER-7, an operator's spawn of another project's key) or "controller".
 func markTargetOf(t *testing.T, target string) (key, name string, labels map[string]string) {
 	t.Helper()
 	switch target {
@@ -1933,7 +1878,6 @@ func markTargetOf(t *testing.T, target string) (key, name string, labels map[str
 	return key, issueName(t, key), issueLabelsOf(key)
 }
 
-// issueName is the Sandbox of key's claims in the test project (issueSandboxName).
 func issueName(t *testing.T, key string) string {
 	t.Helper()
 	name, err := issueSandboxName(testProject, key)
@@ -1943,23 +1887,18 @@ func issueName(t *testing.T, key string) string {
 	return name
 }
 
-// issueLabelsOf are the labels an issue Sandbox of key in its own tree carries.
 func issueLabelsOf(key string) map[string]string {
 	return map[string]string{labelProject: testProject, labelTree: labelValue(key), labelIssue: labelValue(key)}
 }
 
-// controllerSandboxLabels are the labels the project controller's Sandbox carries.
 func controllerSandboxLabels() map[string]string {
 	return map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}
 }
 
-// longKey is an issue key of project past a label value's 63 characters, which its Sandbox's
-// legion.dev/issue label holds hashed (labelValue).
 func longKey(project string, number int) string {
 	return fmt.Sprintf("%s%s-%d", project, strings.Repeat("LONG", 16), number)
 }
 
-// p0 and p1 are records of an own P0 and an own P1 at counter seq.
 func p0(seq int64) runtime.GatewayClass {
 	return runtime.GatewayClass{Recorded: true, High: true, Seq: seq, OwnPriority: "P0"}
 }
@@ -1968,17 +1907,12 @@ func p1(seq int64) runtime.GatewayClass {
 	return runtime.GatewayClass{Recorded: true, Seq: seq, OwnPriority: "P1"}
 }
 
-// The template label and annotations of a launch's own that every mark test's Sandbox carries
-// beside the mark, which no write of the mark touches.
 const (
 	keptTemplateLabel = "example.com/kept"
 	keptTemplateValue = "kept-label"
 	keptTemplateShape = "shape-kept"
 )
 
-// markSandbox is a Sandbox name of uid in mode, labelled labels, whose pod template carries those
-// labels and a label and a pod shape of a launch's own, and the gateway-class label (none where
-// label is "") and counter annotation (none where counter is ""), at resourceVersion 1.
 func markSandbox(t *testing.T, name, uid, mode string, labels map[string]string, label, counter string) *unstructured.Unstructured {
 	t.Helper()
 	u := sandboxObject(t, name, uid, mode, maps.Clone(labels))
@@ -1998,9 +1932,6 @@ func markSandbox(t *testing.T, name, uid, mode string, labels map[string]string,
 	return u
 }
 
-// setTemplateMark writes the gateway-class label (none where label is "") and counter (none where
-// counter is "") on the template of the tracker's Sandbox name, under a new resourceVersion, as
-// another writer's patch leaves it, failing t on its error: for the test's own goroutine.
 func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 	t.Helper()
 	if err := g.writeTemplateMark(name, label, counter); err != nil {
@@ -2008,13 +1939,6 @@ func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 	}
 }
 
-// awaitSuspendedReport waits for the controller stand-in's report that the launch's Sandbox is
-// Suspended at its current generation (reportSuspended; sandbox.condition reads a condition of the
-// current generation alone). The stand-in writes that report once for each generation, at a new
-// resourceVersion, so each write that changes the spec of a Suspended Sandbox is followed by one.
-// A report landing between a write's read and its patch, or between a refused patch and its read
-// again, would move the Sandbox under that write, so a test waits for it before it lets a launch's
-// next fenced write go, or before the launch starts.
 func (l *markLaunch) awaitSuspendedReport(t *testing.T) {
 	t.Helper()
 	l.g.eventually("the controller stand-in's report that "+l.name+" is Suspended", func() bool {
@@ -2027,9 +1951,6 @@ func (l *markLaunch) awaitSuspendedReport(t *testing.T) {
 	})
 }
 
-// writeTemplateMark is setTemplateMark answering its error: a reactor answers a launch's request on
-// the launch's goroutine, off the test's, where a test cannot be failed with Fatal. It holds
-// trackerEdits, so the controller stand-in's status report writes no stale copy over it.
 func (g *rig) writeTemplateMark(name, label, counter string) error {
 	g.trackerEdits.Lock()
 	defer g.trackerEdits.Unlock()
@@ -2051,9 +1972,6 @@ func (g *rig) writeTemplateMark(name, label, counter string) error {
 	return g.dyn.Tracker().Update(sandboxGVR, u, testNamespace)
 }
 
-// wantTemplateMark fails t unless the tracker's Sandbox name carries, on its template, the label
-// high where high is set and no label of the key otherwise, the counter ("" for none), and the
-// label and pod shape of the launch's own; and its own labels carry no mark.
 func wantTemplateMark(t *testing.T, g *rig, name string, high bool, counter string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -2076,8 +1994,6 @@ func wantTemplateMark(t *testing.T, g *rig, name string, high bool, counter stri
 	}
 }
 
-// wantOnlyTheMarkMoved fails t unless after is before with only its template's gateway-class label
-// and counter, and the resourceVersion and generation a write moves, changed.
 func wantOnlyTheMarkMoved(t *testing.T, before, after *sandbox) {
 	t.Helper()
 	strip := func(s *sandbox) map[string]any {
@@ -2102,7 +2018,6 @@ func wantOnlyTheMarkMoved(t *testing.T, before, after *sandbox) {
 	}
 }
 
-// writeMarkOf is the runtime's write of target, failing t on its error.
 func writeMarkOf(t *testing.T, g *rig, target runtime.GatewayClassTarget) runtime.GatewayClassWrite {
 	t.Helper()
 	got, err := g.r.WriteGatewayClass(g.ctx, target)
@@ -2112,14 +2027,12 @@ func writeMarkOf(t *testing.T, g *rig, target runtime.GatewayClassTarget) runtim
 	return got
 }
 
-// markWriting is a write of the mark running on a goroutine of its own (goWriteMark).
 type markWriting struct {
 	done chan struct{}
 	got  runtime.GatewayClassWrite
 	err  error
 }
 
-// goWriteMark starts the runtime's write of target on a goroutine of its own.
 func goWriteMark(g *rig, target runtime.GatewayClassTarget) *markWriting {
 	w := &markWriting{done: make(chan struct{})}
 	go func() {
@@ -2129,7 +2042,6 @@ func goWriteMark(g *rig, target runtime.GatewayClassTarget) *markWriting {
 	return w
 }
 
-// wait is the write's answer once it returns, failing t on its error.
 func (w *markWriting) wait(t *testing.T) runtime.GatewayClassWrite {
 	t.Helper()
 	testwait.Receive(t, "the write of the mark to return", w.done)
@@ -2139,20 +2051,17 @@ func (w *markWriting) wait(t *testing.T) runtime.GatewayClassWrite {
 	return w.got
 }
 
-// withJSONLog has the runtime log at info and above to logs, one JSON object per line.
 func withJSONLog(logs *testlog.Buffer) rigOption {
 	return withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})
 }
 
-// logLine is one line of a JSON log.
 type logLine map[string]any
 
 func (l logLine) msg() string   { s, _ := l["msg"].(string); return s }
 func (l logLine) level() string { s, _ := l["level"].(string); return s }
 
-// str is the line's field key as text, "" where it has none.
 func (l logLine) str(key string) string {
 	value, ok := l[key]
 	if !ok {
@@ -2164,10 +2073,8 @@ func (l logLine) str(key string) string {
 	return fmt.Sprint(value)
 }
 
-// num is the line's numeric field key, 0 where it has none.
 func (l logLine) num(key string) float64 { n, _ := l[key].(float64); return n }
 
-// allLines are logs' lines, decoded.
 func allLines(t *testing.T, logs *testlog.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
@@ -2184,7 +2091,6 @@ func allLines(t *testing.T, logs *testlog.Buffer) []logLine {
 	return lines
 }
 
-// markLines are logs' lines of the mark's writes (isMarkLine), in order.
 func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
@@ -2196,10 +2102,8 @@ func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
 	return lines
 }
 
-// unneededPrefix is the part of markUnneededLine before its counter.
 var unneededPrefix = strings.TrimSuffix(markUnneededLine, "%d)")
 
-// isMarkLine is whether msg is one of the eight lines an attempt of the mark's write ends in.
 func isMarkLine(msg string) bool {
 	switch msg {
 	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine, markReadFailedLine, markRowEndedLine:
@@ -2208,7 +2112,6 @@ func isMarkLine(msg string) bool {
 	return strings.HasPrefix(msg, unneededPrefix)
 }
 
-// linesWith are the lines of lines whose message is msg.
 func linesWith(lines []logLine, msg string) []logLine {
 	var with []logLine
 	for _, line := range lines {
@@ -2219,7 +2122,6 @@ func linesWith(lines []logLine, msg string) []logLine {
 	return with
 }
 
-// patchOps are the operations of a JSON patch body, failing t where it is none.
 func patchOps(t *testing.T, body string) []jsonPatchOp {
 	t.Helper()
 	ops, ok := jsonPatchOf(body)
@@ -2229,7 +2131,6 @@ func patchOps(t *testing.T, body string) []jsonPatchOp {
 	return ops
 }
 
-// patchTests are the paths a patch's test operations name, with their values.
 func patchTests(ops []jsonPatchOp) map[string]any {
 	tests := map[string]any{}
 	for _, op := range ops {
@@ -2240,7 +2141,6 @@ func patchTests(ops []jsonPatchOp) map[string]any {
 	return tests
 }
 
-// patchRemoves and patchAdds are the paths a patch's remove and add operations name, in order.
 func patchRemoves(ops []jsonPatchOp) []string { return patchPaths(ops, "remove") }
 
 func patchAdds(ops []jsonPatchOp) []string { return patchPaths(ops, "add") }
@@ -2255,8 +2155,6 @@ func patchPaths(ops []jsonPatchOp, kind string) []string {
 	return paths
 }
 
-// staleStore answers its first read of a record with stale, as a read made before a change that
-// committed since: the raise after it sees the store as it is.
 type staleStore struct {
 	*fakeStore
 	once  sync.Once
@@ -2272,8 +2170,6 @@ func (s *staleStore) GatewayClass(ctx context.Context, project, issue string) (r
 	return s.fakeStore.GatewayClass(ctx, project, issue)
 }
 
-// markSequence is the order in which a test's stand-ins saw a write's requests and its reads of the
-// record.
 type markSequence struct {
 	mu     sync.Mutex
 	events []string
@@ -2291,7 +2187,6 @@ func (s *markSequence) all() []string {
 	return slices.Clone(s.events)
 }
 
-// sequencedStore records each read of a record in seq.
 type sequencedStore struct {
 	*fakeStore
 	seq *markSequence
@@ -2302,9 +2197,6 @@ func (s sequencedStore) GatewayClass(ctx context.Context, project, issue string)
 	return s.fakeStore.GatewayClass(ctx, project, issue)
 }
 
-// applyMarkOps applies the add and remove operations of a mark patch body to stored, the httptest
-// server's Sandbox, under a new resourceVersion. It answers its error rather than failing a test:
-// the server's handler runs off the test's goroutine.
 func applyMarkOps(stored *unstructured.Unstructured, body string) error {
 	ops, ok := jsonPatchOf(body)
 	if !ok {
@@ -2332,7 +2224,6 @@ func applyMarkOps(stored *unstructured.Unstructured, body string) error {
 	return nil
 }
 
-// mustDecode is u as a Sandbox.
 func mustDecode(t *testing.T, u *unstructured.Unstructured) *sandbox {
 	t.Helper()
 	s, err := decodeSandbox(u)
@@ -2342,7 +2233,6 @@ func mustDecode(t *testing.T, u *unstructured.Unstructured) *sandbox {
 	return s
 }
 
-// requestBody is req's body, failing t where it cannot be read.
 func requestBody(t *testing.T, req *http.Request) string {
 	body, err := io.ReadAll(req.Body)
 	if err != nil {

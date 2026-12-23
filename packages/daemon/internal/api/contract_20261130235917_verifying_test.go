@@ -17,8 +17,6 @@ func init() {
 		entry:  verifyingContract,
 		states: func(*testing.T) []State { return []State{verifyingState()} },
 		carry: func(state State) State {
-			// The first issue of the golden, in key order, waits for its close, so the band of
-			// this entry finds a closeWait to take there.
 			issues := maps.Clone(state.Issues)
 			keys := slices.Sorted(maps.Keys(issues))
 			if len(keys) > 0 {
@@ -32,11 +30,6 @@ func init() {
 	})
 }
 
-// verifyingState is the state body this entry adds to the shape gate's bodies: an issue in
-// verifying whose closeWait carries every key of one, and the word `verifying` at each key path
-// the entry declares it at, `heldFrom` and the architect's and a worker's held task among them,
-// which the daemon writes in neither but which the declared table names, so the value comparison
-// reads the word at every one of its rows.
 func verifyingState() State {
 	at := time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)
 	merged := at.Add(-2 * time.Hour)
@@ -71,9 +64,6 @@ func verifyingState() State {
 	}
 }
 
-// closeWaitState is a state holding an issue in verifying whose close waits for a reported defect
-// and a read of its checks, an issue in merging that holds a reported defect, and an issue at work
-// that carries neither.
 func closeWaitState() State {
 	merged := time.Date(2026, 11, 27, 4, 0, 0, 0, time.UTC)
 	reported := merged.Add(10 * time.Minute)

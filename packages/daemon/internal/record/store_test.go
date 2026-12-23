@@ -29,12 +29,6 @@ import (
 
 var _ Store = NewStore()
 
-// fixtureRunning is the running steps an issue of issueFixture reads back with once seedAt seeds it
-// in implementing: the one step of the task default of the default plan at implementing's place on
-// today's line, worked by the implementer, whose agent is named for its role (NameAgents). PutStanding
-// writes nothing of them, and every read of the issue gives them back with it
-// (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
-// them beside the fields PutStanding writes.
 var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2}, At: TaskPlace{Kind: PlaceStep, Position: 2},
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
@@ -574,12 +568,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree = "LEGION-200"
 	updatedAt := time.Date(2026, 9, 22, 14, 12, 13, 456000000, time.UTC)
-	// The close's new columns: close_wait_since and closed_on_checks_at are two neighbouring
-	// timestamps, next_change_follows and next_changes two neighbouring integers, so each pair is
-	// given values apart from the other's, and the wait (close_wait) its own stored object. A swap
-	// of either pair in issueColumns or scanIssue reads this record back wrong. The repository of
-	// the merge a next change follows is another repository than the issue's, as a linked pull
-	// request's is, so a write that took the issue's own repository for it reads back wrong too.
 	waitSince := updatedAt.Add(-time.Hour)
 	closedOnChecks := updatedAt.Add(-30 * time.Minute)
 	standingTold := updatedAt.Add(-15 * time.Minute)
@@ -606,39 +594,24 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		HeadSHA: "b1c2d3", HeadUpdatedAt: updatedAt,
 		Failing: []string{"unit"}, Cancelled: []string{"e2e"}, CheckedHead: "b1c2d3",
 		CheckRuns: []AttemptRun{{Name: "unit", ID: 91}, {Name: "lint", ID: 92}}, Generation: 4,
-		// The commit statuses of the checked head read back in their order, each with its
-		// created_at to the millisecond and the head it was stamped with; the run's anchor and its
-		// settlement step carry theirs through the JSON of the head run.
 		Statuses: []CommitStatus{{Context: "ci/license", State: CommitStatusError, CreatedAt: updatedAt.Add(-time.Minute), Head: "b1c2d3"},
 			{Context: "test", State: CommitStatusSuccess, CreatedAt: updatedAt.Add(-2 * time.Minute), Head: "b1c2d3"}},
 		Snapshot: "snapshot-4", Pushes: pushes, Moves: []Move{{Before: "9f8e7d", SHA: "a0b1c2"},
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
 		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedIntoIssueBase: true, MergedAsOwn: true,
-		// Every column pullRequestColumns selects is written here and compared by
-		// samePullRequest: a field the store persists and the comparison passes over is a field
-		// this test cannot fail for, whatever the store does with it. The base and the push onto
-		// it, the newest deciding review, GitHub's two verdicts on merging the head and the head
-		// held conflicting are the six that were in that position.
 		Base: "main", BaseMoved: "f0e1d2",
-		ReviewSeen:   ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
-		Mergeability: MergeabilityMergeable,
-		MergeState:   MergeStateClean,
-		// The review requests GitHub holds open, the head's rollup, the null reads of `mergeable`
-		// and the read time of the read that wrote them, read back as written beside the merge state.
+		ReviewSeen:         ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)},
+		Mergeability:       MergeabilityMergeable,
+		MergeState:         MergeStateClean,
 		ReviewsRequested:   new(2),
 		HeadChecks:         HeadChecksRunning,
 		NullMergeableReads: 2,
 		NullMergeableSince: updatedAt.Add(-3 * time.Minute),
 		EvidenceReadAt:     updatedAt.Add(-time.Minute),
 		ConflictingHead:    "a0b1c2",
-		// The first conflicting read still waiting for its second and the ask to merge forward,
-		// each a jsonb column of its own, read back with every field and time as written, the
-		// merge forwards that landed before the ask among them.
-		ConflictRead: &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
+		ConflictRead:       &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
 		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
 			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
-		// The observation is independent of the ask, and the column keeps its identity, answer
-		// and frozen clean verdict rather than recomputing any of them on the read.
 		ForwardRead: &ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-round-trip", Generation: 4, Task: "default",
 			Repo: "sjawhar/legion", Number: 1243, BaseBranch: "main", From: "a0b1c2", Head: "b1c2d3"},
 			Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "f0e1d2", From: "a0b1c2", To: "b1c2d3",
@@ -647,14 +620,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
 			ToldStuck: []StuckTold{{State: MergeStateBlocked}}},
-		// The moment of the last read that answered is read back as it was written, so the column
-		// the daemon tells a head read a minute ago from one nothing has read for a day by is
-		// carried by the write and the read rather than lost between them.
 		StateReadAt: updatedAt.Add(3 * time.Minute),
-		// What the pull request remembers of each settled head reads back whole, in its order - each
-		// head's runs, failing and cancelled checks, numbering and commit statuses - and so does what
-		// the head run was anchored with, both from pull_request_settled_heads and through each of
-		// the three reads of one pull request.
 		SettledHeads: []Settlement{
 			{Head: "a0b1c2", CheckRuns: []AttemptRun{{Name: "unit", ID: 90, Head: "a0b1c2", Conclusion: RunFailed}}, Failing: []string{"unit"},
 				Generation: 3, Snapshot: "snapshot-3",
@@ -663,7 +629,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 				{Name: "unit", ID: 91, Head: "b1c2d3", Conclusion: RunFailed}}, Failing: []string{"unit"}, Cancelled: []string{"e2e"},
 				Generation: 4, Snapshot: "snapshot-4"},
 		},
-		// A run's anchor keeps a settlement never made apart from an empty one, and so do its steps.
 		Run: &HeadRun{
 			Anchor: Judgement{HeadSHA: "a0b1c2", CheckedHead: "a0b1c2", Failing: []string{"unit"},
 				CheckRuns: []AttemptRun{{Name: "unit", ID: 90}}, Generation: 3, Snapshot: "snapshot-3",
@@ -681,8 +646,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
 		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
-		// The counts of two kinds of move read back as they were written: the map keeps a count
-		// for each pair it holds.
 		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
 	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
@@ -695,11 +658,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
-	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
-	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
 	issue.CloseWait = nil
-	// Every read of the issue gives it back with the running step of its phase, which PutStanding
-	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
 
@@ -731,7 +690,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !samePullRequest(*gotPR, pr) {
 			t.Fatalf("pull request = %#v, want %#v", gotPR, pr)
 		}
-		// The pull request has merged, so it is no open pull request of its branch.
 		byBranch, err := records.OpenPullRequestsOnBranch(ctx, tx, pr.Repo, pr.Branch)
 		must(t, err)
 		if len(byBranch) != 0 {
@@ -744,8 +702,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		}
 		gotGate, err := records.GatesOf(ctx, tx, issue.Key)
 		must(t, err)
-		// The approval this gate carries is an opening, which PutGate lights on the row itself, so
-		// the gate reads back with EverOpened set whatever the written value held.
 		wantGate := gate
 		wantGate.Step, wantGate.EverOpened = DesignStepSpec, true
 		if !reflect.DeepEqual(gotGate, map[DesignStep]DesignGate{DesignStepSpec: wantGate}) {
@@ -757,9 +713,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if len(slots) != 1 || slots[0].Issue != slot.Issue || slots[0].Index != slot.Index || !slots[0].AdmittedAt.Equal(slot.AdmittedAt) {
 			t.Fatalf("slots = %#v, want %#v", slots, slot)
 		}
-		// The slotted read admission makes on every pass (the pass rule on admit's
-		// Admission.Apply) returns the whole issue record, every column the issue read returns, so
-		// a column added to the issue is never left out of it.
 		slotted, err := records.SlottedIssues(ctx, tx, issue.Project)
 		must(t, err)
 		if !reflect.DeepEqual(writtenAll(t, slotted), []Issue{want}) {
@@ -781,11 +734,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		}
 	})
 
-	// PutStanding names none of the merge_* columns, so a merge snapshot written onto the row by hand
-	// survives a whole new record of the issue and reads back through scanIssue. Write the six
-	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
-	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
-	// would read it back wrong.
 	merged := updatedAt.Add(-3 * time.Hour)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = $3, merge_sha = $4,
@@ -998,9 +946,6 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 		if got := read(); !reflect.DeepEqual(got, &timeOnly) {
 			t.Fatalf("gate told of a review with no sequence = %#v, want %#v", got, timeOnly)
 		}
-		// An approval of the current version lights EverOpened, and nothing puts it out again: the
-		// stray write below clears the approval, and the older daemon's clear further down nulls
-		// the version behind PutGate's back, and the gate still reads back as one that opened.
 		must(t, records.PutGate(ctx, tx, opened))
 		openedBack := opened
 		openedBack.EverOpened = true
@@ -1011,7 +956,6 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 		if got, want := read(), (DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, EverOpened: true}); !reflect.DeepEqual(got, &want) {
 			t.Fatalf("gate written with marks and a reason but no versions = %#v, want %#v", got, want)
 		}
-		// What an older daemon writes: approved_version cleared, approved_seq and approved_at left.
 		must(t, records.PutGate(ctx, tx, opened))
 		if _, err := tx.Exec(ctx, `update design_gates set approved_version = null where issue = $1`, issue.Key); err != nil {
 			t.Fatalf("clear the approval as an older daemon does: %v", err)
@@ -1066,9 +1010,6 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	st := migratedStore(t)
 	records := NewStore()
 	controller := string(claim.ControllerToken("legion"))
-	// seed records a claim of project in tree (the controller's on none), naming session now, and
-	// holds each of held for it in claim_sessions, as supervise's holdRecorded does at each
-	// registration.
 	seed := func(tx pgx.Tx, project, token, tree string, role claim.Role, session string, held ...string) {
 		t.Helper()
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -1096,10 +1037,8 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	for _, tc := range []struct {
 		name    string
 		session string
-		// inTree is SessionClaimsTree's answer, ofTree SessionOfTree's, both for LEGION-208.
-		inTree bool
-		ofTree bool
-		// claimed is the claim SessionClaim finds in project LEGION, and found whether it finds one.
+		inTree  bool
+		ofTree  bool
 		claimed SessionClaim
 		found   bool
 	}{
@@ -1202,15 +1141,6 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	})
 }
 
-// samePullRequest compares every field pullRequestColumns selects but draft, draft_at and
-// draft_changed_at, and what the pull request remembers of its settled heads, its own and its head
-// run's, which pull_request_settled_heads holds, and nothing else: a field the store writes and
-// reads that this passes over is a field TestStoreRoundTripsEveryRecord cannot fail for, however
-// the store treats it. The three draft columns are written by SetPullRequestDraft alone, never by
-// PutPullRequest, and TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites round-trips them. The fields of
-// record.PullRequest that no column of that list holds - the attempt counts, the required sets
-// and the head's own counted mark, which PutPullRequest writes its own literals for - are left out
-// for that same reason: the store round-trips none of them.
 func samePullRequest(got, want PullRequest) bool {
 	return got.Issue == want.Issue && got.Repo == want.Repo && got.Number == want.Number &&
 		got.Branch == want.Branch && got.HeadSHA == want.HeadSHA && got.HeadUpdatedAt.Equal(want.HeadUpdatedAt) &&
@@ -1253,28 +1183,18 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 	woke, lastWoke, wakeAt, closed := opened.Add(time.Minute), opened.Add(2*time.Hour), opened.Add(4*time.Hour), opened.Add(3*time.Hour)
 	root, child, other := issueFixture("LEGION-300"), issueFixture("LEGION-301"), issueFixture("LEGION-310")
 	child.Tree, other.Tree = root.Key, other.Key
-	// fresh carries no wake: nothing has named one and no look has gone unreported. It opened in
-	// its issue's generation 2, and it has no look id yet.
 	fresh := ProductionCheck{
 		Issue: child.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1301, Role: claim.RoleImplementer,
 		OpenedAt: opened.Add(time.Hour), BoundAt: opened.Add(337 * time.Hour), OpenedGeneration: 2,
 	}
-	// woken is at its second look, whose look id it holds for look 2 of this check.
 	woken := ProductionCheck{
 		Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, MergeSHA: "d4e5f6", Role: claim.RoleTester,
 		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 2, LookOpen: true, LookWakeAt: &woke,
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
-		// relook_seq, result_floor and generation are read into their own fields and compared by
-		// sameProductionCheck, so each must stand apart from the others and from zero: a swap of
-		// any two, here or in scanProductionCheck, reads this check back wrong.
 		RelookSeq: 9, ResultFloor: 13, Generation: 7,
 	}
-	// done still owes the close-wait-no-result judgement of two closes, each with its own time,
-	// outcome, generation, merge commit and entry into verifying, and neither at the close the check
-	// stands at, so a swap of the two closes, of a close's two times, or of closed_at and a close's
-	// time reads it back wrong.
 	notRun, entered := closed.Add(-time.Hour), opened.Add(-2*time.Hour)
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1327,9 +1247,6 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 			t.Fatalf("open production checks of %s = %+v, want none: its one check is closed", other.Key, ofOther)
 		}
 	})
-	// A floor only rises: a write of a copy that holds a lower floor, as one read before a report
-	// would, keeps the stored floor, and every other field it writes stands. fresh, which no
-	// closing report reached, reads 0, the unknown floor of a row an older release wrote.
 	stale := woken
 	stale.ResultFloor, stale.FailedLooks = 4, 2
 	raised := fresh
@@ -1406,11 +1323,6 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	})
 }
 
-// raiseFoldEntries raises the entries the fold tests' rows of issue's task stand on: the
-// implementer's on its runs, the start of its step 1 raising 1 and its retro's 3, as the move into
-// the retro raises it above the step before; and the reviewer's on its rows, level on 2, as a
-// release before this one raised a phase worker's entry on its row (PhaseRowsEntry), which no write
-// of this release makes (PutPhase).
 func raiseFoldEntries(t *testing.T, tx pgx.Tx, issue Issue, task string) {
 	t.Helper()
 	for _, raised := range []struct {
@@ -1423,9 +1335,6 @@ func raiseFoldEntries(t *testing.T, tx pgx.Tx, issue Issue, task string) {
 	must(t, err)
 }
 
-// foldedEntry is the entry row's role stands on, the number its next raise rises above: the
-// highest of the row's own, which a release before this one raised there, and the highest the
-// role's runs among runs raised (RoleEntryRun).
 func foldedEntry(row PhaseRow, runs []Run) int64 {
 	run, _ := RoleEntryRun(runs, row.Issue, row.Role)
 	return max(run.Entry.Entry, row.Entry)
@@ -1609,7 +1518,6 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		issue := issueFixture("LEGION-289")
 		inTx(t, st, func(tx pgx.Tx) {
 			seedAt(t, tx, issue, issue.Phase)
-			// The release before names each column it writes, and reviewed_head is none of them.
 			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, decision)
 				values ($1, 'reviewer', 'reviewer', '', '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
 			must(t, err)
@@ -1684,12 +1592,6 @@ func TestMarkProcessedIsIdempotent(t *testing.T) {
 	})
 }
 
-// claimEachDue is what a lane does with project's outbox at now: lists the rows it may run and
-// claims each by id. It fails the test when a listed row is not claimable, since nothing else ran
-// between the list and the claim. It leases every row it lists, so it suits a list with at most one
-// lifecycle row per issue: a lifecycle row's lease holds its issue's other lifecycle rows back until
-// it settles (outboxLaneFree), which a lane never meets, since it settles each row before it claims
-// the next.
 func claimEachDue(t *testing.T, records *Postgres, tx pgx.Tx, project string, now time.Time) []OutboxRow {
 	t.Helper()
 	ctx := context.Background()
@@ -1866,9 +1768,6 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 		}
 	})
 
-	// A row an enqueue queued again while the run held it (queuedAgainMark) is still that run's
-	// to put back, as its retry and its renewal are (heldUnder): the hold frees it, due at the
-	// hold's moment with the one attempt its retry counted.
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = lease_token || '+queued-again' where id = $1`, id); err != nil {
 			t.Fatalf("queue the row again while its run holds it: %v", err)
@@ -1944,7 +1843,6 @@ func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
 		}
 		leased = claimed[0]
 	})
-	// dueAt is whether the row is due at at: a lease renewed to five minutes keeps it from the two-minute mark.
 	dueAt := func(tx pgx.Tx, at time.Time) bool {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
 		must(t, err)
@@ -1999,19 +1897,14 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1}
 	var runningSuspend, removal, runningBranch, fencedStart int64
 	inTx(t, st, func(tx pgx.Tx) {
-		// (a) LEGION-208: a workspace removal and a status write due behind a running suspend.
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
 		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
-		// (b) LEGION-209: a start due behind its branch row, which is running; due a minute before 208's.
 		runningBranch = enqueue(tx, "LEGION-209", IssueBranch{Generation: 1}, now)
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
-		// (c) LEGION-210: a start behind a branch row on its backoff, which nobody runs.
 		enqueue(tx, "LEGION-210", IssueBranch{Generation: 1}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
-		// (d) LEGION-211: a due linger close with nothing of its issue running.
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
-		// OTHER-7: shape (a) in another project.
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "suspend", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
 		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
 		lease(tx, runningSuspend)
@@ -2041,8 +1934,6 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 			t.Errorf("LEGION-208's held rows = %+v, want its workspace removal %d alone, waiting on the suspend %d", ofIssue, removal, runningSuspend)
 		}
 	})
-	// Once the running rows finish, nothing of LEGION is held: 208's removal and 211's close are
-	// due to run, 209's start is due behind no running row, and 210's start waits on its backoff.
 	inTx(t, st, func(tx pgx.Tx) {
 		var token string
 		for _, id := range []int64{runningSuspend, runningBranch} {
@@ -2332,8 +2223,6 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		}
 		suspend = leased
 	})
-	// Another daemon's lane holds the suspend (an earlier release's daemon, or a stopped daemon's
-	// lease): this one lists and claims nothing of 208's lifecycle.
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
@@ -2388,7 +2277,6 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 		must(t, tx.QueryRow(ctx, "select min(id), max(id) from outbox where issue = 'LEGION-208'").Scan(&suspendID, &removalID))
 	})
 
-	// Daemon A's lane claims the suspend and is a moment from committing.
 	txA, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	_, okA, err := records.ClaimRow(ctx, txA, suspendID, now, time.Minute)
@@ -2396,10 +2284,6 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	if !okA {
 		t.Fatal("the first daemon's claim of the suspend was refused with nothing leased")
 	}
-	// Daemon B's lane, whose list also showed both rows, claims the removal in that moment. Its
-	// claim either returns — before A commits, it must then have leased nothing — or waits on A's
-	// transaction, which commits once B is seen waiting. A claim refused by an error of its own
-	// (a serialization failure at commit) leased nothing either; the test checks what is leased.
 	type attempt struct {
 		ok  bool
 		err error
@@ -2479,7 +2363,6 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 		must(t, tx.QueryRow(ctx, "select min(id), max(id) from outbox where issue = 'LEGION-208'").Scan(&suspendID, &statusID))
 	})
 
-	// Daemon A's lifecycle lane claims the suspend and is a moment from committing.
 	txA, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	_, okA, err := records.ClaimRow(ctx, txA, suspendID, now, time.Minute)
@@ -2487,9 +2370,6 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 	if !okA {
 		t.Fatal("the lifecycle lane's claim of the suspend was refused with nothing leased")
 	}
-	// The board lane claims the status row in that moment. The claim runs apart so a claim that
-	// waits on A's transaction is reported as the failure it is, rather than hanging the test: the
-	// wait shows in pg_stat_activity, and A commits nothing until the claim has returned.
 	type attempt struct {
 		ok  bool
 		err error
@@ -2579,16 +2459,12 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
 	})
 
-	// The lane's lease of the catch-up, a moment from committing.
 	txLane, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txLane.Rollback(ctx) }()
 	if _, leased, err := records.ClaimRow(ctx, txLane, catchUp, now, time.Minute); err != nil || !leased {
 		t.Fatalf("the lane's claim of the catch-up = %v, %v; want it leased", leased, err)
 	}
-	// The ready's drop in that moment. It runs apart: it waits on the lock the lane's claim holds
-	// until the lease commits, which the test does once that wait shows in pg_stat_activity, and a
-	// drop that returned before then read the row without waiting on the lane at all.
 	dropped := make(chan error, 1)
 	go func() {
 		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -2665,14 +2541,12 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		}
 	})
 
-	// The adoption's transaction locks the tree's decisions.
 	txAdopt, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txAdopt.Rollback(ctx) }()
 	if _, _, err := records.UnclaimedKept(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("lock the decisions owed to LEGION-1: %v", err)
 	}
-	// The lane's finish deletes the row and waits on those decisions.
 	finished := make(chan error, 1)
 	go func() {
 		finished <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -2691,7 +2565,6 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 	default:
 	}
 
-	// The adoption then drops the root's catch-ups, and both commit.
 	if _, err := records.DropCatchUps(ctx, txAdopt, "LEGION-1"); err != nil {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
@@ -2740,7 +2613,6 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, catchUp))
 	})
 
-	// The re-hold's copy, queued in a transaction of its own and carrying the row's claims.
 	var copyID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
@@ -2751,14 +2623,12 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		must(t, records.MoveKeptClaims(ctx, tx, catchUp, copyID))
 	})
 
-	// The drop, which takes both rows and holds its lock from here until it commits.
 	txDrop, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)
 	defer func() { _ = txDrop.Rollback(ctx) }()
 	_, err = records.DropCatchUps(ctx, txDrop, "LEGION-1")
 	must(t, err)
 
-	// The lane's claim of the copy, which must wait for the drop and take nothing.
 	claimed := make(chan error, 1)
 	leased := make(chan bool, 1)
 	go func() {
@@ -2768,9 +2638,6 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 			return err
 		})
 	}()
-	// The claim must wait on the drop's advisory lock, not on the deleted row: the row wait alone is
-	// what a drop with no lock leaves, and it holds a claim back only while a row the delete took is
-	// still there. A copy the re-hold queues after that delete has no such row to wait on.
 	testwait.Eventually(t, "the claim of the copy to wait on the drop's lock", func() bool {
 		select {
 		case err := <-claimed:
@@ -2801,9 +2668,6 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 	}
 }
 
-// catchUpDrop is the catch-ups of LEGION-1, the root that keeps one decision, as a drop of them
-// meets them: each row a case queues is written at claimedAt, and each claim it takes is taken
-// then, for lease.
 type catchUpDrop struct {
 	t         *testing.T
 	st        *store.Store
@@ -2813,10 +2677,6 @@ type catchUpDrop struct {
 	lease     time.Duration
 }
 
-// catchUp queues a catch-up of LEGION-1 and answers its row: one that names the kept decision and
-// claims it when kept is true, one that names none otherwise, and, when copies is not 0, a re-held
-// copy of row copies, which claims nothing itself (moveClaims carries the original's claims onto
-// it).
 func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 	r.t.Helper()
 	ctx := context.Background()
@@ -2841,7 +2701,6 @@ func (r *catchUpDrop) catchUp(kept bool, copies int64) int64 {
 	return id
 }
 
-// claim takes row id's claim as a lane does before it runs the row (ClaimRow).
 func (r *catchUpDrop) claim(id int64) OutboxRow {
 	r.t.Helper()
 	var leased OutboxRow
@@ -2855,7 +2714,6 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 	return leased
 }
 
-// retry records the claimed row's run as retried (RetryOutbox), which clears its claim.
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
@@ -2863,7 +2721,6 @@ func (r *catchUpDrop) retry(row OutboxRow) {
 	})
 }
 
-// moveClaims carries the claims of row from onto row to, as a re-hold does for the copy it queues.
 func (r *catchUpDrop) moveClaims(from, to int64) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
@@ -2871,7 +2728,6 @@ func (r *catchUpDrop) moveClaims(from, to int64) {
 	})
 }
 
-// told marks row id's telling told, as a publish of it does (KeptToldSource, under its key).
 func (r *catchUpDrop) told(id int64) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
@@ -2895,9 +2751,7 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	for _, tc := range []struct {
-		name string
-		// queue writes the case's catch-ups and claims, and answers the catch-ups the drop keeps,
-		// oldest first, and the row that still claims the decision after it (0 for none).
+		name  string
 		queue func(r *catchUpDrop) (keeps []int64, claimedBy int64)
 	}{
 		{name: "its own row claimed and lapsed: kept", queue: func(r *catchUpDrop) ([]int64, int64) {
@@ -2987,9 +2841,6 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
 		enqueue(tx, "LEGION-209", SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1})
 	})
-	// claimed is every row due at at, in claim order, each claimed and finished before the next is
-	// claimed, as a lane runs its rows: a lifecycle row's lease holds its issue's other lifecycle rows
-	// back until it settles.
 	claimed := func(at time.Time) []string {
 		var keys []string
 		inTx(t, st, func(tx pgx.Tx) {
@@ -3042,8 +2893,6 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
 		enqueue(tx, "LEGION-209", SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1})
 	})
-	// claimed is every row due at at, in claim order, each claimed and finished before the next is
-	// claimed, as a lane runs its rows.
 	claimed := func(at time.Time) []string {
 		var keys []string
 		inTx(t, st, func(tx pgx.Tx) {
@@ -3086,14 +2935,12 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindNotice, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"phase-finished"}`), NextAt: now}))
 	})
 
-	// LEGION-208's write fails and backs off a minute, as outbox.retry records it; LEGION-209's lands.
 	backoffUntil := now.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
 		rows := claimEachDue(t, records, tx, "LEGION", now)
 		if len(rows) != 3 {
 			t.Fatalf("claimed %#v, want all three rows", rows)
 		}
-		// Leased for an attempt in flight, both status writes are still unfinished.
 		leased, err := records.PendingStatusWrites(ctx, tx, "LEGION")
 		must(t, err)
 		if len(leased) != 2 || leased[0].Issue != "LEGION-208" || leased[1].Issue != "LEGION-209" {
@@ -3176,8 +3023,6 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 			}())
 		})
 	}
-	// The claim is written in the Stage 2 schema's own columns: the store's PutClaim writes the
-	// latest schema's, which a Stage 2 database does not have yet.
 	stageTwo := supervise.Claim{Token: "legion-208-architect", Project: "LEGION", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, State: supervise.StateSuspended}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -3230,8 +3075,6 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				reconciled, pushes, head_counted, planned_red, state)
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
-			// The phases table of that schema holds the review round count (dropped by
-			// 20261217084908), not null with no default, so the row names it.
 			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen, rounds)
 				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
 				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12, 0)`,
@@ -3471,9 +3314,8 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 		unrecorded = claim.Token("legion-legion-legion-208-implementer-3")
 	)
 	for _, tc := range []struct {
-		name  string
-		named claim.Token
-		// tester says a second start names the same claim on the tester's role.
+		name   string
+		named  claim.Token
 		tester bool
 	}{
 		{name: "a start that names the keyed claim", named: keyed},
@@ -3512,7 +3354,6 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 				read, err = records.HolderClaims(ctx, tx, "legion", "LEGION")
 				must(t, err)
 			})
-			// stands is the claim the start stands for: the one it names, else the role's own.
 			stands := tc.named
 			if stands == "" {
 				stands = own
@@ -3573,17 +3414,11 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	if err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
 		t.Fatalf("record the tester's claim and the task it holds: %v", err)
 	}
-	// The step columns are written by this call alone (store's PutClaimStep), never by a write
-	// of the whole claim, so the fixture writes them as the daemon does: a step seen at stepped
-	// inside a turn that began before it.
 	turnStarted := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
 	stepped := turnStarted.Add(30 * time.Minute)
 	if known, err := st.PutClaimStep(ctx, tester, supervise.StepRecord{At: stepped, TurnStartedAt: turnStarted}); err != nil || !known {
 		t.Fatalf("record the step of the tester's claim = %t, %v", known, err)
 	}
-	// The activity columns are written by their own call too (store's PutClaimActivity), and a
-	// report dated ahead of the daemon's clock is bounded to it, so the fixture reports in the
-	// past: a session that found background work running with its phase reminder armed.
 	reported := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	reminder := reported.Add(10 * time.Minute)
 	if known, err := st.PutClaimActivity(ctx, tester, held.Generation, claim.SessionActivity{At: reported,
@@ -3685,7 +3520,6 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 			t.Fatalf("a second read = %#v, want the rows still kept: only a delivery forgets them", again)
 		}
 	})
-	// A person decides again on a reference the start named, before that start is delivered.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-210", Ref: spec,
 			Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: t0.Add(time.Hour)}))
@@ -3732,7 +3566,6 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 			t.Fatalf("a second read = %d, want 3: only a delivery forgets it", again)
 		}
 	})
-	// A re-admission since the start named the pair kept a newer one, which the forget leaves.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.KeepReadmittedApproval(ctx, tx, "LEGION-211", KeptApproval{Step: DesignStepSpec, Approved: 4, Latest: 5}))
 		must(t, records.ForgetKeptDecisions(ctx, tx, "LEGION-211", KeptDecisions{KeptApproval: KeptApproval{Approved: 3, Latest: 4}}, 0))
@@ -3938,7 +3771,6 @@ func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
 	filledHead := strings.Repeat("a", 40)
 	otherHead := strings.Repeat("b", 40)
 
-	// ACME-1's next change starts from #41 with no head; ACME-2's starts from no merge.
 	withStart := issueFixture("ACME-1")
 	withStart.Parent = nil
 	withStart.NextChangeStart = Merge{Number: 41, Base: "main"}
@@ -3963,7 +3795,6 @@ func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
 		})
 	}
 
-	// An empty head or a number below 1 is refused and writes nothing.
 	for _, bad := range []struct {
 		name   string
 		number int
@@ -4090,8 +3921,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 	mergedAt := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
 	head, sha, otherSHA := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 
-	// ACME-1 holds a snapshot for #41 with a merge commit, a base, a repository and a time and no
-	// head; ACME-2 and ACME-3 hold no snapshot at all.
 	partial, empty, confirmed := issueFixture("ACME-1"), issueFixture("ACME-2"), issueFixture("ACME-3")
 	partial.Parent, empty.Parent, confirmed.Parent = nil, nil, nil
 	seed := Merge{Number: 41, SHA: sha, Base: "main", Repo: partial.Repo, MergedAt: mergedAt}
@@ -4104,9 +3933,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 			t.Fatalf("seed the snapshot = %t, %v, want it written", written, err)
 		}
 	})
-	// complete runs CompleteMergeSnapshot of key with merge, and fails the test unless the snapshot
-	// it answers is the one the record holds after a write, and the zero Merge where nothing was
-	// written.
 	complete := func(t *testing.T, key string, merge Merge) (bool, []string, error) {
 		t.Helper()
 		var written bool
@@ -4141,7 +3967,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		return taken
 	}
 
-	// A number below 1 names no pull request: refused, and nothing is written.
 	for _, number := range []int{0, -1} {
 		written, kept, err := complete(t, partial.Key, Merge{Number: number, Head: head, SHA: otherSHA, Base: "main", Repo: partial.Repo, MergedAt: mergedAt})
 		if err == nil || written || len(kept) != 0 {
@@ -4152,12 +3977,10 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the snapshot after the refused numbers = %+v, want %+v", got, seed)
 	}
 
-	// An issue with no record writes nothing and answers false.
 	if written, kept, err := complete(t, "ACME-999", Merge{Number: 41, Head: head}); err != nil || written || len(kept) != 0 {
 		t.Fatalf("CompleteMergeSnapshot of an issue with no record = %t, %v, kept writes %v, want false, nil and none", written, err, kept)
 	}
 
-	// A snapshot of another pull request takes nothing of #42's merge.
 	other := Merge{Number: 42, Head: head, SHA: otherSHA, Base: "main", Repo: partial.Repo, MergedAt: mergedAt.Add(time.Hour)}
 	if written, kept, err := complete(t, partial.Key, other); err != nil || written || len(kept) != 0 {
 		t.Fatalf("CompleteMergeSnapshot of another number = %t, %v, kept writes %v, want false, nil and none", written, err, kept)
@@ -4166,8 +3989,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the snapshot after a merge of another number = %+v, want %+v", got, seed)
 	}
 
-	// The same pull request's merge fills the head alone: every other field it names differs from
-	// the snapshot's, which keeps its own.
 	same := Merge{Number: 41, Head: head, SHA: otherSHA, Base: "release/v7.1", Repo: "acme/renamed-widgets", MergedAt: mergedAt.Add(time.Hour)}
 	if written, kept, err := complete(t, partial.Key, same); err != nil || !written || len(kept) != 1 || kept[0] != partial.Key {
 		t.Fatalf("CompleteMergeSnapshot of #41 = %t, %v, kept writes %v, want true, nil and [%s]", written, err, kept, partial.Key)
@@ -4178,7 +3999,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the snapshot after its completion = %+v, want %+v: only the missing head is filled", got, want)
 	}
 
-	// A merge that would change nothing writes nothing.
 	if written, kept, err := complete(t, partial.Key, same); err != nil || written || len(kept) != 0 {
 		t.Fatalf("CompleteMergeSnapshot of a complete snapshot = %t, %v, kept writes %v, want false, nil and none", written, err, kept)
 	}
@@ -4186,7 +4006,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the snapshot after a completion that changed nothing = %+v, want %+v", got, want)
 	}
 
-	// A snapshot that names nothing takes the whole merge, its number included.
 	whole := Merge{Number: 7, Head: head, SHA: otherSHA, Base: "main", Repo: empty.Repo, MergedAt: mergedAt}
 	if written, kept, err := complete(t, empty.Key, whole); err != nil || !written || len(kept) != 1 || kept[0] != empty.Key {
 		t.Fatalf("CompleteMergeSnapshot of an empty snapshot = %t, %v, kept writes %v, want true, nil and [%s]", written, err, kept, empty.Key)
@@ -4195,8 +4014,6 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the empty snapshot after its completion = %+v, want %+v", got, whole)
 	}
 
-	// A completion that writes nothing leaves a standing confirmation that the work never merged,
-	// and one that writes takes it.
 	inTx(t, st, func(tx pgx.Tx) { must(t, records.ConfirmNeverMerged(ctx, tx, empty.Key)) })
 	if written, _, err := complete(t, empty.Key, whole); err != nil || written {
 		t.Fatalf("CompleteMergeSnapshot over the complete snapshot = %t, %v, want false, nil", written, err)
@@ -4259,8 +4076,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		write func(tx pgx.Tx) error
-		// kept says the write deletes no row: #41's merged row stands, and no snapshot is saved.
-		kept bool
+		kept  bool
 	}{
 		{name: "ClearGeneration", write: func(tx pgx.Tx) error {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
@@ -4297,7 +4113,6 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 					if pr := history.Evidence.PullRequest; pr == nil || pr.Number != 41 || pr.State != PullRequestMerged {
 						t.Fatalf("the issue's own pull request after %s (%s) = %+v, want #41 merged, the row the write left", tc.name, rowTime.name, pr)
 					}
-					// The known merge is then the row's, whose merged_at the evidence does not read.
 					merge, want.MergedAt = history.Evidence.Merge, time.Time{}
 				}
 				if merge != want {
@@ -4352,8 +4167,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) { must(t, records.ConfirmNeverMerged(ctx, tx, key)) })
 	}
 	for i, tc := range []struct {
-		name string
-		// seed runs before the confirmation, write after it.
+		name        string
 		seed, write func(tx pgx.Tx, issue Issue) error
 		kept        bool
 	}{
@@ -4420,10 +4234,6 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 	})
 }
 
-// changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and pass, an architect's phases row, a spec gate,
-// and a holder's told row, and the root an architect's told row: what a next change of either
-// meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -4468,11 +4278,9 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
 		where issue = $1 order by 1`
 	for _, tc := range []struct {
-		name    string
-		cleared Issue
-		other   Issue
-		// cleared is what of the cleared issue's rows stands after its clear: the gate, the told rows,
-		// and for a root the architect's row whole.
+		name          string
+		cleared       Issue
+		other         Issue
 		architectKept bool
 	}{
 		{name: "a tree root", cleared: root, other: child, architectKept: true},
@@ -4627,9 +4435,6 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 	records := NewStore()
 	const repo = "acme/widgets"
 	seeded := time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
-	// ACME-2's clock is the later of the two, so the row a clear of ACME-1 leaves keeps it. A clear
-	// stamps the row it writes with its own transaction's moment (now()), which the case reads back
-	// from that transaction, so no time of the test's own is written for it.
 	clockOfA, clockOfB := seeded, seeded.Add(time.Hour)
 	seed := func(t *testing.T, tx pgx.Tx) {
 		for _, key := range []string{"ACME-1", "ACME-2", "ACME-3"} {
@@ -4671,7 +4476,6 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			_, err := records.ClearGeneration(ctx, tx, issueFixture(issue), forgetNothing)
 			return err
 		}},
-		// Each issue is its own tree's root, so its tree's clear covers it alone.
 		{"ClearTreeGeneration", func(tx pgx.Tx, issue string) error {
 			_, err := records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation, forgetNothing)
 			return err
@@ -4681,10 +4485,7 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 		}},
 	} {
 		for _, tc := range []struct {
-			issue string
-			// clocks is what cleared_pull_requests holds after the clear, as clockText writes each
-			// row, given the moment of the clear's own transaction (clearedIn): a row the clear
-			// wrote takes it, and a row it left keeps the time it was written with.
+			issue        string
 			clocks       func(clearedIn time.Time) []string
 			pullRequests []string
 		}{
@@ -4701,8 +4502,6 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 				var clearedIn time.Time
 				inTx(t, st, func(tx pgx.Tx) {
 					must(t, clear.clear(tx, tc.issue))
-					// The clear stamps its row with now(), the transaction's own moment, so the
-					// case reads that moment from the same transaction rather than naming one.
 					must(t, tx.QueryRow(ctx, "select now()").Scan(&clearedIn))
 				})
 				want := tc.clocks(clearedIn)

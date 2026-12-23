@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// requireGitCacheOnly holds a provision on the rig's git cache to having read it, each request
-// under Basic auth of the provisioning token, and to having asked none of the repository cache's
-// routes of it.
 func (r *virtualRig) requireGitCacheOnly() {
 	r.t.Helper()
 	r.gitCache.Admitted(r.t, "/acme/widgets/")
@@ -62,8 +59,7 @@ func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, says, never string
-		// setup serves the rig's git cache and answers the commit the branch is made at.
-		setup func(r *virtualRig) string
+		setup             func(r *virtualRig) string
 	}{
 		{"a cache that refuses the token", "the git cache refused the pod's token", "does not hold",
 			func(r *virtualRig) string {
@@ -154,8 +150,6 @@ func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
 	}
 }
 
-// virtualOriginAtLocalRemote is a virtual rig's runner whose every fetch and ls-remote reaches each
-// of urls at the rig's local bare remote (reachLocalRemote).
 type virtualOriginAtLocalRemote struct {
 	*k6Runner
 	urls []string

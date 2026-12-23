@@ -21,15 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// signOffWakeMigration is the store migration whose backfill reads the sign-offs an earlier
-// release made.
 const signOffWakeMigration = 20261206053940
 
-// errMoveRolledBack is what rollsBack answers, which rolls back the fact it is applied beside.
 var errMoveRolledBack = errors.New("a later write of the move failed")
 
-// rollsBack is a handler that fails after the engine has applied the fact, so the fact's whole
-// transaction rolls back.
 type rollsBack struct{}
 
 func (rollsBack) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -88,7 +83,6 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Helper()
 		return loggedMessages(t, logged.String(), workflow.UnprovedStartLine)
 	}
-	// intoRetro is the rig's next issue, at its owner's acceptance, signed off into the retro.
 	intoRetro := func() string {
 		t.Helper()
 		key := r.rootIn(phase.Accepting)
@@ -144,12 +138,6 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
 	}
-	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the round counts' way back adds back the round columns the step
-	// runs copy, the sign-off moment's way back drops the column it adds to the sign-offs the step
-	// runs keep, the generation bounds' way back puts back the step runs' check on step_starts, the
-	// legacy reviewer runs' way back deletes its version row alone, and the step-run way back copies
-	// run entries back onto the phases rows the backfill reads.
 	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		newer, err := migrations.WayBack(version)
 		if err != nil {
@@ -166,8 +154,6 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, stepRunsWayBack); err != nil {
 		t.Fatalf("the step-run way back: %v", err)
 	}
-	// The retro the merger's move back raised reads as one a held parent's release raised, which
-	// orders nothing against the merge of the generation.
 	for _, key := range unproved {
 		if _, err := r.pool.Exec(ctx, `update phases set entry_from = 'held', entry_moved_back = false
 			where issue = $1 and role = 'implementer'`, key); err != nil {

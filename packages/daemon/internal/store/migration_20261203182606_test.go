@@ -7,12 +7,8 @@ import (
 	"testing"
 )
 
-// releaseSuspendsClaimsVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it.
 const releaseSuspendsClaimsVersion = 20261203182606
 
-// releaseSuspendsClaimsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const releaseSuspendsClaimsRelease = "the release that marks a release's claims by their tokens"
 
 // 20261203182606 marks each release by the tokens of the claims it suspended, not by their roles:
@@ -29,14 +25,12 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, releaseSuspendsClaimsVersion-1)
-	// A mark in flight names the roles its stops suspended, as the release before wrote it.
 	if _, err := store.Pool().Exec(ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('legion', 'LEGION-208', 1, 1, 2, 3, 0, 'implementer', $1, now())`,
 		[]string{"implementer", "tester"}); err != nil {
 		t.Fatalf("seed the release mark: %v", err)
 	}
-	// The claims of those roles, by their own tokens, which the backfill names the mark by.
 	for _, c := range []struct{ token, role string }{
 		{"legion-legion-legion-208-implementer", "implementer"},
 		{"legion-legion-legion-208-implementer-2", "implementer"},
@@ -48,7 +42,6 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 			t.Fatalf("seed the %s claim: %v", c.role, err)
 		}
 	}
-	// A token from another project or issue must not borrow that claim's role at rollback.
 	if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session,
 		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-other-legion-208-prober-2', 'other', 'LEGION-208', 'LEGION-208', 'prober', 1, '', '', 'suspended', 0, 0, 0, 0),
@@ -72,8 +65,6 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 		t.Fatalf("the mark's suspended set after the migration = %v, want the tokens of the claims of its roles", got)
 	}
 
-	// Two stored implementer claims collapse to one role. An absent claim keeps its historical
-	// suffix, in first occurrence order despite repeated tokens.
 	if _, err := store.Pool().Exec(ctx, `update issue_releases set suspended = $1`,
 		[]string{"legion-legion-legion-208-prober-2", "legion-legion-legion-208-implementer-2",
 			"legion-legion-legion-208-implementer", "legion-legion-legion-208-prober-2",

@@ -67,8 +67,7 @@ type Statement struct {
 	kind Kind
 	sql  string
 	args []any
-	// err is a refusal the constructor found, which the transaction returns before it sends anything.
-	err error
+	err  error
 }
 
 // ErrStatementClass is a read-only transaction's refusal of a Write, a Copy and a Batch that holds
@@ -84,7 +83,6 @@ var ErrLockArgument = errors.New("platform/pg: a lock takes bound arguments, not
 // ErrStatementArgument refuses a pgx query rewriter or option on a typed statement.
 var ErrStatementArgument = errors.New("platform/pg: a typed statement refuses query options and non-binding rewriters")
 
-// errNoClass refuses a Statement that no constructor made: its zero value.
 var errNoClass = errors.New("platform/pg: the statement has no class; build it with Write, Read, Observe, Lock or LockEach")
 
 // Write is a statement that writes: INSERT, UPDATE, DELETE or MERGE, or a SELECT that locks rows.
@@ -108,14 +106,10 @@ func LockEach(key Key, args ...any) Statement {
 	return build(KindLock, args, func(args []any) (string, error) { return lockText(key, takeEachByKey, args) })
 }
 
-// typed is a Write, Read or Observe statement of sql: it takes named-argument binding and refuses
-// every other pgx option and rewriter (checkStatementArgs).
 func typed(kind Kind, sql string, args []any) Statement {
 	return build(kind, args, func(args []any) (string, error) { return sql, checkStatementArgs(args) })
 }
 
-// lockText is key's registry statement as text selects it, for a key of the registry whose
-// statement binds exactly args (checkLockArgs).
 func lockText(key Key, text func(Key) (string, error), args []any) (string, error) {
 	if !registered(key) {
 		return "", fmt.Errorf("%w: %q", ErrUnknownKey, key.Name())
@@ -127,10 +121,6 @@ func lockText(key Key, text func(Key) (string, error), args []any) (string, erro
 	return sql, checkLockArgs(key, sql, args)
 }
 
-// build is the one place a constructor's Statement is made. It copies args, then asks text for the
-// statement's text against the copy, so the arguments the statement sends are the ones text
-// checked. A refusal text returns is kept in the statement, which a transaction returns before it
-// sends anything.
 func build(kind Kind, args []any, text func(args []any) (string, error)) Statement {
 	args = slices.Clone(args)
 	sql, err := text(args)
@@ -142,8 +132,6 @@ func build(kind Kind, args []any, text func(args []any) (string, error)) Stateme
 
 func (s Statement) Kind() Kind { return s.kind }
 
-// refusal is what a transaction refuses s for before it sends anything: errNoClass for a Statement
-// no constructor made, else the refusal its constructor found, if any.
 func (s Statement) refusal() error {
 	if s.kind == 0 {
 		return errNoClass
@@ -151,12 +139,8 @@ func (s Statement) refusal() error {
 	return s.err
 }
 
-// registered reports whether key is a key of the registry: the same key, not one with the same
-// name or the same text.
 func registered(key Key) bool { return key.keyData != nil && slices.Contains(keyTable, key) }
 
-// queryOption reports whether arg is a pgx query rewriter or option that can replace or change the
-// statement's SQL. pgx removes such a leading argument before it binds the rest.
 func queryOption(arg any) bool {
 	switch arg.(type) {
 	case pgx.QueryRewriter, pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
@@ -166,8 +150,6 @@ func queryOption(arg any) bool {
 	}
 }
 
-// checkLockArgs rejects pgx options that can replace or change the registry's statement (including
-// NamedArgs, which locks cannot bind), and requires exactly its bound arguments.
 func checkLockArgs(key Key, sql string, args []any) error {
 	for _, arg := range args {
 		if queryOption(arg) {
@@ -180,8 +162,6 @@ func checkLockArgs(key Key, sql string, args []any) error {
 	return nil
 }
 
-// checkStatementArgs rejects pgx query options and query rewriters except NamedArgs and
-// StrictNamedArgs, which bind named placeholders without replacing the SQL.
 func checkStatementArgs(args []any) error {
 	for _, arg := range args {
 		switch arg.(type) {
@@ -197,7 +177,6 @@ func checkStatementArgs(args []any) error {
 
 var placeholder = regexp.MustCompile(`\$([0-9]+)`)
 
-// placeholders is the highest $n bound by a registry statement.
 func placeholders(sql string) int {
 	highest := 0
 	for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {

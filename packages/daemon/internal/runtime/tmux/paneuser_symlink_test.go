@@ -35,15 +35,11 @@ func TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.
 		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "")
 	})
 	spec := f.spec(t, claim.RoleTester)
-	// A deployment that configures no repository: the issue is worked under
-	// `<state_dir>/workspaces/<issue>`, which the launch makes itself.
 	spec.Repository, spec.DefaultBranch = ghrepo.Repository{}, ""
 	working, err := WorkspaceDir(stateDir, spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A directory of the daemon's own, outside the state directory: its home, or the directory
-	// its legion.yaml stands in.
 	daemons := filepath.Join(t.TempDir(), "daemons-own")
 	if err := os.Mkdir(daemons, 0o700); err != nil {
 		t.Fatal(err)
@@ -51,12 +47,10 @@ func TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.
 	if err := os.Chmod(daemons, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// What the pane did: its working directory renamed away, a symlink of its own in its place.
 	if err := os.Symlink(daemons, working); err != nil {
 		t.Fatal(err)
 	}
 
-	// The next launch of the issue. Whether it refuses or goes on is the runtime's to decide.
 	_, _ = f.Spawn(context.Background(), spec)
 
 	info, err := os.Stat(daemons)

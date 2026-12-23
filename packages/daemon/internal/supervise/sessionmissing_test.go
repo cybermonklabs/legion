@@ -1,15 +1,5 @@
 package supervise
 
-// A runtime the operator moved a project onto, taking over the claims another runtime recorded
-// (the tmux runtime's `runtime.tmux.take_over: kubernetes`), may find a claim's session file
-// nowhere it runs the agent: most such sessions stayed with the other runtime, and while the key
-// is set nothing tells them from this host's own. It answers the resume
-// with runtime.ErrSessionFileMissing, the same on every try, so rather than spend the launch budget
-// on it and fail the claim, the same try spawns a fresh agent, which registers a session of its own.
-// Every other refusal of a resume — a session file missing with the key off among them — is a charged
-// launch failure, and the claim keeps the session it recorded: a fresh agent on a claim that had
-// one is what the same-agent refusal exists to catch.
-
 import (
 	"fmt"
 	"testing"
@@ -18,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// podLocator is a Sandbox role process's locator for the test claim: what a daemon that ran the
-// project under kubernetes left in the store.
 var podLocator = runtime.Locator{
 	Runtime: runtime.RuntimeSandbox, Claim: testToken, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
 	Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 1},

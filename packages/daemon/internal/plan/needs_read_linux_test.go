@@ -13,14 +13,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// readBound is the most CPU time of its own thread that FromBlocks may spend reading each plan of
-// TestEachNeedOfAPlanIsReadInLinearTime. The read takes about 10 ms and 60 ms of it on those
-// plans, and the read that scanned the needs a task had kept took 10.6 s and 5.58 s.
 const readBound = time.Second
 
-// threadCPU is the CPU time the calling thread has spent, its user and its system time. The caller
-// locks its goroutine to that thread, so the reading counts its own work and no other test's, and
-// a busy machine, which makes the thread wait, adds nothing to it.
 func threadCPU(t *testing.T) time.Duration {
 	t.Helper()
 	var usage unix.Rusage
@@ -45,7 +39,6 @@ func threadCPU(t *testing.T) time.Duration {
 // pull request's runs the right read took 10 to 80 ms of it on these plans, and the control 3.9 to
 // 15.8 s. It catches that scan at these sizes; it proves no bound of time in general.
 func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
-	// needing is a plan of a task a whose `needs` writes words, then a task of each id of ids.
 	needing := func(words []string, ids []string) []Block {
 		blocks := []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"needs": strings.Join(words, " ")}}}
 		for _, id := range ids {
@@ -81,8 +74,6 @@ func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
 	}
 }
 
-// parentsBound is the most CPU time of its own thread that FromBlocks may spend reading each plan
-// of TestEachParentOfAPlanIsReadInLinearTime.
 const parentsBound = time.Second
 
 // A task block names the block it stands under (`parent`), and Places reads each block's place
@@ -98,8 +89,6 @@ const parentsBound = time.Second
 // starts the chain of 14,000 under it. The bound catches that walk at these sizes; it proves no
 // bound of time in general.
 func TestEachParentOfAPlanIsReadInLinearTime(t *testing.T) {
-	// chain is the task a, then n task blocks t0 … t<n-1>, t0 under a and each other under the one
-	// before; in a ring, t0 stands under the last instead.
 	chain := func(n int, ring bool) []Block {
 		blocks := []Block{{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer"}}}
 		for i := range n {
@@ -114,8 +103,6 @@ func TestEachParentOfAPlanIsReadInLinearTime(t *testing.T) {
 		}
 		return blocks
 	}
-	// The ring's walk from t0, its first block in the document, goes up through t3999, t3998 and so
-	// on, so the reason names t0 and the 19 blocks above it, and counts the other 3,980.
 	named := []string{"t0"}
 	for i := 3_999; len(named) < MostReasons; i-- {
 		named = append(named, fmt.Sprintf("t%d", i))
@@ -131,8 +118,6 @@ func TestEachParentOfAPlanIsReadInLinearTime(t *testing.T) {
 		{name: "a ring of 4,000", blocks: chain(4_000, true), err: ringReason},
 		{name: "a chain of 14,000", blocks: chain(14_000, false), elements: 14_000},
 	} {
-		// One plan after another, not as subtests: under the control the first plan fails the test
-		// and no later one runs.
 		runtime.LockOSThread()
 		before := threadCPU(t)
 		p, err := FromBlocks("plan-md", planDocument, 1, tc.blocks)
@@ -152,8 +137,6 @@ func TestEachParentOfAPlanIsReadInLinearTime(t *testing.T) {
 	}
 }
 
-// cyclesBound is the most CPU time of its own thread that cycles may spend on each plan of
-// TestTheCheckOfCyclesTakesTimeLinearInThePlan.
 const cyclesBound = time.Second
 
 // Dispatch takes an owner's plan of 10,000 tasks in a ring, and register_plan reads one of 40,000
@@ -218,8 +201,6 @@ func TestTheCheckOfCyclesTakesTimeLinearInThePlan(t *testing.T) {
 	}
 }
 
-// firstOther names the first cycle found that differs from the one wanted at its place, each by
-// its first five tasks and its length, so a failure of a 40,000-task ring stays readable.
 func firstOther(found, want [][]string) string {
 	short := func(cycle []string) string {
 		return fmt.Sprintf("%v (%d tasks)", cycle[:min(len(cycle), 5)], len(cycle))
@@ -237,8 +218,6 @@ func firstOther(found, want [][]string) string {
 	return "every cycle as wanted"
 }
 
-// attestationBound is the most CPU time of its own thread that Unattested may spend on each plan
-// of TestTheCheckOfAttestationTakesTimeLinearInThePlan.
 const attestationBound = time.Second
 
 // register_plan reads a plan of 40,000 tasks (api's TestRegisterPlanAnswersAPlanOfManyCausesWithinABound).

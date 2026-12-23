@@ -137,34 +137,20 @@ type Host struct {
 // wrapper GH_PATH names, the agent's usage as a refusal ends with it, rendered once, and the gh
 // help its calls have read. Close removes it.
 type Answer struct {
-	host  Host
-	agent Agent
-	// app is the GitHub App the bundle's default directory was minted as (ghconfig.Rendered.App of
-	// the Dirs entry Default names, which host.Credential set), which each call's record and log
-	// line name.
-	app      appauth.AppRole
-	question string
-	// dir is <state_dir>/answers/<question>/gh, everything below it the answer's own.
-	dir    string
-	owners string
-	// defaultDir is the gh directory of the bundle's default owner, the issue's own repository's,
-	// under owners (ghconfig.Dir): the one a call naming no repository runs with, and every help
-	// read's (Answer.route).
+	host                                  Host
+	agent                                 Agent
+	app                                   appauth.AppRole
+	question                              string
+	dir                                   string
+	owners                                string
 	defaultDir                            string
 	home, config, cache, data, state, cwd string
-	// copies is dir's leak-check-copies, where the guard of each call makes its private copy of
-	// the check under the deployment's digest (Answer.leakGuard, leakguard.Options.PrivateCopyBase).
-	copies string
-	// rules is dir's private-name-rules.toml, the deployment's rule file as boot read it
-	// (Host.PrivateNameRules), which the guard of each call runs (Answer.guardEnv); "" where the
-	// deployment names none.
-	rules   string
-	wrapper string
-	usage   string
-	// helps is gh's help of each command path a call has read (Answer.help), keyed by the path,
-	// guarded by helpsMu: the calls of one model turn run at once.
-	helpsMu sync.Mutex
-	helps   map[string]string
+	copies                                string
+	rules                                 string
+	wrapper                               string
+	usage                                 string
+	helpsMu                               sync.Mutex
+	helps                                 map[string]string
 }
 
 // Open builds question's gh environment for agent once, before its first call: a fresh 0700
@@ -212,18 +198,12 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	if err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: the %s's github credential: %w", question, agent.Role, err)
 	}
-	// The answer's gh runs as the daemon's own user, never a pane user, so its files keep the
-	// owner-only modes (the zero paneuser.Modes).
 	if _, err := ghconfig.WriteBundle(a.owners, bundle, paneuser.Modes{}); err != nil {
 		return nil, fmt.Errorf("the gh tool for %s: write the %s's github credential: %w", question, agent.Role, err)
 	}
 	written := bundle.Dirs[bundle.Default]
 	a.app = appauth.AppRole(written.App)
 	a.defaultDir = ghconfig.Dir(a.owners, bundle.Default)
-	// git asks the helper gh names after GH_PATH, `<GH_PATH> auth git-credential`, for a token:
-	// `legion gh auth git-credential` answers it from the directory of the owner in git's path, as
-	// in a pane, and reads the bundle and the real gh from the two variables a pane's environment
-	// holds, which the call's own environment does not.
 	script := "#!/bin/sh\nLEGION_GH_PATH=" + shellprefix.Literal(host.GH) + "\nLEGION_GH_OWNERS_DIR=" + shellprefix.Literal(a.owners) +
 		"\nexport LEGION_GH_PATH LEGION_GH_OWNERS_DIR\nexec " + shellprefix.Literal(host.Legion) + " gh \"$@\"\n"
 	if err := programfile.Write(a.wrapper, os.O_TRUNC, 0o700, strings.NewReader(script)); err != nil {
@@ -273,7 +253,6 @@ func MakeAnswerDir(stateDir, question, tool string, subdirs ...string) (string, 
 	return dir, nil
 }
 
-// makeDirs makes each of subdirs below dir, and dir with them, and holds dir at 0700.
 func makeDirs(dir string, subdirs []string) error {
 	for _, sub := range subdirs {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
@@ -321,11 +300,6 @@ type Result struct {
 	Ran    bool
 }
 
-// noRepository is git's own words, which gh passes on, for a call that named no repository: gh
-// reads one from the working directory's git remotes, and the answer's working directory is
-// empty, so `gh issue list --limit 1` fails with `failed to run git: fatal: not a git repository
-// (or any of the parent directories): .git`. The model, told only that, makes the same call
-// again; told the usage after it, it names the repository.
 const noRepository = "not a git repository"
 
 // Run runs call. It is refused, with gh never started, when its arguments are no JSON array of
@@ -419,7 +393,6 @@ func Run(ctx context.Context, call Call) Result {
 	if result.Ran {
 		exit = &result.Exit
 	}
-	// The call ran: its record is finished whatever the answer's own deadline did meanwhile.
 	if err := a.host.Calls.FinishAnswerToolCall(context.WithoutCancel(ctx), a.question, call.Seq, result.Output, exit, a.host.Now()); err != nil {
 		a.host.Log.Error("answers: gh call not finished in its record", "question", a.question, "seq", call.Seq, "error", err)
 	}
@@ -427,15 +400,6 @@ func Run(ctx context.Context, call Call) Result {
 	return result
 }
 
-// headRefusal is the reason a review on pr is refused once the pull request's head is read, ""
-// for none: its current head, read from GitHub by the daemon's own read (Answer.read: routed, the
-// scrubbed environment, the answer's empty working directory, gh's answer at most limit
-// characters, one `answers: gh head read` line), is not Agent.Head, the head the agent's recorded
-// round read and the review's footer names, or could not be read. A review App's review decides a
-// round only when the head its footer names is the pull request's current one (workflow's
-// refusesRound), so a review naming the head the round read decides nothing once a push has moved
-// the pull request past it, and naming the new one would say the agent read code it never read:
-// the round waits for the reviewer itself.
 func (a *Answer) headRefusal(ctx context.Context, pr pullRequest, limit int) string {
 	out, err := a.read(ctx, headReadLine, []string{"api", "repos/" + pr.repo + "/pulls/" + pr.number, "--jq", ".head.sha"}, limit)
 	current := strings.TrimSpace(string(out))
@@ -462,8 +426,6 @@ func DecodeArgs(raw, name string) ([]string, error) {
 	return argv, nil
 }
 
-// refuse records and logs call, refused with argv before gh ran it, and answers its refusal, cut
-// at the call's gh_output_chars (RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, call Call, argv []string, started time.Time, why string) Result {
 	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call.Seq, argv, "", started), why, call.Bounds.GHOutputChars), Exit: -1}
 	a.log(call.Seq, argv, "", result)
@@ -499,27 +461,16 @@ func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, no
 	return why
 }
 
-// guardRefusal refuses a call over err, the leak guard's refusal, setup failure or not-found
-// answer, logging the one line of its own a guard's refusal gets before the call's: the issue,
-// the role, the repository the call was routed to ("" for one refused before routing) and the
-// reason.
 func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, started time.Time, repository string, err error) Result {
 	a.host.Log.Warn("answers: gh call refused by the leak guard", "question", a.question, "seq", call.Seq,
 		"issue", a.agent.Issue, "role", a.agent.Role, "repository", repository, "why", err.Error())
 	return a.refuse(ctx, call, run, started, err.Error())
 }
 
-// record is the row a call starts with, the gh tool's.
 func (a *Answer) record(seq int, argv []string, owner string, started time.Time) store.AnswerToolCall {
 	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
 }
 
-// log is the call's one line: the question and seq, the App (its role and configured id) and the
-// owner whose gh directory it ran with ("" for a call refused before routing), its arguments as
-// run, its exit (-1 when gh never ran), whether it ran, and whether it ran a write (write): true
-// for a call gh ran that writes as Writes and CallWrites read one (writeCommand), whatever its
-// exit, so a reader of the line need not judge the arguments itself, and reads exit beside it for
-// a write gh or GitHub then refused; and for a refused call its refusal.
 func (a *Answer) log(seq int, argv []string, owner string, result Result) {
 	writing := false
 	if result.Ran {

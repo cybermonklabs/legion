@@ -89,9 +89,6 @@ func (r *GroupReader) Read(pgid int) (size uint64, processes int, err error) {
 // Close lets go of the meminfo the reader holds open.
 func (r *GroupReader) Close() { r.meminfo.close() }
 
-// statGroup reads a `/proc/<pid>/stat` line's state and process group, the first and the third
-// field after the command name's last `)` (parseStat), without the allocations parseStat makes,
-// since the reader reads every process's stat four times a second.
 func statGroup(stat []byte) (state byte, pgrp int, ok bool) {
 	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {

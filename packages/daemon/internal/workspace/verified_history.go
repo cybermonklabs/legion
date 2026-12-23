@@ -63,7 +63,6 @@ func TrailingSum(file io.ReaderAt, size int64, hashSize int) (string, error) {
 		return "", fmt.Errorf("%d bytes, too short to hold a checksum of %d bytes", size, hashSize)
 	}
 	sum := make([]byte, hashSize)
-	// io.ReaderAt may answer io.EOF beside a whole read that ends at the end of the file.
 	if n, err := file.ReadAt(sum, size-int64(hashSize)); n < hashSize {
 		return "", err
 	}
@@ -159,8 +158,6 @@ func UnlistedRefs(gitDir string) ([]string, error) {
 	return unlisted, err
 }
 
-// historySum is the sum HistoryDigest takes of the file at path, whose name in its git directory is
-// name.
 func historySum(file, name string, hashSize int) (string, error) {
 	if !IsPackEntry(name) {
 		body, err := os.ReadFile(file)

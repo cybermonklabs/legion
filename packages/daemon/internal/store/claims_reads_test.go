@@ -22,28 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// claimsReadsVersion is the version of 20261205105245_claims_reads.up.sql, the migration that adds
-// claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
 const shownClaimsVersion = 20261211045931
 
-// claimsWithoutDeduplicationVersion is the version of
-// 20261212194018_claims_without_deduplication.up.sql, which alters claims_reads' indexes claims_live
-// and claims_issue, so a database applies it only after claims_reads.
 const claimsWithoutDeduplicationVersion = 20261212194018
 
-// beforeClaimsReadIndexes builds the schema before claims_reads, not the measurement's merge-base
-// schema: every embedded migration except claims_reads, the later shown-claims indexes
-// (shownClaimsVersion, whose claims_issue_lifecycle reads the retired column claims_reads adds) and
-// claims_without_deduplication, applied and recorded in version order, and a store on it. Those it
-// records include the migrations whose versions are above claims_reads', such as
-// 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
-// writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
-// file was written, not the time it merged, so a database can record versions above one it has
-// not run, and Migrate applies each version a database has not recorded, wherever that version
-// stands in the order (pg.Pool.Migrate): on such a database it applies claims_reads after them. A
-// database migrated only through the versions below claims_reads' would lack those migrations.
-// A test applies the three, and builds the online indexes, with migrateClaimsAtHead.
 func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,9 +56,6 @@ func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {
 	return dsn, st
 }
 
-// migrateClaimsAtHead builds the head's schema from beforeClaimsReadIndexes' schema or the merge
-// base's: it applies claims_reads and the shown-claims indexes where missing, then
-// claims_without_deduplication and the online indexes (Store.BuildClaimIndexes).
 func migrateClaimsAtHead(t *testing.T, st *Store) {
 	t.Helper()
 	migrateThrough(t, st, shownClaimsVersion)
@@ -95,7 +75,6 @@ func migrateClaimsAtHead(t *testing.T, st *Store) {
 	}
 }
 
-// tokensOf is the tokens of claims, in their order.
 func tokensOf(claims []supervise.Claim) []claim.Token {
 	tokens := make([]claim.Token, 0, len(claims))
 	for _, c := range claims {
@@ -104,7 +83,6 @@ func tokensOf(claims []supervise.Claim) []claim.Token {
 	return tokens
 }
 
-// projectTokens is every token of project in the database st reaches, in the order order names.
 func projectTokens(t *testing.T, st *Store, project, order string) []claim.Token {
 	t.Helper()
 	rows, err := st.pool.Query(context.Background(), "select token from claims where project = $1 order by "+order, project)
@@ -314,9 +292,6 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	}
 }
 
-// legacySeed writes 2,500 claims of project legion and 3,000 of project other, one legion claim
-// with a per-claim Sandbox locator that lacks its pod's uid, as a release before the pod layout
-// wrote it.
 const legacySeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 0, '', '',
@@ -380,7 +355,6 @@ func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
 	}
 }
 
-// retiredDisagreements is how many claims hold a retired that is not state = 'retired'.
 func retiredDisagreements(t *testing.T, st *Store) int {
 	t.Helper()
 	var wrong int
@@ -567,9 +541,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	st := meteredStore(t, dsn, sent)
 
 	readsClaims := func(sql string) bool { return strings.Contains(sql, "from claims") }
-	// onlyThePageCost is nil where statements, a live read's, send between the savepoint
-	// claims_live_read and their read of claims no set statement but the read's random_page_cost,
-	// and otherwise says what they send there.
 	onlyThePageCost := func(statements []string) error {
 		savepoint := slices.Index(statements, "savepoint claims_live_read")
 		read := slices.IndexFunc(statements, readsClaims)
@@ -588,9 +559,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}
 		return nil
 	}
-	// setFirst fails the read what unless the statements sent from mark on set the read's
-	// random_page_cost before they read claims, and set nothing else inside the read's savepoint
-	// (onlyThePageCost).
 	setFirst := func(what string, mark int) {
 		t.Helper()
 		setting := "set local random_page_cost = " + storetext.LiveReadPageCost
@@ -655,15 +623,11 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	}
 
 	const own = "7"
-	// probeWrite is the transaction id a row tx writes takes: tx's own outside a savepoint, a
-	// subtransaction's inside one.
 	probeWrite := func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var id string
 		err := tx.QueryRow(ctx, "insert into live_read_probe values (1) returning xmin::text").Scan(&id)
 		return id, err
 	}
-	// ownTransaction gives tx a random_page_cost of its own and the probe table, and answers tx's
-	// own id, which the table's first row takes before any read opened a savepoint.
 	ownTransaction := func(ctx context.Context, tx pgx.Tx) (string, error) {
 		for _, statement := range []string{"set local random_page_cost = " + own, "create temp table live_read_probe (n int) on commit drop"} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
@@ -672,8 +636,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}
 		return probeWrite(ctx, tx)
 	}
-	// leftAsItWas fails the read what unless tx, after it, plans with its own random_page_cost and
-	// a row it writes takes its own id, id.
 	leftAsItWas := func(ctx context.Context, tx pgx.Tx, what, id string) error {
 		value, err := pageCost(ctx, tx)
 		if err != nil {
@@ -747,7 +709,6 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 			return err
 		}
 		_, readErr := st.LiveClaimsTx(ctx, tx, "legion")
-		// 55P03 is lock_not_available, the error a lock_timeout answers.
 		var pgErr *pgconn.PgError
 		if !errors.As(readErr, &pgErr) || pgErr.Code != "55P03" {
 			t.Errorf("LiveClaimsTx behind a lock of claims answered %v, want its read's lock_timeout (55P03)", readErr)

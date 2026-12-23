@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// reviewRecord is what the rule of who approved reads of a decoded review fact: Dispatch's record
-// of the review's kind and carry, and whether the review opens a gate and is a carry.
 type reviewRecord struct {
 	Kind           *string
 	CarriesVersion *int
@@ -29,7 +27,6 @@ func (r reviewRecord) String() string {
 	return fmt.Sprintf("{kind %s, carries_version %s (key sent %t), opens a gate %t, a carry %t}", kind, carries, r.CarryKnown, r.OpensGate, r.Carry)
 }
 
-// recordOfReview is the record of fact, which must be a review: an approval or a changes request.
 func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 	t.Helper()
 	review, ok := fact.(DispatchArtifact)
@@ -40,8 +37,6 @@ func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 		OpensGate: review.OpensGate(), Carry: review.Carry()}
 }
 
-// withPayloadKey is event, a Dispatch event as its feed answers it, with key of its payload set to
-// value; the payload must hold key, so that one key's value is the whole change.
 func withPayloadKey(t *testing.T, event []byte, key string, value json.RawMessage) []byte {
 	t.Helper()
 	return editedJSON(t, event, func(fields map[string]any) {

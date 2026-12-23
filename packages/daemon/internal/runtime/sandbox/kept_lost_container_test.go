@@ -20,9 +20,6 @@ import (
 func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
-	// lost is container as the kubelet writes it after it lost the container, with restarts
-	// restarts: under a Waiting state where waiting is set, and as the container's own state where
-	// it is not. Each form carries the kubelet's own message for it.
 	lost := func(container string, restarts int32, waiting bool) corev1.ContainerStatus {
 		end := &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "ContainerStatusUnknown",
 			Message: "The container could not be located when the pod was terminated"}
@@ -72,9 +69,6 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 		})
 	}
 
-	// The rule reads the reason and not the exit code: an init container that ended 137 with the
-	// reason Error is a fault on the volume, so the next launch resets it and the Sandbox gets a
-	// new uid.
 	t.Run("workspace-init ended 137 with the reason Error", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := g.spawn(workerSpec(t))

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// controllerFile writes a controller.yaml holding body into a directory of the test's own and
-// returns its path.
 func controllerFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "controller.yaml")
@@ -19,7 +17,6 @@ func controllerFile(t *testing.T, body string) string {
 	return path
 }
 
-// requiredControllerKeys are the five keys `legion controller start` cannot run without.
 const requiredControllerKeys = `project: demo
 daemon_url: http://daemon.test:13370
 operator_token_file: ./operator-token

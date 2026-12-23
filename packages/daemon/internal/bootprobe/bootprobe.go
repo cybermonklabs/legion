@@ -53,34 +53,15 @@ var Image = Retry{Initial: 10 * time.Second, Max: 5 * time.Minute, Attempts: 6}
 // resolves; rate-limited, by GitHub until a time; or neither — transient, with the detail its
 // retry is logged with.
 type Outcome struct {
-	Passed bool
-	// Report is set on a passed attempt alone, to what its OK line said of the image; the zero
-	// value otherwise. It carries none of CapacityWaits or CapacityReason, which are the run's,
-	// not an attempt's: sandbox.Runtime.ProbeImage counts those itself across every attempt.
-	Report  ImageReport
-	Refusal error
-	// Waiting is set when the attempt could not run for want of something outside what it probes
-	// — capacity: a probe pod the pool had no room for — and says what it waits on. Such an attempt
-	// is logged with that detail and run again after the policy's longest wait, and counts against
-	// no attempt budget: it said nothing about the probed thing, and no number of them is a verdict.
-	Waiting string
-	// Pending is set when the attempt's work is still running past the attempt's bound and goes on
-	// by itself — a token command whose grant waits on a person's approval — and says what it waits
-	// on. Such an attempt is logged with that detail and run again after the policy's first wait,
-	// which joins the work still running, and counts against no attempt budget.
-	Pending string
-	// RateLimit is set when GitHub's rate limit refused the attempt, and says the limit as GitHub's
-	// answer gave it: its status and rate-limit headers. Such an attempt is logged with it, Until,
-	// Waited and the detail, and run again at Until, and counts against no attempt budget and grows
-	// no backoff: the limit says nothing about the probed thing. The caller decides Until, which
-	// holds the start's own bound on its waits (internal/daemon's startWaits).
+	Passed    bool
+	Report    ImageReport
+	Refusal   error
+	Waiting   string
+	Pending   string
 	RateLimit string
-	// Until is when a rate-limited attempt runs again; Waited is the time the start has spent in
-	// waits for GitHub's rate limit so far, this wait included. Both are zero on every other
-	// outcome.
-	Until  time.Time
-	Waited time.Duration
-	Detail string
+	Until     time.Time
+	Waited    time.Duration
+	Detail    string
 }
 
 // Run runs attempt until it passes, is refused, or has failed transiently retry.Attempts times,
@@ -98,7 +79,6 @@ func Run(ctx context.Context, name string, retry Retry, log *slog.Logger, attemp
 // Clock is the time RunOn reads a rate-limited attempt's wait from, and waits each wait out on.
 type Clock interface {
 	Now() time.Time
-	// Sleep waits d, or returns ctx's error once ctx ends first.
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
@@ -185,10 +165,6 @@ const (
 	SessionStorageSkipped = "skipped"
 )
 
-// sessionStorageMark carries one of those states on the OK line (SESSION_STORAGE_PROBE_MARK,
-// boot-probes.ts:398-403): a CLI that predates the session-storage probe prints no such token,
-// having checked nothing about the setting. The daemon reads neither state: its probe Sandbox
-// passes the line of either run.
 const sessionStorageMark = "session-storage="
 
 // OKPrefix begins the line `legion probe-image` prints when every probe passed.
@@ -201,13 +177,8 @@ const (
 	AgentModelsSkipped  = "skipped"
 )
 
-// agentModelsMark carries one of those states on the OK line.
 const agentModelsMark = "agent-models="
 
-// extensionsMark is on the OK line once the load probe has run the pod's lane with extension
-// discovery on, the two plugin roots explicit beside it: a CLI that predates that lane probed the
-// roots with Oh My Pi's extension discovery disabled, and the image it certified links the plugins
-// into its profile, which a pod of this daemon would load twice.
 const extensionsMark = "extensions=discovered"
 
 // The capabilities mark's states: the probe checked the capability list (internal/capabilities,
@@ -220,12 +191,8 @@ const (
 	CapabilitiesBrowserSkipped = "browser-skipped"
 )
 
-// capabilitiesMark carries one of those states on the OK line.
 const capabilitiesMark = "capabilities="
 
-// modelFallbackMark carries, on the OK line, whether the image's Oh My Pi falls back to another
-// model under the operator's configuration (capabilities.ReadModelFallback): ModelFallbackOn,
-// ModelFallbackOff, or ModelFallbackUnread when the probe could not read retry.modelFallback.
 const modelFallbackMark = "model-fallback="
 
 // The model-fallback mark's states. The probe writes one onto the OK line from what Oh My Pi
@@ -239,28 +206,13 @@ const (
 	ModelFallbackUnread = "unread"
 )
 
-// ompVersionMark carries, on the OK line, the first non-blank line the image's `<omp> --version`
-// printed (capabilities.ReadOmpVersion), as one token (OKLine), or OmpVersionUnread when the probe
-// could not read it. It names which Oh My Pi the image carries, and says nothing of what that Oh
-// My Pi takes: every release of the fork's 18.18.6 line prints `omp/18.18.6`, those that take
-// --session-id or --resume-in-cwd and those that do not (sessionIDFlagMark, resumeInCWDFlagMark).
 const ompVersionMark = "omp-version="
 
 // OmpVersionUnread is the omp-version mark of a probe that could not read Oh My Pi's version.
 const OmpVersionUnread = "unread"
 
-// sessionIDFlagMark carries, on the OK line, whether the image's Oh My Pi takes --session-id
-// (capabilities.ReadOmpSessionFlags): OmpFlagTaken, OmpFlagAbsent, or OmpFlagUnread. A daemon that
-// sets runtime.kubernetes.agent_secrets.exchange_audience starts each new Oh My Pi role of a pod
-// that carries the exchange identity with `--session-id <id>`, so its probe Sandbox passes only an
-// image whose line says OmpFlagTaken.
 const sessionIDFlagMark = "omp-session-id="
 
-// resumeInCWDFlagMark carries, on the OK line, whether the image's Oh My Pi takes
-// --resume-in-cwd (capabilities.ReadOmpSessionFlags): OmpFlagTaken, OmpFlagAbsent, or
-// OmpFlagUnread. Every Oh My Pi resume the daemon sends carries the flag, so the resumed session
-// runs in its launch directory and not in the directory it was saved in, and the probe Sandbox of
-// a deployment with an Oh My Pi role passes only an image whose line says OmpFlagTaken.
 const resumeInCWDFlagMark = "omp-resume-in-cwd="
 
 // OmpFlagState is the state each Oh My Pi flag mark carries on an OK line (sessionIDFlagMark,
@@ -308,29 +260,13 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 // ImageReport is what the daemon keeps of a passed probe: its OK line's model-fallback mark, and
 // what the run itself saw of the pool on the way to that line.
 type ImageReport struct {
-	// ModelFallback is the line's model-fallback mark, ModelFallbackOn, ModelFallbackOff, or
-	// ModelFallbackUnread when the probe could not read retry.modelFallback: whether the image's
-	// Oh My Pi, under the operator's configuration, falls back to another model when an agent's
-	// own is unavailable, or that it could not say.
-	ModelFallback string
-	// CapacityWaits is how many attempts ended waiting on capacity (Outcome.Waiting: a probe pod
-	// the pool had no room for) before one scheduled and passed; zero when the first attempt's pod
-	// scheduled. Not the OK line's: the run that reads the line counts them itself
-	// (sandbox.Runtime.ProbeImage), for the pool-capacity row of the deployment's capability
-	// report.
-	CapacityWaits int
-	// CapacityReason is what the last such attempt waited on — the scheduler's own message, naming
-	// the nodes and the resource they lacked; "" when no attempt waited.
+	ModelFallback  string
+	CapacityWaits  int
 	CapacityReason string
 }
 
-// markThenContract ends an OK-line pattern after a mark: whatever later marks the line carries,
-// then the contract token last. A line from an older CLI carries fewer marks, and one from a
-// newer CLI may carry more, so no mark is anchored to its neighbours, only to the line's end.
 const markThenContract = `(?: .*)? daemon-api-version=[0-9]+$`
 
-// markPattern is an OK line carrying mark, anywhere after the prefix, with markThenContract after
-// it. A mark that ends with `=` takes a value, which the pattern captures as its one group.
 func markPattern(mark string) *regexp.Regexp {
 	pattern := `(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* ` + mark
 	if strings.HasSuffix(mark, "=") {
@@ -339,8 +275,6 @@ func markPattern(mark string) *regexp.Regexp {
 	return regexp.MustCompile(pattern + markThenContract)
 }
 
-// markValue is the value the mark pattern re captures from an OK line in output, and "" when
-// output holds none: no OK line, or one from a CLI that predates the mark.
 func markValue(re *regexp.Regexp, output string) string {
 	match := re.FindStringSubmatch(output)
 	if match == nil {
@@ -349,14 +283,12 @@ func markValue(re *regexp.Regexp, output string) string {
 	return match[1]
 }
 
-// agentModelsState is the agent-models mark on an OK line.
 var agentModelsState = markPattern(agentModelsMark)
 
 // AgentModels is the agent-models state an OK line in output carries, and "" when output holds
 // none: no OK line, or one from a CLI that predates the agent-model check.
 func AgentModels(output string) string { return markValue(agentModelsState, output) }
 
-// capabilitiesState is the capabilities mark on an OK line.
 var capabilitiesState = markPattern(capabilitiesMark)
 
 // Capabilities is the capabilities state an OK line in output carries (CapabilitiesAll, or
@@ -364,42 +296,36 @@ var capabilitiesState = markPattern(capabilitiesMark)
 // no OK line, or one from a CLI that predates the capability check.
 func Capabilities(output string) string { return markValue(capabilitiesState, output) }
 
-// extensionsDiscovered is the extensions mark on an OK line.
 var extensionsDiscovered = markPattern(extensionsMark)
 
 // ExtensionsDiscovered is whether an OK line in output carries the extensions mark; false when
 // output holds none: no OK line, or one from a CLI that predates the discovery-on pod lane.
 func ExtensionsDiscovered(output string) bool { return extensionsDiscovered.MatchString(output) }
 
-// modelFallbackState is the model-fallback mark on an OK line.
 var modelFallbackState = markPattern(modelFallbackMark)
 
 // ModelFallback is the model-fallback mark an OK line in output carries, and "" when the line
 // carries none: no OK line, or one from a CLI that predates the mark.
 func ModelFallback(output string) string { return markValue(modelFallbackState, output) }
 
-// ompVersionState is the omp-version mark on an OK line.
 var ompVersionState = markPattern(ompVersionMark)
 
 // OmpVersion is the omp-version mark an OK line in output carries, and "" when the line carries
 // none: no OK line, or one from a CLI that predates the mark.
 func OmpVersion(output string) string { return markValue(ompVersionState, output) }
 
-// sessionIDFlagState is the omp-session-id mark on an OK line.
 var sessionIDFlagState = markPattern(sessionIDFlagMark)
 
 // SessionIDFlag is the omp-session-id mark an OK line in output carries, and "" when the line
 // carries none: no OK line, or one from a CLI that predates the mark.
 func SessionIDFlag(output string) string { return markValue(sessionIDFlagState, output) }
 
-// resumeInCWDFlagState is the omp-resume-in-cwd mark on an OK line.
 var resumeInCWDFlagState = markPattern(resumeInCWDFlagMark)
 
 // ResumeInCWDFlag is the omp-resume-in-cwd mark an OK line in output carries, and "" when the
 // line carries none: no OK line, or one from a CLI that predates the mark.
 func ResumeInCWDFlag(output string) string { return markValue(resumeInCWDFlagState, output) }
 
-// confirmation is an OK line ending with the contract token.
 var confirmation = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* daemon-api-version=([0-9]+)$`)
 
 // ConfirmedContract is the contract an OK line in output confirmed, and false when output holds
@@ -416,15 +342,11 @@ func ConfirmedContract(output string) (int, bool) {
 	return contract, true
 }
 
-// natsUserPrefix begins the line `legion probe-image` prints, before its OK line, when its
-// environment names a NATS nkey seed (a pod's NATS_NKEY_SEED_FILE): the public key of the user
-// that seed is, never the seed.
 const natsUserPrefix = "probe-image: nats-nkey-user="
 
 // NATSUserLine is that line for the nkey user whose public key is public.
 func NATSUserLine(public string) string { return natsUserPrefix + public }
 
-// natsUser is a NATSUserLine.
 var natsUser = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(natsUserPrefix) + `(\S+)$`)
 
 // NATSUser is the nkey user's public key a NATSUserLine in output names, and "" when output holds
@@ -479,9 +401,6 @@ func ParseRoleConfigFiles(value string) (string, []string, error) {
 	return role, files, nil
 }
 
-// roleOverlaysRefusedPrefix begins the line `legion probe-image` prints, and exits 1 after, when a
-// role's PI_CONFIG_FILES (RoleConfigFilesFlag) names an overlay the probe pod cannot read or Oh My
-// Pi refuses the role's overlays.
 const roleOverlaysRefusedPrefix = "probe-image: role-overlays-refused role="
 
 // RoleOverlaysRefusedLine is that line for role, why naming the overlay or Oh My Pi's answer, its
@@ -490,7 +409,6 @@ func RoleOverlaysRefusedLine(role, why string) string {
 	return roleOverlaysRefusedPrefix + role + ": " + strings.Join(strings.Fields(why), " ")
 }
 
-// roleOverlaysRefused is a RoleOverlaysRefusedLine.
 var roleOverlaysRefused = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(roleOverlaysRefusedPrefix) + `(\S+): (.*)$`)
 
 // RoleOverlaysRefused is the role and the reason of the first RoleOverlaysRefusedLine in output,
@@ -521,7 +439,6 @@ func NoVerdictLine(entries []string) string {
 	return NoVerdictPrefix + strings.Join(strings.Fields(strings.Join(entries, "; ")), " ")
 }
 
-// noVerdict is a no-verdict line.
 var noVerdict = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(NoVerdictPrefix) + `(.*)$`)
 
 // NoVerdict is the text after NoVerdictPrefix of the first line in output that starts with it, and

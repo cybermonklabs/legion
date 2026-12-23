@@ -1,10 +1,5 @@
 package supervise
 
-// A worker the environment kills is restarted in its own session and told why, and the deaths that
-// restart it are counted against the work they interrupted: dispatch://INFRA-714 R6. A root
-// architect died six times in 54 minutes, was never told why, and its claim kept nothing a reader
-// could have asked.
-
 import (
 	"strings"
 	"testing"
@@ -62,23 +57,19 @@ func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 
-	// The first death ends the task's own turn.
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.relaunched()
 
-	// The second ends a turn a message started, with the task taken back and not yet re-confirmed.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 2})
 	h.relaunched()
 
-	// A turn that ends normally says the agent got through what it was doing.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantBudgets(Budgets{})
 
-	// So the third death starts the count again rather than failing the claim.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
@@ -114,16 +105,12 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
-	// A message's turn, some time after the idle claim's last one ended and running when the pod
-	// goes: the death is charged against a turn whose start is later than any recorded end.
 	h.advance(time.Minute)
 	h.must(StreamTurnStart{Claim: testToken})
 	h.advance(time.Minute)
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.relaunched()
-	// The death cut a turn off, so the relaunched agent is told so in a delivery of the daemon's
-	// own (queueRelaunch); that sentence is no task, and the claim holds nothing else.
 	if p := h.claim().Pending; p == nil || !relaunchTask(p.ID) {
 		t.Fatalf("the relaunched claim holds %+v, want the relaunch's sentence pending and nothing else", p)
 	}
@@ -211,8 +198,6 @@ func TestAFailedStartsCauseGoesWhenTheAgentComesUp(t *testing.T) {
 func TestAClaimCauseTimeIsRecordedAgainForTheSameText(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	// Two deaths and two refused starts with no ready between them charge four launch failures,
-	// more than the harness's limit of three allows.
 	h.deps.Limits = Limits{LaunchFailures: 10, PromptFailures: 3, PromptRetires: 2}
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)

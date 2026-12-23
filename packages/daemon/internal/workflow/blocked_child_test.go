@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// seedMirror writes what Dispatch says of key — its status and, in order, the keys it waits on —
-// as the blockers.Mirror handler writes one from an event. Its sequence is 1, so an event a test
-// then applies through the mirror (sequence 2 or more) wins the row's fence.
 func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -29,8 +26,6 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 	})
 }
 
-// applyMirrored applies fact through the daemon's own handler order (daemon/workflow.go): the
-// mirror first, so the engine behind it reads the row this very event writes.
 func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), "LEGION")
@@ -39,17 +34,11 @@ func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID str
 	}
 }
 
-// startUnblockedChildren is admission's own pass over the waiting line with nothing held
-// (admissionPass): the engine no longer chooses which issues start — record.Waiting does, from
-// the tree lifecycles, the design gates and the slots — so the pass reads the line as admission
-// reads it and gives each issue whose first phase can start what its slot would give it.
 func startUnblockedChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	admissionPass(t, pool, engine)
 }
 
-// seedTreeLifecycle opens key's tree lifecycle under the workflow's authority, as promotion's own
-// admission of the root does: that lifecycle, not a slot row, is what says the tree runs.
 func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -62,8 +51,6 @@ func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// seedHeldTree records a running root whose design gate is gate, admitted at the engine's own
-// clock: the tree the held children of these tests belong to.
 func seedHeldTree(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -72,7 +59,6 @@ func seedHeldTree(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
-// seedAdmittedChild records a child of that tree where enterChild leaves one it does not start.
 func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -100,8 +86,6 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	}
 	assertOutboxKinds(t, pool, []string{})
 
-	// Neither child starts at its release now: each is an issue the cap counts, so each waits at
-	// admitted until the line reaches it. The pass below is the line's.
 	applyMirrored(t, pool, engine, "child-free", intake.DispatchIssue{
 		Key: "LEGION-210", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "a child that waits on nothing", Parent: "LEGION-208", Rank: "W"})
@@ -117,12 +101,6 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	// The first supervise row is the child's own architect's start, queued behind its branch row
-	// and before its planner's (Engine.gateOpened). The one notice is the child-status that every
-	// child the line starts tells the architect above it (ChildStartedNotice), whether a blocker
-	// held it or its tree's gate did: the child's move out of admitted tells nobody (noticeFor).
-	// The planner's start is the last row: the engine hands it to the workflow core, which decides
-	// it at the fact's settle, after the move's own rows.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
@@ -207,8 +185,6 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	}
 }
 
-// blockedNow is the state's `blocked` as the project stands: every recorded issue and the whole
-// mirror, judged as the projection judges them, with no root waiting for a slot.
 func blockedNow(t *testing.T, pool *pgxpool.Pool) []record.BlockedIssue {
 	t.Helper()
 	var blocked []record.BlockedIssue
@@ -255,8 +231,6 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	// The child's planner's start is the last row: the workflow core decides it at the fact's
-	// settle, after the move's own rows.
 	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
@@ -360,8 +334,6 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
 		t.Fatalf("the admitted root = %s when its tree's gate opened, want planning", got)
 	}
-	// The role is written only when there is one (record.Notice's own encoding), so an absent
-	// key and an empty one both read as "no role".
 	var kind, role, from string
 	if err := pool.QueryRow(t.Context(),
 		`select payload->>'kind', coalesce(payload->>'role', ''), payload->>'phase' from outbox
@@ -402,8 +374,6 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	if got := handoverFences(t, pool); len(got) != 2 || got[0] != "LEGION-209" || got[1] != "LEGION-210" {
 		t.Fatalf("hand-over fences = %v, want both admitted children's: neither would ever start where it stands", got)
 	}
-	// Each hand-over's one Dispatch write puts the child todo under the fence of this linger, as
-	// the outbox's drop guard and intake.Handover read it.
 	for _, child := range []string{"LEGION-209", "LEGION-210"} {
 		var writes int
 		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
@@ -467,9 +437,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		}
 	}
 
-	// The child that ran, in_progress as its run's status writes leave it, is set back to todo
-	// while an issue it now waits on is unfinished: its next generation is a new run, held at
-	// admitted and carrying no mark, since that run has stood in no phase.
 	if _, err := pool.Exec(t.Context(), "update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = 'LEGION-209'"); err != nil {
 		t.Fatalf("record the running child in_progress: %v", err)
 	}
@@ -486,7 +453,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 			got, generation, marked("LEGION-209"))
 	}
 
-	// The root leaves the workflow: its tree lingers, its run over, and its record keeps the mark.
 	applyMirrored(t, pool, engine, "root-backlog", intake.DispatchIssue{
 		Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: "root", Rank: "U", HandedOver: true})
@@ -499,8 +465,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	if root.Phase != phase.Done || !root.Lingers() || !root.TakenBack {
 		t.Fatalf("the root that left = %#v, want it done, lingering and still marked", *root)
 	}
-	// What re-admission writes of a root taken back — its next generation at admitted, no linger —
-	// leaves the mark as it found it, and the record is exempt by that alone: it carries no run.
 	taken := *root
 	taken.Phase, taken.Generation, taken.LingerUntil = phase.Admitted, root.Generation+1, nil
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
@@ -511,7 +475,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	}
 }
 
-// handoverFences is every issue the linger fenced for hand-over, in key order.
 func handoverFences(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue from handovers order by issue")
@@ -565,9 +528,6 @@ func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
-// role, so the architect it tells hears only what goes above that architect (ChildStartedNotice).
 const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
 	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
 	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +

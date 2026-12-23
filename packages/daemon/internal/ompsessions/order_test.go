@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// shown is statement as a failure names it: a whole opening by its name, since each runs to
-// many lines, and any other statement quoted, to its first line.
 func shown(statement string) string {
 	if name := openingName(statement); name != "" {
 		return name
@@ -22,11 +20,6 @@ func shown(statement string) string {
 	return fmt.Sprintf("%q", statement)
 }
 
-// orderFailure is what is wrong with the order of sent, the statements of one or more calls on a
-// connection, "" for nothing. Every statement belongs to a transaction, whose first message is
-// one of the four whole openings, then, in a write, the read-only check (readOnlyCheck), then the
-// work, at least one statement of it, and which ends with commit or rollback. A call sends at least
-// one transaction.
 func orderFailure(sent []string) string {
 	if len(sent) == 0 {
 		return "the call sent no statement"

@@ -8,9 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// checkStatesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it; checkStatesRelease names the release it
-// adds, as a failure to read its way back names it.
 const (
 	checkStatesVersion = 20261207134402
 	checkStatesRelease = "the release that keeps the state of each check at each head"
@@ -35,7 +32,6 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("run %q: %v", statement, err)
 		}
 	}
-	// The release before's insert of an issue.
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
 	if _, err := store.Migrate(ctx); err != nil {

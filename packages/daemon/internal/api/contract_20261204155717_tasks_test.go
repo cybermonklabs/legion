@@ -13,7 +13,6 @@ func init() {
 	})
 }
 
-// taskStateFixture is the state route's snapshot of the daemon's task seed.
 func taskStateFixture(t *testing.T) State {
 	t.Helper()
 	return composedFixture(t, apifixture.Path("state-tasks.json"))

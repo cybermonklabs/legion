@@ -40,14 +40,8 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, status string
 		phase               phase.Phase
-		// handedOverFrom is the tree a root carried its run out of: a root past admitted waits
-		// in the line only as a tree another tree handed over, since a root's own record is
-		// what says its generation has still to run (record.Waiting). generation is the one it
-		// waits at, 0 for the 1 seedWaiting writes: a hand-over's re-admission opens one past the
-		// generation the root ran at in the tree it left (readmit), so a carried root is at 2 at
-		// least.
-		handedOverFrom string
-		generation     uint64
+		handedOverFrom      string
+		generation          uint64
 	}{
 		{name: "a person's in_progress", status: "in_progress", phase: phase.Admitted},
 		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", phase: phase.Admitted},
@@ -81,15 +75,12 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)
 			}
 
-			// The running tree finishes: its slot frees, and the released root does not take it.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			assertSlots(t, pool, nil)
 			if started := architectStarts(t, pool, "LEGION-5"); started != 0 {
 				t.Fatalf("architect starts for LEGION-5 = %d, want none: Legion runs nothing someone else took", started)
 			}
 
-			// Set back to todo with the label, it is queued again at its next generation and takes
-			// the free slot.
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
 			next := waiting.Generation + 1
 			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
@@ -128,9 +119,6 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			t.Fatalf("controller notices = %#v, want none: %s at phase done beside its in_progress is what the controller reads", notices, key)
 		}
 
-		// The running tree finishes, freeing its slot; then the root is set back to todo with the
-		// label: it is admitted again and waits behind the operator's tree, so the free slot stays
-		// free and no architect starts.
 		apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 		apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true}, engine)
 		if got := issue(t, pool, key); got.Phase != phase.Admitted || got.Generation != 2 || got.LingerUntil != nil || got.Status != "todo" {

@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// closeCommentsVersion is the version of the migration this file tests.
 const closeCommentsVersion = 20261221033520
 
 // 20261221033520 adds close_comments, a row for each comment a close of task pull requests writes

@@ -43,7 +43,6 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 				var lines bytes.Buffer
 				log := slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{
 					Level: slog.LevelDebug,
-					// The time differs between two reads; everything else the line says must not.
 					ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
 						if attr.Key == slog.TimeKey && len(groups) == 0 {
 							return slog.Attr{}

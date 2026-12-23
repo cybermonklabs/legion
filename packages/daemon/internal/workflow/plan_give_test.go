@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// settledRows is every table's rows (testdb.TableRows) after the boot's pass that comes before any
-// fact the daemon applies (bootBefore, which applyFacts runs too), so the rows a delivery writes,
-// deletes or changes in place are its own.
 func settledRows(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[string]string {
 	t.Helper()
 	bootBefore(t, pool, engine)
@@ -55,7 +52,6 @@ func TestAGiveOfTheVersionInForceAppliesNothingWhateverItsID(t *testing.T) {
 			t.Errorf("the give %s is not marked, want it marked for a release before", id)
 		}
 	}
-	// The give under the id never marked marks it, and nothing else changes.
 	if changed := testdb.ChangedTables(before, testdb.TableRows(t, pool)); !reflect.DeepEqual(changed, []string{"processed_events"}) {
 		t.Errorf("the gives again changed the rows of %q, want processed_events alone: the one mark", changed)
 	}
@@ -224,8 +220,6 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 	}
 }
 
-// lingeringPlan is the refusal of version 1 of the plan of LEGION-209 while its tree LEGION-208
-// lingers.
 func lingeringPlan() *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
 		Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}

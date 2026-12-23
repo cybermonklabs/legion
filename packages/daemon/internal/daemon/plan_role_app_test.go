@@ -32,7 +32,6 @@ import (
 func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// Boot reads each role's prompt file (config.ReadRolePrompt), so each role names one.
 	dir := t.TempDir()
 	checkerPrompt, criticPrompt := filepath.Join(dir, "checker.md"), filepath.Join(dir, "critic.md")
 	writeInstructions(t, checkerPrompt, "You are the checker.\n")

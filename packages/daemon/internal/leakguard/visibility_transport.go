@@ -20,20 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// The reads the guard makes when gh's REST read of a visibility fails on its connection to GitHub
-// and GitHub answered nothing, or when a bound the caller's deadline shortened stops it
-// (Guard.readWithoutGh). In a busy one-CPU pod, every gh call failed with `net/http: TLS handshake
-// timeout` for over two hours, while curl and git, whose TLS is OpenSSL's through libcurl, finished
-// their handshakes with the same hosts in under a second. The guard refused every push as a setup
-// error for that whole time.
-
-// transportError is a read that failed on its connection to GitHub before GitHub answered
-// anything: a visibility read, or cmd/legion's fork read (CurlResponse.Unreached). For gh's REST
-// visibility read it is a failure gh reported (ghTransportFailure), or a stop by the guard's own
-// bound before gh printed GitHub's status line (ghStoppedByItsBound). program is the program that
-// made the read (gh or curl), and said is what it printed about the failure, or, for a stop by
-// the guard's own bound, the stop's own words, followed for gh by the first line gh printed where
-// it printed any.
 type transportError struct {
 	program string
 	said    string
@@ -43,12 +29,6 @@ func (e *transportError) Error() string {
 	return e.program + " could not reach GitHub: " + e.said
 }
 
-// stoppedAfterAnswerError is gh's REST visibility read that a bound the caller's deadline
-// shortened (ghReadContext's whole is false) stopped after gh printed GitHub's status line
-// (ghStoppedByItsBound). GitHub answered, so it is no transportError, but that bound leaves
-// curlReserve of the caller's bound, so the read goes on to curl as it does after a
-// *transportError (Guard.readWithoutGh). stop is the stop's own words (stoppedError), and status
-// is GitHub's status line (statusLine), read from gh's standard output alone.
 type stoppedAfterAnswerError struct {
 	stop, status string
 }
@@ -57,29 +37,10 @@ func (e *stoppedAfterAnswerError) Error() string {
 	return "gh's read was stopped by its bound after GitHub answered (" + e.status + "): " + e.stop
 }
 
-// gitHubAPIHost is the host of GitHub's REST API, which gh's REST read (`gh api --hostname
-// github.com`) asks, and which the guard tells as the host of that read's stall where its own bound
-// stops it (Guard.ghVisibility).
 const gitHubAPIHost = "api.github.com"
 
-// gitHubAPI is the origin of GitHub's REST API, which gh's REST read and the curl read both ask.
 const gitHubAPI = "https://" + gitHubAPIHost
 
-// ghTransportFailures are the endings of the line gh prints when its REST read failed on its
-// connection. Each is the wording of Go's own net or net/http package, and each names a failure
-// before any response arrived:
-//
-//   - "net/http: TLS handshake timeout": the HTTP transport's TLSHandshakeTimeout ended the
-//     handshake. This is the failure of the busy one-CPU pod.
-//   - "i/o timeout": a socket deadline ended a connect or a read, as in
-//     `dial tcp 140.82.112.5:443: i/o timeout`, the wording of Go's dial timeout.
-//   - "connection reset by peer": the connection was dropped (ECONNRESET) before any answer came.
-//   - "connection refused": nothing accepted the connection (ECONNREFUSED), at GitHub or at the
-//     proxy the environment names.
-//   - "context deadline exceeded (Client.Timeout exceeded while awaiting headers)": the HTTP
-//     client's own Timeout ended the request before any response header came. The caller's
-//     bound is never this: a gh that the caller's bound stops is killed and is a *stoppedError.
-//   - "EOF": legion gh's relay closed the connection because its upstream sent no answer.
 var ghTransportFailures = []string{
 	"net/http: TLS handshake timeout",
 	"i/o timeout",
@@ -89,26 +50,6 @@ var ghTransportFailures = []string{
 	"EOF",
 }
 
-// ghTransportFailure is the transport failure that gh's REST read of slug reports, where gh exited
-// with status after it printed stdout on its standard output and stderr on its standard error,
-// and nil for any other outcome. It is one only where all of these hold:
-//
-//   - gh exited non-zero;
-//   - gh printed nothing on standard output, so no status line, and GitHub sent no response: with
-//     --include, gh prints the status line of every response there, an error response included;
-//   - gh printed exactly one line on standard error, `Get "https://api.github.com/repos/<slug>":
-//     <cause>`, the form of Go's error for the request itself (net/url's Error), naming this
-//     read's own URL;
-//   - and the cause ends with one of ghTransportFailures.
-//
-// gh 2.98.0 printed exactly that line on standard error, nothing on standard output, and exited 1,
-// for a TLS handshake that never finished, for a connection reset after the proxy's tunnel opened,
-// and for a proxy that refused the connection (measured on 2026-11-18 through a local proxy, and
-// the last again on 2026-11-27, testdata/gh-rest-read/transport). Every other outcome stays what it
-// was: a GitHub error body, a 404, a 403 that is not a rate limit, a malformed answer, a refusal by
-// `legion gh`, and a failed DNS lookup, which gh prints as `error connecting to api.github.com`. A
-// debug line gh wrote beside that line would make it no transport failure, which is why the REST
-// read runs with GH_DEBUG empty (ghReadEnv).
 func ghTransportFailure(status int, stdout, stderr, slug string) *transportError {
 	if status == 0 || strings.TrimSpace(stdout) != "" {
 		return nil
@@ -129,40 +70,14 @@ func ghTransportFailure(status int, stdout, stderr, slug string) *transportError
 	return nil
 }
 
-// ghReadBound is the longest the guard lets gh's REST read run (Guard.ghVisibility, through
-// Guard.ghReadContext). A healthy read takes about a second: five reads of a repository's
-// visibility by the real gh took 0.72 to 0.88 s on 2026-11-18. A gh whose TLS handshake cannot
-// finish takes far longer to fail: about 42 s in the busy one-CPU pod, which is longer than the
-// whole bound some callers give a read (`legion gh` gives the shared check's own read 15 s).
-// Stopping gh sooner leaves the rest of the caller's bound to curl. A test of this package sets a
-// shorter one for its own guard (Guard.ghReadBound). It is a variable so that cmd/legion's tests,
-// whose `legion gh` runs this read on a stand-in gh, can give it their own deadline (programbound):
-// a stand-in slower than 8 s, as a loaded machine can make one, is stopped here and the read goes
-// on to curl.
 var ghReadBound = 8 * time.Second
 
 func init() {
 	programbound.Register(&ghReadBound, &curlBound)
 }
 
-// curlReserve is how much of a caller's bound the guard keeps for the curl read when it bounds gh's
-// REST read (Guard.ghReadContext): 5 s. In the pod where gh could not finish a handshake, curl
-// answered GitHub in under a second. A test of this package sets its own for its own guard
-// (Guard.curlReserve).
 const curlReserve = 5 * time.Second
 
-// ghReadContext is the context gh's REST read runs under: ctx bounded at ghReadBound, or, where ctx
-// has a deadline, at that deadline less curlReserve if that is sooner. Where ctx's deadline leaves
-// curlReserve or less, gh runs under ctx alone, as it did before this bound: what time there is is
-// the caller's, and a stop is the caller's. whole is whether the bound is ghReadBound itself, which
-// no caller's deadline shortened: only a stop at that bound is the stall a TLS timeout record is
-// made for (Guard.ghVisibility), and only at that bound is a gh that heard GitHub's status line
-// before the stop refused (ghStoppedByItsBound). A shortened bound can be a few seconds (the
-// capability report's `github` row hands `legion gh` a deadline 8 s ahead), which a gh slowed by a
-// busy CPU alone can pass after GitHub's status line reached it, and it leaves curlReserve of the
-// caller's bound for curl. So its stop goes on to curl whether or not gh printed that line, and it
-// is told to nobody. Both bounds are the guard's own where a test set them (Guard.ghReadBound,
-// Guard.curlReserve).
 func (g *Guard) ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
 	bound := ownBound(g.ghReadBound, &ghReadBound)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -179,9 +94,6 @@ func (g *Guard) ghReadContext(ctx context.Context) (bounded context.Context, can
 	return bounded, cancel, true
 }
 
-// withGhReadBound is ctx bounded at bound, the guard's own bound on gh's REST read
-// (ghReadContext): context.WithTimeout, or the stand-in a test of this package set
-// (Guard.ghReadDeadline).
 func (g *Guard) withGhReadBound(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	if g.ghReadDeadline != nil {
 		return g.ghReadDeadline(ctx, bound)
@@ -189,31 +101,11 @@ func (g *Guard) withGhReadBound(ctx context.Context, bound time.Duration) (conte
 	return context.WithTimeout(ctx, bound)
 }
 
-// stoppedByItsOwnBound is the stop err carries, and whether it is a stop by a bound of the guard's
-// own rather than the caller's: a child that run stopped (a *stoppedError) while the caller's ctx
-// has not ended. A bound of the guard's own is a context.WithTimeout of ctx, or a test's stand-in
-// for one (Guard.ghReadDeadline), whose cancel runs only after its read returns, so it stops a
-// child by its deadline alone. Any other stop is ctx's end, by its deadline or its cancel, which
-// leaves no bound for another read.
 func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) {
 	var stopped *stoppedError
 	return stopped, errors.As(err, &stopped) && ctx.Err() == nil
 }
 
-// ghStoppedByItsBound is the error of a gh REST read that the guard's own bound (ghReadContext)
-// stopped and that goes on to curl, and nil for any other outcome: err is run's error, stdout and
-// stderr what gh printed on its standard output and on its standard error before the stop, ctx the
-// caller's context, and whole whether that bound was ghReadBound itself (ghReadContext's whole).
-// It is nil unless the stop was the guard's own bound (stoppedByItsOwnBound): a stop by the
-// caller's deadline or by its cancel stays the error it is, since no bound is left for another
-// read. Where gh printed no status line on standard output (responseHeaders), so GitHub sent no
-// response, it is a *transportError at either bound, whose text is the stop's own words and, where
-// gh printed anything on standard error, the first line of it. Where gh printed GitHub's status
-// line, it is nil at the whole bound, so a gh that heard GitHub and then ran until ghReadBound
-// itself stopped it stays the error it is too; at a bound the caller's deadline shortened it is a
-// *stoppedAfterAnswerError, which carries the stop's own words and GitHub's status line
-// (statusLine): that line alone, with none of the headers after it and nothing gh printed on
-// standard error. Each text is one line.
 func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string, whole bool) error {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
@@ -235,34 +127,10 @@ func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string, 
 	return &transportError{program: "gh", said: message}
 }
 
-// errNoCurlRead is a read through curl that the guard could not make: no curl at the guard's curl,
-// or a token that holds a line break (Guard.CurlGet), or no token for the visibility read
-// (Guard.curlVisibility).
 var errNoCurlRead = errors.New("the read through curl could not be made")
 
-// errNoTimeForCurl is a curl read that the guard did not make because less than curlLeast of the
-// caller's bound was left for it (curlTime).
 var errNoTimeForCurl = errors.New("too little of the caller's bound is left for the read through curl")
 
-// readWithoutGh reads slug's visibility after gh's REST read failed in a way that goes on to curl.
-// ghFailed is the error that sent the read here (Guard.visibility): a *transportError, which is a
-// failure on gh's connection to GitHub with no answer from GitHub (ghTransportFailure) or a stop by
-// the guard's own bound before gh printed GitHub's status line, or a *stoppedAfterAnswerError,
-// which is a stop by a bound the caller's deadline shortened after gh printed that line
-// (ghStoppedByItsBound). It makes no GraphQL read, which goes through gh too, except where curl
-// meets a spent core limit: then the reads after a rate limit follow (readWithoutREST), and the
-// first of them is GraphQL's through gh.
-//
-// First it makes the same REST read through curl (Guard.curlVisibility). curl's public, private or
-// internal is the answer, as gh's is, and it is kept as gh's is. A rate limit that curl's read meets
-// goes on to the reads a rate-limited REST read goes on to (readWithoutREST). Where the curl read
-// cannot be made (errNoCurlRead), or where curl fails on its connection too (a *transportError),
-// the visibility is read with git's ls-remote and no credential (Guard.lsRemote), which answers
-// public and nothing else. Every other outcome refuses the call, GitHub's 404 to curl among them,
-// which the refusal wraps as the *notFoundError it is. A read that the caller's bound stops
-// refuses the call too, because no bound is left for another read, and so does too little time
-// left for curl (errNoTimeForCurl), which leaves none for ls-remote either. Each refusal wraps
-// ghFailed and then what each read after it said, so its text begins with ghFailed's.
 func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, VisibilitySource, error) {
 	visibility, err := g.curlVisibility(ctx, slug)
 	var limited *rateLimitError
@@ -288,45 +156,19 @@ func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) 
 	}
 }
 
-// curlBound is the longest the curl read runs, its token read included (Guard.curlVisibility). In
-// the pod where every gh call failed its TLS handshake, curl answered GitHub's REST API in under a
-// second. A curl read that takes longer than this leaves the rest of the caller's bound to
-// ls-remote. It is a variable so that cmd/legion's tests, whose `legion gh` runs this read on a
-// stand-in curl, can give it their own deadline (programbound): a stand-in slower than 20 s is
-// stopped here, and the read goes on to ls-remote.
 var curlBound = 20 * time.Second
 
-// curlMargin is how much sooner than its read's deadline curl's --max-time ends, so that curl
-// stops itself and says why before the deadline kills it.
 const curlMargin = 500 * time.Millisecond
 
-// curlLeast is the least time the curl read is made with. With less left there is no time for
-// curl or for ls-remote after it, and the call is refused as it was before these reads existed.
 const curlLeast = time.Second
 
-// curlTime is the --max-time of a curl read that must end by deadline: the time left before it,
-// less curlMargin, and whether that is at least curlLeast.
 func curlTime(deadline time.Time) (time.Duration, bool) {
 	left := time.Until(deadline) - curlMargin
 	return left, left >= curlLeast
 }
 
-// curlProgram is the curl the guard's reads through curl run where Options.Curl names none: the
-// system's own, at a fixed path, and never the first curl on the caller's PATH, which is the
-// caller's to put there and would be handed the token on its standard input.
 const curlProgram = "/usr/bin/curl"
 
-// curlVisibility is gh's REST read of slug made through curl, whose TLS is OpenSSL's: the same
-// request (GET /repos/<slug> at gitHubAPI, which Guard.CurlGet makes) with the token gh's read
-// sends (VisibilityTokenOf, Guard.ghToken), read by curlAnswer. Its bound is curlBound, or the
-// caller's own deadline where that is sooner, and the token read runs inside it, so curl's
-// --max-time is what the token read left of it.
-//
-// Less than curlLeast left, before the token read or after it, is errNoTimeForCurl, and no curl
-// runs; the first check also spares the token read, and so does the check that the guard's curl
-// is there, which CurlGet makes again before it runs curl. No curl there, and no token, are
-// errNoCurlRead. A curl that its own bound stops is a *transportError. A curl or a token read that
-// the caller's bound stops is the *stoppedError run answers.
 func (g *Guard) curlVisibility(ctx context.Context, slug string) (Visibility, error) {
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&curlBound))
 	defer cancel()
@@ -355,8 +197,6 @@ func (g *Guard) curlVisibility(ctx context.Context, slug string) (Visibility, er
 	return curlAnswer(response.Exit, response.Stdout, response.Stderr, slug)
 }
 
-// curlMissing is errNoCurlRead, naming the path, where the guard's curl is no regular file, and
-// nil where it is one.
 func (g *Guard) curlMissing() error {
 	if info, err := os.Stat(g.curl); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: there is no curl at %s", errNoCurlRead, g.curl)
@@ -557,10 +397,6 @@ func VisibilityTokenOf(environ []string) TokenSource {
 	return TokenOf(environ)
 }
 
-// callersToken is the caller's token gh sends with environ, and the name of the variable that
-// holds it: GH_TOKEN where it holds a value, else GITHUB_TOKEN, each where exec would read it (the
-// last entry of its name). Neither holding a value is "" for both. TokenOf, VisibilityTokenOf and
-// Guard.ghToken each read the caller's token through it, so the three keep gh's order.
 func callersToken(environ []string) (name, token string) {
 	for _, name = range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 		if token = value(environ, name); token != "" {
@@ -673,8 +509,6 @@ func NamesAirlock(environ []string) bool {
 	return cipheraddr.NamesAirlockProxy(value(environ, "HTTPS_PROXY")) || cipheraddr.NamesAirlockProxy(value(environ, "https_proxy"))
 }
 
-// tokenChildNames are the names TokenChildKeeps keeps, each by its whole name: the locale's among
-// them, which a pane inherits from the daemon as it inherits every other name Legion does not own.
 var tokenChildNames = map[string]bool{
 	"PATH": true, "HOME": true, "TMPDIR": true, "TERM": true, "TZ": true, "LANG": true,
 	"LC_ADDRESS": true, "LC_ALL": true, "LC_COLLATE": true, "LC_CTYPE": true, "LC_IDENTIFICATION": true,
@@ -684,27 +518,12 @@ var tokenChildNames = map[string]bool{
 	"ALL_PROXY": true, "all_proxy": true, "NO_PROXY": true, "no_proxy": true,
 }
 
-// curlTransportExits are curl's exit statuses for a read that got no answer (the EXIT CODES of
-// curl's manual): 5 and 6, a proxy or a host whose name did not resolve; 7, no connection; 28, the
-// --max-time bound ran out; 35, a TLS handshake that failed; 52, a server that sent nothing back;
-// and 55 and 56, a connection that failed while curl sent or received.
 var curlTransportExits = []int{5, 6, 7, 28, 35, 52, 55, 56}
 
-// curlUnreached is whether a curl that exited exit, after it printed the HTTP status httpStatus,
-// 0 for no status line, got no answer from GitHub: it exited with one of curlTransportExits and
-// printed no status line. A curl that printed one heard GitHub, whatever its exit.
 func curlUnreached(exit, httpStatus int) bool {
 	return httpStatus == 0 && slices.Contains(curlTransportExits, exit)
 }
 
-// curlAnswer is what the curl read of slug answered. status is curl's exit status, stdout what it
-// printed on standard output (the status line, the headers and the body, as --include prints
-// them), and stderr its standard error, which only a failure quotes. An exit status of
-// curlTransportExits with no status line printed is a *transportError; a curl that printed one
-// heard GitHub, so its failure is refused, not read with ls-remote. A rate limit, read as
-// rateLimitFrom reads gh's answer, is a *rateLimitError. GitHub's 404 is a *notFoundError. A 200
-// whose body's visibility is public, private or internal, read as gh's is, is the answer. Anything
-// else is an error.
 func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 	body := visibilityBody(stdout)
 	httpStatus, _ := responseHeaders(stdout)
@@ -737,34 +556,6 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 	}
 }
 
-// ghToken is the token that gh sends with its reads of slug, which a read through curl sends in
-// gh's place. source is whose token gh sends for that read: VisibilityTokenOf's answer for the
-// visibility read (Guard.curlVisibility), TokenOf's for the fork lookup (Guard.publicParentURL).
-// For CallersToken it is the caller's GH_TOKEN, else its GITHUB_TOKEN (callersToken): gh sends
-// either one first, in that order, and `legion gh` runs the guard's reads under it (cmd/legion's
-// ghVisibilityRead). Else it is the password that `gh auth git-credential get` answers for the
-// repository's URL.
-//
-// In a pod, that gh is `legion gh`. It answers this request before anything else (cmd/legion's
-// runGh) with runGitCredential: it reads the hosts.yml of the bundle's directory for the repository
-// (ghroute.DirFor), which is the directory it runs the guard's REST read with. For a repository of
-// an owner the bundle holds a directory for, it runs no gh and makes no request, so it answers
-// while gh's TLS cannot. The guard's visibility read of any other owner's repository is one
-// `legion gh` refuses before gh runs, so that read never reaches this one
-// (Guard.readUnservedOwner). The fork lookup (Guard.publicParentURL) does reach it, for every
-// public GitHub destination. For an unserved owner's repository, `legion gh` answers the token of
-// the fork's parent's or source's owner where the bundle holds one (cmd/legion's
-// forkUpstreamDir), and otherwise no token: the lookup then fails with one line and refuses
-// nothing (Guard.readParent).
-// A real gh answers from its own
-// configuration, which is what it authenticates the REST read with. A request through `legion gh`
-// writes an `auth git-credential` line to its call log, as every credential request through it
-// does.
-//
-// The token comes back on gh's standard output. That output is read apart from gh's standard
-// error, and no error quotes it. A token that holds a line break, a carriage return included, is
-// refused wherever it comes from: curl reads the header on its standard input a line at a time, so
-// the token would put a header of its own on the request.
 func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (string, error) {
 	if source == CallersToken {
 		switch name, token := callersToken(g.base()); {
@@ -787,7 +578,6 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 	if status != 0 {
 		return "", fmt.Errorf("gh auth git-credential get exited %d: %s", status, said("", stderr.String()))
 	}
-	// git's credential protocol takes the last value of a key, as git itself reads gh's answer.
 	token := ""
 	for line := range strings.Lines(printed) {
 		if password, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "password="); ok {

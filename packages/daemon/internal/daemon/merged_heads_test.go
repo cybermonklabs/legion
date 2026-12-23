@@ -1,14 +1,5 @@
 package daemon
 
-// A squash merge leaves a pull request's final head on no branch of origin once GitHub deletes the
-// branch, while the pod's clone keeps it visible, so the daemon sends every read of an issue's
-// workspace the merged heads the issue's record names (store.Store.MergedHeads), which the read
-// leaves out with their ancestors. These are the daemon's callers of that read — the idle
-// release's check through a role, the read of a pod no claim owns, the read of every head of a
-// disk a pause held, a pod update round's read and a launch's spec — each sending what the record
-// names, and the decline's and the keep's lines naming the commits the read found and the heads it
-// was sent. The fake runtime records what each read was sent (fake.Call.MergedHeads).
-
 import (
 	"context"
 	"errors"
@@ -33,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The heads the tests' records name: the merge snapshot's (snapshotHead), the one only a start
-// was written with (startHead), a task's merged pull request's (taskHead) and the head of a pull
-// request of the issue open now (openHead), which is no merged head.
 var (
 	snapshotHead = strings.Repeat("9", 40)
 	startHead    = strings.Repeat("1", 40)
@@ -64,10 +52,6 @@ func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, iss
 	}
 }
 
-// queueSlotWaitingStart queues a start of issue's implementer on a next change that waits for the
-// issue's admission slot (record.SuperviseRequest.NeedsSlot), written with head as the merged head
-// it starts the working copy past: a start that stays queued, and that holds neither the pod nor its
-// release while it waits (store's idleWaitingRow), so the release reads the workspace beside it.
 func queueSlotWaitingStart(t *testing.T, pool *store.Pool, records record.Store, issue, tree, head string) {
 	t.Helper()
 	row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: tree, Role: claim.RoleImplementer, Generation: 1,
@@ -83,9 +67,6 @@ func queueSlotWaitingStart(t *testing.T, pool *store.Pool, records record.Store,
 	}
 }
 
-// startsAt rewrites the pending task of the rig's implementer as the task of a next change that
-// starts the working copy at the issue's branch past head (supervise.Delivery.StartAt), which the
-// delivery keeps until the task ends.
 func (r *idleRig) startsAt(t *testing.T, head string) {
 	t.Helper()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing, Generation: r.issue.Generation,
@@ -201,7 +182,6 @@ func TestALaunchersReadOfAPodSendsTheMergedHeadsTheRecordNames(t *testing.T) {
 	}
 }
 
-// mergedHeadsRefused is the store as the outbox runs it, whose read of the merged heads fails.
 type mergedHeadsRefused struct {
 	outboxTrees
 }
@@ -375,8 +355,6 @@ func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
 	}
 }
 
-// podlessRuntime is a runtime whose processes run in no pod, as tmux's do: it has runtime.Runtime's
-// methods alone, so it is no runtime.PodWorkspaceReader, whatever runtime it wraps.
 type podlessRuntime struct{ runtime.Runtime }
 
 // A worker's launch carries the merged heads its issue's record names

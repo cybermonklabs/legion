@@ -21,11 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// memoryFiles are a project's `memory.config_files` in every test here.
 var memoryFiles = []string{"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml"}
 
-// memoryConfig is a tmux configuration whose one project names the memory block at mode; an empty
-// memory is a project that names no block at all.
 func memoryConfig(memory config.Memory) config.Config {
 	return config.Config{
 		Project:  "test",
@@ -34,28 +31,17 @@ func memoryConfig(memory config.Memory) config.Config {
 	}
 }
 
-// memoryBlock is a project's whole `memory` block at mode.
 func memoryBlock(mode config.ExperimentMode) config.Memory {
 	return config.Memory{Mode: mode, ConfigFiles: memoryFiles, InstructionsPath: "/etc/legion-memory/instructions.md"}
 }
 
-// memoryVariants are the two arms the `memory` block maps to, as each runtime's options carry
-// them (config.Project.ExperimentsDeclared, experiment.DeclaredVariants): memory with the block's
-// overlays and the key the operator wrote them under, then none with no file at all, both marked
-// as the block's own.
 var memoryVariants = []runtime.Variant{
 	{Experiment: "memory", Name: "memory", ConfigFiles: memoryFiles, ConfigFilesField: memoryField, MemoryBlock: true},
 	{Experiment: "memory", Name: "none", MemoryBlock: true},
 }
 
-// memoryField is the key the block's arm carries wherever a refusal names its overlays:
-// `projects.<KEY>.memory.config_files`, for the project every test here configures.
 const memoryField = "projects.test.memory.config_files"
 
-// fileless are the same two arms as a project that writes no `memory` block declares them: it
-// declares the memory experiment all the same, at mode off, and neither arm names a file. They
-// reach every runtime's options and name nothing there, since an arm with no overlay adds no
-// PI_CONFIG_FILES value and no mount (runtime.RoleOverlayValues).
 var fileless = []runtime.Variant{
 	{Experiment: "memory", Name: "memory", ConfigFilesField: memoryField, MemoryBlock: true},
 	{Experiment: "memory", Name: "none", MemoryBlock: true},
@@ -110,9 +96,6 @@ func TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode(t *tes
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
-			// The arms carry the key of this configuration's own project, whose key
-			// kubernetesConfig makes afresh for each run, so the want is read against that key
-			// rather than the one the package's other tests configure.
 			want := underProject(tc.want, cfg.Project)
 			if !reflect.DeepEqual(opts.ExperimentVariants, want) {
 				t.Errorf("sandbox ExperimentVariants = %v, want %v", opts.ExperimentVariants, want)
@@ -121,9 +104,6 @@ func TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode(t *tes
 	}
 }
 
-// underProject is variants with each arm that carries the `memory` block's own key carrying it
-// under project, which is what a project of another key declares
-// (config.Project.ExperimentsDeclared).
 func underProject(variants []runtime.Variant, project string) []runtime.Variant {
 	under := make([]runtime.Variant, len(variants))
 	for i, variant := range variants {
@@ -135,9 +115,6 @@ func underProject(variants []runtime.Variant, project string) []runtime.Variant 
 	return under
 }
 
-// memorySpecs is a spec builder for a project whose memory instructions boot materialized, over
-// a reader that gives the tree LEGION-1 the memory arm alone. The mode is no part of a launch's
-// decision, so it is no part of this builder either.
 func memorySpecs(t *testing.T, instructions string) specs {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
@@ -160,7 +137,6 @@ func memorySpecs(t *testing.T, instructions string) specs {
 	}
 }
 
-// memorySpawn is the spec s builds for role on issue of tree.
 func memorySpawn(t *testing.T, s specs, tree, issue string, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	token, err := claim.NewToken("test", issue, role)
@@ -174,8 +150,6 @@ func memorySpawn(t *testing.T, s specs, tree, issue string, role claim.Role) run
 	return spec
 }
 
-// inMemory is whether spec runs in the memory arm with instructions: the one variant the arm is,
-// and that arm's instructions path among the prompt's.
 func inMemory(spec runtime.SpawnSpec, instructions string) bool {
 	want := []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: memoryFiles}}
 	var paths []runtime.VariantInstruction
@@ -225,8 +199,6 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
 	t.Parallel()
 	const instructions = "/state/memory-instructions.md"
-	// The mode reaches no launch at all, so the one builder serves every mode; what the tmux and
-	// Sandbox options hand over at off is the two tables above.
 	off := memorySpecs(t, instructions)
 	drawn := memorySpawn(t, off, "LEGION-1", "LEGION-1", claim.RoleTester)
 	if !inMemory(drawn, instructions) {
@@ -299,8 +271,6 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	// The stub refuses exactly the pair: a value naming both the controller's file and a memory
-	// overlay, which no pane is ever given, so only the gate's own composition can produce it.
 	script := "#!/bin/sh\ncase \"$PI_CONFIG_FILES\" in *controller.yml*memory.yml*)\n" +
 		"  echo \"error: Failed to parse config overlay $PI_CONFIG_FILES: SyntaxError\" >&2; exit 1;; esac\n" +
 		"echo '{\"value\": false}'\n"
@@ -326,7 +296,6 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 		t.Fatalf("checkPaneRoleOverlays = %v, want nil: the controller is in no memory group, so it is never given both", err)
 	}
 
-	// The same memory overlay given to a role that also names the file the stub refuses it beside.
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {controller}}
 	err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger())
 	want := "boot gate: role_config_files.tester with projects.test.memory.config_files: the tester's Oh My Pi would not start: "
@@ -334,13 +303,11 @@ func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 		t.Fatalf("checkPaneRoleOverlays = %v, want it to start %q", err, want)
 	}
 
-	// At off the same value is probed, since a drawn tree's role still starts on it.
 	cfg.Projects["test"] = config.Project{Memory: config.Memory{Mode: config.ExperimentOff, ConfigFiles: []string{memory}}}
 	if err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger()); err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("checkPaneRoleOverlays at mode off = %v, want it to start %q", err, want)
 	}
 
-	// A project that names no overlay is probed on the role's own files alone.
 	cfg.Projects["test"] = config.Project{}
 	if err := checkPaneRoleOverlays(context.Background(), cfg, image, quietLogger()); err != nil {
 		t.Fatalf("checkPaneRoleOverlays over a block that names no overlay = %v, want nil", err)

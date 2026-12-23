@@ -38,8 +38,6 @@ aliases:
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Record any invocation of a shell alias, including an unsafe help probe.
-	// Report the configured aliases in root help, but not the shadowed name pr.
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := strings.Replace(ghStandInPrefix(help), "#!/bin/sh\n", `#!/bin/sh
 case "$1" in

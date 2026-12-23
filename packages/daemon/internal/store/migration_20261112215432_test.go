@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// deliveryResumeVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const deliveryResumeVersion = 20261112215432
 
 // 20261112215432 gives a wait a changes request answered before it the version that request

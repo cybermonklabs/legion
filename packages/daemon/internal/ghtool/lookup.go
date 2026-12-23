@@ -77,16 +77,11 @@ func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds)
 	return Found{}, nil
 }
 
-// place is where a call's comment or review would be on GitHub: a REST endpoint listing them
-// (list) or naming the one the call edited or submitted.
 type place struct {
 	endpoint string
 	list     bool
 }
 
-// apiPlaces are the REST endpoints a gh api comment or review write posts to, each with the method
-// that posts, and where what it posted is read: the path's first group, the endpoint's repository
-// path and number.
 var apiPlaces = []struct {
 	method string
 	path   *regexp.Regexp
@@ -103,10 +98,6 @@ var apiPlaces = []struct {
 	{"PATCH", regexp.MustCompile(`^(repos/[^/]+/[^/]+/comments/[^/]+)$`), false},
 }
 
-// placeOf is where the call argv, as recorded, would have posted: for pr comment, issue comment
-// and a closing or reopening comment, the issue comments of its pull request or issue; for pr
-// review, the pull request's reviews; for a gh api write, the endpoint it posted to read back. A
-// pr command naming its pull request by branch has its number read from GitHub.
 func (a *Answer) placeOf(ctx context.Context, argv []string, limit int) (place, error) {
 	words := commandWords(argv)
 	key := writeOf(words)
@@ -144,12 +135,8 @@ func (a *Answer) placeOf(ctx context.Context, argv []string, limit int) (place, 
 	return place{endpoint: "repos/" + repo + "/issues/" + number + "/comments", list: true}, nil
 }
 
-// githubIssueURL is a pull request's or an issue's github.com URL, as gh reads one in a number's
-// place: its repository and number.
 var githubIssueURL = regexp.MustCompile(`(?i)^https?://(?:www\.)?github\.com/([^/]+/[^/]+)/(?:pull|issues)/([0-9]+)`)
 
-// target is the repository (OWNER/REPO) and number a pr or issue command's arguments name, as
-// namedTarget reads them, a pr command's branch read from GitHub with `gh pr view`.
 func (a *Answer) target(ctx context.Context, parsed parsedArgs, pr bool, limit int) (string, string, error) {
 	repo, number, selector, err := namedTarget(parsed)
 	if err != nil || number != "" {
@@ -169,11 +156,6 @@ func (a *Answer) target(ctx context.Context, parsed parsedArgs, pr bool, limit i
 	return repo, number, nil
 }
 
-// namedTarget is the repository (OWNER/REPO) and number a pr or issue command's arguments name,
-// and its selector: the selector a number, #N or a URL, the repository the URL's or -R's. A
-// selector that is none of those — a branch, or none at all — names its repository and no
-// number. A command naming no repository runs in the answer's empty working directory, where gh
-// resolves none, so its target cannot be read.
 func namedTarget(parsed parsedArgs) (repo, number, selector string, err error) {
 	if len(parsed.positionals) > 2 {
 		selector = parsed.positionals[2]
@@ -208,19 +190,11 @@ func namedTarget(parsed parsedArgs) (repo, number, selector string, err error) {
 	return repo, "", selector, nil
 }
 
-// The messages of read's log line: lookupLine for a restart's lookup (Lookup, Answer.target), and
-// headReadLine for the head a review is checked against (Answer.headRefusal).
 const (
 	lookupLine   = "answers: gh lookup"
 	headReadLine = "answers: gh head read"
 )
 
-// readLimit is how many characters of gh's stdout a read of the daemon's own takes (Answer.read):
-// gh_output_chars for each of gh_calls, the most gh output one answer hands its model over all its
-// calls, and the largest int where that product is larger. A restart's lookup reads every comment
-// or review of the pull request or issue its call wrote to, which anyone can add to on a public
-// repository, so the read is bounded; it is not bounded at one call's gh_output_chars, which a
-// pull request's comments, as the REST API answers them, pass early: 32 answered 211,415 bytes.
 func readLimit(bounds config.AnswerBounds) int {
 	if bounds.GHCalls > 0 && bounds.GHOutputChars > math.MaxInt/bounds.GHCalls {
 		return math.MaxInt
@@ -228,13 +202,6 @@ func readLimit(bounds config.AnswerBounds) int {
 	return bounds.GHOutputChars * bounds.GHCalls
 }
 
-// read runs a read of the daemon's own, argv, as a call runs (routed, the scrubbed environment,
-// the answer's empty working directory), and answers its whole stdout; a gh exiting non-zero is an
-// error naming its stderr, of which no more than limit characters are kept, and a stdout of more
-// than limit characters (readLimit) an error naming the bound, of which no more than limit
-// characters were kept. It records nothing: it is no call of the model's, but a restart's lookup
-// or the head a review is checked against (Answer.headRefusal). It logs one line, line its
-// message.
 func (a *Answer) read(ctx context.Context, line string, argv []string, limit int) ([]byte, error) {
 	_, owner, dir, err := a.route(ctx, argv)
 	if err != nil {
@@ -262,15 +229,12 @@ func (a *Answer) read(ctx context.Context, line string, argv []string, limit int
 	return stdout.kept, nil
 }
 
-// item is a GitHub comment or review as the REST API answers it.
 type item struct {
 	ID      int64  `json:"id"`
 	HTMLURL string `json:"html_url"`
 	Body    string `json:"body"`
 }
 
-// decodeItems reads a REST answer: for a list, gh api --paginate --slurp's array of pages, each an
-// array of items; otherwise one item.
 func decodeItems(out []byte, list bool) ([]item, error) {
 	if !list {
 		var one item
@@ -286,7 +250,6 @@ func decodeItems(out []byte, list bool) ([]item, error) {
 	return slices.Concat(pages...), nil
 }
 
-// answerKeys are the answer keys of every Legion footer in body.
 func answerKeys(body string) map[string]bool {
 	keys := map[string]bool{}
 	for rest := body; ; {

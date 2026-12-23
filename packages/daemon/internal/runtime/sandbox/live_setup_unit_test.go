@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// pathField is a setup marker's path field as the setup script writes it: the path's length in
-// bytes, a ':', and the path.
 func pathField(name, path string) string { return name + "=" + strconv.Itoa(len(path)) + ":" + path }
 
 func TestParseSetupMarker(t *testing.T) {
@@ -45,8 +43,7 @@ func TestParseSetupMarker(t *testing.T) {
 	for control, detail := range map[string]string{
 		"refused": "",
 		"ok":      "",
-		// A failed control's error runs to the end of the line, spaces and `=` included.
-		"failed": "exit 128: fatal: unable to access 'https://github.com/x/' : Could not resolve host: github.com a=b",
+		"failed":  "exit 128: fatal: unable to access 'https://github.com/x/' : Could not resolve host: github.com a=b",
 	} {
 		t.Run(control, func(t *testing.T) {
 			line := head + " git_without_helper=" + control + " git_without_helper_error=" + detail
@@ -109,7 +106,6 @@ func TestParseSetupMarkerRejectsMalformedRecords(t *testing.T) {
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=maybe git_without_helper_error=",
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=refused",
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper_error=",
-		// A failed control names its error, and only a failed one does.
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=failed git_without_helper_error=",
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 helper_lines=2 git=ok git_without_helper=refused git_without_helper_error=exit 128: x",
 		"setup:architect:pod-1/3 " + fields + " helper=expected helper_count=1 helper_effective=1 extra=2 git=ok" + control,
@@ -223,10 +219,8 @@ func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 //nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupNegativeControl(t *testing.T) {
 	for name, tc := range map[string]struct {
-		network setupNetwork
-		helper  bool
-		// away, when set, is the template the rig's mktemp makes the setup's fresh directories
-		// from (setupRig.mktemp), in place of the real mktemp's random name.
+		network               setupNetwork
+		helper                bool
 		away                  string
 		git, gitWithoutHelper string
 		problem               string
@@ -238,8 +232,6 @@ func TestLiveSetupNegativeControl(t *testing.T) {
 			network: unresolved, helper: true, git: "ok", gitWithoutHelper: "failed",
 			problem: "the negative control failed for another reason: exit 128: fatal: unable to access 'https://***@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com",
 		},
-		// mktemp's random name can open as a JWT does (a CI run's setup made tmp.eyJ2Sg7LkC), and
-		// it is a path the setup made, which carries no credential.
 		"no DNS for the control, from a directory whose name holds eyJ": {
 			network: unresolved, helper: true, away: "tmp.eyJXXXXXXX", git: "ok", gitWithoutHelper: "failed",
 			problem: "the negative control failed for another reason: exit 128: fatal: unable to access 'https://***@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com",
@@ -318,7 +310,6 @@ func TestGitRefusalReadsAsRefused(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	// A port the test holds and nothing listens on: git's dial to it is refused.
 	closedURL := "http://" + testport.Refused(t)
 	home := t.TempDir()
 	refusal := "fatal: could not read Username for '" + server.URL + "': terminal prompts disabled"
@@ -384,12 +375,8 @@ func TestGitRefusalReadsAsRefused(t *testing.T) {
 	}
 }
 
-// pktLine is payload as one git pkt-line: its length, payload included, as four hex digits, then
-// the payload.
 func pktLine(payload string) string { return fmt.Sprintf("%04x%s", len(payload)+4, payload) }
 
-// controlClass runs liveSetupControlClass alone on a control's exit status and stderr, with env
-// added to the test's environment, and returns its git_without_helper and git_without_helper_error.
 func controlClass(t *testing.T, status int, stderr string, env ...string) (string, string) {
 	t.Helper()
 	script := "status=$1\ncontrol=$2\n" + liveSetupControlClass + `printf '%s\n%s\n' "$git_without_helper" "$git_without_helper_error"`
@@ -423,7 +410,6 @@ func TestLiveSetupControlErrorIsRedacted(t *testing.T) {
 			stderr: "fatal: bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln refused",
 			want:   "exit 128: fatal: bearer *** refused",
 		},
-		// RFC 7515 lets a header hold whitespace: `{ "alg"` and `{ "iss"` each open eyAi, not eyJ.
 		"a JWT whose header holds whitespace": {
 			stderr: "fatal: bearer " + compactJWT(`{ "alg":"HS256"}`, `{ "iss":"123456"}`, "signature") + " refused",
 			want:   "exit 128: fatal: bearer *** refused",
@@ -462,7 +448,6 @@ func TestLiveSetupControlErrorIsRedacted(t *testing.T) {
 	}
 }
 
-// compactJWT is a JWT in compact serialization: header, claims and signature, each base64url.
 func compactJWT(header, claims, signature string) string {
 	encode := base64.RawURLEncoding.EncodeToString
 	return encode([]byte(header)) + "." + encode([]byte(claims)) + "." + encode([]byte(signature))
@@ -489,7 +474,6 @@ func TestLiveSetupControlErrorIsRedactedInEveryLocale(t *testing.T) {
 	}
 	seen := 0
 	for _, locale := range []string{"C", "C.UTF-8", "en_US.UTF-8"} {
-		// The fault's own mechanism, read in this locale: [:space:] holding an em space.
 		probe := exec.Command("/bin/sh", "-c", `printf 'a%sb@\n' "$1" | sed -E 's/[^@[:space:]]+@/x/'`, "probe", emSpace)
 		probe.Env = append(os.Environ(), "LC_ALL="+locale)
 		out, err := probe.Output()
@@ -534,14 +518,12 @@ func TestSetupMarkerLeakFindsAJWTOutsideTheRecordsPaths(t *testing.T) {
 			plant: func(m *setupMarker) { m.gitWithoutHelperError = "exit 128: fatal: bearer " + appJWT + " refused" },
 			leak:  true,
 		},
-		// RFC 7519's unsecured JWT: the shortest payload, {}, and an empty signature.
 		"an unsecured JWT with no claims in the control's error": {
 			plant: func(m *setupMarker) {
 				m.gitWithoutHelperError = "exit 128: fatal: bearer " + compactJWT(`{"alg":"none"}`, `{}`, "") + " refused"
 			},
 			leak: true,
 		},
-		// RFC 7515 lets a header hold whitespace, and `{ "alg"` opens eyAi, not eyJ.
 		"a JWT whose header holds whitespace in the control's error": {
 			plant: func(m *setupMarker) {
 				m.gitWithoutHelperError = "exit 128: fatal: bearer " + compactJWT(`{ "alg":"HS256"}`, `{"iss":"123456"}`, "signature") + " refused"
@@ -554,14 +536,11 @@ func TestSetupMarkerLeakFindsAJWTOutsideTheRecordsPaths(t *testing.T) {
 			},
 			leak: true,
 		},
-		// parseSetupMarker takes any word as the uid, so a script that printed the wrong variable
-		// there would put the token in it.
 		"the rig's outage token as the uid": {plant: func(m *setupMarker) { m.uid = setupRigOutageToken }, leak: true},
 		"CI's record":                       {plant: func(*setupMarker) {}},
 		"a JWT in the setup's own paths": {
 			plant: func(m *setupMarker) { m.cwd, m.gitFrom = "/legion/"+appJWT+"/start", "/tmp/"+appJWT },
 		},
-		// Three dotted parts, each base64url, with no JSON header among them.
 		"a dotted host name in the control's error": {
 			plant: func(m *setupMarker) {
 				m.gitWithoutHelperError = "exit 128: fatal: unable to access 'https://api.github.com/sjawhar/legion-smoke/': Could not resolve host: api.github.com"
@@ -886,55 +865,26 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 	}
 }
 
-// setupRig runs liveSetupScript through the real start wrapper from a directory of its own, with
-// TMPDIR at a directory of the rig's own, where the script's mktemp makes the fresh directory its
-// ls-remote calls run in; a fake git first on PATH that hands `git config` to the real git and
-// stands in for ls-remote; and a fake `legion` whose `git-credential get` answers a password only
-// under the owners directory the rig names. The fake ls-remote reads its configuration through the
-// real git as a real ls-remote does: from the directory it runs in, with git's repository discovery
-// and GIT_CEILING_DIRECTORIES, never through GIT_CONFIG. It succeeds when that configuration
-// rewrites github.com with url.insteadOf (the rewritten server answers it) or names an
-// http.extraHeader for github.com, or when the real git's `credential fill` for
-// sjawhar/legion-smoke, run with the environment the probe gave it, returns a password. Otherwise it
-// ends as the rig's network says: as git refuses a private repository with no credential
-// (TestGitRefusalReadsAsRefused quotes that text from the real git), or as git fails when the host
-// does not resolve, or on a GitHub 5xx. Each fake call records its environment, its HOME's
-// emptiness and its directory under the rig's audit directory.
 type setupRig struct {
 	t                                          *testing.T
 	root, start, bin, audit, owners, tmp, home string
 	marker, realGit                            string
 }
 
-// setupNetwork is how the rig's fake ls-remote ends when nothing authenticates it. The three
-// outages start after the helper's ls-remote has passed, so only the negative control meets them.
 type setupNetwork string
 
 const (
-	// private is GitHub answering a private repository 401: git stops for want of a credential.
-	private setupNetwork = "private"
-	// public is a repository anyone may read: every ls-remote succeeds.
-	public setupNetwork = "public"
-	// unresolved is a DNS outage: the control never reaches GitHub.
-	unresolved setupNetwork = "unresolved"
-	// serverError is GitHub answering the control 503.
+	private     setupNetwork = "private"
+	public      setupNetwork = "public"
+	unresolved  setupNetwork = "unresolved"
 	serverError setupNetwork = "server-error"
-	// timedOut is the control outliving its `timeout 60`, which kills git and exits 124 with
-	// nothing on stderr.
-	timedOut setupNetwork = "timed-out"
+	timedOut    setupNetwork = "timed-out"
 )
 
 const setupRigToken = "fake-installation-token"
 
-// setupRigOutageToken is a GitHub-token-shaped string the rig's outage errors carry, ghs_ and an
-// id before a JWT, so a test can see the control's recorded error never holds it (setupMarkerLeak).
 const setupRigOutageToken = "ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpbnN0YWxsYXRpb25faWQiOjF9.c2lnbmF0dXJl"
 
-// setupMarkerLeak is an error when a setup record carries a JWT, as setupRigOutageToken does. It
-// reads every field but the two paths the setup made itself, cwd (pwd -P) and git_from (mktemp -d,
-// whose random name can open with eyJ as a JWT's header does), which carry no credential. The field
-// meant to hold another program's text is git_without_helper_error, a failed control's first
-// stderr line. fmt prints the fields with a space between them, so no JWT spans two.
 func setupMarkerLeak(m setupMarker) error {
 	m.cwd, m.gitFrom = "", ""
 	if holdsJWT(fmt.Sprint(m)) {
@@ -943,12 +893,6 @@ func setupMarkerLeak(m setupMarker) error {
 	return nil
 }
 
-// holdsJWT reports whether text holds a JWT in compact serialization: a header, a dot, a payload
-// (`{}` is e30; a JWE's encrypted key may be empty), a dot and the rest, each part base64url. The
-// header is the one part read: it is a JSON object that names its alg (RFC 7515 4.1.1, RFC 7516
-// 4.1.1). Decoding it finds a header written with whitespace, `{ "alg"` (eyAi), as well as compact
-// JSON's eyJ, and finds one behind other base64url characters, as setupRigOutageToken's follows
-// ghs_1234567_; a dotted name such as api.github.com has no such header.
 func holdsJWT(text string) bool {
 	notBase64URL := func(r rune) bool {
 		return !('A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || '0' <= r && r <= '9' || r == '-' || r == '_')
@@ -1064,7 +1008,6 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 			t.Fatal(err)
 		}
 	}
-	// The test process may inherit command-scope git entries of its own; the rig starts with none.
 	for name, value := range map[string]string{
 		"GIT_CONFIG_COUNT": "0", "LEGION_E2E_MARKER": r.marker, "LEGION_ROLE": "architect", "POD_UID": "pod-1",
 		"LEGION_GENERATION": "3", "LEGION_GH_OWNERS_DIR": r.owners, "TMPDIR": r.tmp,
@@ -1074,16 +1017,12 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 	return r
 }
 
-// roleEnv sets the role's command-scope git entries, GitConfigEnv's as the runtime sets them.
 func (r *setupRig) roleEnv() {
 	for _, variable := range GitConfigEnv() {
 		r.t.Setenv(variable.Name, variable.Value)
 	}
 }
 
-// mktemp puts a mktemp first on the rig's PATH whose `mktemp -d` makes its directory from
-// template under TMPDIR, as the real one makes tmp.XXXXXXXXXX there, so a case chooses what the
-// setup's fresh directory's name holds. Any other call is the real mktemp's.
 func (r *setupRig) mktemp(template string) {
 	r.t.Helper()
 	real, err := exec.LookPath("mktemp")
@@ -1096,12 +1035,6 @@ func (r *setupRig) mktemp(template string) {
 	}
 }
 
-// poisons are the git variables the role's environment may carry, each set that would change what
-// the probe reads or how its ls-remote authenticates were it to reach the probe's git: GIT_CONFIG
-// makes `git config` alone read a forged file holding Legion's helper, GIT_DIR and GIT_COMMON_DIR
-// hand git another repository's configuration, whose http.extraHeader authenticates ls-remote with
-// no helper, an askpass answers git's prompt with no helper, and GIT_CONFIG_PARAMETERS adds a helper
-// at command scope. gh reads GH_TOKEN and GITHUB_TOKEN; git ignores them, but they must not reach it.
 func (r *setupRig) poisons() map[string]map[string]string {
 	r.t.Helper()
 	forged := filepath.Join(r.root, "forged-config")
@@ -1131,8 +1064,6 @@ func (r *setupRig) poisons() map[string]map[string]string {
 	return poisons
 }
 
-// configuredClone is a repository whose credential configuration the daemon wrote, as the issue
-// clone's is.
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
@@ -1151,27 +1082,12 @@ func (r *setupRig) plainClone() string {
 
 func (r *setupRig) git(args ...string) {
 	r.t.Helper()
-	// Every repository the rig makes or configures lies under its root, which the commands that
-	// create one need as their parent, so the helper runs there rather than in the directory the
-	// test process happens to have.
-	//
-	// The command carries an environment of its own because a test may plant a git variable with
-	// t.Setenv long after this package's TestMain guard has run:
-	// TestLiveSetupIgnoresTheRoleEnvironmentGitVariables plants the maps setupRig.poisons returns,
-	// GIT_DIR and GIT_COMMON_DIR naming the repository the rig forges among them. GIT_DIR outranks
-	// the directory a command runs in, so a command with no Env of its own would write into that
-	// repository rather than into the rig's own (TestFixtureCommandsIgnoreAPlantedRepository). The
-	// home is the rig's, so every fixture of one rig reads one git and jj configuration, and the
-	// environment is built for each call, so a variable the test plants after the rig was made is
-	// still left out.
 	output, err := fixturegit.Isolated(r.t, r.home).Try(r.root, append([]string{r.realGit}, args...)...)
 	if err != nil {
 		r.t.Fatalf("git %q: %v: %s", args, err, output)
 	}
 }
 
-// run runs the start wrapper with liveSetup and agent from start, and returns the wrapper's stderr
-// and the marker's lines, with the marker and the audit directory emptied first.
 func (r *setupRig) run(start string, agent []string) (string, []string) {
 	r.t.Helper()
 	if err := os.RemoveAll(r.audit); err != nil {
@@ -1190,7 +1106,6 @@ func (r *setupRig) run(start string, agent []string) (string, []string) {
 	return got.stderr, readLines(r.t, r.marker)
 }
 
-// probe runs the setup alone from start and returns its one record.
 func (r *setupRig) probe(start string) setupMarker {
 	r.t.Helper()
 	_, lines := r.run(start, []string{"/bin/true"})
@@ -1200,7 +1115,6 @@ func (r *setupRig) probe(start string) setupMarker {
 	return parseSetupMarkerOrFail(r.t, lines[0])
 }
 
-// environments is every environment the fake git recorded in the last run, by call.
 func (r *setupRig) environments() map[string][]string {
 	r.t.Helper()
 	entries, err := os.ReadDir(r.audit)
@@ -1216,7 +1130,6 @@ func (r *setupRig) environments() map[string][]string {
 	return env
 }
 
-// audited is the lines the fake git recorded under name in the last run.
 func (r *setupRig) audited(name string) []string {
 	r.t.Helper()
 	body, err := os.ReadFile(filepath.Join(r.audit, name))
@@ -1226,10 +1139,6 @@ func (r *setupRig) audited(name string) []string {
 	return strings.Split(strings.TrimRight(string(body), "\n"), "\n")
 }
 
-// wantEnvironment is the whole environment, HOME aside, that liveSetupScript's allowlist gives
-// every git under roleEnv: gitConfigPairs as command-scope entries, with each helper key's
-// value emptied for the negative control, the role's PATH (runStart's) and owners directory, the
-// four fixed variables, and, for an ls-remote call, GIT_CEILING_DIRECTORIES at ceiling.
 func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string {
 	env := []string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
@@ -1251,7 +1160,6 @@ func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string 
 	return env
 }
 
-// setupOutcome is what a record says about git, every field but the run's own directory and pid.
 func setupOutcome(m setupMarker) string {
 	return fmt.Sprintf("helper=%s helper_count=%s helper_effective=%s helper_lines=%s git=%s git_without_helper=%s",
 		m.helper, m.helperCount, m.helperEffective, m.helperLines, m.git, m.gitWithoutHelper)
@@ -1275,8 +1183,6 @@ func parseSetupMarkerOrFail(t *testing.T, line string) setupMarker {
 	return setup
 }
 
-// helperLog runs the real git's `credential fill` for https://github.com/acme/widgets.git in a
-// clean environment, with fake helpers that record only their own name when git asks them.
 type helperLog struct {
 	t                 *testing.T
 	dir, ran, realGit string
@@ -1292,8 +1198,6 @@ func newHelperLog(t *testing.T) *helperLog {
 	return &helperLog{t: t, dir: dir, ran: filepath.Join(dir, "ran"), realGit: realGit}
 }
 
-// helper writes a fake helper that records name and returns it as a credential.helper value. git
-// hands that value to a shell, and takes a path for a command only behind `!` once it is quoted.
 func (h *helperLog) helper(name string) string {
 	h.t.Helper()
 	path := filepath.Join(h.dir, "helper-"+name)
@@ -1306,11 +1210,7 @@ func (h *helperLog) helper(name string) string {
 func (h *helperLog) repo(name string, keys ...[2]string) string {
 	h.t.Helper()
 	path := filepath.Join(h.dir, name)
-	// Every command here runs under the log's own home, so none of them reads a repository,
-	// configuration or credential of the process that runs the tests.
 	git := fixturegit.Isolated(h.t, h.dir)
-	// The init creates path, so it runs in the log's own directory, which holds it; the configure
-	// below runs in the repository it names with -C, which the init has made by then.
 	initArgv := append([]string{h.realGit}, fixturegit.InitWorkTree(path, "")[1:]...)
 	if output, err := git.Try(h.dir, initArgv...); err != nil {
 		h.t.Fatalf("init %s: %v: %s", name, err, output)
@@ -1323,7 +1223,6 @@ func (h *helperLog) repo(name string, keys ...[2]string) string {
 	return path
 }
 
-// fill returns the helpers git ran, in order, for one request from dir under extra.
 func (h *helperLog) fill(dir string, extra ...string) []string {
 	h.t.Helper()
 	if err := os.WriteFile(h.ran, nil, 0o600); err != nil {
@@ -1341,7 +1240,6 @@ func (h *helperLog) fill(dir string, extra ...string) []string {
 	return strings.Fields(string(body))
 }
 
-// commandConfig is pairs as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>.
 func commandConfig(pairs ...[2]string) []string {
 	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(pairs))}
 	for i, pair := range pairs {

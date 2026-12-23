@@ -25,12 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// p0CommandConfigured is legion.yaml's P0 bound of the P0 bound commands' test daemon.
 const p0CommandConfigured = 4
 
-// p0BoundState is the state route's source for the P0 bound commands' test daemon: the daemon's own
-// read of the bound on the state's snapshot (api.P0BoundStateTx, which the daemon's source.State
-// calls), under the rest of a state that holds one P0 holder of two.
 type p0BoundState struct{}
 
 func (p0BoundState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -59,10 +55,6 @@ func (p0BoundState) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise
 	return supervise.Claim{}, false, nil
 }
 
-// newP0BoundCommandDaemon is a daemon of project LEGION as `legion project set-p0-bound`,
-// `clear-p0-bound` and `legion state` reach it: the real api.NewServer over the daemon's handler
-// chain (the workflow engine and admission) and a database of the test's own, on a loopback port,
-// with the operator token pauseOperatorToken.
 func newP0BoundCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	t.Helper()
 	st := testpg.CloneStore(t, "legion_cmd_p0_bound")
@@ -82,7 +74,6 @@ func newP0BoundCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// p0BoundChanges is how many changes of the P0 bound the store holds.
 func p0BoundChanges(t *testing.T, st *store.Store) int {
 	t.Helper()
 	var n int

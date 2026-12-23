@@ -14,10 +14,9 @@ import (
 // Pool keeps the fact gate (FactGate) and the project whose barrier its transactions take
 // (UseProject) beside the daemon's Postgres pool.
 type Pool struct {
-	pg      *pg.Pool
-	gate    factGate
-	project atomic.Pointer[string]
-	// inFlight counts this daemon's own status writes while their writers' calls are active.
+	pg       *pg.Pool
+	gate     factGate
+	project  atomic.Pointer[string]
 	inFlight InFlight
 }
 
@@ -42,9 +41,6 @@ func (p *Pool) InFlight() *InFlight {
 	return &p.inFlight
 }
 
-// logger is where the pool's lines are written: the Postgres layer's log (pg.Pool.Logger), which
-// carries its refusals and Transact's lines about a commit, and the due read's line about a backstop
-// it does not fire (DuePodBackstops).
 func (p *Pool) logger() *slog.Logger {
 	return p.pg.Logger()
 }

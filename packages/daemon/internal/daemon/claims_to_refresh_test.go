@@ -28,11 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
-// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
-// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
-// else of the source matters to the count, and the rest is what stranded_test.go's bare source
-// holds.
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -50,7 +45,6 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	}
 }
 
-// refreshCountState is the state refreshCountSource answers through a snapshot of its own.
 func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *source) api.State {
 	t.Helper()
 	ctx := context.Background()
@@ -149,8 +143,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		t.Fatalf("claimsToRefresh = %d, want %d: the claims the lane's own pass would post", got, want)
 	}
 
-	// Every claim relaunched onto this daemon's plugin: the lane has nothing left, and the count
-	// says so rather than going quiet.
 	for _, c := range run.claims {
 		c.PluginContract = api.DaemonAPIVersion()
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -213,8 +205,6 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	}
 }
 
-// putPlanRole records version 1 of the plan of issue, at its generation 1, as defining role and
-// no task: what a plan read of the role finds (record.Store.PlanRoleOf).
 func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRole) {
 	t.Helper()
 	ctx := context.Background()
@@ -267,7 +257,6 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 		_, _, err := view.State(ctx, tx)
 		return err
 	})
-	// 42P01 is undefined_table, the server's own error for the renamed table.
 	var failed *pgconn.PgError
 	if !errors.As(err, &failed) || failed.Code != "42P01" {
 		t.Fatalf("State = %v, want the plan read's own error, undefined_table (42P01)", err)

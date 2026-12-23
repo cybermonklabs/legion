@@ -69,17 +69,12 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 	const child = "LEGION-209"
 	eight := retroOpened.Add(-time.Hour)
 	earlierOwn := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 41}
-	// link links pull request link of LEGION-209 beside the ones it links already, ten minutes into
-	// its run.
 	link := func(t *testing.T, r *retroRig, links ...intake.PullRequestLink) {
 		t.Helper()
 		r.at(10 * time.Minute)
 		r.seq = issueRecord(t, r.pool, child).LastDispatchSeq + 1
 		mustSpend(t, "the links of "+child, r.apply("linked-"+child, linkEvent(t, r.pool, child, "LEGION-208", r.seq, links...)))
 	}
-	// nothingRecorded reports a failure unless the record holds no row of link's pull request after
-	// the read after, and the link is marked read with nothing recorded; the row goes on, so a
-	// failure here shows what a reader of the run meets after it too.
 	nothingRecorded := func(t *testing.T, r *retroRig, link intake.PullRequestLink, after string) {
 		t.Helper()
 		if pr := storedPullRequest(t, r.pool, link.Repo, link.Number); pr != nil {
@@ -92,7 +87,6 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 			t.Errorf("after %s the links of %s are %+v, want %s#%d marked read with nothing recorded", after, child, links, link.Repo, link.Number)
 		}
 	}
-	// readEarlierOwn links #41 and reads it merged at 08:00 on legion/LEGION-209.
 	readEarlierOwn := func(t *testing.T, r *retroRig) {
 		t.Helper()
 		link(t, r, earlierOwn)
@@ -101,7 +95,6 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 		mustSpend(t, "the read of #41", r.apply("read-41", read))
 		nothingRecorded(t, r, earlierOwn, "the read of #41")
 	}
-	// recordedMerged fails unless the record holds link's pull request merged after the read after.
 	recordedMerged := func(t *testing.T, r *retroRig, link intake.PullRequestLink, after string) {
 		t.Helper()
 		pr := storedPullRequest(t, r.pool, link.Repo, link.Number)
@@ -113,8 +106,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// unstarted seeds LEGION-209 admitted with no pull request and starts no run of it.
+		name      string
 		unstarted bool
 		drive     func(t *testing.T, r *retroRig)
 	}{
@@ -243,9 +235,6 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 			mustSpend(t, "the read of acme/deploy#7003", r.apply("read-7003", read))
 			recordedMerged(t, r, after, "the read of acme/deploy#7003, last changed at 09:30, which nothing places before the run")
 		}},
-		// LEGION-209 stands admitted, its run not started, with no pull request recorded: the read of
-		// the link of its own #43 on legion/LEGION-209, merged at 08:00, records the merge, and a
-		// person's done opens its check, as main's rule has it for a run with no start.
 		{name: "control: a run with no start counts its own merge", unstarted: true, drive: func(t *testing.T, r *retroRig) {
 			own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
 			link(t, r, own)
@@ -276,8 +265,6 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 	}
 }
 
-// noMergeTold fails unless key's architect was told of no merge of the pull request name
-// (`pr-merged`).
 func noMergeTold(t *testing.T, r *retroRig, key, name string) {
 	t.Helper()
 	for _, notice := range noticesOf(t, r.pool, key, "pr-merged") {

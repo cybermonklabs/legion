@@ -116,7 +116,6 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		code   string
 	}{
 		{http.StatusRequestTimeout, strconv.Itoa(http.StatusRequestTimeout)},
-		// Client-go assigns InternalError to a generic proxy reply of 500 or above.
 		{http.StatusHTTPVersionNotSupported, "InternalError"},
 	} {
 		cause := apierrors.NewGenericServerResponse(row.status, http.MethodPatch, resource, "s", "<html>proxy error</html>", 0, true)
@@ -142,7 +141,6 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 			checkFault(t, &got, fault.KubernetesBoundary, op, fault.Permanent, row.code, row.err)
 		}
 	}
-	// Keep apierrors' HTTP-code fallback, but never override a recognized reason.
 	for _, row := range []struct {
 		reason metav1.StatusReason
 		class  fault.Class

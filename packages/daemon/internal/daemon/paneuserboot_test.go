@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// standInPaneUser is cfg with account named as its pane user (runtime.tmux.pane_user), as an
-// operator names one, and the steps a boot and `legion config check` ask this host about that
-// user through (paneUserHost), each standing in for what this pod cannot give: a lookup that
-// finds account by that name, a sudo an operator's rule admits, which nothing a row runs
-// reaches, a daemon that is a member of the account's group, and the pane user built whole
-// (paneuser.NewDeployment) over host, which stands in for the helper, with no probe run through
-// it. Every other step of the boot reads the pane user from the configuration, as it does in
-// production. cfg's own runtime.tmux block is left as it was, so a row may boot cfg again with
-// no pane user.
 func standInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch) (config.Config, *paneUserHost) {
 	block := config.Tmux{}
 	if cfg.Runtime.Tmux != nil {
@@ -83,8 +74,6 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// The account stands for the operator's pane user. Its group is this process's own, since a
-	// process may give a file away only to a group it is itself in, and this pod has one user.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})

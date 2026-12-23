@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// implementerToken is the implementer of the rig's tree root issue: a role of the architect's own
-// issue pod.
 var implementerToken = claim.Token("legion-legion-legion-208-implementer")
 
-// endOf reads observations until the first that ends loc's process, a Gone or NotRecordedProcess
-// of its claim, skipping every other, each read bounded as next bounds it.
 func endOf(t *testing.T, observations <-chan runtime.Observation, loc runtime.Locator) runtime.Observation {
 	t.Helper()
 	for range 20 {
@@ -67,7 +63,6 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		return architectConnected && architectState.Child != nil && implementerConnected && implementerState.Child != nil
 	})
 	machine, _, _ := restoredSandboxMachine(t, g, architect, before.Claim())
-	// The architect is re-adopted at its recorded locator; the unfinished launch recorded none.
 	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: rootToken, Locator: &architectLoc}, {Claim: implementerToken}}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +86,6 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		t.Fatalf("the implementer's launch replaced the drifted pod %s, which its update round replaces", architectLoc.Sandbox.PodUID)
 	}
 
-	// The round is over: the pod is ended, and with it the architect's process.
 	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -446,7 +440,6 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 		withoutController(), withLaggingSandboxInformer(2*time.Second))
 	want := runtime.PodEnd("Evicted", evictedMessage)
 
-	// The launch's suspension, as the API server holds it: the record of the ended pod's end.
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 	if err != nil {
 		t.Fatal(err)
@@ -456,7 +449,6 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, recording, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	// The pod that replaced it, which the pod store, undelayed, shows first.
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		t.Fatal(err)
 	}

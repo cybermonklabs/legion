@@ -51,15 +51,11 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the place of task a of %s: %v", root, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
-	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 3})
 	newLiveClaim(t, h, root, claim.RoleArchitect)
 	seedEntry(t, h, root, claim.RoleTester, 1)
-	// The tester's run of step 3 under version 2, which stores the tester as its role, ended when
-	// version 3 took that step off the line: the run its late fail is of (record.Store.RunOfClaim).
 	ranStep(t, h, root, "a", 3, freshSessionToken(t, root, claim.RoleTester), false)
 	give(3, "implementer", "reviewer")
 	tester := newLiveClaim(t, h, root, claim.RoleTester)

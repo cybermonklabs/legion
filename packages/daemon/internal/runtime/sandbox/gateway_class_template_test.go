@@ -237,20 +237,14 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 			t.Fatalf("controller Spawn with unset boot id created Sandbox %s with seq %q, want none", s.Name, s.Spec.PodTemplate.Metadata.Annotations[gatewayClassSeqAnnotation])
 		}
 
-		// When a Suspended controller Sandbox already exists, a launch with boot id unset must also
-		// fail before patching its pod template with counter 0.
 		g.r.gatewayClassBoot.Store(7)
 		loc := g.spawn(controllerSpec(t))
 		if err := g.r.Release(g.ctx, runtime.Known{Claim: controllerToken, Locator: &loc}); err != nil {
 			t.Fatal(err)
 		}
-		// The rig has no garbage collector. Finish the foreground delete's removal of the old
-		// pod before recreating the Sandbox: a pod owned by the old UID at this name prevents
-		// the controller from acknowledging the new Sandbox's suspension.
 		if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
 			t.Fatalf("collect the released controller's pod: %v", err)
 		}
-		// Seed a fresh Suspended controller Sandbox at counter 7, then clear boot id and try again.
 		g.r.gatewayClassBoot.Store(7)
 		l := launchOf(t, g.r, controllerSpec(t))
 		created, err := g.r.createSandbox(g.ctx, l)
@@ -390,7 +384,6 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 			t.Errorf("IssuePodDrift after removing mark = (%v, %v), want no drift", drifted, err)
 		}
 
-		// Removing the counter annotation too (rule (b) cleanup) is equally no drift.
 		patchTemplateMark(t, g, name,
 			jsonPatchOp{Op: "remove", Path: "/spec/podTemplate/metadata/annotations/" + labelPatchEscape.Replace(gatewayClassSeqAnnotation)},
 		)
@@ -428,8 +421,6 @@ func TestAMarkWrittenOverARunningPodLeavesItsObservationAsItWas(t *testing.T) {
 			}
 			beforeGen := before.Generation
 
-			// Record a Ready condition at the Sandbox's current generation, as the Agent Sandbox
-			// controller leaves on a running Sandbox before a template patch.
 			readyCond := []any{map[string]any{
 				"type":               conditionReady,
 				"status":             string(metav1.ConditionTrue),
@@ -462,9 +453,6 @@ func TestAMarkWrittenOverARunningPodLeavesItsObservationAsItWas(t *testing.T) {
 				t.Fatalf("Observe before mark patch = %+v, want Alive at %+v", beforeObs, loc)
 			}
 
-			// Patch only the gateway-class mark and counter on the Sandbox's pod template;
-			// generationTracker bumps metadata.generation while status.conditions still holds
-			// observedGeneration == beforeGen.
 			markOps := []jsonPatchOp{
 				{Op: "add", Path: "/spec/podTemplate/metadata/labels/" + labelPatchEscape.Replace(labelGatewayClass), Value: gatewayClassHigh},
 				{Op: "add", Path: "/spec/podTemplate/metadata/annotations/" + labelPatchEscape.Replace(gatewayClassSeqAnnotation), Value: "99"},

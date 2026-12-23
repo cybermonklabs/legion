@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The move back, the retry and the lost worker, each on a state of the copy's witnesses (Proofs.lean's
-// Witness.at_: task a on the line planner, implementer, tester, reviewer, retro, merger), matched to
-// the engine test whose behaviour it keeps, with the engine's words. The copy's S6Cases.lean states
-// the same cases.
-
 func s6Line() []LineStep {
 	return []LineStep{
 		{Phase: Planning, Role: Planner, Claim: "p"},
@@ -28,8 +23,6 @@ func s6Run(place int64, role, claim string, entry int64) Run {
 	return Run{Task: "a", Place: place, Role: role, Claim: claim, Entry: entry, Given: true}
 }
 
-// s6At is task a running at place, each step before it and its own entered once; its pull request
-// open at h2, GitHub's merge state of it clean.
 func s6At(place int64) State {
 	runs := []Run{s6Run(1, Planner, "p", 1), s6Run(2, Implementer, "i", 1), s6Run(3, Tester, "t", 1), s6Run(4, Reviewer, "v", 1),
 		s6Run(5, Implementer, "i", 2), s6Run(6, Merger, "m", 1)}
@@ -156,20 +149,15 @@ func TestStepBackwardRefusals(t *testing.T) {
 		code string
 		word string
 	}{
-		// backward_entry_test.go's TestAMoveBackOfAnEntryRaisedSinceMovesNothing.
 		{"an entry behind the one the phase stands on", reentered, testerBack(), "BACKWARD_REFUSED", backwardStaleWords("L-7", Tester, Testing, 2, 1)},
-		// accepting_test.go's TestAPlannersBackwardMoveFromAcceptingIsRefused.
 		{"a role that does not run the step", s6At(3), reviewer, "BACKWARD_REFUSED",
 			backwardNotTheRoleWords(Testing, "L-7", "the tester's", Reviewer, Implementing)},
-		// engine_test.go's TestABackwardMoveNoRowServesIsRefused.
 		{"no earlier place runs as the phase named", s6At(3), toReviewing, "BACKWARD_REFUSED",
 			backwardUnservedWords(Testing, Reviewing, Tester, "L-7")},
-		// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo.
 		{"returnTo names a step of another phase", s6At(3), wrongPhase, "BACKWARD_REFUSED",
 			backwardReturnPhaseWords(1, 1, Planner, "a", Planning, Implementing)},
 		{"returnTo names a step not before the one that moves back", s6At(3), notBefore, "BACKWARD_REFUSED",
 			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
-		// awaiting_children_test.go: the architect's move back is fenced on the generation its route read.
 		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
 			backwardStaleGenerationWords("L-7", 2, 3)},
 	} {
@@ -215,10 +203,6 @@ func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 	}
 }
 
-// ownerLine is the steps of deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo,
-// `implementer checker linter acceptance:owner`, each role the deployment defines a step that runs
-// as step, with the checker's step keyed k where keyed: `implementer checker:k linter
-// acceptance:owner` (the copy's S6Cases.ownerLine).
 func ownerLine(keyed bool) []LineStep {
 	checker := LineStep{Phase: StepPhase, Role: "checker", Claim: "c"}
 	if keyed {
@@ -232,7 +216,6 @@ func ownerLine(keyed bool) []LineStep {
 	}
 }
 
-// ownerAt is task a of ownerLine(keyed) running at place, its owner's acceptance at place 4.
 func ownerAt(keyed bool, place int64) State {
 	s := s6At(4)
 	s.Tasks, s.Runs = []Task{{ID: "a", Line: ownerLine(keyed), At: place, State: TaskRunning}}, nil
@@ -390,9 +373,7 @@ func TestStepRetryRefusals(t *testing.T) {
 		r    Retry
 		code string
 	}{
-		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
 		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
-		// hold_test.go's TestARetryInALingeringTreeKeepsTheHoldAndItsReason.
 		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -430,8 +411,6 @@ func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *te
 	}
 }
 
-// heldA is task a holding its implementer start for its busy agent: the start the engine hands the
-// core, on a claim another task's step runs under (the copy's StartHandedOff.busy_waits).
 func heldA(t *testing.T) State {
 	t.Helper()
 	busy := s6At(2)

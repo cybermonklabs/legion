@@ -119,8 +119,6 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 	}
 
 	t.Run("a listener it cannot reach", func(t *testing.T) {
-		// A port the test holds and nothing listens on: a closed server's port is any process's
-		// to take, and one that takes it answers the lookup.
 		refused := "http://" + testport.Refused(t)
 		_, _, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
 		var lookup *RoleLookupRefused

@@ -50,14 +50,9 @@ import (
 // Limits are the composed step's allowances and the work limit of each core.Bound. The proofs hold
 // for every value; DefaultLimits holds the proposed ones.
 type Limits struct {
-	// Runner (r) bounds the time from an event's runner time to its commit and the acceptance of its
-	// effects.
-	Runner core.Time
-	// Turn (n) bounds the time from a send to a running session to a turn that carries it.
-	Turn core.Time
-	// Start (s) is the start limit; the budget gives the owner's start s/2 of it.
-	Start core.Time
-	// WorkStart and WorkDeliver are the work limits of core.StartBound and core.DeliverBound.
+	Runner      core.Time
+	Turn        core.Time
+	Start       core.Time
 	WorkStart   core.Time
 	WorkDeliver core.Time
 }
@@ -97,7 +92,6 @@ type ID struct {
 	Episode int64
 }
 
-// withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
 func withdrawing(by core.Withdrawal) bool {
 	switch by {
 	case core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
@@ -270,7 +264,6 @@ func (st *stepping) emit(e TableEffect) {
 	st.effects = append(st.effects, e)
 }
 
-// find is the index of the first entry of id, -1 where none is.
 func (st *stepping) find(id ID) int {
 	for i, e := range st.t.Entries {
 		if e.ID == id {
@@ -286,7 +279,6 @@ func (st *stepping) put(i int, e Entry) {
 	st.t.Entries = entries
 }
 
-// above says whether id's episode is above the Highest of its kind and subject, or none was opened.
 func (st *stepping) above(id ID) bool {
 	for _, h := range st.t.Highest {
 		if h.Kind == id.Kind && h.Subject == id.Subject {
@@ -337,8 +329,6 @@ func (st *stepping) open(l Limits, at core.Time, o core.Open) {
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointOutage, At: e.OutagePoint})
 }
 
-// end applies a Close, or a Moot by a withdrawing event, of id: it prunes id's entry; with none, the
-// event is late at or below id's Highest and refused above it.
 func (st *stepping) end(id ID) {
 	switch {
 	case st.find(id) >= 0:
@@ -348,7 +338,6 @@ func (st *stepping) end(id ID) {
 	}
 }
 
-// prune removes id's entries; where that leaves no entry in the open outage item, the item ends.
 func (st *stepping) prune(id ID) {
 	entries := slices.DeleteFunc(slices.Clone(st.t.Entries), func(e Entry) bool { return e.ID == id })
 	if len(entries) == 0 {
@@ -379,7 +368,6 @@ func (st *stepping) point(at core.Time, id ID, p Point) {
 		st.emit(TableEffect{Kind: IssueAlert, Ref: id})
 	case p == PointOutage && at >= e.OutagePoint && e.Outage == 0:
 		if st.t.Outage == 0 {
-			// 0 names no item, also once the count passes the last int64.
 			st.t.LastOutage++
 			if st.t.LastOutage == 0 {
 				st.t.LastOutage = 1

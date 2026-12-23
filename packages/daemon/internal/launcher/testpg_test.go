@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stubTestPG puts a `legion-testpg` on PATH that appends one line per call — the subcommand, the
-// DSN it was given, the directory it was told, the log it was told, and `present` or `absent` for
-// whether that log was a file when it ran — to a file, and answers the exit code the file `exit`
-// holds. It answers what the worker image's script answers, so the launcher's side is what the
-// test reads.
 func stubTestPG(t *testing.T) (calls string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -36,11 +31,6 @@ func stubTestPG(t *testing.T) (calls string) {
 	return calls
 }
 
-// toldTestPG starts generation with env as its start command's own Env, answers what
-// TestPGVariable and TestPGLogVariable held in the child's environment, in that order and joined
-// by "|", and stops the generation. A variable the child did not hold answers "unset": the shell's
-// `${name-unset}` answers the value for a name set to anything, including the empty string, and
-// "unset" only for a name its environment does not hold.
 func (g *rig) toldTestPG(generation uint64, env []string) string {
 	g.t.Helper()
 	return g.told(generation, "${"+TestPGVariable+"-unset}|${"+TestPGLogVariable+"-unset}", env, "")
@@ -59,13 +49,9 @@ func (g *rig) toldTestPG(generation uint64, env []string) string {
 // serves none tells its generation of no log.
 func TestEveryGenerationIsToldTheDSNItsOwnLauncherServes(t *testing.T) {
 	t.Parallel()
-	// What a daemon of another build sends: the database every image's server serves. No daemon
-	// sends the log's path; a value a start command carried all the same is replaced by this
-	// launcher's own, or dropped, as the DSN is.
 	const fromTheDaemon = "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable"
 	const fromElsewhere = "/somewhere/else.log"
 	carried := []string{TestPGVariable + "=" + fromTheDaemon, TestPGLogVariable + "=" + fromElsewhere}
-	// The DSN this launcher serves and the path role-init binds the server's log at.
 	want := TestPGDSN + "|" + filepath.Join(roleFixedRoot, RoleTestPGLog)
 	serving := newSessionRig(t, Config{TestPostgres: true})
 	if got := serving.toldTestPG(1, carried); got != want {
@@ -98,8 +84,6 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 	rolesDir := t.TempDir()
 	var log bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
-	// The ticker goroutine is waited for before the cleanup above restores the interval, so no
-	// read of it outlives this test.
 	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: &log, stderr: &log}, &pidGuard{})
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "serveTestPG's loop to return", done) })
 	first, err := os.ReadFile(calls)
@@ -110,8 +94,6 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 	if string(first) != want {
 		t.Errorf("the first call is %q, want %q", first, want)
 	}
-	// The second call comes on the ticker, every 20 ms; how soon it comes is not the claim, so the
-	// wait is for it under the test's hang guard.
 	var again []byte
 	if !testwait.Holds(waitBound(t), 5*time.Millisecond, func() bool {
 		var err error
@@ -158,7 +140,6 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 	if kept, err := os.ReadFile(testPGLog(rolesDir)); err != nil || string(kept) != earlier {
 		t.Errorf("the log the launcher found holds %q (%v), want it kept as %q", kept, err, earlier)
 	}
-	// A roles directory that is a file: nothing can be made under it.
 	blocked := filepath.Join(t.TempDir(), "roles")
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -187,9 +168,6 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 	}
 	testPGInterval = time.Hour
 	t.Cleanup(func() { testPGInterval = 15 * time.Second })
-	// The log is read here while the script's output is still being copied into it: cmd.Wait
-	// returns at WaitDelay with that copy goroutine still running, so the buffer the roleLog
-	// writes through must be one that holds its own lock against this read.
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})

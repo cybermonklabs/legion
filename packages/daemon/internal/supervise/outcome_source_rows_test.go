@@ -45,8 +45,6 @@ func TestOutcomeSourceFindsEachPlantedShape(t *testing.T) {
 				}
 				return
 			}
-			// One match in the planted file passes the row, so the busy words are looked for only
-			// where no match of a refusal's words is there.
 			found := pkg.refusalMatches(t)
 			at := slices.IndexFunc(found, planted)
 			if at < 0 {
@@ -62,13 +60,8 @@ func TestOutcomeSourceFindsEachPlantedShape(t *testing.T) {
 	}
 }
 
-// plantedFile is the file plantShape writes a row's shape to.
 const plantedFile = "planted.go"
 
-// copyOutcomeSources copies the non-test source of each package the source test reads
-// (outcomePaths), as this build compiles it, into a directory of the test's own, and answers each
-// copy's directory by import path. It copies each package once for all the rows, which run one
-// after another, each planting its shape in its package's copy (plantShape).
 func copyOutcomeSources(t *testing.T) map[string]string {
 	t.Helper()
 	copies := map[string]string{}
@@ -92,10 +85,6 @@ func copyOutcomeSources(t *testing.T) map[string]string {
 	return copies
 }
 
-// plantShape writes source as plantedFile into dir, the copy of the package at path
-// (copyOutcomeSources), over the shape the row before it planted there, and type-checks the copy
-// as that package (checkOutcomeSource), so the analysis reads the package as it would read it
-// with the shape written into it, and no other row's.
 func plantShape(t *testing.T, fileset *gotoken.FileSet, imports types.Importer, path, dir, source string) *goSource {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, plantedFile), []byte(source), 0o600); err != nil {
@@ -104,27 +93,9 @@ func plantShape(t *testing.T, fileset *gotoken.FileSet, imports types.Importer, 
 	return checkOutcomeSource(t, fileset, imports, path, dir)
 }
 
-// plantedShapes is each shape the negative control of c-the-outcome-is-not-a-string names, one per
-// row: a match of a refusal's text by a matcher of each of strings, bytes, slices, maps and
-// regexp; by ==, !=, each ordered comparison, a switch case and a map key; a match of a constant
-// holding the busy words; a match of a variable that ranges over a list or a map of the texts; a
-// match of a struct field the text is written into in the same function, by a literal, its
-// address, a positional literal or an assignment; a match of the result of LastRefusal(); and a
-// match of err.Error() where err is a prompt send's answer. The matchers of cmp, path,
-// path/filepath, fmt and sort follow, then a match of a text compared through a pointer to it; a
-// prompt send's err.Error() in the stream, through its call and its Prompt, and in the runtime; a
-// turn outcome's Message and its report's, which hold what LastRefusal returns; a conversion of
-// the text to a type whose underlying type is string — runtime.Outcome or a package's own —
-// compared by ==, as a map key, by a switch and by slices.Contains, and through a variable given
-// it; a package-level string written in one function and compared in another; and a clean row
-// for each of the four packages. The analysis finds each shape by one route alone — its source,
-// the range, the field, the pointer, the conversion or the package's variable it passes through,
-// if any, and its matcher, or the busy words its constant holds — so taking any of those out of
-// the analysis fails that row.
 var plantedShapes = []struct {
 	name, path, source string
-	// clean is a row of reads the analysis lets pass, which must report nothing.
-	clean bool
+	clean              bool
 }{
 	{name: "strings.HasPrefix of RefusalReason in runtime", path: runtimePath, source: `package runtime
 

@@ -28,7 +28,6 @@ const (
 	SystemPromptArmsVariable = "LEGION_SYSTEM_PROMPT_ARMS_FILE"
 )
 
-// A trial arm is prepared by the authenticated Oh My Pi extension, not loaded at boot.
 type promptArm struct {
 	Experiment string `json:"experiment"`
 	Arm        string `json:"arm"`

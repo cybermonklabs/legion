@@ -13,7 +13,7 @@ import "testing"
 // fails here.
 func TestKeptPlacesReturnBeforeLaterJoinsAndMoveEstimates(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	var kept []KeptPlace
 	for range 3 {
 		position, waiting := p.Join(First).Keep()
@@ -22,7 +22,6 @@ func TestKeptPlacesReturnBeforeLaterJoinsAndMoveEstimates(t *testing.T) {
 		}
 		kept = append(kept, position)
 	}
-	// The turn the first kept place reserved comes with no place waiting, and the bucket refills.
 	clock.advance(2 * interval)
 	if _, out := p.Join(Second).Let(); !out {
 		t.Fatal("the place joined after the bucket refilled waits, want it let out at once")
@@ -74,7 +73,7 @@ func TestALetOutReturnedPlaceSpendsItsKeptPosition(t *testing.T) {
 		t.Fatal("the zero KeptPlace holds a position")
 	}
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(First).Keep()
 	if !waiting || kept.IsZero() {
 		t.Fatal("a waiting place could not be kept")
@@ -120,7 +119,7 @@ func TestALetOutReturnedPlaceSpendsItsKeptPosition(t *testing.T) {
 // The negative control is both returns waiting: the earlier one then estimates and takes a turn.
 func TestRejoiningAKeptPositionGivesUpItsEarlierWaitingPlace(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(Second).Keep()
 	if !waiting {
 		t.Fatal("a waiting place could not be kept")
@@ -162,7 +161,7 @@ func TestRejoiningAKeptPositionGivesUpItsEarlierWaitingPlace(t *testing.T) {
 // The negative control is Rejoin putting the kept First position in the requested Second queue.
 func TestAKeptFirstPositionReturnsToFirstWhenRejoiningSecond(t *testing.T) {
 	p, clock := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst.
+	p.Join(Second)
 	kept, waiting := p.Join(First).Keep()
 	if !waiting {
 		t.Fatal("a waiting place could not be kept")

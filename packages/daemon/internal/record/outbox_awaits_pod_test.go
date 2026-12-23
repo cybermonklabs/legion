@@ -12,16 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// podWaitIssue is the issue these tests queue their starts on, and podWaitText the last error the
-// outbox writes for its checker's start that waits for the issue's pod (the outbox's
-// roleWaitsForItsPod): the text people read, which no reader decides on.
 const (
 	podWaitIssue = "LEGION-208"
 	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the deployment defined checker"
 )
 
-// podWaitStart is a phase start of role on podWaitIssue carrying task, due at nextAt, as
-// workflow.StartOrOwe writes one.
 func podWaitStart(t *testing.T, role claim.Role, task string, nextAt time.Time) OutboxRow {
 	t.Helper()
 	row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: role, Phase: phase.Implementing,
@@ -32,9 +27,6 @@ func podWaitStart(t *testing.T, role claim.Role, task string, nextAt time.Time) 
 	return row
 }
 
-// triedOnce leases row id at at and returns it to the outbox through RetryOutbox, due again at at,
-// with lastErr as its last error and awaitsPodAt as the moment of a wait for the pod (nil for a
-// try that ended another way), as the outbox's retry does.
 func triedOnce(t *testing.T, records *Postgres, tx pgx.Tx, id int64, at time.Time, lastErr string, awaitsPodAt *time.Time) {
 	t.Helper()
 	leased, ok, err := records.ClaimRow(context.Background(), tx, id, at, time.Minute)
@@ -45,7 +37,6 @@ func triedOnce(t *testing.T, records *Postgres, tx pgx.Tx, id int64, at time.Tim
 	must(t, records.RetryOutbox(context.Background(), tx, id, leased.LeaseToken, at, lastErr, awaitsPodAt))
 }
 
-// awaitsPodSince is row id's awaits_pod_since, nil where it is null.
 func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 	t.Helper()
 	var since *time.Time
@@ -55,8 +46,6 @@ func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 	return since
 }
 
-// queueWaitingChecker queues the checker's start on podWaitIssue and tries it once, the try
-// ending in a wait for the pod at at, and returns its row.
 func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -196,8 +185,6 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		seeded := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
-		// The current implementer run belongs to the second agent; queued unnamed starts still
-		// act on the role's own claim, independently of that run.
 		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
 		must(t, err)
 		current, found := runOfRole(open, seeded.Key, claim.RoleImplementer)

@@ -53,13 +53,6 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxLifecycle, id, lifecycleKindNames); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
-	// A catch-up's claim takes an advisory lock of its own, keyed by its issue, which DropCatchUps
-	// takes too: that drop reads the claims (lease tokens) of the issue's catch-ups in a subquery
-	// over other rows, which the same recheck does not cover, so a claim committing beside it would
-	// be unseen and its row deleted under it. Under the lock a claim either commits before the drop
-	// takes it, and the drop's delete, a statement of its own, sees the claim, or it waits for the
-	// drop and finds the row gone when the drop deleted it. A row of another kind, a notice that is
-	// no catch-up, and a row finished and gone each select nothing and lock nothing.
 	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
@@ -113,41 +106,15 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return tag.RowsAffected() > 0, nil
 }
 
-// queuedAgainMark is what an enqueue writes after the lease token of a row a lane holds when it
-// queues that row again (queueAgainLeaseSQL: EnqueueDesignGates, and store.EnqueueRoleHolders,
-// which writes the same mark): the row then says both which run holds it and that what the row
-// stands for changed after that run read it. The lease is still that run's: its renewal, its
-// retry and the read of its lease match the marked token as they match its own (heldUnder), so no
-// other lane claims the row while the run is on. Only its finish reads the mark: the run sent what
-// it read before the change, so the finish frees the row to run again at once rather than delete
-// it (finishLease), and the lane's next list runs it with what the change made. A retry clears the
-// mark with the lease, and the row's next run, after its backoff, reads what the change made too.
-// A token a claim mints is hex (leaseToken), so no fresh lease ends with the mark, and a run whose
-// lease lapsed and which another lane has claimed since matches neither that lane's token nor its
-// mark.
 const queuedAgainMark = "+queued-again"
 
-// queueAgainLeaseSQL is the lease_token an upsert writes over the row it queues again: an
-// unleased row stays unleased, and a leased one keeps its run's token with queuedAgainMark after
-// it, once, however many times the row is queued again while that run holds it.
 const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%` + queuedAgainMark + `'
 			then outbox.lease_token else outbox.lease_token || '` + queuedAgainMark + `' end`
 
-// heldUnder is the SQL test that the row's lease is the one the text parameter p names: the token
-// as the run's claim minted it, or as an enqueue marked it queued again (queuedAgainMark).
 func heldUnder(p string) string {
 	return "(lease_token = " + p + "::text or lease_token = " + p + "::text || '" + queuedAgainMark + "')"
 }
 
-// finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
-// it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
-// the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
-// after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
-// at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
-// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
-// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
-// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {

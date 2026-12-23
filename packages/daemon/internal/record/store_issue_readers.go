@@ -127,7 +127,6 @@ func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) 
 	return issues, nil
 }
 
-// queryIssues is every issue record query selects with args, in its order.
 func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Issue, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -198,8 +197,6 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
-// run stores. Either identity column missing means no pull request, as in scanRun.
 type handedOffRow struct {
 	HandedOff
 	prRepo   *string
@@ -235,8 +232,6 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		// Only step places reach this read, so the task's retro/merge policy cannot change its
-		// standing here. Use the same task-standing rule as the workflow and completion route.
 		steps := make([]plan.Step, len(roles))
 		for i, role := range roles {
 			steps[i] = plan.Step{Role: role, Key: keys[i]}
@@ -284,7 +279,6 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	return handedOff, nil
 }
 
-// scanThen is row with after scanned from the columns that follow the ones a Scan names.
 type scanThen struct {
 	row   scanner
 	after []any

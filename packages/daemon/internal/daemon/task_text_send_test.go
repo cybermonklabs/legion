@@ -50,8 +50,6 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	clock := time.Now()
 
-	// The task b's step was composed with: the daemon's lines of the step, then the owner's text of
-	// b inside a fence after the label ` Task text: `, the part of a task the send rewrites.
 	held := "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: the text of the task's block, " +
 		"which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
 	if !workflow.HoldsTaskText(held) {
@@ -74,9 +72,6 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		// b's implementer's step runs: the run the seed opened on the default plan ends, as a start
-		// settles the run before it, and the start of b's step raises the entry on the run it opens,
-		// with the task its step was composed with (record.RunStart.Entry, workflow's enter).
 		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return err

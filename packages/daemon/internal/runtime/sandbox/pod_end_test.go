@@ -1,10 +1,5 @@
 package sandbox
 
-// What the pod's own reason for its end becomes on the observation the supervisor reads
-// (runtime.Observation.PodEnd): an eviction for ephemeral storage is written on the pod and
-// nowhere else, so it is read on both branches of Runtime.ended — the one where the resolved
-// container has a terminated state and the one where it has none (INFRA-2009).
-
 import (
 	"fmt"
 	"strings"
@@ -17,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// evictedMessage is what the kubelet writes on a pod it evicts for the node's disk, as a real
-// eviction carries it.
 const evictedMessage = "The node was low on resource: ephemeral-storage. Threshold quantity: 10Gi, available: 4Gi. Container roles was using 48Gi, which exceeds its request of 0."
 
 // A pod the kubelet evicts carries its reason and its message on the pod, never on the container:
@@ -43,14 +36,10 @@ func TestAnEvictedPodsReasonReachesTheObservationOnBothBranches(t *testing.T) {
 		status corev1.PodStatus
 	}{
 		{
-			// The branch that already read the pod: nothing of the container terminated, so the
-			// end the detail has is the pod's own.
 			name:   "the pod was evicted and its container reports no terminated state",
 			status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", Message: evictedMessage},
 		},
 		{
-			// The branch that did not: the kubelet ended the container as well, and the
-			// eviction was lost behind it.
 			name: "the pod was evicted and its container terminated too",
 			status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", Message: evictedMessage,
 				ContainerStatuses: []corev1.ContainerStatus{endedContainer(runtime.IssuePodContainer,
@@ -112,8 +101,7 @@ func TestThePodEndIsBoundedAndEmptyWithoutAReason(t *testing.T) {
 func TestAURLAcrossThePodEndsBoundLeavesNoUserNameOrQuery(t *testing.T) {
 	t.Parallel()
 	for n, tc := range []struct {
-		name string
-		// after is the part of the URL the bound falls just after.
+		name  string
 		after string
 	}{
 		{"inside its user name", "https://planted-user"},
@@ -122,8 +110,6 @@ func TestAURLAcrossThePodEndsBoundLeavesNoUserNameOrQuery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			url := fmt.Sprintf("https://planted-user-%d@example.com/path?token=planted-query-token-%d", n+1, n+1)
 			const reason = "Evicted"
-			// A cut before the rule keeps PodEndRunes-1 runes: the URL starts where the last of
-			// them are its own runes up to the end of after.
 			start := runtime.PodEndRunes - 1 - (strings.Index(url, tc.after) + len(tc.after))
 			message := strings.Repeat("w", start-len(reason+": ")-1) + " " + url + " " + strings.Repeat("z", runtime.PodEndRunes)
 			if joined := reason + ": " + message; !strings.HasSuffix(joined[:runtime.PodEndRunes-1], tc.after) {

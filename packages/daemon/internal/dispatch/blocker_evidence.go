@@ -11,10 +11,9 @@ import (
 
 // BlockerEvidence is Dispatch's issue snapshot and the records that can end a wait on it.
 type BlockerEvidence struct {
-	Issue      Issue       `json:"-"`
-	CreatedAt  time.Time   `json:"created_at"`
-	ReopenedAt []time.Time `json:"reopened_at"`
-	// Without a current state observation, a step start cannot rule out a newer generation.
+	Issue               Issue               `json:"-"`
+	CreatedAt           time.Time           `json:"created_at"`
+	ReopenedAt          []time.Time         `json:"reopened_at"`
 	GenerationObserved  bool                `json:"generation_observed"`
 	GenerationClearedAt time.Time           `json:"generation_cleared_at"`
 	Generations         []BlockerGeneration `json:"generations"`

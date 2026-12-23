@@ -79,8 +79,6 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 			t.Fatalf("apply %s = %+v, %v", id, result, err)
 		}
 	}
-	// A result requests the bound assessment only for a production-look check of the newest read.
-	// That read is the preceding generation's, so it cannot end the change.
 	apply("preceding-generation-read", intake.CloseChecksRead{Issue: issue.Key, Generation: 3, ReadAt: since.Add(time.Minute),
 		Answer: &record.CheckReadAnswer{Results: board.results}})
 	now = now.Add(time.Minute)
@@ -209,9 +207,6 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				blocks: map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"},
 					Text: "The service answers after the merge."}}},
 			}
-			// A check that names another merge than the recorded one makes the executor ask GitHub
-			// whether that merge holds the recorded one (readMergeAncestry); diverged says it does
-			// not, so the read counts for no merge.
 			comparison := "/repos/" + merge.Repo + "/compare/" + merge.SHA + "..." + anotherMerge
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != comparison {

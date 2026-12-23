@@ -31,9 +31,7 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 	const bound, writes = 6 * time.Second, 67
 	for _, row := range []struct {
 		name string
-		// proc makes the /proc the watch reads, for the quiet process pid.
 		proc func(t *testing.T, pid int) string
-		// held is whether the foreign pack must hold the read past its bound.
 		held bool
 	}{
 		{"/proc read", func(t *testing.T, _ int) string {
@@ -175,11 +173,6 @@ func TestAPackGoneWhileAProcessCannotBeReadCountsOnlyWhileItCannot(t *testing.T)
 	}
 }
 
-// packWriter starts a process, in a process group of its own, that holds the file at path open,
-// writes 1 KiB to it every 300 ms, writes times, then closes it, and where renamed is not empty
-// renames it there 200 ms later, and ends: a fetch's index-pack as the watch sees it, which closes
-// the pack before it writes the pack's .promisor and renames it. It answers the process and a
-// channel closed once the process has ended. The test's end stops the process's group.
 func packWriter(t *testing.T, path string, writes int, renamed string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
 	const script = `exec 3>>"$1"

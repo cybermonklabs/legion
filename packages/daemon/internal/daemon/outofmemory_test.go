@@ -1,11 +1,5 @@
 package daemon
 
-// The note a role gets when its pod ran out of memory, end to end over the real supervision: a
-// real Postgres, real machines and a faked runtime, as the update-round tests run (the rig is
-// podupdate_test.go's). The note is written on the delivery the end took back, so the daemon that
-// sends the task again may be another one entirely — which is what the delivery's own column is
-// for, and why this test restarts the daemon before it reads what the worker is sent.
-
 import (
 	"strings"
 	"testing"
@@ -40,9 +34,6 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 		t.Fatalf("the %s holds %+v, want no pending delivery at all", idle, c.Pending)
 	}
 
-	// The pod's one container runs every role of the issue, so its out-of-memory end is every
-	// role's process gone, each observed Gone with the mark the runtime read off the kubelet's
-	// reason. Each relaunch comes up in the pod that replaced it.
 	for _, role := range []claim.Role{worked, idle} {
 		token := rig.tokens[role]
 		rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})

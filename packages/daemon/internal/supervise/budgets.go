@@ -66,7 +66,6 @@ func (b Budgets) Spent(l Limits) bool {
 		spentAt(b.PromptFailures, l.PromptFailures) || spentAt(b.PromptRetires, l.PromptRetires)
 }
 
-// spentAt is whether count has reached limit, a limit of 0 being none.
 func spentAt(count, limit int) bool { return limit > 0 && count >= limit }
 
 // OneAttemptLeft is what b, the budgets a claim failed with, leaves the half-open retry of a
@@ -176,45 +175,6 @@ var FailureCauses = []FailureCause{
 	CauseUnrecorded,
 }
 
-// relaunchAfterFailure relaunches the same session after a process that did not survive, once its
-// turn in the wake pacing has come (reserveWake). Whether o charges is the policy's (Charges).
-// Where it does, one launch failure is counted (chargeLaunch) and the relaunch waits the backoff
-// for the failures charged so far (backOff), or the claim fails when the budget is spent. Where it
-// does not, nothing is counted and no backoff is waited (Charges says which ends those are): the
-// backoff spaces out the failures charged against the claim, and this end is none of them. That
-// relaunch is launch itself, on the caller's turn (launchAfter), with the one lifecycle check and
-// the retry every launch has. A death is charged once however often its relaunch is raised
-// (deathLaunchFailureCharged).
-//
-// A relaunch the tree lifecycle refuses (its cleanup reserved) is checked before the charge, so
-// it costs none; one whose process is already stopped is relaunchRefused's. That check is a guard
-// of this site's and no outcome question: it asks whether the tree may launch at all, which no
-// event of the claim's answers. The retry relaunchRefused arms restores the machine's
-// stale-plugin intent (retryHolding), so the kind that retry is recorded under is read off that
-// same intent here (pluginIntent.waitsUnder, relaunchLater). No such intent is on the machine on
-// this path today, since a relaunch after a failure is no relaunch of the stale-plugin lane, so
-// the kind is the launch kind; it is read off the intent rather than written as the launch kind so
-// that the two cannot drift apart.
-//
-// o is what failed the process this relaunch replaces, from the caller that saw it. Where the
-// policy charges o, the cause derived from it (failureCause) is recorded on the claim before the
-// charge: it is what the claim fails under when this budget runs out, and what a launch the
-// runtime refuses on the way fails under too (launchTries, Claim.PendingCause). An outcome the
-// policy charges nothing records no cause and leaves the one pending as it was: it fails nothing
-// itself, so it has no word for the claim to fail under. The retry of a relaunch the lifecycle
-// check refused carries the same outcome, which is why it is handed over in a closure rather than
-// as the method value.
-//
-// ending is why the process the claim still records is let go, in the daemon's words, which the
-// launch records with what that process ended (launch, letGo); noEnd where the caller let it go
-// already (registrationDeadline), and the boot's replay of a decided death, whose let-go records
-// nothing (relaunchRecordedDeath, recordEnd). It is the record's words and no outcome: what the
-// policy reads is o alone.
-//
-// place is the place the caller already took for this relaunch in the wake pacing, as launchAfter
-// takes it, and nil for every caller but the boot's replay of a recorded death
-// (RecordedDeath.Place). The retry of a refused relaunch passes nil: it is raised anew, so it
-// takes a place afresh.
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
 	if !Charges(o) {
 		return m.launchAfter(ctx, false, false, false, place, ending)
@@ -228,37 +188,14 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	// The charge — the count, its moment in the hour of failed launches and the cause it records
-	// pending, which says a later raise of a death's relaunch charges none
-	// (deathLaunchFailureCharged) — is written here, before the launch, where the launch could
-	// otherwise return on its own lifecycle check (checkLaunch, relaunchRefused) or park in the wake
-	// pacing over the process the claim still records (reserveWake, waitOnMachine), neither of
-	// which writes the claim. Left in memory, a restart's replay of the death would charge it again
-	// at the restart's moment, which moves its place in the hour and can hold the claim past the
-	// hour of its real failures. A decision that let its process go
-	// already (registrationDeadline) awaits the record of that let-go, which acts outside the
-	// machine only once it lands (awaitRecord): this write would be that record, early, so it is
-	// left to the write the launch makes of the claim launching with no process, which carries the
-	// charge with it. A write the store would not take is owed and logged where it fails, and the
-	// launch goes on under it, as died's write of the decision does.
 	if charging && Charges(o) && m.awaitingRecord.empty() {
 		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
 }
 
-// chargeRelaunch counts o, an outcome the policy charges (Charges), against the launch budget,
-// recording its cause on the claim (Claim.PendingCause), and fails the claim where that count spends
-// the budget. It answers whether it failed the claim, and the failure's error. It is
-// relaunchAfterFailure's count, and the whole of a registration deadline's whose count spends the
-// budget: that deadline ends its process rather than replacing it, so no lifecycle check stands
-// between its own check and the failure (registrationDeadline).
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
 	cause := failureCause(o)
-	// Whether the count spends the budget is read before the count is made, by the one rule the
-	// registration deadline reads too (relaunchSpends). A death an earlier raise of this relaunch
-	// charged is in the count already: this raise counts nothing, and fails the claim only where
-	// that count spent the budget.
 	spent := m.relaunchSpends(o)
 	if !m.deathLaunchFailureCharged(cause) {
 		m.claim.PendingCause = cause
@@ -270,29 +207,10 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 	return true, m.fail(ctx, cause, "launch failures ran out")
 }
 
-// deathLaunchFailureCharged is whether cause is a death whose launch failure an earlier raise of
-// the same relaunch has already charged. A death's relaunch is raised as often as that one death
-// is: by the report that decided it (died), by the sweep's next report of the same death, where
-// the lifecycle check refused the relaunch before (relaunchRefused keeps such a claim over its
-// dead process and arms no retry), and by the boot's replay of the death after a restart
-// (relaunchRecordedDeath). A report read as from outside the pod is one of those reports: the
-// first judgement of a process stands, so judge sends such a report over a death died judged to
-// died (judgedDeath). The first of them that passes the lifecycle check charges the launch
-// failure, and the others charge none. What says the charge was made is the cause it records
-// (Claim.PendingCause), over an end the claim holds decided (Claim.DeathCharged): died clears
-// the cause in the decision that charges the death, and the charge sets it to died in the same
-// claim write as the count. So a write the claim makes while the relaunch waits — a task a start
-// queues meanwhile — stores the two together, and a restart reads either both or neither.
 func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
 	return cause == CauseDied && m.claim.DeathCharged && m.claim.PendingCause == CauseDied
 }
 
-// chargeLaunch counts one launch failure where the policy charges o (Charges), and reports whether
-// the launch budget is spent. It is the count both launch-budget sites make: a process that did not
-// survive (relaunchAfterFailure) and a launch the runtime refused (launchTries, which retries in
-// its own loop rather than relaunching). Its moment goes into the claim's window beside the count
-// (recordLaunchFailure), so the failed launches a retry's fresh budget forgets still hold the
-// claim to launch_failure_limit within the hour (launchFailuresFull).
 func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -302,15 +220,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	return m.launchBudgetSpent()
 }
 
-// launchFailureWindow is how long a failed launch counts against the claim's launches
-// (Claim.LaunchFailureTimes): the hour over which a claim is held to launch_failure_limit failed
-// launches.
 const launchFailureWindow = time.Hour
 
-// recordLaunchFailure keeps the moment of the launch failure chargeLaunch has just counted in the
-// claim's window (Claim.LaunchFailureTimes), dropping every moment the window has passed and all
-// but the newest launch_failure_limit, which are all that launchFailuresFull reads. The slice is
-// built anew, so it shares nothing with a claim handed out of the machine or written to the store.
 func (m *Machine) recordLaunchFailure() {
 	now := m.deps.Clock.Now()
 	kept := append(launchFailuresWithin(m.claim.LaunchFailureTimes, now), now)
@@ -320,8 +231,6 @@ func (m *Machine) recordLaunchFailure() {
 	m.claim.LaunchFailureTimes = kept
 }
 
-// launchFailuresWithin is a new slice of the moments of times that lie within the window ending
-// at now, in their order. A moment exactly one window old is out of it.
 func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
 	since := now.Add(-launchFailureWindow)
 	var within []time.Time
@@ -333,21 +242,10 @@ func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
 	return within
 }
 
-// launchFailuresFull is whether launch_failure_limit of the claim's launches failed within the
-// hour that ends now (Claim.LaunchFailureTimes), and if so the moment the oldest of those is an
-// hour old, when the claim may launch again. A limit of 0 holds
-// nothing, as it spends no budget elsewhere (spentAt).
-//
-// Every claim is held to it, the project controller's too. Its keeper's retry is the daemon's own
-// (RequestRetry), which leaves the hour as the workflow's does, so the keeper's backoff does not
-// stand in for the hour; the operator's retry of a controller held so is admitted (askedRetry)
-// and starts the hour over, as it does for every other claim.
 func (m *Machine) launchFailuresFull() (time.Time, bool) {
 	return launchFailuresFullAt(m.claim.LaunchFailureTimes, m.deps.Limits.LaunchFailures, m.deps.Clock.Now())
 }
 
-// launchFailuresFullAt is launchFailuresFull's rule over the moments times, read against limit at
-// now: the one rule the machine's hold and the boot's placing read (LaunchHeldForFailures).
 func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Time, bool) {
 	if limit <= 0 {
 		return time.Time{}, false
@@ -378,18 +276,8 @@ func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {
 	return full
 }
 
-// launchFailureHoldLine is the one line a launch held for its claim's failed launches writes
-// (waitOutLaunchFailures), at Warn: it is the line that says why a role that keeps failing to
-// start has stopped being launched, and when it will be launched again. It names the claim (the
-// machine's logger carries it), how many of its launches failed within the hour and the limit
-// that holds them, `until`, the moment TimerRelaunch raises the launch again, and `cause`, the
-// daemon's sentence for the latest of those failures (lastLaunchFailureCause), beside its word
-// (`pendingCause`) where a relaunch of a failure is in flight.
 const launchFailureHoldLine = "supervise: this claim's launches failed launch_failure_limit times within the hour; it takes no turn of the wake pacing and is launched again when the oldest of those failures is an hour old"
 
-// lastLaunchFailureCause is the daemon's sentence for the latest failure of the claim's launches
-// it records: its last death's (Claim.LastDeathCause) or its last refused start's
-// (Claim.LastStartFailure), whichever it recorded later, and "" where it records neither.
 func (c *Claim) lastLaunchFailureCause() string {
 	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
 		return c.LastStartFailure
@@ -397,30 +285,6 @@ func (c *Claim) lastLaunchFailureCause() string {
 	return c.LastDeathCause
 }
 
-// waitOutLaunchFailures holds a launch of a claim whose launches failed launch_failure_limit times
-// within the hour (launchFailuresFull) until until, the moment the oldest of those is an hour old.
-// It is where that launch's turn would have come, so the launch takes
-// no place in either queue of the pacing in the meantime: a place would take a turn for a launch
-// that is not to run.
-//
-// The claim keeps its state of the launch the hold replaces: the process it still records, the
-// one the launch was to replace (a death's, whose relaunch this is), is let go for cause as the
-// launch's own turn would let it go (letGo), and stopped once the claim's write records the hold,
-// as a failure stops one (fail); the claim then waits launching with no process, its task kept,
-// and nothing is failed, so its architect is told nothing more than the budget's own failure
-// tells it. At until the launch is raised again from the top (relaunchLater, relaunchAgain),
-// charged and exempt as it was, and takes its place in the pacing then; launchFailuresFull reads
-// the window again there, so a failure that came in between holds it again. The retry is an
-// ordinary launch's, WakeLaunch, and restores no stale-plugin intent, as a session store's wait is
-// (startWaitsForStore): a refresh credit held for an hour would stop the lane. The hold writes one
-// line (launchFailureHoldLine), and the claim's view names it as a waiting wake of its own kind,
-// due at until (WakeLaunchHeld, publish), so the state read shows when the claim runs again.
-//
-// What can end the hold first: a retry a person or the controller asks, which starts the count over
-// and launches the claim at once (retryHeldLaunch), a suspension, which is decided where it
-// arrives (holdSuspendUntilReady), and a stop or a close, whose let-go takes the retry with it
-// (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
-// no process meets the window again, which the store keeps.
 func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
@@ -440,28 +304,10 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 	return m.persist(ctx)
 }
 
-// waitsOutLaunchFailures is whether the claim's launch is held for its failed launches
-// (waitOutLaunchFailures): the retry relaunchLater left waiting is that hold's.
 func (m *Machine) waitsOutLaunchFailures() bool {
 	return m.relaunch != nil && !m.relaunch.until.IsZero()
 }
 
-// retryHeldLaunch is a retry that starts the claim's count over reaching a claim whose launch is
-// held for its failed launches over no process (waitOutLaunchFailures): one a person or the
-// controller asks (RequestAskedRetry), and the start of a person's re-admission
-// (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
-// generation's suspends of its park (internal/daemon's outbox). The table answers a launching
-// claim's retry "the claim has not failed", but this claim launches nothing only because its
-// launches failed, and such a retry is the reset of that count: so it is made here
-// as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
-// and launches the claim at once — unpaced for the operator, at the controller's own turn for the
-// controller, at the workflow's turn for a re-admission's start (exemptWake) — in a new session
-// where it asks for one. A re-admission the claim took already (takeReadmission), which the
-// outbox's next attempt of the same start names again, is decided here too, and leaves the hold as
-// it stands: the failures counted since the reset hold the claim. The hold is taken off the machine
-// first, and put back where the retry launched nothing: refused for its source (askedBy), its work
-// (startHolds), its session's hold (resumeRefusal) or its admission (revive), all of which leave
-// the claim as they found it. It answers whether it decided ev, and the retry's answer.
 func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 	if !m.waitsOutLaunchFailures() || m.claim.Locator != nil {
 		return false, nil
@@ -498,10 +344,6 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 	return true, err
 }
 
-// clearLaunchFailures empties the claim's window of failed launches (Claim.LaunchFailureTimes):
-// the agent's ready (ready, and the drop of a relaunch that stands in for one,
-// dropOutlivedRelaunch), a retry a person or the controller asks (retry, ForgetLaunchFailures)
-// and a re-admission the claim has not taken (takeReadmission) end the episode it counts.
 func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 
 // Readmission is a person's re-admission of an issue, a move of it back to todo
@@ -541,25 +383,10 @@ func (t Readmissions) With(r Readmission) Readmissions {
 	return taken
 }
 
-// readmissionNew is whether r names a re-admission newer than every one of its issue the claim
-// took (Claim.Readmissions).
 func (m *Machine) readmissionNew(r Readmission) bool {
 	return r.Issue != "" && !m.claim.Readmissions.Took(r)
 }
 
-// takeReadmission starts the hour of the claim's failed launches over for r, a re-admission its
-// start carries, where r is newer than every re-admission of its issue the claim took
-// (readmissionNew), and records r as the newest it took of that issue (Claim.Readmissions) in the
-// same change of memory, which the claim's next write carries to the store whole: the window
-// cleared and the record of r, or neither. So each re-admission resets each claim once: the
-// outbox's next attempt of the same start row, another start of the same re-admission, a later
-// phase's start and a start of an older re-admission of the same issue carry r or an older one
-// again, or carry none, and leave the failures counted since the reset in place, whatever
-// re-admission of another issue the claim took between. revive's admitted runs it where the
-// admission has bound the claim and before the launch reads the hour (spawn, resumeByRule, retry),
-// and TakeReadmission runs it for every other start that carries r — one that brings the claim
-// back by no decision, and one whose decision was refused — so r is taken at the first start of it
-// that reaches the claim, whatever the claim's state.
 func (m *Machine) takeReadmission(r Readmission) {
 	if !m.readmissionNew(r) {
 		return
@@ -571,8 +398,6 @@ func (m *Machine) takeReadmission(r Readmission) {
 	m.clearLaunchFailures()
 }
 
-// takingReadmission is revive's admitted for a start that carries r: takeReadmission, and nil for
-// a start that carries none.
 func (m *Machine) takingReadmission(r Readmission) func() {
 	if r.Issue == "" {
 		return nil
@@ -607,10 +432,6 @@ func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
 	return m.persist(ctx)
 }
 
-// endLaunchFailureHold ends the hold of the claim's launch for its failed launches
-// (waitOutLaunchFailures) once its window is emptied outside a retry (ForgetLaunchFailures,
-// TakeReadmission): the held retry is raised now, and launches the claim at its turn of the pacing,
-// as at the hour's end. A launch that is not held is left as it stands. The caller holds mu.
 func (m *Machine) endLaunchFailureHold() {
 	if !m.waitsOutLaunchFailures() {
 		return
@@ -655,18 +476,10 @@ func (m *Machine) launchBudgetSpent() bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures)
 }
 
-// launchBudgetSpentAt is whether a count of launch failures spends the launch budget.
 func (m *Machine) launchBudgetSpentAt(failures int) bool {
 	return failures >= m.deps.Limits.LaunchFailures
 }
 
-// relaunchSpends is whether the count of o after a failure (chargeRelaunch) spends the launch
-// budget, and so fails the claim rather than relaunch it, read before anything of the count is
-// made: it is the one rule of it, which chargeRelaunch reads before it counts. The registration
-// deadline reads it before it stops anything: a deadline whose count fails the claim writes that
-// failure before its process is stopped, as every failure does, and one that relaunches stops its
-// process first, the relaunch's claim write being its record (registrationDeadline,
-// suspendProcess).
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -677,30 +490,6 @@ func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures + 1)
 }
 
-// chargeDeath counts a process that died after its agent was ready with work outstanding, and
-// reports whether those deaths have reached the limit. Whether the death charges is the policy's
-// (Charges, asked of o); whether there is anything to charge it against is this function's guard,
-// which is no outcome question: a claim not yet ready owes nothing a death could
-// cost, and neither does one with no work outstanding. Work is outstanding when the claim holds a
-// task, and also when a turn of the agent's was open at the death — the claim's last turn started
-// and has not ended — since a turn an Envoy message began does the issue's work with no task
-// behind it, and a root architect killed six times inside its turns was relaunched for ever
-// because each death found nothing pending. A death with no turn open and nothing pending is a
-// parked agent the environment killed, which is not counted however often it happens.
-//
-// The daemon's own delivery of a relaunch's record is no task (HoldsTask): it is the sentence of
-// what the last let-go ended, which a parked agent is given at every ready that finds it holding
-// nothing, so a parked agent killed again before it read it holds that and nothing else, and its
-// death is not counted either.
-//
-// The death ends the turn it interrupted (Claim.LastTurnEnd), as the controller keeper's end of a
-// turn open past its bound does (endTurnPastBound) and a compaction's start does for a turn whose
-// end was never dated (compactStart): a turn whose agent died would otherwise stay open until one
-// of those, and every later death of the relaunched agent — idle, with nothing pending — would be
-// charged against it, failing a claim that is doing nothing wrong. Each death after this one is
-// judged on the turn it finds, as the first was. The record of the process's end keeps the turn it
-// closed (closeEndedTurn), so a report that finds the process running after all opens that turn
-// again as it was (reportedProcess).
 func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	if slices.Contains(unready, m.claim.State) {
 		return false
@@ -710,10 +499,6 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	if !task && !open {
 		return false
 	}
-	// This is the death budget's only question of the policy. died asks it of the outcome its end
-	// names (endOutcome), so an end the policy charges nothing costs no death whatever state the
-	// claim is in, and a change to Charges decides this budget as it decides every other.
-	// TestTheDeathBudgetChargesWhatTheOutcomePolicySays holds it.
 	if !Charges(o) {
 		return false
 	}
@@ -724,41 +509,11 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
-// turnOpen is whether the agent began a turn it has not ended: the claim is working, which is the
-// state a turn's start puts it in and its end takes it out of, or the claim's recorded turn times
-// say so. Both are persisted, so the answer survives the restart that rebuilt the machine, and
-// the times answer for a claim whose state has already moved on.
 func (m *Machine) turnOpen() bool {
 	_, open := m.claim.OpenTurn()
 	return m.claim.State == StateWorking || open
 }
 
-// chargePrompt counts one prompt failure where the policy charges o (Charges), and charges
-// nothing where it does not. At the limit the process is retired — suspended, the session kept —
-// and the same session relaunched, or, once retirements run out too, the claim fails with its
-// prompt count left at the limit, under the prompt budget's own word: what ran out is the
-// retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
-//
-// Three guards here are not outcome questions, and stay this function's. A
-// relaunch the tree lifecycle refuses is checked before the suspension so the process is kept
-// (checkLaunch): it asks whether the tree may launch at all. A retirement while an operator's
-// suspension is held is that suspension's stop instead, charged nothing (suspendHeld): the
-// operator decided what becomes of the process. And the last retirement fails the claim (fail)
-// rather than relaunching it, which is the budget running out, not an event's charge. A retirement
-// that relaunches and whose suspension fails charges nothing: the next failure reaches the limit
-// again and tries the retirement again. The last retirement writes the claim failed first, and a
-// stop the runtime then refuses is logged at Error (stopRefusedLine) and sets stopUnconfirmed: the
-// claim stays failed, and nothing tries the stop again (stopRecorded).
-//
-// The retirement's stop is where the process is let go, so that is where what it ended is
-// recorded, under the retirement's own cause (endRetired, letGo). A retirement that relaunches
-// stops its process first and relaunches it in the same decision, the relaunch's claim write being
-// its record, whichever write that is (suspendProcess): the revocation of the process's capability
-// and the stop of its session's registration follow that write once it lands or fails owed, and a
-// write the store refuses makes neither. The launch that follows lets nothing go. The last
-// retirement ends the process rather than replacing it, so it stops nothing first: it records the
-// retirement's end and fails the claim over its live process, the failure written before that
-// process is stopped (fail), so a failure the store refuses stops nothing.
 func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if !Charges(o) {
 		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))

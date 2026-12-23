@@ -41,8 +41,6 @@ func toldRecordState(busy bool) workflow.State {
 	}
 }
 
-// startRetro enters task a's retro from its testing pass, waiting first for its agent when busy and
-// starting once the agent frees.
 func startRetro(t *testing.T, busy bool) (workflow.State, []workflow.Effect) {
 	t.Helper()
 	s := toldRecordState(busy)

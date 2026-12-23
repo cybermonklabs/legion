@@ -67,8 +67,6 @@ func TestAClaudeCodeSessionWithAnUnknownLatestLaunchUsesItsOwnProfile(t *testing
 	r.reach(StateIdle)
 	r.must(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
 	stored := r.store.load(r.token)
-	// memStore represents claimSelect's latest launch-row result in this field. The real
-	// KeepFinal insert and its unchanged transcript metadata are covered by the store test.
 	stored.LaunchProfile = ""
 	if err := r.store.PutClaim(r.ctx, stored); err != nil {
 		t.Fatal(err)

@@ -11,7 +11,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(Main(m)) }
 
-// fatalRecorder is t with Fatalf recorded and the goroutine ended, as t.Fatalf does.
 type fatalRecorder struct {
 	testing.TB
 	message string

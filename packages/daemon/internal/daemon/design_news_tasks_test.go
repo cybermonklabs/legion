@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// acceptingAheadOfB records key, a child of the root in implementing, and the plan its owner gave
-// it for generation 1: task a, `implementer reviewer acceptance:owner` on agents implementer-2 and
-// reviewer-2, at its acceptance, and task b, `implementer reviewer` on agents implementer-3 and
-// reviewer-3, at its implementer's step. The child's copy of its phase stands at implementing,
-// where b, the least finished task, stands. It answers the child as the store reads it, its running
-// steps among it.
 func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	r.t.Helper()
 	r.member(key, reconcileRoot, phase.Implementing)

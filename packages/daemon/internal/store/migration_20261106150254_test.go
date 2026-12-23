@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// readmittedApprovalStepVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const readmittedApprovalStepVersion = 20261106150254
 
 // 20261106150254 names the step a kept approval is of. A pair stored before this migration was
@@ -44,7 +42,6 @@ func TestTheStoredKeptApprovalBecomesTheSpecStepsWith20261106150254(t *testing.T
 		t.Fatalf("the stored pair = %s, %d, %d; want the spec step's pair at 3 below 4", step, approved, latest)
 	}
 
-	// An earlier release's write names no step and still lands, on the column's default.
 	exec(`insert into readmitted_approvals (issue, approved_version, latest_version) values ('LEGION-208', 4, 5)
 		on conflict (issue) do update set approved_version = excluded.approved_version, latest_version = excluded.latest_version`)
 	if err := store.Pool().QueryRow(ctx, `select step from readmitted_approvals where issue = 'LEGION-208'`).Scan(&step); err != nil ||

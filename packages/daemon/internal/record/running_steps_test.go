@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// oneTaskPlan is a plan of issue at generation with one task, a, in state at place, whose steps
-// stand for every step phase a task walks: the planner, the implementer, the tester, the reviewer,
-// checker (a role the deployment defines, which runs as step) and the owner's acceptance, each
-// agent named for its role as NameAgents names a plan's first agents, and none for the owner's
-// step, whose agent is the issue's own architect (OwnerClaim).
 func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -39,8 +34,6 @@ func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// putStandingPlan writes the plan in the requested state, pre-holding a held task before SeedAt.
-// That pre-hold keeps SeedAt on its same-standing path, which opens no extra runs.
 func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, place TaskPlace,
 	build func(string, uint64, TaskState, TaskPlace) (PlanVersion, []PlanTask, []PlanStep),
 ) {
@@ -56,10 +49,6 @@ func putStandingPlan(t *testing.T, tx pgx.Tx, issue Issue, state TaskState, plac
 	}
 }
 
-// oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
-// held by hold where it is held, its one task in state at place, and the running steps the issue
-// reads (want). A held issue's task is held for the hold's reason (TaskHeld), or stopped for a
-// stop, so the step a held task stands at reads as held (RunningStep.Held).
 type oneTaskStanding struct {
 	name  string
 	phase phase.Phase
@@ -69,9 +58,6 @@ type oneTaskStanding struct {
 	want  []RunningStep
 }
 
-// oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
-// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
-// its owner's stop of its task.
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
@@ -170,12 +156,6 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 	})
 }
 
-// fiveTasks is a plan of issue at generation with five tasks, each with the steps `implementer
-// reviewer` but c, whose steps are `tester reviewer`, and each with its own agents: a running at
-// step 1, the implementer's step, whose agent is implementer; b running at step 2, the reviewer's
-// step, whose agent is r; c stopped at step 1, the tester's step, a role neither running step
-// works, so a read that took c's step for a running one names an agent no running step names; d
-// waiting at no act; and e done at its merge.
 func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	perTask := map[string]struct {
@@ -315,10 +295,6 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
-		// A fact of an agent names its claim, and its task is the task of that claim's run. Each
-		// step's run starts on the claim the step runs as (RunsAsAgent), so b's run is r's claim's;
-		// the reviewer's own claim, the role of b's step, runs no run (RunOfClaim reads the run's
-		// stored claim alone); and tester-3, the agent of the stopped task c, runs none.
 		token := func(agent claim.Agent) claim.Token {
 			t.Helper()
 			got, err := claim.AgentToken("legion", planned.Key, agent)
@@ -363,8 +339,6 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got, ok := planAgent(""); ok {
 			t.Errorf("the running step of plan agent \"\" of %s = %+v, want none: no running step's agent is named \"\"", planned.Key, got)
 		}
-		// The read of the running steps alone, which a move of a task reads again, answers what
-		// the issue's own read answers.
 		for _, key := range []string{planned.Key, held.Key, bare.Key} {
 			issue, err := records.Issue(ctx, tx, key)
 			must(t, err)
@@ -440,9 +414,6 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 	})
 }
 
-// builtTask is a plan of issue at generation with one task, a, on `implementer reviewer`, in state
-// at place, whose implementer's step is the agent builder's: a name no role has, so the agent of
-// the task's retro is told from the implementer's own name and from the merger's.
 func builtTask(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -474,8 +445,6 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 	ctx := context.Background()
 	records := NewStore()
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
-	// The retro runs on the claim of the stored name of the task's last implementation step,
-	// builder, as every planned step runs on its stored name (PlaceAgents).
 	atRetro := []RunningStep{{Task: "a", Place: retro, At: retro, Role: claim.RoleImplementer, Phase: phase.Retro, Agent: "builder", RunsAsAgent: "builder", Held: true}}
 	atMerge := []RunningStep{{Task: "a", Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger"}}
 	heldAtMerge := []RunningStep{{Task: "a", Place: merge, At: merge, Role: claim.RoleMerger, Phase: phase.Merging, Agent: "merger", RunsAsAgent: "merger", Held: true}}

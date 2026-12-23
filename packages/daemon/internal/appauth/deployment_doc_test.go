@@ -17,19 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// deploymentDoc is the runbook that gives each role's token_command and the profiles those
-// commands name (docs/deployment.md, "The `legion-implementer` and `legion-reviewer` Apps").
 var deploymentDoc = filepath.Join("..", "..", "..", "..", "docs", "deployment.md")
 
-// docRoleProfile is the profile each role's token_command names for its write token, and
-// docReadProfile the one it names for its read token.
 var (
 	docRoleProfile = map[AppRole]string{Implement: "LEGION_IMPLEMENT_APP", Review: "LEGION_REVIEW_APP"}
 	docReadProfile = map[AppRole]string{Implement: "LEGION_IMPLEMENT_APP_READ", Review: "LEGION_REVIEW_APP_READ"}
 )
 
-// fencedBlock is the body of the first fence of lang in the deployment doc whose body opens with
-// opening.
 func fencedBlock(t *testing.T, lang, opening string) string {
 	t.Helper()
 	doc, err := os.ReadFile(deploymentDoc)
@@ -52,7 +46,6 @@ func fencedBlock(t *testing.T, lang, opening string) string {
 	}
 }
 
-// deploymentDocTokenCommands is the token_command of each role in the doc's github_apps block.
 func deploymentDocTokenCommands(t *testing.T) map[AppRole]string {
 	t.Helper()
 	var block struct {
@@ -73,7 +66,6 @@ func deploymentDocTokenCommands(t *testing.T) map[AppRole]string {
 	return commands
 }
 
-// docProfile is one profile of the doc's profiles block, in the fields this package reads of it.
 type docProfile struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
@@ -85,7 +77,6 @@ type docProfile struct {
 	Proxy json.RawMessage `json:"proxy"`
 }
 
-// deploymentDocProfiles is the profiles of the doc's profiles block, by name.
 func deploymentDocProfiles(t *testing.T) map[string]docProfile {
 	t.Helper()
 	var file struct {
@@ -101,13 +92,6 @@ func deploymentDocProfiles(t *testing.T) map[string]docProfile {
 	return profiles
 }
 
-// stubAgentSecrets puts an `agent-secrets` first on PATH that answers as the secrets broker
-// answers a profile of `"value": "installations"`: it appends its arguments to the file it returns,
-// and runs the command after `--` with the profile it was asked for (its first argument) set to the
-// release of every account of accounts, or of the one account each `--target` names, as ACCOUNT
-// or ACCOUNT/REPOSITORY, each token naming its account and the profile. A target outside
-// accounts is refused as the broker refuses a target outside the profile (TARGET_REFUSED), and
-// targets of two accounts as `agent-secrets` refuses them, each with exit 1 and nothing run.
 func stubAgentSecrets(t *testing.T, accounts []string, expires time.Time) string {
 	t.Helper()
 	dir := t.TempDir()

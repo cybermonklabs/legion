@@ -24,15 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// retroRecordsOf is the retro rig's record of the runs of the issues in pool, for a test that
-// builds no retro rig: its openRetroAfterClose and endRetroAfterClose read nothing of the rig but
-// its pool and its records.
 func retroRecordsOf(t *testing.T, pool *store.Pool, records record.Store) *retroOutboxRig {
 	return &retroOutboxRig{t: t, ctx: context.Background(), pool: pool, records: records}
 }
 
-// stoppedRecord is releaseRecord whose stop set a dry run reads too (ProjectReleaseStopSet), where
-// releaseRecord's dry run reads none.
 type stoppedRecord struct{ *releaseRecord }
 
 func (s stoppedRecord) ProjectReleaseStopSet(context.Context, string) ([]store.ProjectReleaseClaim, error) {
@@ -164,7 +159,6 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			}
 			bringUp(r.ctx, t, machine, token)
 
-			// The release's stop of the agent, which stands ready with the retro's task sent.
 			if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByProjectRelease,
 				Deadline: time.Now().Add(time.Minute), Reason: "the project release stops it to delete its pod"}); err != nil {
 				t.Fatalf("the release's stop of the agent: %v", err)
@@ -177,7 +171,6 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 				r.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport)
 			}
 
-			// The next process: its supervisor restores the stored claims, and its boot applies.
 			stored, err := testpg.ClaimSnapshot(r.ctx, r.st, "legion")
 			if err != nil {
 				t.Fatalf("read the stored claims: %v", err)
@@ -284,8 +277,6 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			machine, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
 			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
-			// The row is created now, as the transaction that queues it creates it
-			// (record.OutboxRow.CreatedAt): the moment the executor marks a message's wake at.
 			now := time.Now()
 			row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 				Generation: root.Generation, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), RetroWake: true, RuleResume: tc.ruleResume}, now)

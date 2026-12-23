@@ -27,8 +27,6 @@ func TestForResetsTheShellThenPutsTheDirectoriesFirst(t *testing.T) {
 	}
 }
 
-// runPrefix runs prefix in bash under each PATH given, then prints the PATH it left and whether
-// the helper variable is gone.
 func runPrefix(t *testing.T, prefix string, paths ...string) []string {
 	t.Helper()
 	var script strings.Builder
@@ -99,10 +97,6 @@ func TestThePrefixResolvesItsDirectoriesAheadOfAnRcsAndIsStable(t *testing.T) {
 	}
 }
 
-// runCalls runs calls in one persistent bash, with no profile and no rc so the test is hermetic,
-// reading `<prefix> <call>` lines from its stdin, one line a call: a stand-in for the one shell
-// Oh My Pi's bash tool keeps. It returns what the calls printed on stdout and on stderr; bash
-// exiting non-zero is no failure here, since a setting that cuts a call can end the shell.
 func runCalls(t *testing.T, prefix string, calls ...string) (stdout, stderr string) {
 	t.Helper()
 	var script strings.Builder

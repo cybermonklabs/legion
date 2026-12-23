@@ -19,11 +19,8 @@ import (
 // a client trusts for Base alone. Every request must present the token it takes over Basic auth as
 // GitHub's x-access-token, or is refused 401 as GitHub refuses it.
 type HTTPOrigin struct {
-	// Base is the origin's https base URL, under which <owner>/<name> is Remote.
-	Base string
-	// CA is the PEM certificate the origin's TLS presents.
-	CA []byte
-	// Remote is the bare repository the origin serves as <owner>/<name>.
+	Base   string
+	CA     []byte
 	Remote string
 
 	token     string

@@ -11,8 +11,6 @@ import (
 // SharedFacts is the maximum number of shared fact transactions per pool.
 const SharedFacts = 8
 
-// factGate is the pool's fact gate: its holders, at most SharedFacts shared or one exclusive, and
-// its waiters in arrival order, each with the channel its admission closes.
 type factGate struct {
 	mu      sync.Mutex
 	readers int
@@ -20,13 +18,11 @@ type factGate struct {
 	queue   []*gateWaiter
 }
 
-// gateWaiter is one waiter of the gate: its mode, and the channel closed once it holds the gate.
 type gateWaiter struct {
 	exclusive bool
 	admitted  chan struct{}
 }
 
-// fits is whether a holder of the mode can hold the gate beside its holders now.
 func (g *factGate) fits(exclusive bool) bool {
 	if g.writer {
 		return false
@@ -37,7 +33,6 @@ func (g *factGate) fits(exclusive bool) bool {
 	return g.readers < SharedFacts
 }
 
-// hold makes a holder of the mode one of the gate's holders, and leave takes one away.
 func (g *factGate) hold(exclusive bool) {
 	if exclusive {
 		g.writer = true
@@ -54,8 +49,6 @@ func (g *factGate) leave(exclusive bool) {
 	}
 }
 
-// admit hands the gate to its waiters in arrival order while the first of them fits: a waiter never
-// passes one that came before it, so a holder that asks again at once waits behind every waiter.
 func (g *factGate) admit() {
 	for len(g.queue) != 0 && g.fits(g.queue[0].exclusive) {
 		first := g.queue[0]
@@ -65,7 +58,6 @@ func (g *factGate) admit() {
 	}
 }
 
-// releaser is a holder's idempotent release: it leaves the gate and admits who now fits.
 func (g *factGate) releaser(exclusive bool) func() {
 	return sync.OnceFunc(func() {
 		g.mu.Lock()
@@ -114,12 +106,10 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
 	defer g.mu.Unlock()
 	select {
 	case <-waiter.admitted:
-		// Admitted as its ctx ended: the turn goes to the next waiter.
 		g.leave(exclusive)
 	default:
 		g.queue = slices.DeleteFunc(g.queue, func(queued *gateWaiter) bool { return queued == waiter })
 	}
-	// A waiter behind this one may fit now.
 	g.admit()
 	return nil, ctx.Err()
 }

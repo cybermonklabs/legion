@@ -136,9 +136,6 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	without := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
 		return strings.HasPrefix(entry, "DISPLAY=")
 	})
-	// The daemon that forked the server carried no DISPLAY, so the session it made holds the
-	// marker: tmux copies each `update-environment` name from the client that creates a session,
-	// and marks the ones that client does not carry.
 	older := r.newRuntime(func(o *Options) { o.Environ = without })
 	if _, err := older.ensureSession(ctx); err != nil {
 		t.Fatalf("make the private session: %v", err)
@@ -220,10 +217,6 @@ func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T)
 	}
 }
 
-// paneProcessEnviron is the environment of the pane process pid once it runs its own command,
-// whose argv[0] is one of commands: tmux reports a pane's pid at the fork, and until that child
-// execs it is a copy of the server, carrying the environment the client that started the server
-// carried (the launch waits the same wait, awaitPaneCommand).
 func paneProcessEnviron(t *testing.T, pid int, commands ...string) map[string]string {
 	t.Helper()
 	testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to run its own command", paced(costlyPace, func() (int, bool) {

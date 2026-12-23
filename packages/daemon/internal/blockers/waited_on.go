@@ -86,7 +86,6 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 	}
 	if readMerges {
-		// A provisional acceptance needs a read even while Dispatch still shows the blocker done.
 		takeLinks := func(key string, ordinary bool) {
 			row := rows[key]
 			for _, link := range row.Blockers {
@@ -133,9 +132,6 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	return reads, nil
 }
 
-// waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in
-// tx, and the mirror rows, the facts and the line JudgeLine answers over those records and the
-// project's own slots (record.OwnSlots).
 func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
@@ -151,10 +147,6 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, err
 	}
-	// Judged through the one judgement admission itself promotes from (JudgeLine): the rows of
-	// every issue a blocker can hold come before the line, which leaves such an issue out and
-	// cannot judge that itself (record.LineFacts.Held); the issues the line names are read after
-	// it, since only the line says which they are.
 	rows, facts, line, _, err := JudgeLine(ctx, tx, store, project, issues, record.OwnSlots(issues, slots), facts, nil, now)
 	return issues, rows, facts, line, err
 }
@@ -201,7 +193,6 @@ func OwnKey(project, key string) bool {
 	return keyProject == project
 }
 
-// foreignKeys is the keys of keys that are not of project (OwnKey), in their order.
 func foreignKeys(project string, keys []string) []string {
 	var foreign []string
 	for _, key := range keys {

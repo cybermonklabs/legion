@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// planSteps writes the plan the owner gave key for generation 1: one task, a, whose steps are
-// words, each `role` or `role:key`, standing at its step position.
 func (r *newsReconcileRig) planSteps(key string, position int, words ...string) {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,

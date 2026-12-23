@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// holdDeliveryHandler gives ApplyFact a real kept-review resolver and a controllable apply window.
-// It stops or crashes a delivery only after the review has actually been kept: in the read
-// (cancel), or in the apply's transaction once the reads succeeded (stopApply, crash). wait ends
-// the apply as a wait for the pull request's recording (recordingWait).
 type holdDeliveryHandler struct {
 	fail      bool
 	cancel    context.CancelFunc
@@ -58,8 +54,6 @@ func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, int64, s
 }
 func (h *holdDeliveryHandler) Logger() *slog.Logger { return slog.Default() }
 
-// keepReviewRow keeps a person's review of sjawhar/legion#42 for CAPTURE under eventID, as the
-// consumer keeps one delivered by message, kept at now, and answers its row's id.
 func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, eventID string, now time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -80,9 +74,6 @@ func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessag
 	return id
 }
 
-// An interruption of a held recorder's delivery after its hold was recorded, as the test plays it:
-// a crash in the read (the delivery noted and never handled), a stop in the read, and a crash or a
-// stop in the apply's transaction once the reads succeeded.
 type holdInterruption int
 
 const (

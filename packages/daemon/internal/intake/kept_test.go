@@ -168,7 +168,6 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&a.markCommitted); err != nil {
 				return Result{}, err
 			}
-			// The handler fails its transaction with the refusal, as putPullRequest does.
 			a.refused = NoteRecorded(ctx, tx, []string{"sjawhar/legion"}, 999)
 			attempts = append(attempts, a)
 			return Result{}, a.refused
@@ -188,7 +187,6 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	})
 }
 
-// applyFuncHandler is a handler of one function.
 type applyFuncHandler func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error)
 
 func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
@@ -228,9 +226,6 @@ func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 	}
 }
 
-// fillEveryField sets every exported field of v, recursively, to a value that is not its zero:
-// a string named by its path, a number, true, a time in UTC at the second, and a slice or a map of
-// one element. A field of a kind it cannot fill fails the test, so a new field's kind is added here.
 func fillEveryField(t *testing.T, v reflect.Value, path string) {
 	t.Helper()
 	if v.Type() == reflect.TypeFor[time.Time]() {

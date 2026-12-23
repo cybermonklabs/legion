@@ -22,18 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// closeWaitBoard is outboxDispatch holding the issue's close-wait.md as Dispatch holds a
-// document: none until the first upload, then each version, each with its own token. An upload
-// that names the standing token, or names none where no document stands, writes a version. One
-// that names another token is refused 409 PRECONDITION_FAILED with the standing token, or with
-// none where no document stands. One that names no token over a standing document is written and
-// counted in unguarded, as Dispatch counts each unguarded replacement. editsAfterRead is how many
-// of the next token reads are each followed by a person's edit of the document, which moves its
-// token before the upload that read meant to name it. tokenErr and uploadErr are what a read of
-// the token and an upload answer in place of all that. filedAs, where set, is the slug an upload
-// answers in place of close-wait.md's, as Dispatch answers a document it filed under another.
-// onUpload, where set, runs after each version the board writes, as a change of the record made
-// while that upload ran.
 type closeWaitBoard struct {
 	*outboxDispatch
 	mu             sync.Mutex
@@ -47,13 +35,10 @@ type closeWaitBoard struct {
 	onUpload       func()
 }
 
-// closeWaitUpload is one upload of close-wait.md: the token it named, "" for none, and the
-// markdown it carried.
 type closeWaitUpload struct {
 	token, content string
 }
 
-// closeWaitToken is the whole-document token of version n of the board's document.
 func closeWaitToken(n int) string { return fmt.Sprintf("sha256:%064d", n) }
 
 func (d *closeWaitBoard) ArtifactToken(_ context.Context, key, slug string) (dispatch.DocumentToken, error) {
@@ -108,8 +93,6 @@ func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, conten
 	return record.CloseWaitDocumentSlug, nil
 }
 
-// waitingIssue is LEGION-208 standing in verifying since its merge, its row holding wait as its
-// stored wait.
 func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.Issue {
 	t.Helper()
 	if !wait.Entered.IsZero() && wait.EnteredGeneration == 0 {
@@ -172,8 +155,6 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		t.Fatalf("uploads = %+v, want the first wait written once, naming no token", board.uploads)
 	}
 
-	// The row is queued while the record holds the second wait, and the record holds the third
-	// when it runs.
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, second))
 	queued := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 	queued.ID = 72
@@ -332,7 +313,6 @@ func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 		return runner.execute(context.Background(), row)
 	}
 
-	// The second withdrawal lands while the version holding the first uploads.
 	board.onUpload = func() { putOutboxIssue(t, pool, records, waitingIssue(t, since, wait(first, second))) }
 	if err := run(81); err != nil {
 		t.Fatalf("the first write: %v", err)

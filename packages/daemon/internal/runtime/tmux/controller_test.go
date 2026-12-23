@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// controllerSpec is the launch of the project's controller the daemon launches itself
-// (`controller: daemon`): no issue, no tree, no repository, under the project's controller token.
 func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 	t.Helper()
 	prompt := filepath.Join(t.TempDir(), "controller-root.md")

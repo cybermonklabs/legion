@@ -99,23 +99,15 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, row := range []struct {
-		name string
-		// before is how many deaths the claim's task already carries when the one below is
-		// reported twice.
+		name   string
 		before int
-		// task is whether the claim holds the task its process dies in the turn of. The death is
-		// charged either way on this release, since a turn in flight is work outstanding whether
-		// or not a delivery is still owed for it (chargeDeath, dispatch://INFRA-714/spec R7); the
-		// task a claim holding none is given after the refusal is one the dead process never had.
-		task bool
+		task   bool
 	}{
 		{"the claim's first death", 0, true},
 		{"the death its budget would run out on", limit - 2, true},
 		{"a death in a turn no delivery is owed for, and a task given after it", 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// The death is charged once whatever the claim holds: the turn the harness starts
-			// below is open when the process dies, which is work outstanding on this release.
 			deaths := row.before + 1
 			h := newHarness(t)
 			h.reach(StateReady)
@@ -132,9 +124,6 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 			h.m.deps.Store = store
 
-			// The first report charges the death and raises the relaunch, and the lifecycle
-			// recheck the store will not answer refuses it: the refusal goes back to the report
-			// that raised it and leaves the claim over its dead process.
 			gone := RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}
 			if err := h.handle(gone); err == nil {
 				t.Fatal("the relaunch the death raised was taken, want the lifecycle recheck's refusal of it")
@@ -150,8 +139,6 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 				h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			}
 
-			// The sweep reports that same process again, which raises the relaunch the refusal
-			// left owing. It is the one death the claim has already made its decision for.
 			store.failing = false
 			h.must(gone)
 
@@ -191,9 +178,6 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 		h.must(StreamTurnStart{Claim: testToken})
 	}
 
-	// The death below is the claim's last before the limit, and the lifecycle recheck the store
-	// will not answer refuses the relaunch it raises: the claim is left working over its dead
-	// process, which is where the restart finds it.
 	dead := h.locator()
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
@@ -204,7 +188,6 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 	h.wantState(StateWorking)
 	h.wantBudgets(Budgets{Deaths: limit - 1})
 
-	// died wrote the charge with the count it charged, before the relaunch it raised.
 	stored := h.store.load(testToken)
 	if stored.Budgets.Deaths != limit-1 || !stored.DeathCharged {
 		t.Fatalf("the stored claim carries %d deaths with DeathCharged %v, want %d with the charge recorded: the restart reads this and nothing else",
@@ -217,8 +200,6 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 			restored.State, restored.Locator, dead)
 	}
 
-	// The sweep's first report after the restart is the second report of that one death: it
-	// raises the relaunch the refusal left owing, and charges no death for it.
 	h.must(gone)
 
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: limit - 1})
@@ -238,8 +219,6 @@ func TestAReportThatFindsTheProcessRunningClearsTheStoredCharge(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 
-	// The claim both recovery doors read: standing over the process a report found dead, with
-	// that death's decision recorded and the relaunch it raised refused.
 	dead := h.locator()
 	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	gone := RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}}
@@ -247,13 +226,11 @@ func TestAReportThatFindsTheProcessRunningClearsTheStoredCharge(t *testing.T) {
 		t.Fatal("the relaunch the death raised was taken, want the lifecycle recheck's refusal of it")
 	}
 
-	// A restart builds the claim from the store alone, so it is the stored charge that stands.
 	h.restart()
 	if restored := h.claim(); !restored.DeathCharged {
 		t.Fatalf("the restored claim carries DeathCharged %v, want the charge the store holds", restored.DeathCharged)
 	}
 
-	// The sweep's next pass finds that same process running after all.
 	h.observe(runtime.Alive)
 
 	if stored := h.store.load(testToken); stored.DeathCharged {
@@ -280,8 +257,6 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 	limit := testLimits().LaunchFailures
 
 	for death := 1; death <= limit; death++ {
-		// The report that finds the process gone cannot write the take-back, so it charges
-		// nothing and leaves the claim working over that process.
 		h.store.fail("PutDelivery", errBoom)
 		gone := RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
 		if err := h.handle(gone); err == nil {
@@ -290,8 +265,6 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 		h.wantState(StateWorking)
 		h.wantBudgets(Budgets{Deaths: death - 1})
 
-		// The sweep reports the same process again, and that report takes the task back and
-		// charges the death.
 		h.store.fail("PutDelivery", nil)
 		h.must(gone)
 
@@ -512,8 +485,6 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	// The gate answered the one try itself, so the fake behind it recorded no Spawn; a retry would
-	// have entered the gate again before Handle returned.
 	select {
 	case <-gated.entered:
 		t.Fatal("the machine tried the launch again after its context ended")
@@ -546,9 +517,6 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantCalls("Suspend", 0)
 }
 
-// testLaunchBackoff is the first wait before a launch tried again after a charged launch failure
-// in every machine the harness builds (Timeouts.LaunchBackoff). The harness's clock records each
-// wait rather than waiting it, so it costs the suite nothing.
 const testLaunchBackoff = 2 * time.Second
 
 // Each try that follows a charged launch failure waits first, doubling, so a fault that lasts a
@@ -603,7 +571,6 @@ func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
 	stopping, stop := context.WithCancel(h.ctx)
 	defer stop()
-	// The daemon stops once the charged try is written, so its backoff is cut short.
 	h.store.onPut = func(c Claim) {
 		if c.Budgets.LaunchFailures == 1 {
 			stop()

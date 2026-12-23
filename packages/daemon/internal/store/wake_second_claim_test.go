@@ -102,14 +102,12 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 		}
 		return len(due)
 	}
-	// A take-over that names the role's own claim keeps the backstop: it is the numbered agent's.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, own); err != nil {
 		t.Fatalf("cancel by the own claim: %v", err)
 	}
 	if open() != 1 {
 		t.Fatalf("the backstop is gone after a take-over by the role's own claim, want it kept: it is the numbered agent's")
 	}
-	// A take-over that names the numbered agent drops its backstop.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, numbered); err != nil {
 		t.Fatalf("cancel by the numbered agent: %v", err)
 	}
@@ -152,7 +150,6 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		}
 		return len(due)
 	}
-	// A wake of the role's own claim leaves the numbered agent's backstop.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		taken, err := records.TakePodWake(ctx, tx, rootIssue, own, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
@@ -165,7 +162,6 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	if open() != 1 {
 		t.Fatalf("a wake of the role's own claim dropped the numbered agent's backstop, want it kept")
 	}
-	// A wake of the numbered agent drops its backstop.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		taken, err := records.TakePodWake(ctx, tx, rootIssue, numbered, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
@@ -203,8 +199,6 @@ func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 			t.Fatalf("take the wake of %s = %t, %v; want it taken", token, taken, err)
 		}
 	}
-	// A release recorded since the wakes: the pod has gone, so the stale resumes are the close's to
-	// close.
 	if _, err := st.Pool().Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
 		values ('legion', $1, 1, 'implementer', now(), 0)`, rootIssue); err != nil {
 		t.Fatalf("record the newer release: %v", err)

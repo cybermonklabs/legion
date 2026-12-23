@@ -32,9 +32,6 @@ func TestPodUpdateRoundsKeys(t *testing.T) {
 			*cfg.PodUpdateMaxOpenRounds, *cfg.PodUpdateRoundsPerMinute)
 	}
 
-	// A cap of none is the absent key, never a number, so zero and a negative are refused, as is
-	// a value that is no integer; each refusal names the key it refuses, since a file may set
-	// both.
 	for _, key := range []string{"pod_update_max_open_rounds", "pod_update_rounds_per_minute"} {
 		for _, tc := range []struct{ value, want string }{
 			{"0", key + " must be a positive integer"},

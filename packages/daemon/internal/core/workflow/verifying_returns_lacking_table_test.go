@@ -6,24 +6,11 @@ import (
 	"testing"
 )
 
-// The settle's last pass while a task verifies: nothing re-attests or returns while a task verifies,
-// as the guard of the attestation settle's rejoin (rejoinAttester) holds for an attester, so a passed
-// task the pass would return (returnsLacking: its own head's read lacks an input, or it implements
-// and cannot be read) stays passed while the task that merges verifies, and is returned once nothing
-// verifies. The fixtures are those of own_head_read_table_test.go and unread_return_table_test.go,
-// with m beside them.
-
-// verifyingMerger is m, which implements and merges, done at its merge and verifying while its
-// issue's close waits, its own pull request merged to main, needing needs.
 func verifyingMerger(needs ...string) Task {
 	return Task{ID: "m", Line: ownHeadMergeLine(), At: 2, State: TaskVerifying, Needs: needs, PassedHead: "head-m",
 		JoinedHead: "head-m", PullState: PullRequestMerged, PullHead: "head-m"}
 }
 
-// whileVerifying is s with m verifying after its tasks, the merger's completion owed where owed: a
-// take at the retro leaves an issue so while another of its tasks is passed, since the adapter's
-// ownStateAfter reads a passed task as done, and the issue keeps verifying once the merger completed,
-// until its close.
 func whileVerifying(s State, owed bool, needs ...string) State {
 	s.Tasks = append(slices.Clone(s.Tasks), verifyingMerger(needs...))
 	s.MergerOwed = owed
@@ -37,42 +24,31 @@ func TestVerifyingReturnsLackingTable(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		start  State
-		task   int  // the subject's index in Tasks
-		want   Task // the subject's State, At, Pass, Wait and JoinAttempt, and its whole value where whole is set
+		task   int
+		want   Task
 		whole  bool
-		held   bool // m's verifying holds the subject: a wait it records for that verifying ("verifying") reads as none
+		held   bool
 		kinds  []EffectKind
 		failed *FailedInput
 	}{
-		// c passed, and the read of its own head compared a@head-a and lacks it (readLacksInput).
 		{name: "read_lacking_while_verifying_stays_passed", start: whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true, "c"),
 			task: 1, want: ownHeadReadC(ownHeadLacking, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},
-		// The same once the merger completed: the issue still verifies, and owes no merger's completion.
 		{name: "read_lacking_while_verifying_merger_completed_stays_passed",
 			start: whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), false, "c"), task: 1,
 			want: ownHeadReadC(ownHeadLacking, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},
-		// The same while a task that does not read c verifies: the rule is of any task verifying, as
-		// rejoinAttester's is.
 		{name: "read_lacking_while_another_task_verifies_stays_passed",
 			start: whileVerifying(ownHeadReadPlan(ownHeadLacking, PullRequestOpen), true), task: 1,
 			want: ownHeadReadC(ownHeadLacking, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},
-		// The control: nothing verifies, so c returns to its implementation step, naming a.
 		{name: "read_lacking_returns", start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadCarried}},
-		// c passed and cannot be read: no read of its head stands, and the generation holds no run of it
-		// (unreadable).
 		{name: "unreadable_while_verifying_stays_passed", start: whileVerifying(unreadNoRun(PullRequestOpen), true, "c"), task: 1,
 			want: ownHeadReadC(ownHeadCarried, PullRequestOpen), whole: true, held: true, kinds: []EffectKind{}},
-		// The control: nothing verifies, so c returns marked unread.
 		{name: "unreadable_returns", start: unreadNoRun(PullRequestOpen), task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Unread: true}},
-		// t implements nothing and cannot be read: its rejoin (rejoinsUnread, rejoinAttester) already
-		// waits while m verifies.
 		{name: "unreadable_attester_while_verifying_stays_passed", start: whileVerifying(unreadAttester(false), true, "t"), task: 1,
 			want: unreadAttesterTask(), whole: true, held: true, kinds: []EffectKind{}},
-		// The control: nothing verifies, so t is joined again.
 		{name: "unreadable_attester_rejoins", start: unreadAttester(false), task: 1,
 			want: rejoined, whole: true, kinds: []EffectKind{EffectJoin}},
 	} {

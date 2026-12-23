@@ -8,16 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepPullRequestVersion is the version of the migration this file tests.
 const stepPullRequestVersion = 20261221215139
 
-// stepPullRequestRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const stepPullRequestRelease = "the release that names the pull request of each step's run"
 
-// stepPullRequestAddedFields are the fields this migration's release added to the step record the
-// release before decodes: the pull request its run worked on (record.StepRecord.StepPullRequest,
-// whose two members are the payload's own `repo` and `pull_request`).
 var stepPullRequestAddedFields = []string{"StepPullRequest"}
 
 // 20261221215139 changes no table: its release names the pull request of each step's run on the

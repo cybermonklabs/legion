@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// heldForVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const heldForVersion = 20261125223008
 
 // 20261125223008 moves `cyber_policy` out of the two cause columns: each becomes `provider_error`,
@@ -20,8 +18,6 @@ func TestTheHeldForMigrationMovesCyberPolicyOutOfTheCauseColumns(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, heldForVersion-1)
-	// The rows a build of that change could have written before held_for existed, and two any
-	// release writes: provider_error itself, and no cause at all.
 	seeds := []struct{ token, failureCause, pendingCause, want string }{
 		{"legion-LEGION-208-architect", "cyber_policy", "", `(legion-LEGION-208-architect,provider_error,"",cyber_policy)`},
 		{"legion-LEGION-209-planner", "", "cyber_policy", `(legion-LEGION-209-planner,"",provider_error,cyber_policy)`},

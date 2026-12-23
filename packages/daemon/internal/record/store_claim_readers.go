@@ -227,14 +227,6 @@ func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectTo
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), issue, projectKey)
 }
 
-// holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
-// reads (over outbox o) and heldOf the issues whose claims it reads (over claims c). A start is
-// matched to the claim it names by token, and a start-only row is a start whose token no claim
-// the statement read holds: a claim token names its issue, so the claim a start of one of startsOf
-// names stands on that issue, which heldOf reads.
-//
-// The own-token expression below (coalesce over the start's claim) has the same value as store's
-// startOwnTokenSQL: outbox.project is generated from the issue's project key.
 func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 	return `with starts as (
 			select o.issue,
@@ -269,8 +261,6 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 		where not exists (select 1 from held h where h.token = s.token)`
 }
 
-// holderClaims runs a holderClaimsStatement with the claim project token, supervise kind and gone
-// states, followed by the issue for the scoped form and the Dispatch project key.
 func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any) ([]HolderClaim, error) {
 	project := args[0]
 	rows, err := tx.Query(ctx, statement, args...)
@@ -432,9 +422,8 @@ func roleHoldingPairs() (states, sources []string) {
 
 // RoleHolder is one role of an issue and the session that holds it.
 type RoleHolder struct {
-	Role    claim.Role
-	Session string
-	// WorksStep comes from the open run that names this claim.
+	Role      claim.Role
+	Session   string
 	Claim     claim.Token
 	WorksStep bool
 }
@@ -532,11 +521,6 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	return holders, nil
 }
 
-// worksStep is whether token, a claim of role on issue in project, works role's step as runs, the
-// issue's open runs, give it: the claim of an open run the role works (Run.Role) that names a claim
-// of project (Run.ClaimOf), and, where no such run is open, the role's own claim (claim.NewToken),
-// the claim a start of the role runs under. So a second agent of the role works the step its own
-// open run is of, and the role's own claim works none while only that agent's run is open.
 func worksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
 	ran := false
 	for _, run := range runs {

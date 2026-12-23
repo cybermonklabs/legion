@@ -34,17 +34,11 @@ import (
 // arrival time rather than a counter and a refill timer — and is safe for use from several
 // goroutines.
 type Limiter struct {
-	// interval is what one wake costs, time.Minute / rate. Zero is the pacing off.
 	interval time.Duration
-	// burst is how many wakes may leave at once before the pacing bites, never below 1.
-	burst int
-	// jitter draws the part of an interval added to a paced release, given the interval it is a
-	// part of, and is nil for none.
-	jitter func(interval time.Duration) time.Duration
+	burst    int
+	jitter   func(interval time.Duration) time.Duration
 
-	mu sync.Mutex
-	// tat is the theoretical arrival time: the moment the bucket is empty again, counting every
-	// wake reserved so far.
+	mu  sync.Mutex
 	tat time.Time
 }
 
@@ -112,28 +106,15 @@ func (l *Limiter) Reserve(now time.Time) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// The bucket is full as far back as burst-1 intervals before the theoretical arrival time, so
-	// a queue idle for that long — a fresh limiter among them, whose tat is the zero time — wakes
-	// at once and pays no jitter.
 	release, arrival := now, now
 	if base := l.tat.Add(-time.Duration(l.burst-1) * l.interval); base.After(now) {
 		release = base
 		if l.jitter != nil {
 			release = release.Add(l.jitter(l.interval))
 		}
-		// A jitter is meant to draw from [0, interval), but the contract that no caller is sent
-		// into its own past is the limiter's to keep whatever a caller's jitter returns.
 		if release.Before(now) {
 			release = now
 		}
-		// A paced release is burst-1 intervals before the arrival time it charges, so its own
-		// jitter pushes that time out with it: without this the next base would be exactly one
-		// interval after this base, whatever jitter this release drew, and at a burst of 2 or more
-		// the gaps would collapse — measured here at rate 8 over 200 reservations, a burst of 2
-		// held a minimum gap of 0.77s and sustained 7.97 wakes a minute where the operator's docs
-		// promise a gap of one to two intervals and about two thirds of the rate. At a burst of 1
-		// the arrival is the release and nothing moves (TestBurstLetsItsFirstWakesGoAtOnce,
-		// TestJitterAtABurstOfTwoKeepsEveryGapBetweenOneIntervalAndTwo).
 		arrival = release.Add(time.Duration(l.burst-1) * l.interval)
 	}
 	if l.tat.Before(arrival) {

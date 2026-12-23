@@ -237,11 +237,6 @@ go_library(
     ],
 )
 
-# The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
@@ -488,7 +483,6 @@ go_test(
         "why_state_test.go",
         "worker_claim_test.go",
     ],
-    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
     args = [
         "-test.skip",
         anchored(PLAN_ROUTE_CENSUS),
@@ -584,13 +578,11 @@ go_test(
     ],
 )
 
-# The skill-scenario rig runs this executable with its own -test.run selection.
 go_test_part(
     name = "rig_binary",
     of = "api_test",
     args = [],
     data = [],
-    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
     deadline = 0,
     gotags = ["e2e"],
     services = [],
@@ -598,9 +590,6 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# The shape gate of the merge order: the two shape tests linked with the contract entries' order,
-# which a stamped build sets (--stamp, bazel/go/contract-order-status.sh).
-# Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
 # keep
 go_test_part(
     name = "api_merge_order_test",
@@ -614,14 +603,10 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
-    # Its two tests read the contract entries and fixture files and open no database, so it takes
-    # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -633,14 +618,12 @@ go_test_part(
     data = ["//:tree"],
     deadline = 900,
     services = [],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -651,9 +634,6 @@ exports_files(
     ],
 )
 
-# The sources of this package's test binary and of everything it imports, which
-# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",
@@ -662,9 +642,6 @@ go_srcs(
     deps = [":api_test"],
 )
 
-# Standalone CLI fixtures need the registered entries in ID order. Derive the
-# same set from the entry filenames here, rather than reading Git history or
-# maintaining another list. The CLI test compares the stamp with the registry.
 _CLI_CONTRACT_IDS = [
     src.split("_")[1]
     for src in glob(

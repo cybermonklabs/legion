@@ -8,24 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// dropOutboxKindsVersion is the version of the migration this file tests, which drops the outbox's
-// foreign key outbox_kind_fkey and the table outbox_kinds it refers to.
 const dropOutboxKindsVersion = 20261207062440
 
-// dropOutboxKindsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const dropOutboxKindsRelease = "the release whose outbox kinds are the Go constants alone"
 
-// laterReleasesKind stands for a kind that a release after this migration adds as a constant of
-// record.OutboxKind and nothing more: outbox_kinds never held it, and no lane of this binary runs
-// it.
 const laterReleasesKind = "a_later_releases_kind"
 
-// queueOnIssues writes one outbox row of each of kinds, the first on LEGION-<from>, the next on
-// LEGION-<from+1> and so on, each with a payload, an attempt count, a due time and an error of its
-// own. An issue of its own for each row keeps clear of the indexes that hold one row of a kind for
-// an issue or a project (gated_steps_publish, design_gates_publish, role_holders_publish and
-// project_controller_publish), so a refusal is the kind's.
 func queueOnIssues(t *testing.T, store *Store, from int, kinds []string) {
 	t.Helper()
 	for i, kind := range kinds {
@@ -37,8 +25,6 @@ func queueOnIssues(t *testing.T, store *Store, from int, kinds []string) {
 	}
 }
 
-// pendingRows reads every row of the outbox whole, each field as text, in the order of its ids: a
-// row that comes through a migration or a way back whole reads the same before and after it.
 const pendingRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
 // 20261207062440 drops the foreign key outbox_kind_fkey and then the table outbox_kinds, so the

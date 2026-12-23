@@ -32,9 +32,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		queuedRoot   = "LEGION-212"
 		heldChild    = "LEGION-213"
 	)
-	// The four issues and what each waits on, which the served state and the line expected of
-	// it are both built from: an expectation written out beside a fixture of its own would read
-	// the same whatever the fixture said.
 	waits := []struct{ issue, blocker string }{
 		{startedLink, "LEGION-300"},
 		{startedChild, "LEGION-301"},

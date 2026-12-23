@@ -201,7 +201,7 @@ func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	var known []runtime.Known // read before either launch
+	var known []runtime.Known
 	g.spawn(workerSpec(t))
 	g.setHold(true)
 	g.launcher(childToken)
@@ -248,8 +248,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 				_, err := g.r.Spawn(g.ctx, workerSpec(t))
 				launching <- err
 			}()
-			// The launch reads the claim's Sandbox as soon as nothing holds it back; give it the
-			// chance before this delete goes ahead.
 			select {
 			case <-got:
 			case <-time.After(time.Second):
@@ -268,7 +266,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 		sandboxObject(t, leftover, "uid-sandbox-leftover", modeSuspended, claimLabels(claim.RoleTester)),
 	}, withSandboxHooks(hooks))
 	g.launcher(workerToken)
-	// The leftover's tree had its cleanup confirmed; the launch is its re-admission's.
 	g.store.close(testTree)
 	armed.Store(true)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -392,9 +389,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	kept("after the next sweep")
 }
 
-// readmittingStore is the runtime's store whose first TreeLive read of tree runs readmit before it
-// answers: a re-admission of one of the tree's issues that lands between the sweep's decision and
-// the pod turn it takes to delete.
 type readmittingStore struct {
 	*fakeStore
 	tree       string

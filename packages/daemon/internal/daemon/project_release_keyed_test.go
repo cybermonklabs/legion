@@ -309,7 +309,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 			}
 			pair.m.Wait()
 		}
-		// Neither agent is in a turn now, yet impl2 has not answered, so the release keeps waiting.
 		select {
 		case raw := <-records.finished:
 			t.Fatalf("the release finished after only %s answered, while %s had not: %s", impl1, impl2, raw)

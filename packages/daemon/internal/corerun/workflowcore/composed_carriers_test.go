@@ -38,9 +38,6 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	}
 }
 
-// alertsAndMessages is the alert route's rows (alert-class controller notices of an obligation at
-// its alert point), the controller's rows of an obligation notice, and the issue's messages the
-// outbox holds.
 func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, messages []record.MessagePost) {
 	for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
 		switch notice.Kind {
@@ -64,7 +61,6 @@ func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	// Alert point: 120 s work + 1900 s budget - 20 s = 2000 s.
 	r.clock.Advance(2000 * time.Second)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 		t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)

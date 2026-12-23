@@ -39,16 +39,12 @@ func InProcessJetStream(t testing.TB) jetstream.JetStream {
 	return js
 }
 
-// newInProcessServer starts a pooled server that outlives t. Main runs the shutdown returned by
-// StartUnbound; a failed start fails t and tears down what it started.
 func newInProcessServer(t testing.TB) *server {
 	t.Helper()
 	srv, stop := testnatsinprocess.StartUnbound(t)
 	return &server{inProcess: srv, stop: stop, url: srv.URL(), monitor: srv.MonitorURL()}
 }
 
-// inProcessConnections lists srv's open client connections by id and name from its own Connz,
-// which is what its monitoring endpoint answers, read with no HTTP request.
 func inProcessConnections(srv *InProcessServer) ([]Connection, error) {
 	connz, err := srv.Connz()
 	if err != nil {

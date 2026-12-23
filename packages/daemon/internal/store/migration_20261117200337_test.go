@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// updateAskMarksAtDeliveryVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const updateAskMarksAtDeliveryVersion = 20261117200337
 
 // 20261117200337 clears the ask mark the earlier release wrote when it queued an update ask, on

@@ -27,9 +27,6 @@ import (
 const ConfigRootVariable = "OMP_CONFIG_ROOT"
 
 var (
-	// profileName and windowsReservedProfile are the profile names Oh My Pi accepts and the device
-	// names it refuses among them (PROFILE_NAME_RE and WINDOWS_RESERVED_BASENAME_RE,
-	// @oh-my-pi/pi-utils src/dirs.ts).
 	profileName            = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	windowsReservedProfile = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$`)
 )
@@ -119,9 +116,6 @@ func StateRootCandidate(env map[string]string) (dir string, ok bool, err error) 
 	return dir, ok, nil
 }
 
-// xdgRoot is ProfileRoot's resolution with variable, XDG_DATA_HOME or XDG_STATE_HOME, as the XDG
-// base directory whose candidate (xdgCandidate), where it already exists and the XDG lookup is on,
-// is the root in the config root's place.
 func xdgRoot(env map[string]string, workDir, variable string) (root, profile string, err error) {
 	profile, err = profileOf(env)
 	if err != nil {
@@ -153,9 +147,6 @@ func xdgRoot(env map[string]string, workDir, variable string) (root, profile str
 	return root, profile, nil
 }
 
-// xdgCandidate is the directory Oh My Pi would root the profile under base, an XDG base directory:
-// `omp` for the default profile, `omp/profiles/<name>` for a named one; ok is false with base
-// empty, when Oh My Pi reads no such directory.
 func xdgCandidate(base, profile string) (dir string, ok bool) {
 	if base == "" {
 		return "", false
@@ -167,9 +158,6 @@ func xdgCandidate(base, profile string) (dir string, ok bool) {
 	return dir, true
 }
 
-// profileOf is the profile env names, as Oh My Pi reads it: OMP_PROFILE when it is set at all, even
-// empty, else PI_PROFILE, normalized (NormalizeProfile), with a name Oh My Pi would refuse refused
-// in its words, naming the name as given.
 func profileOf(env map[string]string) (string, error) {
 	requested, set := env["OMP_PROFILE"]
 	if !set {
@@ -197,8 +185,6 @@ func NormalizeProfile(requested string) (string, bool) {
 	return profile, true
 }
 
-// configRoot is the profile-independent config root Oh My Pi started under env reads, as
-// ProfileRoot's config-root bullet sets it out (getBaseConfigRoot).
 func configRoot(env map[string]string) (string, error) {
 	override := strings.TrimSpace(env[ConfigRootVariable])
 	if filepath.IsAbs(override) {
@@ -216,8 +202,6 @@ func configRoot(env map[string]string) (string, error) {
 	return filepath.Join(home, cmp.Or(env["PI_CONFIG_DIR"], ".omp")), nil
 }
 
-// ompHome is the home directory Oh My Pi started under env reads its roots under: HOME, else the
-// account's, as `os.homedir()` answers.
 func ompHome(env map[string]string) (string, error) {
 	if home := env["HOME"]; home != "" {
 		return home, nil

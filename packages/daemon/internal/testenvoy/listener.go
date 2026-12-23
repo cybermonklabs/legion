@@ -34,35 +34,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readyTimeout bounds the wait for a started listener to report healthy: NATS connected, its
-// stream reconciled and its durable bound. A listener that is not healthy by then has not been
-// made ready by anything the test can wait longer for.
 const readyTimeout = 60 * time.Second
 
-// stopTimeout is how long a stopping listener has to answer SIGINT before it is killed.
 const stopTimeout = 10 * time.Second
 
-// runMarkEnv marks a process as one of a live proof's run, naming the run's scratch directory
-// (scripts/e2e/lib/process-tree.sh's run_marks). The listener's environment is built here from
-// nothing, so it carries the mark only when Start passes on the test process's own: with it, the
-// run's teardown names the listener among the run's processes (marked_processes) and ends it.
 const runMarkEnv = "LEGION_E2E_RUN"
 
 // Options are what a test asks of the listener it starts. Every zero value leaves the helper's or
 // the listener's own default.
 type Options struct {
-	// MachineID is ENVOY_MACHINE_ID, the machine this listener says it serves; "testenvoy" by
-	// default.
-	MachineID string
-	// NATSSeedFile is NATS_NKEY_SEED_FILE: the file holding the nkey seed of the NATS user the
-	// listener connects as, which a server with production's grants requires (the listener's own
-	// user, holding core.ListenerHostPermissions). Empty connects with no credential.
+	MachineID    string
 	NATSSeedFile string
-	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
-	// record at all. Zero leaves the bucket's own maximum age.
-	SessionAge time.Duration
-	// Env holds the listener settings needed by a proof.
-	Env []string
+	SessionAge   time.Duration
+	Env          []string
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -71,16 +55,12 @@ type Listener struct {
 	baseURL string
 	output  *testlog.Buffer
 	cmd     *exec.Cmd
-	// exited is closed once the process has exited and its output is read to the end.
-	exited chan struct{}
+	exited  chan struct{}
 
-	// tokenFile is written on the first TokenFile call and named again after it.
 	tokenFileOnce sync.Once
 	tokenFile     string
 }
 
-// bearer is the token every call to a listener of this package carries (ENVOY_API_TOKEN), so no
-// test reaches a listener that admits anyone.
 const bearer = "testenvoy-listener-token"
 
 // BaseURL is where the listener serves, with no trailing slash: what a daemon's `envoy_url` is
@@ -165,8 +145,6 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	return listener
 }
 
-// spawn starts the listener's process on held, the port's socket, which it hands the process as
-// its descriptor and closes here.
 func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener) error {
 	socket, err := held.File()
 	_ = held.Close()
@@ -209,8 +187,6 @@ func (l *Listener) Stop(t testing.TB) {
 	}
 }
 
-// waitHealthy returns once /healthz says healthy, and fails naming what it last read. A listener
-// that exits while it is waited for is named as that, since nothing will make it healthy.
 func (l *Listener) waitHealthy() error {
 	client := &http.Client{Timeout: 5 * time.Second}
 	var last string

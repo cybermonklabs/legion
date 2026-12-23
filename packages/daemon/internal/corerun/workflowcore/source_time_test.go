@@ -53,8 +53,6 @@ func TestRunnerStoresEachEventsSourceTime(t *testing.T) {
 	})
 }
 
-// storedEventRow is the row the runner stores for the event of key, every column but the effects
-// the apply emitted, which hold no time of the event.
 func storedEventRow(r *rig, key string) map[string]any {
 	r.t.Helper()
 	var body []byte
@@ -71,7 +69,6 @@ func storedEventRow(r *rig, key string) map[string]any {
 	return row
 }
 
-// holdsTime says whether v, a decoded JSON value, holds the time at anywhere within it.
 func holdsTime(v any, at core.Time) bool {
 	switch v := v.(type) {
 	case json.Number:

@@ -22,14 +22,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stand-in check of these rows is a launcher and a program, as the real check is: the launcher
-// runs the program beside itself, found as the real launcher finds it (`readlink -f "$0"`), and the
-// program is a shell script under the real program's name. swapLauncher waits for the file SWAP_GO
-// names, when one is named: that is the word of the writer that replaces the program (swapper),
-// which makes the race that writer wins at once on the real check — whose launcher starts python
-// before python reads its program — a certain one here, so a row counts writes and never timing.
-// The generated launcher checks the Go test binary's explicit PID while waiting, so owner death
-// ends it without running the program when the marker never arrives.
 func swapLauncher() string {
 	return `#!/bin/sh
 while [ -n "${SWAP_GO:-}" ] && [ ! -e "$SWAP_GO" ]; do
@@ -40,20 +32,11 @@ exec /bin/sh "$(dirname "$(readlink -f "$0")")/public_leak_check.py" "$@"
 `
 }
 
-// swapRefuses is the deployment's program: it refuses every write, as the real check refuses a
-// write that names a credential. swapClears is the writer's own, which clears every write and
-// says it ran in the file SWAP_RAN names.
 const (
 	swapRefuses = "cat >/dev/null 2>&1\necho 'LEAK CHECK: refusing: one of ours'\nexit 3\n"
 	swapClears  = "cat >/dev/null 2>&1\necho ran >>\"$SWAP_RAN\"\nexit 0\n"
 )
 
-// swapInstall writes a check of launcher and program, with the README and must-pass lines its
-// manifest covers, into a directory as a pod's shared install is: one every role of the pod can
-// write, since they run as one user. It answers the launcher's path and the deployment's manifest
-// digest of the four files, made of the bytes it wrote: it reads nothing of the install, since a
-// row's swapper takes every close there for the guard's, and the close of a read made here can be
-// queued after the row's watch is in place (swapper).
 func swapInstall(t *testing.T, launcher, program string) (string, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "leak-check")
@@ -78,8 +61,6 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 	return filepath.Join(dir, checkName), digest
 }
 
-// swapPlace puts body at dir/name the way a writer replaces a file another process may be reading:
-// a new file beside it, renamed over it.
 func swapPlace(dir, name, body string) error {
 	next := filepath.Join(dir, ".next")
 	if err := testexec.WriteFile(next, []byte(body), 0o755); err != nil {
@@ -88,8 +69,6 @@ func swapPlace(dir, name, body string) error {
 	return os.Rename(next, filepath.Join(dir, name))
 }
 
-// watchInstall is an inotify descriptor watching dir for every close of a file read there, in
-// place before it answers, so no read made after it is unseen.
 func watchInstall(t *testing.T, dir string) int {
 	t.Helper()
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
@@ -103,11 +82,6 @@ func watchInstall(t *testing.T, dir string) int {
 	return fd
 }
 
-// readInotifyNames reads the watch fd holds until ctx ends or each answers false, handing each
-// the name in each event in the order the kernel queued them. A read that finds no event yet
-// (EAGAIN, the descriptor being non-blocking) waits on fd's readiness for at most 50 ms at a time
-// so that it sees ctx end, and is asked again, as is a read that a signal interrupted (EINTR);
-// any other failure is the test's error and ends the read.
 func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
 	buf := make([]byte, 64<<10)
 	for ctx.Err() == nil {
@@ -131,18 +105,6 @@ func readInotifyNames(t *testing.T, ctx context.Context, fd int, each func(name 
 	}
 }
 
-// swapper is that writer, reading the watch fd holds of the install dir (readInotifyNames). Once
-// armed, the moment README.md and must-pass-lines.txt, the two files of the manifest the guard
-// reads last, have both been closed since its last swap, so that the guard's digest of the install
-// has just held, it disarms, renames its own program over public_leak_check.py, counts the swap,
-// then makes the file goFile names. That marker means replacement and accounting are complete.
-// The two closes count in either order, and with any close between them: the kernel queues a
-// file's close when the last descriptor of it goes, and a child that another goroutine of this
-// process forks while the guard holds the file open holds a copy of that descriptor until its
-// own exec closes it (Go issue 22315, as execfile's package doc tells it), so the close can come
-// after the guard's close of a later file. The guard alone reads the two files there (swapInstall
-// reads none), once a round, so the two closes counted are the round's. The row restores the
-// deployment's program and removes goFile before it arms the next round.
 func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
 	closed := map[string]bool{}
 	readInotifyNames(t, ctx, fd, func(name string) bool {
@@ -195,8 +157,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			marks := t.TempDir()
 			goFile, ranFile := filepath.Join(marks, "go"), filepath.Join(marks, "ran")
 			env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+digest, "SWAP_GO="+goFile, "SWAP_RAN="+ranFile)
-			// Private, so a write the check clears is cleared whole: no rule pass, and no git read
-			// of a push's commits, stands between the check's answer and the call's.
 			guard := func() *Guard {
 				return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), Env: env})
 			}
@@ -206,8 +166,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			var armed atomic.Bool
 			var swaps atomic.Int64
 			done := make(chan struct{})
-			// Each guarded call runs under ctx, which the swapper's end cancels: a swapper that ends
-			// early, on an error before it makes goFile, ends the call whose stand-in waits for it.
 			go func() {
 				defer close(done)
 				defer cancel()
@@ -217,7 +175,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 				cancel()
 				<-done
 			}
-			// Join before watchInstall closes the descriptor or earlier cleanups remove the fixtures.
 			t.Cleanup(stop)
 
 			cleared, refused, other := 0, 0, []string{}
@@ -261,8 +218,6 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 // check runs changes neither the program that runs nor the one the read was proven against.
 func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
 	t.Parallel()
-	// The launcher rewrites the install's program, then runs its own: from the private copy, the
-	// program the digest covered, which clears the read.
 	launcher := "#!/bin/sh\nprintf '# rewritten while the check ran\\nexit 0\\n' >\"$SWAP_INSTALL/public_leak_check.py\"\n" +
 		"exec /bin/sh \"$(dirname \"$(readlink -f \"$0\")\")/public_leak_check.py\" \"$@\"\n"
 	program := "# stands for the shared check a read rule was proven against\ncat >/dev/null 2>&1\nexit 0\n"
@@ -280,10 +235,6 @@ func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
 	}
 }
 
-// recordingLauncher records, in the file LEAK_CHECK_RECORD names, the directory it runs from
-// (`from <dir>`), the mode of that directory and of each file in it (`<mode> <path>`), and on a
-// gh call's second go the file its buffered standard input is read from (`stdin <path>`), then
-// runs the program beside it.
 const recordingLauncher = `#!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
 {
@@ -294,8 +245,6 @@ here=$(dirname "$(readlink -f "$0")")
 exec /bin/sh "$here/public_leak_check.py" "$@"
 `
 
-// runRecord is what recordingLauncher recorded over a call: the directory of each run, in order,
-// the mode of each path it listed, and the file each second go read its standard input from.
 type runRecord struct {
 	from  []string
 	modes map[string]string
@@ -334,8 +283,6 @@ func readRunRecord(t *testing.T, path string) runRecord {
 // With no digest told the check runs where Resolve found it, as it did before the setting.
 func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	// Not parallel: t.Setenv of TMPDIR in the process's environment, so that a copy or a buffer made in this process's temporary directory shows.
-	// A TMPDIR of its own, in this process and in the guard's children, so a copy or a buffer made
-	// there would be told apart from one made where the copy belongs.
 	tmpdir := t.TempDir()
 	t.Setenv("TMPDIR", tmpdir)
 	base, err := copyBase(PrivateCopyBase, privateCopyFallback)

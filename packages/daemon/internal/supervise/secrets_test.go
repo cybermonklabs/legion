@@ -170,9 +170,6 @@ func TestEveryEndOfAProcessRevokesItsEnrollment(t *testing.T) {
 
 func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T) {
 	t.Parallel()
-	// A pod whose agent never registers is enrolled only if its claim already had a session (a
-	// resume); a fresh launch holds the identity and enrolls nothing, so the deadline revokes
-	// nothing and discards the identity with the process.
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -184,7 +181,6 @@ func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T
 	if n := len(broker.enrolled()); n != 0 {
 		t.Fatalf("%d enrollments", n)
 	}
-	// The relaunched pod's hello carries its own identity; registration enrolls it, not the old one.
 	h.helloWithIdentity()
 	h.register()
 	if e := broker.enrolled(); len(e) != 1 || e[0].PodUID != h.locator().Incarnation {
@@ -318,7 +314,7 @@ func TestAnEnrollmentHeldPastTheHelloTokensExpiryPresentsAFreshToken(t *testing.
 func TestAHeldTokenIsReadAgainOnlyWhenItCouldExpireBeforeTheBrokerVerifiesIt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		left  time.Duration // the hello token's life left when the agent registers
+		left  time.Duration
 		reads int
 	}{
 		"expired":                    {-time.Minute, 1},
@@ -436,8 +432,6 @@ func TestTheEnrollmentIsResentToAReconnectedShim(t *testing.T) {
 	if got := h.conn.Enrollments(); len(got) != 2 || got[0] != got[1] {
 		t.Fatalf("the shim was told %v, want the same id twice", got)
 	}
-	// The claim was already enrolled for this incarnation when the reconnected shim's hello
-	// arrived, so the fresh identity the hello carried must not keep a live pod token in memory.
 	if h.m.identity == nil || h.m.identity.PodToken != "" {
 		t.Fatalf("the held identity kept a live pod token after an already-enrolled hello: %+v", h.m.identity)
 	}
@@ -481,7 +475,6 @@ func TestWithoutABrokerNothingIsEnrolledOrRevoked(t *testing.T) {
 	}
 }
 
-// expiredTokenErr is the broker refusing the presented pod token as expired (POD_TOKEN_EXPIRED).
 type expiredTokenErr struct{ msg string }
 
 func (e expiredTokenErr) Error() string      { return e.msg }
@@ -497,7 +490,7 @@ func TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation(t *testing.
 	broker := h.withSecrets()
 	broker.enrollErr = expiredTokenErr{"broker answered 403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at 2026-10-11T04:54:28Z)"}
 	h.launch()
-	h.helloWithIdentity() // a token the daemon's clock holds good for an hour
+	h.helloWithIdentity()
 	h.register()
 	h.ready()
 	if lines := h.logs.lines("agent-secrets: the broker found the pod token expired", "POD_TOKEN_EXPIRED"); len(lines) != 1 {
@@ -529,7 +522,6 @@ func TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation(t *testing.
 	}
 }
 
-// nulIDEnroller is the broker answering every enrollment with an id that ends in a NUL.
 type nulIDEnroller struct{ *fakeEnroller }
 
 func (e nulIDEnroller) Enroll(ctx context.Context, p PodEnrollment) (string, error) {

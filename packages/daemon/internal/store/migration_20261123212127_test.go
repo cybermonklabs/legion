@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// startFailureAfterReadyVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const startFailureAfterReadyVersion = 20261123212127
 
 // 20261123212127 clears the start failure an earlier release kept on a claim whose agent came up

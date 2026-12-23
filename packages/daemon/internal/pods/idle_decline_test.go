@@ -8,17 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// declineNow is the moment every row below decides at, and declineChecked the moment of the
-// decline's one read, two hours before it: past DeclineUnreadRetry, so a row whose decline still
-// stands does not stand on its retry.
 var (
 	declineNow     = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	declineChecked = declineNow.Add(-2 * DeclineUnreadRetry)
 )
 
-// noReaderView is the view of an issue's pod pod-a, read with one live, idle architect whose
-// newest start row is 4 and whose newest turn started an hour before the decline's read, and a
-// decline of that pod no path can read, taken at start row 4, with no confirmation.
 func noReaderView() IdleView {
 	return IdleView{
 		Issue: "LEGION-208", PodUID: "pod-a",
@@ -28,7 +22,6 @@ func noReaderView() IdleView {
 	}
 }
 
-// confirmedAtTheRead is a confirmation of pod-a taken at the fence the view's claims stand on.
 func confirmedAtTheRead() ReleaseConfirmation {
 	return ReleaseConfirmation{ID: 7, PodUID: "pod-a", StartedRow: 4, TurnStart: declineChecked.Add(-time.Hour)}
 }

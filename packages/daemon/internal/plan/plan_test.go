@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// oneTask is a plan of one task, id, whose block names steps in the grammar of ParseSteps; the
-// empty steps are a block with no `steps` at all.
 func oneTask(id, steps string) Plan {
 	parsed, err := ParseSteps(steps)
 	if err != nil {
@@ -395,8 +393,6 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		t.Fatalf("FromBlocks =\n%+v\nwant\n%+v", p, want)
 	}
 
-	// The blocks FromBlocks cannot read at all: steps outside the grammar, a task or a role with
-	// no id, and one id on two blocks of the plan.
 	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
 		!strings.Contains(err.Error(), "task a") || !strings.Contains(err.Error(), `"Reviewer"`) {
 		t.Fatalf("FromBlocks(steps outside the grammar) error = %v, want one naming task a and the word", err)
@@ -411,7 +407,6 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 			t.Errorf("FromBlocks(%s) = %+v, want an error", name, p)
 		}
 	}
-	// A document with no task block is read, as a plan with no task, which Validate refuses.
 	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
 		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
 	}

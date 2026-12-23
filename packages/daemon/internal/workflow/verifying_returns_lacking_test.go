@@ -38,7 +38,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// Seeded after the walk.
 			rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 				{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskPassed,
@@ -46,7 +45,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"k"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 				Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
-			// Seeded.
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()
 				if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "k", "head-k", map[string]string{"a": "head-a"}); err != nil {
@@ -87,7 +85,6 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 			if loaded["b"].State != coreworkflow.TaskDone || loaded["k"].State != coreworkflow.TaskDone || loaded["m"].State != wantM {
 				t.Fatalf("after the retro b = %+v, k = %+v, m = %+v; want b and k done and m %s", loaded["b"], loaded["k"], loaded["m"], wantM)
 			}
-			// A fact that writes only the issue's record runs the settle (held_release_test.go).
 			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
 			})

@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
-// rows (agentPlan): task a at its step 1, the checker's, worked by agent p, and task b at its step
-// 1, the critic's, worked by agent q. Each step's run is on its agent's own claim, so p's record is
-// p's and q's is q's, by the agent its run's claim names. Each run raised entry 1, and each agent's
-// claim is idle and was given that entry. It answers each agent's claim token, by the plan's name.
 func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
 	r.t.Helper()
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}}, "b": {{"critic", "q"}}})
@@ -182,10 +177,7 @@ func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// took is whether the tester's turn confirms the news-only task that tells it version 5;
-		// handsOff whether that turn completes the tester's phase before it ends, and takenBack
-		// whether it then ends in a provider error rather than its result.
+		name                      string
 		took, handsOff, takenBack bool
 	}{
 		{name: "the tester took version 5", took: true},
@@ -197,8 +189,6 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			t.Parallel()
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 			if tc.takenBack {
-				// The provider error's ladder waits on this clock, so the tester's news task is not
-				// sent again while the case runs.
 				r.sup.deps.Clock = &heldClock{}
 			}
 			r.told(pathRoot, record.AudienceHolder, 4)

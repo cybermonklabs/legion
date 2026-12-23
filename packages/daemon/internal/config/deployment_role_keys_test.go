@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// checkerRole is a role of the deployment, `checker`, whose prompt file no one writes: the loader
-// reads none.
 const checkerRole = "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
 
 // worker_backends takes a role the deployment defines as a key, and Claude Code runs it; a file
@@ -194,8 +192,6 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	if got := cfg.Projects["DEMO"].DefaultSteps; len(got) != 2 || got[1].Role != "checker" {
 		t.Errorf("DefaultSteps = %v, want [implementer checker]", got)
 	}
-	// checker is of the type testing in this deployment, so its step attests the implementer's
-	// work: the loader judges the steps against the deployment's roles, and warns of none.
 	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
 		t.Errorf("Warnings = %q, want no line of attestation for [implementer, checker] with checker of the type testing", cfg.Warnings)
 	}
@@ -218,7 +214,6 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 		{"default_steps whose role of the deployment does implementation work after the implementer",
 			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer]}\n")+strings.Replace(checkerRole, "type: testing", "type: implementation", 1)),
 			"projects.DEMO.default_steps: task default names checker at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."},
-		// A role runs at most one step of a task, a role of the deployment as Legion's own.
 		{"default_steps that name a role of the deployment at two steps",
 			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer, checker]}\n")+checkerRole),
 			"projects.DEMO.default_steps: task default names the role checker at steps 2 and 4. This release of Legion does not carry it out yet."},

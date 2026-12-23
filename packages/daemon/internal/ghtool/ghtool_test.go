@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// helpDir is gh 2.98.0's saved help, beside `legion gh`'s tests (cmd/legion/testdata/gh-help).
 func helpDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-help"))
@@ -46,21 +45,14 @@ func helpDir(t *testing.T) string {
 	return dir
 }
 
-// servedNames is the repositories the test's rename rule recognizes. The App is also installed
-// on zephyr, an owner with no repository in this list or the agent's claim.
 var servedNames = []string{"acme/widgets", "acme/other", "Sjawhar/legion"}
 
-// servedRepositories is whether the test's bundles serve repo, as the daemon's rename rule answers
-// it (appauth.GitHubCredential's served): one of servedNames, compared as GitHub compares names,
-// regardless of case.
 func servedRepositories(repo ghrepo.Repository) bool {
 	return slices.ContainsFunc(servedNames, func(name string) bool {
 		return strings.EqualFold(name, repo.String())
 	})
 }
 
-// fakeTokens mints an installation-wide lease per App role and owner, with a separate read-only
-// lease, and records what it was asked. Each App is installed on acme, sjawhar and zephyr.
 type fakeTokens struct {
 	mu    sync.Mutex
 	asked []string
@@ -85,7 +77,6 @@ func (f *fakeTokens) lease(token string) (appauth.Lease, error) {
 	return appauth.Lease{Token: token, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// fakeRecorder is the call record in memory, with a hook each start and finish calls.
 type fakeRecorder struct {
 	mu       sync.Mutex
 	rows     map[string]store.AnswerToolCall
@@ -138,14 +129,12 @@ func (f *fakeRecorder) row(question string, seq int) (store.AnswerToolCall, bool
 	return row, ok
 }
 
-// fixture is one answer of an implementer on acme/widgets, whose App is installed on acme,
-// sjawhar and zephyr. Its gh and shared public leak check are stand-ins.
 type fixture struct {
 	t      *testing.T
-	stand  string // the stand-in gh's directory
-	check  string // the stand-in shared public leak check's directory
-	path   string // the stand-in check itself, the installed check every call runs
-	record string // the file that check records every run it was handed in
+	stand  string
+	check  string
+	path   string
+	record string
 	host   Host
 	tokens *fakeTokens
 	calls  *fakeRecorder
@@ -153,11 +142,6 @@ type fixture struct {
 	answer *Answer
 }
 
-// The stand-in shared public leak checks the tool's guard is driven against, leakguardtest's,
-// each recording the call it was handed in the file LEAK_CHECK_RECORD names so a test can read
-// that the check ran at all and with what (fixture.checked). checkRefuses answers as the check
-// answers a write it refuses, its report and exit 3; checkCannotRun as one that could not be made
-// to run.
 var (
 	checkPasses     = leakguardtest.Recording(leakguardtest.Passes)
 	checkRefuses    = leakguardtest.Recording(leakguardtest.Refusing(checkRefusal))
@@ -165,22 +149,14 @@ var (
 	checkReadsStdin = leakguardtest.Recording(leakguardtest.Reading(0, ""))
 )
 
-// recordsIn is a stand-in check's script with LEAK_CHECK_RECORD set to record in its first line:
-// the guard hands the check no name of this test's own (Answer.guardEnv), so the file it records
-// in is written into the script, as leakguardtest.AnswersHelp writes its own.
 func recordsIn(record, script string) string {
 	return "LEAK_CHECK_RECORD='" + record + "'\n" + script
 }
 
-// checkRefusal is the report the refusing stand-in prints, the whole of what its refusal says
-// about the call.
 const checkRefusal = "LEAK CHECK: refusing the gh call: one of ours"
 
 const question = "dispatch:m-1"
 
-// roundHead is the head the test agents' recorded round read (Agent.Head), and pushedHead the one
-// a push has since moved the pull request to; both are spelled as GitHub spells a head, 40
-// lowercase hexadecimal characters.
 const (
 	roundHead  = "8848896da05779c592221b1199ee55ddb11cc3f3"
 	pushedHead = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
@@ -188,23 +164,16 @@ const (
 
 var implementer = Agent{Issue: "LEG-1", Role: claim.RoleImplementer, Session: "s-1", Phase: "implement", Repository: ghrepo.MustParse("acme/widgets"), AppID: "1001", Head: roundHead}
 
-// reviewer is a stopped reviewer of the same issue, the review App's agent, whose recorded round
-// read roundHead.
 var reviewer = Agent{Issue: "LEG-1", Role: claim.RoleReviewer, Session: "s-2", Phase: "review", Repository: ghrepo.MustParse("acme/widgets"), AppID: "1002", Head: roundHead}
 
-// headRead is the tool's read of acme/widgets#5's current head, which a review on it is checked
-// against before it runs (Answer.headRefusal).
 var headRead = []string{"api", "repos/acme/widgets/pulls/5", "--jq", ".head.sha"}
 
-// headAt is the stand-in's answer to headRead: the pull request stands at head.
 func headAt(head string) map[string]string {
 	return map[string]string{strings.Join(headRead, " "): head + "\n"}
 }
 
 var bounds = config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 60000, GHCalls: 100}
 
-// standInGH links this test binary as `gh` into a directory of its own, behaving as b says. It
-// fails t where standInCopyRefusal refuses.
 func standInGH(t *testing.T, b behaviour) string {
 	t.Helper()
 	if err := standInCopyRefusal(); err != nil {
@@ -239,17 +208,11 @@ func newFixture(t *testing.T, agent Agent, b behaviour) *fixture {
 	return newFixtureOf(t, agent, b, "")
 }
 
-// newRulesFixture is newFixture under a deployment that names the fixture's private-name rule file
-// (leakguardtest.Rules), whose bytes the host carries as a daemon's host carries the ones boot read
-// (Host.PrivateNameRules): its guard reads a destination's visibility and runs the rules over what
-// a call to a public repository sends, as a role's guard does where its deployment names the file.
 func newRulesFixture(t *testing.T, agent Agent, b behaviour) *fixture {
 	t.Helper()
 	return newFixtureOf(t, agent, b, leakguardtest.Rules)
 }
 
-// newFixtureOf is the fixture of agent under the stand-in gh b, its host carrying rules as the
-// deployment's private-name rule file ("" for none).
 func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture {
 	t.Helper()
 	f := &fixture{t: t, stand: standInGH(t, b), check: t.TempDir(), tokens: &fakeTokens{}, calls: newFakeRecorder(), logs: &bytes.Buffer{}}
@@ -259,14 +222,7 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
-		Credential: appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
-		// The guard's own seams, as the daemon fills them: the check an installed one, as a
-		// Kubernetes daemon's is once its install lands, a stand-in of this test's, since the real
-		// one is a script no clone of this repository holds, recording in the fixture's record
-		// file; the deployment's private-name rule file, the bytes boot read, or none; and the
-		// environment this process's own with a state home of this fixture's added, where the
-		// guard keeps the public answers it read (leakguard's visibility cache), so no answer
-		// another run kept stands in for this one's read.
+		Credential:       appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		LeakCheck:        installedAt(f.path),
 		PrivateNameRules: rules,
 		Environ:          append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(root, "daemon-state")),
@@ -280,17 +236,11 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	return f
 }
 
-// leakCheck writes script as the body of the stand-in shared public leak check this fixture's
-// calls are guarded by, recording in the fixture's record file, and replacing the one it started
-// with at the same path: the guard runs what is at the check's path at every call, so a call after
-// this is checked by the new one.
 func (f *fixture) leakCheck(script string) {
 	f.t.Helper()
 	leakguardtest.Write(f.t, f.check, recordsIn(f.record, script))
 }
 
-// checked is what the stand-in check recorded of the calls it was handed, and "" where it was
-// never run.
 func (f *fixture) checked() string {
 	f.t.Helper()
 	recorded, err := os.ReadFile(f.record)
@@ -300,10 +250,6 @@ func (f *fixture) checked() string {
 	return string(recorded)
 }
 
-// checkedCall is what a recording stand-in check (leakguardtest.Recording) writes for the guard's
-// run of a gh call that begins with words: the check's gh-guard mode, `--` and the words, the call
-// form leak-check-v33 takes (leakguard's modeArgv). It ends with no line end, so words may be the
-// call's first words alone.
 func checkedCall(words []string) string {
 	return "checked gh-guard -- " + strings.Join(words, " ")
 }
@@ -316,15 +262,10 @@ func args(argv ...string) string {
 	return string(data)
 }
 
-// run makes the call seq of the answer, its seq also its number among the answer's gh calls.
 func (f *fixture) run(seq int, argv ...string) Result {
 	return Run(context.Background(), Call{Answer: f.answer, Seq: seq, N: seq, Args: args(argv...), Bounds: bounds})
 }
 
-// invocations are the calls the stand-in gh was run for so far: helps says whether to include
-// its help reads. The leak guard's own visibility read is in neither (guardReads): it is a child
-// of the guard, not a call the tool made, and a test that counts the runs of a call counts the
-// call's own.
 func (f *fixture) invocations(helps bool) []invocation {
 	f.t.Helper()
 	var all []invocation
@@ -336,8 +277,6 @@ func (f *fixture) invocations(helps bool) []invocation {
 	return all
 }
 
-// guardReads are the leak guard's own reads of a repository's visibility, in the order they were
-// made.
 func (f *fixture) guardReads() []invocation {
 	f.t.Helper()
 	var reads []invocation
@@ -349,8 +288,6 @@ func (f *fixture) guardReads() []invocation {
 	return reads
 }
 
-// headReads splits the calls the stand-in gh was run for so far, its help reads left out, into
-// the tool's own reads of a pull request's head (Answer.headRefusal), and the rest.
 func (f *fixture) headReads() (reads, calls []invocation) {
 	f.t.Helper()
 	for _, inv := range f.invocations(false) {
@@ -363,7 +300,6 @@ func (f *fixture) headReads() (reads, calls []invocation) {
 	return reads, calls
 }
 
-// allInvocations is every run of the stand-in gh recorded so far, whatever ran it.
 func (f *fixture) allInvocations() []invocation {
 	f.t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.stand, "invocations.jsonl"))
@@ -393,7 +329,6 @@ func (f *fixture) clearInvocations() {
 	}
 }
 
-// logLines are the JSON log lines with msg.
 func (f *fixture) logLines(msg string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(f.logs.String()), "\n") {
@@ -405,7 +340,6 @@ func (f *fixture) logLines(msg string) []map[string]any {
 	return lines
 }
 
-// wantEnv is exactly the environment a call's gh runs with, its GH_CONFIG_DIR owner's.
 func (f *fixture) wantEnv(owner string) []string {
 	a := f.answer
 	return slices.Sorted(slices.Values([]string{
@@ -618,7 +552,6 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 			}
 		}
 	}
-	// The plain spellings themselves: what the spellings above are held to.
 	if r := read("graphql", []string{"-f", mutation}); !strings.Contains(r.refusal, "a GraphQL mutation cannot carry the agent's footer") {
 		t.Errorf("a GraphQL mutation is refused with %q, want the mutation's refusal", r.refusal)
 	}
@@ -646,9 +579,9 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
 	for i, tc := range []struct {
 		argv     []string
-		raw      string // the call's arguments as given, when no JSON array
+		raw      string
 		want     string
-		readHelp bool // refused by the routing, after reading gh's help
+		readHelp bool
 	}{
 		{argv: []string{"extension", "install", "owner/gh-x"}, want: `"extension" is refused`},
 		{argv: []string{"alias", "set", "co", "pr checkout"}, want: `"alias" is refused`},
@@ -694,9 +627,6 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 		{argv: []string{"api", "-X", "POST", "repos/other/thing/issues/5/comments", "-f", "body=Done."}, want: `the role's GitHub App is not installed on "other"`, readHelp: true},
 		{argv: []string{"pr", "view", "5", "-R", "acme/widgets", "--bogus"}, want: "an option the command's help does not list is given to `gh pr view`", readHelp: true},
 		{argv: []string{"pr", "view", "https://github.com/sjawhar/legion/pull/1", "-R", "acme/widgets"}, want: "more than one owner", readHelp: true},
-		// An absolute endpoint that is not GitHub's own https://api.github.com/…: gh sends the
-		// agent's token to the host and scheme it names, so an http:// one hands it over in the
-		// clear before GitHub's 301 (the routing refuses it, for this caller and `legion gh`).
 		{argv: []string{"api", "http://api.github.com/repos/acme/widgets"}, want: "is no https URL", readHelp: true},
 		{argv: []string{"api", "-X", "POST", "HTTP://API.GITHUB.COM/repos/acme/widgets/issues/5/comments", "-f", "body=Done."}, want: "is no https URL", readHelp: true},
 		{argv: []string{"api", "https://ghe.example.com/api/v3/repos/acme/widgets"}, want: "another host than api.github.com", readHelp: true},
@@ -725,10 +655,6 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 	}
 }
 
-// missingUsage are the words of agent's usage that output lacks: that gh runs with no checkout,
-// -R and the other ways a call names its repository, the agent's repository, its issue's pull
-// request where the record holds one, every command the tool takes and the example call as the
-// tool's input; and, where the record holds no pull request, any pull request named at all.
 func missingUsage(agent Agent, output string) []string {
 	example, err := json.Marshal(map[string][]string{"args": agent.Usage().Example()})
 	if err != nil {
@@ -861,7 +787,6 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 		{[]string{"issue", "view", "3", "-R", "acme/widgets"}, "acme"},
 		{[]string{"label", "list", "-R", "acme/widgets"}, "acme"},
 		{[]string{"cache", "list", "-R", "acme/widgets"}, "acme"},
-		// Writes that post no comment or review run as they are.
 		{[]string{"pr", "merge", "5", "-R", "acme/widgets", "--squash"}, "acme"},
 		{[]string{"run", "rerun", "7", "-R", "acme/widgets", "--failed"}, "acme"},
 		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-f", "level=1"}, "acme"},
@@ -1129,7 +1054,7 @@ func TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions(t *testing.T) 
 	ctx := context.Background()
 	for i, tc := range []struct {
 		argv  []string
-		added func(foot string) []string // the options the footer adds
+		added func(foot string) []string
 	}{
 		{[]string{"pr", "review", "-R", "acme/widgets", "--approve", "--", "5"}, func(s string) []string { return []string{"--body", s} }},
 		{[]string{"api", "-X", "POST", "--", "repos/acme/widgets/pulls/5/reviews"}, func(s string) []string { return []string{"-f", "body=" + s} }},
@@ -1214,8 +1139,6 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 		{[]string{"api", "-X", "POST", "repos/acme/widgets/issues/5/comments", "-f", "body=" + fixed}, func(s string) []string {
 			return []string{"api", "-X", "POST", "repos/acme/widgets/issues/5/comments", "-f", "body=" + fixed + "\n\n" + s}
 		}},
-		// A pull request of the agent's own carries no footer, and its title and body are text
-		// too: the call runs with the arguments as given.
 		{append([]string{"pr", "create", "--title", fixed, "--body", leak}, repo...), func(string) []string {
 			return append([]string{"pr", "create", "--title", fixed, "--body", leak}, repo...)
 		}},
@@ -1523,8 +1446,6 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 		{[]string{"pr", "list", "-R", "acme/widgets", "--web"}, "opens a web browser"},
 		{[]string{"search", "issues", "-w", "repo:acme/widgets"}, "opens a web browser"},
 		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, "reads a field's value from a file"},
-		// An option no spec holds is read as every argument is: a later gh's new option never
-		// lets a browser through.
 		{[]string{"pr", "create", "-R", "acme/widgets", "--brand-new", "x", "-w"}, "opens a web browser"},
 	} {
 		if why := refusal(tc.argv, commandWords(tc.argv), ""); !strings.Contains(why, tc.want) {
@@ -1533,24 +1454,16 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	}
 }
 
-// ghReferenceCommand is one command of gh's saved reference
-// (cmd/legion/testdata/gh-help/reference.txt): the options it names, by long name, and the
-// cobra aliases gh runs it under.
 type ghReferenceCommand struct {
 	flags   map[string]flagSpec
 	aliases []string
 }
 
-// ghReferenceHeading opens a command of the reference, `### gh pr list [flags]`, and
-// ghReferenceFlag is one of its option lines, `  -b, --body text   The comment body text`: the
-// shorthand, the long name, and a placeholder one space after the name where the option takes a
-// value, the description two or more spaces after it.
 var (
 	ghReferenceHeading = regexp.MustCompile(`^#+ gh ([a-z0-9][a-z0-9 -]*?)(?: [\[{<].*)?$`)
 	ghReferenceFlag    = regexp.MustCompile(`^ {2,}(?:-([A-Za-z]), )?--([a-z0-9-]+)(?: ([^\s]+))?(?: {2,}|\s*$)`)
 )
 
-// ghReferenceCommands reads every command of gh 2.98.0's saved reference.
 func ghReferenceCommands(t *testing.T) map[string]ghReferenceCommand {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(helpDir(t), "reference.txt"))
@@ -1667,8 +1580,6 @@ func TestOutputIsCutAndASlowGhIsStopped(t *testing.T) {
 		t.Errorf("the stopped call is recorded as %+v; want it finished", row)
 	}
 
-	// A gh a signal ended from outside the tool ran: what it printed stands, with the signal's
-	// words, and its exit is -1, since a signal leaves no status (procgroup.Ended).
 	setBehaviour(t, f.stand, behaviour{Stdout: "partial", Killed: true})
 	got = Run(context.Background(), Call{Answer: f.answer, Seq: 4, N: 4, Args: args("api", "user"), Bounds: bounds})
 	if want := "partial\n[gh was ended by signal: killed]"; !got.Ran || got.Exit != -1 || got.Output != want {
@@ -1922,8 +1833,6 @@ func TestCallsAreRecordedInPostgres(t *testing.T) {
 	}
 }
 
-// checkedStore is the Postgres store, checking at each start that the row holds no result and gh
-// has not run, and at each finish that gh has run.
 type checkedStore struct {
 	*store.Store
 	t *testing.T
@@ -2142,8 +2051,6 @@ func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 	t.Parallel()
 	t.Run("the repository the call targets, read by the real gh as the agent", func(t *testing.T) {
 		f := newRulesFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
-		// A token and a wrapper of the daemon's own, which this environment must not carry to
-		// the guard's children.
 		f.answer.host.Environ = append(f.answer.host.Environ,
 			"GH_TOKEN=ghp_the_daemons_own", "GITHUB_TOKEN=ghp_the_daemons_own", "GH_PATH="+f.answer.wrapper)
 		argv := []string{"pr", "view", "5", "-R", "sjawhar/legion", "--json", "title"}
@@ -2188,8 +2095,6 @@ func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 		if !got.Ran || got.Exit != 0 {
 			t.Fatalf("gh %q = %+v; want it run: the parse found no file, so the guard reads none", argv, got)
 		}
-		// The same call with no parse handed, which is what a caller that leaves the guard to
-		// read the argv itself hands it: the guard's own tables take the body for a file.
 		run, why := withFooter(argv, commandWords(argv), footer(implementer, question, 1, ""))
 		if why != "" {
 			t.Fatalf("the call's footer: %s", why)
@@ -2263,9 +2168,6 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 			t.Errorf("the guard's read ran with %s=%q, want the daemon's %q", name, values[name], value)
 		}
 	}
-	// The read's child gets the guard's whole environment, which carries the answer's own copy of
-	// the rule file as leakguard.RulesFileVar: that name holds the answer's copy and never the
-	// daemon's file, and every other kept-out name is absent.
 	for name, value := range keptOut {
 		got, ok := values[name]
 		switch {

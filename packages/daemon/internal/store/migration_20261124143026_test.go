@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// releaseTeardownVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const releaseTeardownVersion = 20261124143026
 
 // 20261124143026 adds issue_releases.teardown, whether the teardown of the release of a pod no role
@@ -39,15 +37,12 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, releaseTeardownVersion-1)
-	// mark is the insert of a mark as the release before the migration writes it, its twelve
-	// columns named (main's insert, Store.ReleaseIdleIssue).
 	mark := func(issue, role, kind string) error {
 		_, err := store.Pool().Exec(ctx, `insert into issue_releases
 			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start)
 			values ('legion', $1, 1, 18, 20, 22, 0, 0, $2, $3, now(), now())`, issue, role, kind)
 		return err
 	}
-	// The releases in flight across the migration, which it must keep.
 	for _, standing := range []struct{ issue, role, kind string }{
 		{"LEGION-208", "", "unowned"},
 		{"LEGION-210", "implementer", "idle"},
@@ -61,7 +56,6 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "teardown") {
 		t.Fatalf("reading teardown before the migration = %v, want the column to be unknown", err)
 	}
-	// A release's record standing across the migration.
 	if _, err := store.Pool().Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
 		values ('legion', 'LEGION-207', 1, '', now(), 0)`); err != nil {
 		t.Fatalf("record a release before the migration: %v", err)
@@ -71,8 +65,6 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 		t.Fatalf("migrate through the teardown's note: %v", err)
 	}
 
-	// The release before the migration writes its mark as it did, and the mark reads `reached`; its
-	// update of a mark's suspended roles, the one other write it makes, succeeds too.
 	if err := mark("LEGION-209", "", "unowned"); err != nil {
 		t.Fatalf("mark a release with the columns a release before the migration names: %v", err)
 	}
@@ -85,8 +77,6 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the migration (issue, kind, teardown) = %v, want %v: every mark this release did not write at reached", got, want)
 	}
-	// This release's own insert writes the empty note, on a store of its own, since a mark of
-	// rootIssue stands above.
 	fresh := migratedStore(t)
 	openRunningTree(t, fresh)
 	if marked, err := fresh.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
@@ -108,10 +98,6 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 		t.Fatalf("noting a word the check does not name = %v, want the teardown check to refuse it", err)
 	}
 
-	// pod_releases: a record standing across the migration and one the release before it writes
-	// afterwards — its six columns named (main's insert, Store.RecordPodRelease) — name no
-	// mark, and the one-record-per-mark index holds neither, however many there are; a record that
-	// names a mark is taken once.
 	podRelease := func() error {
 		_, err := store.Pool().Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
 			values ('legion', 'LEGION-208', 1, '', now(), 0)`)

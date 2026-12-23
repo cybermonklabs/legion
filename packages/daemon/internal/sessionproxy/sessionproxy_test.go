@@ -22,18 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testInstance is a placeholder connection name: this repository names no real instance.
 const testInstance = "example-project:us-central1:example-instance"
 
-// testProofTimeout bounds the proof dial of a test whose upstream answers at once, so it only has
-// to be long enough never to end a dial a loaded machine is slow to complete.
 const testProofTimeout = 10 * time.Second
 
-// testWriterAudience is a workload identity provider's full resource name, with placeholder ids.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 
-// upstream is the database end of a test: a real local listener, so the bytes the proxy copies
-// really cross a connection and a test can read them.
 type upstream struct {
 	listener net.Listener
 	accepted chan net.Conn
@@ -69,7 +63,6 @@ func newUpstream(t *testing.T) *upstream {
 	return up
 }
 
-// next is the connection the upstream accepted next, which is the one the proxy just dialed.
 func (u *upstream) next(t *testing.T) net.Conn {
 	t.Helper()
 	select {
@@ -81,8 +74,6 @@ func (u *upstream) next(t *testing.T) net.Conn {
 	}
 }
 
-// fakeDialer stands in for the Cloud SQL connector: it records what the proxy asked of it, and the
-// signer each build was given, and hands back a real connection to the test's upstream listener.
 type fakeDialer struct {
 	addr string
 
@@ -130,8 +121,6 @@ func (f *fakeDialer) failWith(err error) {
 	f.err = err
 }
 
-// build is the Config.NewDialer a test passes: the proxy gets this very fake, and each build
-// records the signer it was given.
 func (f *fakeDialer) build(_ context.Context, signer Signer) (Dialer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -139,30 +128,22 @@ func (f *fakeDialer) build(_ context.Context, signer Signer) (Dialer, error) {
 	return f, nil
 }
 
-// built is the signer of every build so far, in the order they were made.
 func (f *fakeDialer) built() []Signer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.signers)
 }
 
-// socketPath is this package's socket path: a socket named session.sock in a directory of the
-// test's own, placed by TMPDIR and falling back to /tmp for the socket path's length alone, so
-// that the bind fits the limit testtmp.Socket holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func socketPath(t *testing.T) string {
 	t.Helper()
 	return testtmp.Socket(t, "session.sock")
 }
 
-// startProxy starts a proxy and takes the connection Start's proof dial made, so that the next
-// upstream connection a test reads is the one its own client caused.
 func startProxy(ctx context.Context, t *testing.T, up *upstream, dialer *fakeDialer, socket string) *Proxy {
 	t.Helper()
 	return startConfigured(ctx, t, up, Config{Socket: socket, NewDialer: dialer.build})
 }
 
-// startConfigured is startProxy for a test that sets more of the Config: it fills in the test's
-// instance and proof bound, starts the proxy and takes the connection the proof dial made.
 func startConfigured(ctx context.Context, t *testing.T, up *upstream, cfg Config) *Proxy {
 	t.Helper()
 	cfg.Instance, cfg.ProofTimeout = testInstance, testProofTimeout
@@ -196,7 +177,6 @@ func readString(t *testing.T, conn net.Conn, n int) string {
 	return string(buf)
 }
 
-// expectNothing fails if anything arrives on conn within a short wait.
 func expectNothing(t *testing.T, conn net.Conn) {
 	t.Helper()
 	if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
@@ -254,7 +234,6 @@ func TestStartRefusesWhenTheProofDialFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start accepted a dialer that cannot reach the instance")
 	}
-	// A dial the instance refused keeps the dial's own words: it is no timeout.
 	if want := "sessionproxy: dial " + testInstance + ": the instance refused the login"; err.Error() != want {
 		t.Fatalf("Start = %v, want %q", err, want)
 	}
@@ -262,7 +241,6 @@ func TestStartRefusesWhenTheProofDialFails(t *testing.T) {
 		t.Fatalf("a refused Start closed the dialer %d times", got)
 	}
 
-	// Nothing holds the address afterwards, so the generation can be started again.
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("the socket path is still held after a refused Start: %v", err)
@@ -270,8 +248,6 @@ func TestStartRefusesWhenTheProofDialFails(t *testing.T) {
 	_ = listener.Close()
 }
 
-// silentUpstream is an instance that never answers: a real listener that accepts every connection
-// and never writes to it, holding each one open until the test ends.
 func silentUpstream(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -302,9 +278,6 @@ func silentUpstream(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// stallingDialer stands in for the Cloud SQL connector dialing an instance that never answers: it
-// opens a real connection to a silent upstream and runs a real TLS handshake over it, which, like
-// the connector's own, ends only when its context does.
 type stallingDialer struct {
 	addr string
 
@@ -572,7 +545,6 @@ func TestStartRefusesWhenSomethingHoldsTheSocket(t *testing.T) {
 		t.Fatalf("a Start that could not bind still dialed the upstream %d times", got)
 	}
 
-	// The holder keeps its address: nothing removed the socket under it.
 	go func() {
 		conn, err := net.Dial("unix", socket)
 		if err == nil {
@@ -594,8 +566,6 @@ func TestConnectionIsClosedWhenItsUpstreamDialFails(t *testing.T) {
 	dialer := &fakeDialer{addr: up.listener.Addr().String()}
 	socket := socketPath(t)
 	proxy := startProxy(context.Background(), t, up, dialer, socket)
-	// The credential path worked at Start and stops working afterwards, as a revoked identity
-	// would.
 	dialer.failWith(errors.New("the instance refused the login"))
 
 	client, err := net.Dial("unix", socket)
@@ -621,10 +591,6 @@ func TestConnectionIsClosedWhenItsUpstreamDialFails(t *testing.T) {
 }
 
 func TestEachConnectionDialsItsOwnUpstream(t *testing.T) {
-	// Every connection is dialed on its own, which is how each one carries a freshly minted
-	// credential: the Cloud SQL connector mints the login per dial, out of the certificate cache
-	// it keeps refreshed, in the ephemeral-certificate exchange. The dial count is the observable
-	// here; no token source is faked.
 	up := newUpstream(t)
 	dialer := &fakeDialer{addr: up.listener.Addr().String()}
 	socket := socketPath(t)
@@ -666,10 +632,8 @@ func TestEachConnectionDialsItsOwnUpstream(t *testing.T) {
 		t.Fatalf("the proxy made %d dials, want the proof dial plus one per connection", got)
 	}
 
-	// The two connections share no upstream: nothing the second wrote reached the first's.
 	expectNothing(t, firstUpstream)
 
-	// And the first connection still carries bytes after the second arrived.
 	writeAll(t, first, "still here")
 	if got := readString(t, firstUpstream, len("still here")); got != "still here" {
 		t.Fatalf("the first connection's upstream read %q", got)
@@ -682,7 +646,6 @@ func TestEachConnectionDialsItsOwnUpstream(t *testing.T) {
 	}
 }
 
-// requirePeerReads skips a test on a system where the proxy reads no connection's peer.
 func requirePeerReads(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -724,7 +687,6 @@ func TestAConnectionAdmitRefusesIsClosedWithoutADial(t *testing.T) {
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("the refused client's read: %v, want EOF", err)
 	}
-	// Close returns once every connection's serve has ended, so the log is whole after it.
 	if err := proxy.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -752,8 +714,6 @@ func TestAConnectionAdmitRefusesIsClosedWithoutADial(t *testing.T) {
 	}
 }
 
-// peerHelperEnv names the socket that TestSessionProxyPeerHelper connects to, in a test's child
-// process.
 const peerHelperEnv = "LEGION_SESSIONPROXY_TEST_PEER_SOCKET"
 
 // TestSessionProxyPeerHelper is a child process of a test. It connects to the socket that
@@ -780,7 +740,6 @@ func TestSessionProxyPeerHelper(t *testing.T) {
 // above all, would let Admit take a process for one it never was.
 func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 	requirePeerReads(t)
-	// serve starts a proxy whose Admit records each peer it is given and admits it.
 	serve := func(t *testing.T) (string, *upstream, <-chan Peer) {
 		t.Helper()
 		up := newUpstream(t)
@@ -811,7 +770,6 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 		if peer, want := admitted(t, asked), (Peer{PID: os.Getpid(), UID: os.Getuid()}); peer != want {
 			t.Fatalf("Admit was given %+v, want this test's own process %+v", peer, want)
 		}
-		// An admitted connection is served as any other.
 		writeAll(t, client, "startup packet")
 		server := up.next(t)
 		defer server.Close()
@@ -851,16 +809,11 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 	})
 }
 
-// admitted is the next peer that the proxy's Admit was given, waited for with testwait.Receive, so
-// a child process a loaded machine starts slowly is still waited for, and an Admit never asked
-// fails the row by name.
 func admitted(t *testing.T, asked <-chan Peer) Peer {
 	t.Helper()
 	return testwait.Receive(t, "the proxy's Admit to be asked about the connection", asked)
 }
 
-// expectClosed fails unless conn's far end has been closed: a read ends with no bytes, at once and
-// not for want of time.
 func expectClosed(t *testing.T, conn net.Conn, who string) {
 	t.Helper()
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
@@ -891,8 +844,6 @@ func TestCloseEndsTheProxy(t *testing.T) {
 				Socket: socket, NewDialer: dialer.build, Drain: drain, Log: &logged,
 			})
 
-			// Bytes cross both ways first, so the connection is established end to end, and the
-			// client then holds it open and never hangs up.
 			client, err := net.Dial("unix", socket)
 			if err != nil {
 				t.Fatalf("dial the proxy: %v", err)
@@ -972,15 +923,12 @@ func TestCloseLetsAConnectionFinishInsideTheDrain(t *testing.T) {
 	began := time.Now()
 	closed := make(chan error, 1)
 	go func() { closed <- proxy.Close() }()
-	// Close closes the dialer before it waits on the connections, so a closed dialer means Close
-	// is under way.
 	for deadline := time.Now().Add(2 * time.Second); dialer.closeCount() == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close never closed the dialer")
 		}
 	}
 
-	// Larger than a socket buffer holds, so the copy is still under way as the write is made.
 	payload := strings.Repeat("last write ", 64<<10)
 	wrote := make(chan error, 1)
 	go func() {
@@ -1028,7 +976,6 @@ func TestCancellingTheContextLeavesAStartedProxyServingUntilClose(t *testing.T) 
 	proxy := startProxy(ctx, t, up, dialer, socket)
 
 	cancel()
-	// Long enough for anything that watched the context to have acted on it.
 	time.Sleep(100 * time.Millisecond)
 
 	client, err := net.Dial("unix", socket)
@@ -1098,8 +1045,6 @@ func TestStartRefusesWhenItsContextHasEnded(t *testing.T) {
 // sibling's socket. The proxy's socket is left for its owner's removal of the directory, which
 // follows no link.
 func TestCloseUnlinksNoSocketThroughALinkedDirectory(t *testing.T) {
-	// The sockets bound here are g1/.s.PGSQL.5432 and the sibling's g2/.s.PGSQL.5432, of the
-	// same length, so that pair is the room the directory needs.
 	base := testtmp.Dir(t, filepath.Join("g1", ompsessions.SocketName))
 	own, sibling := filepath.Join(base, "g1"), filepath.Join(base, "g2")
 	for _, dir := range []string{own, sibling} {
@@ -1116,7 +1061,6 @@ func TestCloseUnlinksNoSocketThroughALinkedDirectory(t *testing.T) {
 
 	up := newUpstream(t)
 	proxy := startProxy(context.Background(), t, up, &fakeDialer{addr: up.listener.Addr().String()}, filepath.Join(own, ompsessions.SocketName))
-	// The agent's swap: its own directory moved aside, a link to the sibling's in its place.
 	moved := filepath.Join(base, "g1.moved")
 	if err := os.Rename(own, moved); err != nil {
 		t.Fatalf("move %s aside: %v", own, err)
@@ -1133,7 +1077,6 @@ func TestCloseUnlinksNoSocketThroughALinkedDirectory(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(moved, ompsessions.SocketName)); err != nil {
 		t.Fatalf("the proxy's own socket is gone after Close, which should have left it to its owner: %v", err)
 	}
-	// The owner's removal of the generation's path takes the link, never what it points at.
 	if err := os.RemoveAll(own); err != nil {
 		t.Fatalf("remove %s: %v", own, err)
 	}

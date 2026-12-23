@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The commits of a next change's branch: mergedCommit is the head of the merge the next change
-// starts from (O), baseHead the base's head after its squash (M), laterCommit a commit pushed on
-// the branch after the merge, holdingCommit a commit that descends from the base's head, and
-// joinedCommit the head of another task's branch that the merged head holds (the task that merges
-// joined it).
 const (
 	mergedCommit  = "0000000000000000000000000000000000000001"
 	baseHead      = "0000000000000000000000000000000000000002"
@@ -28,20 +23,16 @@ const (
 
 const resetBranch = "legion/ACME-1"
 
-// reset is Reset of legion/ACME-1 on acme/widgets from base, with fallback, from the merged head,
-// with no private-name rules.
 func (g *github) reset(t *testing.T, base, fallback string) (Result, error) {
 	t.Helper()
 	api := g.serve(t)
 	return Reset(context.Background(), widgets(api), graphQL(api), ghrepo.MustParse("acme/widgets"), resetBranch, base, fallback, mergedCommit, nil)
 }
 
-// graphQL is GitHub's GraphQL endpoint under api, called with the installation token.
 func graphQL(api string) githubrest.Client {
 	return githubrest.Client{Token: "installation-token", API: githubrest.GraphQLEndpoint(api)}
 }
 
-// wantNoWrite fails the test for any create or move the fake answered.
 func (g *github) wantNoWrite(t *testing.T) {
 	t.Helper()
 	if len(g.creates) != 0 || len(g.patches) != 0 {

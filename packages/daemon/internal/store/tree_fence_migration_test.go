@@ -13,22 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
-// its tries to take every fenced table's lock before it gives up. sharedReturnReportsFenceVersion is
-// 20261222161205_shared_return_reports_fence and blockerMergeReadsVersion is
-// 20261222161319_blocker_merge_reads, whose triggers call the fence's function, so each applies
-// after the fence and its way back runs before the fence's.
 const (
 	treeFenceVersion                = 20261222035058
 	treeFenceLockBudget             = 15 * time.Second
-	treeFenceTriggers               = 2 * 85 // one row and one statement trigger per fenced table
+	treeFenceTriggers               = 2 * 85
 	sharedReturnReportsFenceVersion = 20261222161205
 	blockerMergeReadsVersion        = 20261222161319
 )
 
-// fenceWriterStore opens a database at the migration immediately before the tree fence. It
-// returns the unapplied fence and another session's transaction holding a row lock on
-// listener_reports, the last table the fence locks.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -75,7 +67,6 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	return st, fence, writer
 }
 
-// fenceTriggers is the number of the store's fence triggers.
 func fenceTriggers(t *testing.T, st *Store) int {
 	t.Helper()
 	var count int

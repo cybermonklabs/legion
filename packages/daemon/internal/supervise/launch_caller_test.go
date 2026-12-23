@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// callerKinds is the caller kind of each context a launch handed its spec builder and its runtime
-// (githubrate.CallerOf), by the step that was handed it.
 type callerKinds struct {
 	mu    sync.Mutex
 	steps map[string][]string
@@ -32,7 +30,6 @@ func (k *callerKinds) of(step string) []string {
 	return append([]string(nil), k.steps[step]...)
 }
 
-// kindSpecs is a spec builder that notes the caller kind of each build's context.
 type kindSpecs struct {
 	Specs
 	kinds *callerKinds

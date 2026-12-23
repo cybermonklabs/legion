@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// hashGateFixture is one file of packages/contracts/fixtures/hash-gate, the wire contract of
-// Dispatch's hash gate (R1 of dispatch://INFRA-6065), as its bytes.
 func hashGateFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -51,7 +49,6 @@ func withApproval(t *testing.T, body []byte, change func(approval map[string]any
 // digest_owed, approved at its latest version, and the read the client's own tests serve
 // (approvedAtLatestBody).
 func TestHashGateApprovalReadsTheVerdict(t *testing.T) {
-	// standingDigest is artifact.json's current_sha256, the latest version's digest.
 	const standingDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	standing := hashGateFixture(t, "artifact.json")
 	bodies := map[string][]byte{

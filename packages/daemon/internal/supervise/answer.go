@@ -11,16 +11,11 @@ type Answer struct {
 	Model string
 }
 
-// sessionAnswer is an answer with the session it was given in.
 type sessionAnswer struct {
 	Answer
 	session string
 }
 
-// answered keeps the model that just answered, under the session the claim records now: the fence
-// has dropped an answer of a launch before that session's spawn (Machine.fence, sessionFrom), so
-// this one is of a launch of that session, the one that spawned it or a resume of it. It writes
-// nothing to the store and leaves the claim exactly where it found it.
 func answered(m *Machine, _ context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
@@ -40,12 +35,6 @@ func (m *Machine) LastAnswer() Answer {
 	return last.Answer
 }
 
-// retiredAnswer is the model a claim write keeps (Claim.AnsweredModel): the last answer, where the
-// machine writes the claim retired and that answer was given in the session the claim records, and
-// none otherwise. A retired claim ignores every later answer (the table's ignore of onAnswered in
-// processless states), so the kept model is the one LastAnswer gives for as long as the machine is
-// held. A live claim's write keeps none: an answer writes nothing, so a model kept by an earlier
-// write could name a model a later answer replaced.
 func (m *Machine) retiredAnswer() string {
 	if m.claim.State != StateRetired {
 		return ""

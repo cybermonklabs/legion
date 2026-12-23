@@ -172,11 +172,6 @@ func scanOf(bound Bound, index string) (Scan, bool) {
 	return Scan{}, false
 }
 
-// equalityOn reports whether cond, an index condition as the plan writes it, holds an equality
-// on column: `column = ...` or `column = ANY (...)`, the column qualified or not and optionally
-// cast, and an expression key such as md5(session) the same, its column qualified or not; or a
-// pair of row comparisons that pins column, `ROW(column, b) >= ROW(x, y)` and
-// `ROW(column, b) <= ROW(x, y)` with the same rows, which is column = x and b = y.
 func equalityOn(cond, column string) bool {
 	var pattern string
 	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
@@ -188,14 +183,10 @@ func equalityOn(cond, column string) bool {
 	return regexp.MustCompile(pattern).MatchString(cond) || rowPinned(cond, column)
 }
 
-// rowComparison is one `ROW(columns) operator ROW(values)` of an index condition, each row's list as
-// the plan writes it.
 type rowComparison struct {
 	columns, operator, values string
 }
 
-// rowPinned reports whether cond holds a `>=` and a `<=` row comparison with the same columns and
-// the same values, column among those columns, qualified or not.
 func rowPinned(cond, column string) bool {
 	comparisons := rowComparisons(cond)
 	for _, lower := range comparisons {
@@ -212,8 +203,6 @@ func rowPinned(cond, column string) bool {
 	return false
 }
 
-// rowComparisons is each `ROW(...) op ROW(...)` of cond, reading each row to its closing
-// parenthesis outside quotes.
 func rowComparisons(cond string) []rowComparison {
 	var found []rowComparison
 	for at := 0; ; {
@@ -236,7 +225,6 @@ func rowComparisons(cond string) []rowComparison {
 	}
 }
 
-// rowList reads `ROW(list)` at the start of s and returns list and what follows it.
 func rowList(s string) (list, rest string, ok bool) {
 	if !strings.HasPrefix(s, "ROW(") {
 		return "", "", false
@@ -259,9 +247,6 @@ func rowList(s string) (list, rest string, ok bool) {
 	return "", "", false
 }
 
-// rangeOn reports whether cond, an index condition as the plan writes it, holds a range on column:
-// `column > ...`, `>=`, `<` or `<=`, the column qualified or not, and cast or not
-// (`(token)::text > ...`).
 func rangeOn(cond, column string) bool {
 	pattern := `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\s*(?:>=?|<=|<[^>=])`
 	return regexp.MustCompile(pattern).MatchString(cond)

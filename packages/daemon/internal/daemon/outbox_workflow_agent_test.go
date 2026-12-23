@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,8 +38,6 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 
-	// The owner's plan, task p: its first step is the implementer, so the first phase the root
-	// starts is implementing, under the agent step:1:p.
 	owner := mustClaimToken(t, key, claim.RoleArchitect)
 	roles := stepplan.BuiltinRoles()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{

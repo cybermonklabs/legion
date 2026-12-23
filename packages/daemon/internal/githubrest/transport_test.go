@@ -12,12 +12,6 @@ import (
 	"testing/iotest"
 )
 
-// answeringTransport answers every request itself, counting them, so a test sees which transport
-// a call went through; with err set it answers none, as a transport that reached no server. It
-// answers status (200 where zero), a Location header where location is set, the declared length
-// length (ContentLength), and body, or {} where body is empty, whose read then fails with bodyErr
-// where bodyErr is set, as a connection cut in the body does. read counts the bytes the client read
-// of the bodies it answered.
 type answeringTransport struct {
 	calls    atomic.Int32
 	read     atomic.Int64
@@ -54,7 +48,6 @@ func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, e
 		Body: io.NopCloser(countedReader{read, &a.read}), Request: request}, nil
 }
 
-// countedReader adds to n each byte read reads.
 type countedReader struct {
 	read io.Reader
 	n    *atomic.Int64
@@ -79,7 +72,6 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 	if HTTPClient().Transport != through {
 		t.Fatalf("HTTPClient's transport = %v, want the one SetTransport set", HTTPClient().Transport)
 	}
-	// No server listens at github.invalid: only the set transport can answer this call.
 	if err := (Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}).Get(context.Background(), "", nil); err != nil {
 		t.Fatalf("a call through the set transport: %v", err)
 	}

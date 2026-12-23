@@ -21,26 +21,14 @@ import (
 // commit keeps its attribution, and only the sweep (Store.SweepStatusWrites) and the delete of its
 // issue take it away.
 type StatusWriteID struct {
-	// WriteID is the UUID of the write, in its canonical text.
-	WriteID string
-	// Issue is the issue the row writes.
-	Issue string
-	// OutboxRow is the id of the outbox row whose write this is. No foreign key holds it: the row
-	// goes when it finishes, and the identity stays.
-	OutboxRow int64
-	// ReadSeq is the sequence of the row's newest attempt: the expected_sequence of its newest
-	// request, which fences it on Dispatch.
-	ReadSeq int64
-	// MatchedSeq is the sequence of the write's event once the consumer met it, 0 until then. The
-	// write's events commit behind the fence at ReadSeq, so a match is always above it.
+	WriteID    string
+	Issue      string
+	OutboxRow  int64
+	ReadSeq    int64
 	MatchedSeq int64
-	// KeyRound counts the refusals of the row's requests that wrote nothing and are not permanent
-	// (Store.BumpStatusWriteKey), so the retry after one goes under a new idempotency key.
-	KeyRound int
+	KeyRound   int
 }
 
-// statusWriteIDColumns is a status_write_ids row as scanStatusWriteID reads it, matched_seq 0 for
-// the null of a write the consumer has not met.
 const statusWriteIDColumns = `write_id::text, issue, outbox_row, read_seq, coalesce(matched_seq, 0), key_round`
 
 func scanStatusWriteID(row pgx.Row) (*StatusWriteID, error) {
@@ -55,9 +43,6 @@ func scanStatusWriteID(row pgx.Row) (*StatusWriteID, error) {
 	return &id, nil
 }
 
-// leaseHolds is the SQL test that the outbox row the bigint parameter row names is held by the
-// lease the text parameter lease names, as OutboxLeased reads a lease (heldUnder). An empty token
-// is no run's lease: it would match every row no run holds, so it holds none.
 func leaseHolds(row, lease string) string {
 	return "exists (select 1 from outbox where id = " + row + "::bigint and " + lease + "::text <> '' and " + heldUnder(lease) + ")"
 }
@@ -85,9 +70,6 @@ func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id Stat
 		return false, fmt.Errorf("keep the attempt of %s's status write %s, outbox row %d, at sequence %d: %w",
 			id.Issue, id.WriteID, id.OutboxRow, id.ReadSeq, err)
 	}
-	// Nothing was written: the lease does not hold the row, or the row keeps another UUID. Which
-	// one is read from status_write_ids by its outbox row, which no key column binds, so under a
-	// tree scope the fact runs again exclusive (treelock.ProjectRead).
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return false, err
 	}

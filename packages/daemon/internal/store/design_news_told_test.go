@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// toldRig is a store holding one tree, its root and a child the root's reviewer works, the told
-// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design.
 type toldRig struct {
 	*keptRig
 	reviewer supervise.Claim
@@ -48,7 +46,6 @@ func newToldRig(t *testing.T) *toldRig {
 	return r
 }
 
-// tell writes issue's audience row as holding versions, owing the opening or not.
 func (r *toldRig) tell(issue string, audience record.DesignAudience, versions map[record.DesignStep]int, openingOwed bool) {
 	r.t.Helper()
 	encoded, err := json.Marshal(versions)
@@ -60,9 +57,6 @@ func (r *toldRig) tell(issue string, audience record.DesignAudience, versions ma
 		issue, string(audience), encoded, openingOwed, r.at)
 }
 
-// told reads issue's audience row as every reader reads it (the SQL function design_news_told_in,
-// record.Postgres.TreeTold): the version of each step it holds with every standing credit counted
-// in, whether it owes the opening, and when a write of its versions last touched it.
 func (r *toldRig) told(issue string, audience record.DesignAudience) (map[record.DesignStep]int, bool, time.Time) {
 	r.t.Helper()
 	var encoded []byte
@@ -82,7 +76,6 @@ func (r *toldRig) told(issue string, audience record.DesignAudience) (map[record
 	return versions, owed, at.UTC()
 }
 
-// wantTold fails the test unless issue's audience row holds versions and owes the opening as owed.
 func (r *toldRig) wantTold(why string, issue string, audience record.DesignAudience, versions map[record.DesignStep]int, owed bool) {
 	r.t.Helper()
 	got, gotOwed, _ := r.told(issue, audience)
@@ -91,13 +84,6 @@ func (r *toldRig) wantTold(why string, issue string, audience record.DesignAudie
 	}
 }
 
-// newsTask is the reviewer's task carrying news: version 5 of the spec to the child's holder, which
-// took version 3, version 2 of the Verification document to the root's architect, whose row knows
-// no version of it and whose review history could not say which (record.DeliveryHistoryUnread),
-// and the opening to the child's holder, under the opening number the child's row holds as tell
-// writes it (0). Each is rendered in the run the rig records its issues in, generation 1 of the
-// issue and of its tree's root (keptRig.issue). Its prompt was acknowledged carrying exactly that
-// news, so the delivery holds it as the copy its confirmation credits (supervise.Delivery.Carried).
 func (r *toldRig) newsTask(id string) supervise.Delivery {
 	r.t.Helper()
 	news, err := json.Marshal(record.DeliveryNews{Task: "Review the change.", Items: []record.DeliveryNewsItem{
@@ -115,9 +101,6 @@ func (r *toldRig) newsTask(id string) supervise.Delivery {
 		Generation: 1, QueuedAt: r.at, News: news, Carried: news}
 }
 
-// seedTold is what the two audiences took before the news: the child's holder spec version 3,
-// owing the opening, and the root's architect spec version 5 and no version of the Verification
-// document.
 func (r *toldRig) seedTold() {
 	r.t.Helper()
 	r.tell(toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
@@ -239,8 +222,6 @@ func TestATakenBackConfirmationPutsBackWhatItRaised(t *testing.T) {
 	r.wantTold("after the confirmation was taken back", toldRoot, record.AudienceArchitect,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 
-	// The task written again unconfirmed, as every write while it waits is, puts nothing back a
-	// second time: the row it replaces holds no confirmation.
 	r.tell(toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, retaken); err != nil {
 		t.Fatalf("write the task again: %v", err)
@@ -311,7 +292,6 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 		t.Fatalf("fill the child's holder row: %v", err)
 	}
 
-	// The take-back and the second confirmation land while the fill still holds the row.
 	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, task); err != nil {
 		t.Fatalf("take the confirmation back while the fill holds the row: %v", err)
 	}
@@ -450,8 +430,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
-	// The gate closes and opens again while the reviewer is still owed news: the close settles the
-	// row's opening, and the reopening owes it a new one.
 	r.exec(`select design_news_opening_settled($1, 'holder', '', false)`, toldChild)
 	r.exec(`select design_news_opening_settled($1, 'holder', '', true)`, toldChild)
 	confirmed := task
@@ -462,7 +440,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	r.wantTold("after the confirmation of a prompt that carried the earlier opening", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, true)
 
-	// The take-back of that confirmation owes nothing more than the reopening does.
 	r.exec(`select design_news_opening_settled($1, 'holder', '', false)`, toldChild)
 	retaken := task
 	retaken.ID = "outbox:7-1"
@@ -472,8 +449,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	r.wantTold("after the take-back of a confirmation of an earlier opening", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, false)
 
-	// A prompt carrying the row's own opening number clears that opening, and its take-back owes
-	// it again.
 	var seq int
 	if err := r.store.Pool().QueryRow(r.ctx, `select opening_seq from design_news_told where issue = $1 and audience = 'holder'`,
 		toldChild).Scan(&seq); err != nil {
@@ -547,9 +522,6 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// agentRecord is the holder record of agent on the rig's child as every reader reads it (the SQL
-// function design_news_told_in), with the credits that stand counted in, and as its row holds it,
-// with only what was folded: the version of the spec each says the agent took.
 func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	r.t.Helper()
 	if err := r.store.Pool().QueryRow(r.ctx, `select coalesce((told.versions ->> 'spec')::int, -1),
@@ -671,9 +643,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 		t.Fatalf("the told rows of %s hold no record of %s: %+v", toldChild, agent, told)
 		return record.DesignTold{}
 	}
-	// The child stands at admitted and runs no step, so it is weighed on its records folded into one,
-	// under a gate open at the spec every record took: owed the opening, it is named admitted, and
-	// owed nothing, taken.
 	untold := func() record.UntoldReason {
 		t.Helper()
 		return record.OwedNews(facts()).Untold[toldChild]
@@ -740,8 +709,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			got.OpeningOwed, got.OpeningMark, last)
 	}
 
-	// The reviewer's prompt is first written, then the tester's record is settled owed, then the
-	// reviewer's turn confirms the prompt.
 	before := task("outbox:9", "Review the change.")
 	deliver("write the task before the tester's settlement", before)
 	settle(tester, true)
@@ -787,7 +754,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 
 	write("close the gate", func(ctx context.Context, tx pgx.Tx) error { return records.CloseOpenings(ctx, tx, toldRoot) })
-	// returning is the reviewer's record after the close, the one its return below keeps.
 	var returning record.DesignTold
 	for _, agent := range []claim.Agent{reviewer, tester} {
 		got := read(agent)
@@ -800,9 +766,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 		}
 	}
 
-	// The tester's later settlement owes the opening, while the returning reviewer keeps the
-	// earlier close. A baseline that marks the reviewer's return as a new opening write would
-	// hide the tester's settlement when a member with no running step folds its records.
 	settle(tester, true)
 	later := read(tester)
 	if !later.OpeningOwed || later.OpeningMark <= returning.OpeningMark {
@@ -883,7 +846,6 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	if err := r.store.PutClaim(r.ctx, implementer); err != nil {
 		t.Fatalf("put the implementer's claim: %v", err)
 	}
-	// credits is every told row as the table holds it and every standing credit, each as one text.
 	credits := func() (told, standing string) {
 		t.Helper()
 		if err := r.store.Pool().QueryRow(r.ctx, `select
@@ -905,8 +867,6 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 				after, told, standing, toldBefore, standingBefore)
 		}
 	}
-	// wantReadBack is the implementer's pending delivery as both reads of the claim read it: d's,
-	// confirmed when d is, marked as its turn ran, and holding no copy.
 	wantReadBack := func(after string, d supervise.Delivery) {
 		t.Helper()
 		read, found, err := r.store.ReadClaim(r.ctx, token)

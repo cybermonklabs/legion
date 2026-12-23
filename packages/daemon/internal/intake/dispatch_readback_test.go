@@ -28,15 +28,11 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 	t.Parallel()
 	const marker = "acme/prepared-against"
 	for _, row := range []struct {
-		name string
-		// pair is the captured pair the delivery is of.
-		pair string
-		// delivered is the envelope delivered, nil for the captured one.
+		name      string
+		pair      string
 		delivered func(t *testing.T, pair capturedPair) []byte
-		// stored is the event the feed stores under the envelope's id.
-		stored func(t *testing.T, pair capturedPair) []byte
-		// actor is the actor the fact applied carries, for a row about who made the event.
-		actor *dispatch.Actor
+		stored    func(t *testing.T, pair capturedPair) []byte
+		actor     *dispatch.Actor
 	}{
 		{name: "an issue.updated stored with another status and sequence", pair: "issue-updated", stored: storedBacklog},
 		{name: "an artifact.approved whose id Dispatch stores as an issue.updated of the same issue", pair: "artifact-approved-person",
@@ -98,8 +94,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		})
 	}
 
-	// The issue.updated delivered decodes to a fact; the event Dispatch stores under its id is a
-	// comment on no ask, which decodes to none.
 	t.Run("a stored event that decodes to no fact", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -122,8 +116,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		requireAsked(t, d, 1, 0, 0)
 	})
 
-	// The event Dispatch stores under the id is an issue.updated whose payload's key disagrees with
-	// its issue_key, as dispatch-poison's does, which the decoder refuses.
 	t.Run("a stored event that does not decode", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -150,8 +142,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 	})
 }
 
-// preparerOf is the preparer the consumer hands fact to: PrepareRepository an issue fact,
-// PrepareArtifact a review's.
 func preparerOf(t *testing.T, fact Fact) string {
 	t.Helper()
 	switch fact.(type) {

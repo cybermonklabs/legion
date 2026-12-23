@@ -75,8 +75,6 @@ func Plant(t *testing.T, path string, perm uint32) *Fifo {
 func (f *Fifo) OpenedForWriting(t *testing.T) string {
 	t.Helper()
 	fds := []unix.PollFd{{Fd: int32(f.reader), Events: unix.POLLIN}}
-	// A poll that finds nothing answers EINTR when a signal is pending, as the Go runtime's
-	// preemption signal can be, and that says nothing of the fifo, so it polls again.
 	for {
 		_, err := unix.Poll(fds, 0)
 		if err == nil {
@@ -98,7 +96,6 @@ func (f *Fifo) OpenedForWriting(t *testing.T) string {
 			case err != nil:
 				t.Fatalf("read the reader held on the fifo %s: %v", f.path, err)
 			case n > 0:
-				// A writer wrote between the poll and the read.
 				return "POLLIN"
 			}
 			return ""
@@ -117,8 +114,6 @@ func (f *Fifo) OpenedForWriting(t *testing.T) string {
 	return strings.Join(shown, "|")
 }
 
-// holdReader opens the fifo at path for reading, which waits for no writer, and closes it when
-// the test ends.
 func holdReader(t *testing.T, path string) int {
 	t.Helper()
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

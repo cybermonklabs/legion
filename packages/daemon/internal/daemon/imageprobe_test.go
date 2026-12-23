@@ -24,17 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// imageOmp is an `omp` that answers each of the image's probes by its own plan, one step per
-// attempt of that probe (the last step repeats), telling them apart by argv as a real Oh My Pi
-// would run them, and recording the order they ran in and each attempt's argv and environment.
-// invocation is the fake's path as ImageProbe.Omp holds it, one shell word (shellprefix.Word): a
-// temporary path can hold a space or a quote.
 type imageOmp struct{ dir, invocation string }
 
 func newImageOmp(t *testing.T, agents, load, session []string) imageOmp {
 	t.Helper()
 	dir := t.TempDir()
-	// What the fake leaves running ends at the test's cleanup, if no stop has ended it first (held).
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(dir, "release"), nil, 0o644) })
 	for kind, plan := range map[string][]string{"agents": agents, "load": load, "session": session} {
 		if err := os.WriteFile(filepath.Join(dir, kind+".plan"), []byte(strings.Join(plan, "\n")+"\n"), 0o644); err != nil {
@@ -113,7 +107,6 @@ echo "fake omp: no step $step for $kind" >&2; exit 65
 	return imageOmp{dir: dir, invocation: shellprefix.Word(path)}
 }
 
-// calls are the probes the fake ran, in order.
 func (f imageOmp) calls(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(f.dir, "calls"))
@@ -146,17 +139,11 @@ func (f imageOmp) read(t *testing.T, name string) string {
 	return string(raw)
 }
 
-// args are the arguments one attempt of a probe ran Oh My Pi with, as the fake recorded them, each
-// ended by a NUL byte, in name: an argument that holds a space or a newline is one argument here.
 func (f imageOmp) args(t *testing.T, name string) []string {
 	t.Helper()
 	return strings.Split(strings.TrimSuffix(f.read(t, name), "\x00"), "\x00")
 }
 
-// imageHome is a HOME laid out as the worker image lays it out: the Legion plugin's manifest
-// declaring legion (raw JSON) under opt-legion/pi-legion and the Envoy plugin's under
-// opt-legion/pi-envoy, the two roots a pod names as its explicit extensions, and a `legion` profile
-// that links neither — with discovery on, a plugin both linked and explicit would load twice.
 func imageHome(t *testing.T, legion string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -166,8 +153,6 @@ func imageHome(t *testing.T, legion string) string {
 	return home
 }
 
-// legionRootOf and envoyRootOf are the image's two plugin roots under home, which a pod passes
-// as its explicit extensions.
 func legionRootOf(home string) string { return filepath.Join(home, "opt-legion", "pi-legion") }
 func envoyRootOf(home string) string  { return filepath.Join(home, "opt-legion", "pi-envoy") }
 
@@ -175,9 +160,6 @@ func imageEnv(home string) map[string]string {
 	return map[string]string{"HOME": home, "OMP_PROFILE": "legion", "PATH": os.Getenv("PATH"), "LEGION_OMP_PATH": "/opt/omp/bin/omp"}
 }
 
-// imageGateUnder is the image probe's gate over the image's HOME, loading the image's plugin roots
-// as a pod does, run through f, with a retry that costs the suite little: attempts bounds it (0
-// for none). Its attempt budget is answerBudget, so an attempt that answers races no clock.
 func imageGateUnder(t *testing.T, f imageOmp, legion string, attempts int) (pluginGate, *bytes.Buffer) {
 	t.Helper()
 	var logged bytes.Buffer
@@ -195,41 +177,17 @@ func imageGateUnder(t *testing.T, f imageOmp, legion string, attempts int) (plug
 	}, &logged
 }
 
-// The two attempt budgets of the gate rigs, the boot gate's (gateUnder) and the image probe's
-// (imageGateUnder). answerBudget is one no attempt of a fake that answers comes near, however
-// loaded the machine: a pass that ran past a budget of a second or two was cut off and asked
-// again, and the probe ran once more than its case said. The slowest answering attempt measured
-// was about 8 s, at a load average of 1,200 on 288 CPUs. An attempt that answers and then hangs
-// keeps it, and its hang outlasts it, so the budget cuts it only after the answer: each such case
-// takes the budget's length. hangBudget is the budget of a case whose cut attempts answer nothing
-// (hangsUnder), short so that each attempt it cuts off costs the suite little; such a case runs no
-// attempt that must answer in time, so no probe that answers runs before the one that hangs, and
-// its attempts are counted from the gate (its refusal and its transient lines), since an attempt
-// cut off before the fake wrote its count leaves none. Beside each such case, the same case runs
-// with each attempt cut at a fact of its run instead (hangsUnderFacts).
 const (
 	answerBudget = 20 * time.Second
 	hangBudget   = 500 * time.Millisecond
 )
 
-// hangsUnder gives gate hangBudget, bounded to attempts, where plan holds a step that hangs before
-// it answers anything, and leaves it as it is otherwise.
 func hangsUnder(gate *pluginGate, plan []string, attempts int) {
 	if slices.Contains(plan, "hang") {
 		gate.timeout, gate.retry.Attempts = hangBudget, attempts
 	}
 }
 
-// hangsUnderFacts bounds gate to attempts, where plan holds a step that hangs before it answers
-// anything, and has each attempt's budget pass, as the gate's own budget does
-// (testwait.StandInDeadline), once that attempt's stand-in hangs: the fake's hang step writes
-// hanging(n), for its attempt n, before it hangs, and the k-th attempt the gate runs passes once
-// hanging(k) exists. That is a fact of the run, never a time, so no load can pass a budget before
-// its stand-in has started, where the run would answer the context's error in place of a cut, and
-// the fake runs every attempt the gate counts. gate.timeout stays answerBudget, the budget the
-// gate's refusal names. An attempt that ends on its own is left to end; one whose stand-in has not
-// hung by the end of the row's bound is cancelled instead, and the row fails naming it at its
-// cleanup. A plan with no hang step leaves gate as it is.
 func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int, hanging func(n int) string) {
 	t.Helper()
 	if !slices.Contains(plan, "hang") {
@@ -282,20 +240,13 @@ func TestProbeImageLoadsThePluginTheWayAPodDoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProbeImage = %v, want every probe to pass", err)
 	}
-	// The arguments are compared as a list, as Oh My Pi receives them, so a flag and a root passed
-	// as one argument fail as they did when main's row read the raw line.
 	args, want := f.args(t, "load.argv.1"), []string{"models", "--extension", envoyRoot, "--extension", root, "--extension"}
 	if len(args) < len(want) || !slices.Equal(args[:len(want)], want) {
 		t.Errorf("the load probe ran `omp %q`, want it to run as a pod does: %q …, the two roots first and discovery on", args, want)
 	}
-	// The two plugin roots are also the extension roots the probe's own discovery of task agents
-	// and skills reads: exported as the roots, never as the probe's own path.
 	if env := f.read(t, "load.env.1"); !slices.Contains(strings.Split(env, "\n"), "LEGION_PROMPT_ROOTS="+envoyRoot+":"+root) {
 		t.Errorf("the load probe's environment has no LEGION_PROMPT_ROOTS=%s:%s, the plugin roots:\n%s", envoyRoot, root, env)
 	}
-	// Without either plugin root the image probe has no lane a pod uses, and is refused before any
-	// probe runs; so is a Claude lane given the claude-envoy root without the Claude Code pin, or
-	// the pin without the root, since a worker on the `claude` backend needs both.
 	for _, testCase := range []struct {
 		name  string
 		probe ImageProbe
@@ -357,8 +308,6 @@ func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProbeImage with relative plugin roots = %v, want every probe to pass", err)
 	}
-	// The roots are found as a run of whole arguments with one more after it, as main's row found
-	// them in the raw line followed by a space.
 	args, want := f.args(t, "load.argv.1"), []string{"--extension", envoyRootOf(home), "--extension", legionRootOf(home)}
 	found := false
 	for i := 0; i+len(want) < len(args) && !found; i++ {
@@ -453,8 +402,6 @@ func TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment(t *testing.T) {
 			t.Errorf("the %s probe file %s outlived the probe: %v", kind, probe, err)
 		}
 	}
-	// Each variable is read whole, by name (envlisting): a listing also holds PWD and TMPDIR,
-	// whose values can contain any text, and env can print any variable first.
 	for _, kind := range []string{"agents", "load", "session"} {
 		probeEnv := envlisting.Vars(f.read(t, kind+".env.1"))
 		for name, value := range env {
@@ -627,7 +574,6 @@ func TestTheImageProbeGivesUpAfterItsAttempts(t *testing.T) {
 			[]string{"the OMP pi.agents probe never completed within its retry budget (3 attempts)", "timed out after " + answerBudget.String()}, "agents"},
 		{"Oh My Pi dying before the resolver every time", []string{"available"}, []string{"dies"},
 			[]string{"the OMP session storage setting probe never completed within its retry budget (3 attempts)", "exited 1 without naming OMP_SESSION_STORAGE", "database is locked"}, "session"},
-		// A signal's death has no status: read as one, it was `exited -1 without naming …`.
 		{"Oh My Pi killed before the resolver every time", []string{"available"}, []string{"killed"},
 			[]string{"the OMP session storage setting probe never completed within its retry budget (3 attempts)", "was ended by signal: killed without naming OMP_SESSION_STORAGE", "database is locked"}, "session"},
 	} {
@@ -683,24 +629,14 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 	t.Parallel()
 	const claudeLine = "the claude-envoy root speaks this daemon's contract"
 	for _, testCase := range []struct {
-		name string
-		// agents, load and session are the stand-in's one step for each probe.
+		name                  string
 		agents, load, session string
-		// claude is the contract the claude-envoy root's manifest declares, and legion the Legion
-		// plugin's manifest.
-		claude, legion string
-		bootRun        bool
-		// prompt is the role prompt roles/core/planner.md, whose references ProbeImage is given; an
-		// empty one names nothing.
-		prompt string
-		// calls are the probes the stand-in ran, in order; refusal the texts the error holds, nil
-		// for a pass, with @ROOT the Legion plugin root and @CLAUDE the claude-envoy root.
-		calls, refusal []string
-		// logged is a line the log holds, and unlogged a line it does not; empty asks nothing.
-		logged, unlogged string
-		// promptAgents are the task agents the load probe's env names (LEGION_PROMPT_AGENTS),
-		// with no LEGION_SKIP_AGENT_MODELS beside them; empty asks nothing.
-		promptAgents string
+		claude, legion        string
+		bootRun               bool
+		prompt                string
+		calls, refusal        []string
+		logged, unlogged      string
+		promptAgents          string
 	}{
 		{name: "the build's run", agents: "available", load: "yes", session: "refuses", claude: "3", legion: contractCurrent,
 			calls: []string{"agents", "load", "session"}, logged: claudeLine},

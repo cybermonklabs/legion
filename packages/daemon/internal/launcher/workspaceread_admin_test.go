@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// workspaceReadAdminEnv carries TestWorkspaceReadAdminHelper's plan, and adminSignerEnv
-// TestAdminSignerHelper's socket and marker; each marks a helper child TestMain runs with no guard
-// of its own.
 const (
 	workspaceReadAdminEnv = "LEGION_WORKSPACE_READ_ADMIN"
 	adminSignerEnv        = "LEGION_ADMIN_SIGNER"
@@ -29,8 +26,6 @@ func init() {
 	helperChildVariables = append(helperChildVariables, workspaceReadAdminEnv, adminSignerEnv)
 }
 
-// workspaceReadAdminPlan is the read TestWorkspaceReadAdminHelper makes: the pod's cover, the
-// workspace it reads, and the signing program a role's configuration names.
 type workspaceReadAdminPlan struct {
 	Cover             RoleCover
 	Workspace, Signer string

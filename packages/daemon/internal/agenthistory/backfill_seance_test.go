@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seanceSession is a seance consult of the session sourceID at sourcePath as the pinned Oh My Pi
-// writes one (packages/coding-agent/src/task/executor.ts calls SessionManager.forkFrom with
-// seance: true and the subagent's own session file; session-manager.ts forkFrom, at
-// v18.18.6-sami.20261127-055727): a new id, the source's title and titleSource, parentSession
-// naming the source's id and seanceSource naming its path, then the source's entries as they
-// stand, its envoy-role-claim among them (a seance turns only session_init entries inert), and
-// last the consult's own question. pi-envoy and pi-legion return at session_start for a
-// subagent's session, so the consult writes no role claim of its own.
 func seanceSession(id, sourceID, sourcePath, title, claimed string) string {
 	header := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":%q,"cwd":"/work","title":%q,"titleSource":"auto","parentSession":%q,"seanceSource":%q}`,
 		id, headerTime.Add(48*time.Hour).Format("2006-01-02T15:04:05.000Z"), title, sourceID, sourcePath)

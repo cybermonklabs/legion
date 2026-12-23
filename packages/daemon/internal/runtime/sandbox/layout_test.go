@@ -191,10 +191,6 @@ func TestTheBootCensusPassesAnIssueSandboxOfEitherDiskShape(t *testing.T) {
 	of := func(issue string) map[string]string {
 		return map[string]string{labelProject: testProject, labelTree: testTree, labelIssue: issue}
 	}
-	// before is of the release before the pod-owned disk, and now of an ephemeral disk, both of
-	// LEGION-208, which no configuration below puts on its canary list. kept owns the kept volume of
-	// the canary LEGION-211, and keptBefore is of the release before the pod-owned disk and of the
-	// canary LEGION-212.
 	before := withSupersededDisk(t, sandboxRunning(t, "legion-legion-legion-209", claimLabels(claim.RoleImplementer), workflowContainers()...))
 	now := sandboxRunning(t, "legion-legion-legion-210", claimLabels(claim.RoleImplementer), workflowContainers()...)
 	kept := withKeptTemplate(t, sandboxRunning(t, "legion-legion-legion-211", of("LEGION-211"), workflowContainers()...), true)
@@ -211,9 +207,7 @@ func TestTheBootCensusPassesAnIssueSandboxOfEitherDiskShape(t *testing.T) {
 	}
 	canaries := []string{"LEGION-211", "LEGION-212"}
 	for row, tc := range map[string]struct {
-		disks IssueDisks
-		// replaced is the reason the census logs for each Sandbox it names, by name. It names no
-		// other Sandbox.
+		disks    IssueDisks
 		replaced map[string]sandboxReplacement
 	}{
 		"a configuration that keeps the canaries' volumes": {
@@ -303,8 +297,6 @@ func TestTheBootCensusNamesEveryTreeVolumeLayoutSandboxInOneRefusal(t *testing.T
 	}
 }
 
-// workflowContainers are an issue pod's containers in the layout before one container: one per
-// workflow role, each named for its role.
 func workflowContainers() []string {
 	containers := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
@@ -313,14 +305,11 @@ func workflowContainers() []string {
 	return containers
 }
 
-// withTreeVolume is u in the tree-volume layout's root or controller shape: its one claim template
-// is named `tree`, the template that layout gave the tree root's Sandbox and the controller's.
 func withTreeVolume(t *testing.T, u *unstructured.Unstructured) *unstructured.Unstructured {
 	t.Helper()
 	return withClaimTemplate(t, u, "tree")
 }
 
-// sandboxRunning is a Sandbox as the API would hold it, whose pod runs containers by these names.
 func sandboxRunning(t *testing.T, name string, labels map[string]string, containers ...string) *unstructured.Unstructured {
 	t.Helper()
 	u := sandboxObject(t, name, "uid-"+name, modeRunning, labels)

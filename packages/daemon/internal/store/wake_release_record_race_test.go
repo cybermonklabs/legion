@@ -36,7 +36,6 @@ func TestAWakeTakenWhileItsReleaseIsRecordedNamesThatRelease(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	// The release is marked, and its stop has recorded the implementer as released.
 	markRelease(t, store, 1, 1, 1, 0, claim.RoleImplementer)
 	records := &PodRecords{store: store, project: "legion"}
 
@@ -114,9 +113,6 @@ func TestAWakeTakenWhileItsReleaseIsCancelledLeavesNoResume(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	// The release stops both roles of the pod and has recorded the implementer as released, as in
-	// TestACancelAfterAWakeOfARoleTheReleaseRecordedStartsTheRoleOnceWithNoWake, where the take
-	// commits before the cancel and the cancel drops it.
 	rootClaim(t, store, claim.RoleImplementer, supervise.StateIdle, "")
 	rootClaim(t, store, claim.RoleArchitect, supervise.StateIdle, "")
 	boundary, _, _ := releaseTwoRolesThroughTheStore(t, store)
@@ -176,9 +172,6 @@ func TestAWakeTakenWhileItsReleaseIsCancelledLeavesNoResume(t *testing.T) {
 	}
 }
 
-// blockedBy is whether a backend of the database waits for a lock that backend holds
-// (pg_blocking_pids): what the rows of this file wait for before they end that backend's
-// transaction.
 func blockedBy(t *testing.T, st *Store, backend int32) bool {
 	t.Helper()
 	var waiting bool
@@ -201,8 +194,6 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 	ctx := context.Background()
 	openRunningTree(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	// An idle release took the pod and recorded the implementer. A wake of the implementer came
-	// after it, and its resume stands open: the pod it waits for never came back.
 	idle, _, err := store.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
 		Roles: []string{"implementer"}, At: at.Add(-2 * time.Hour)})
 	if err != nil {
@@ -216,8 +207,6 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 	if err != nil || !found {
 		t.Fatalf("the implementer's open resume = %t, %v; want the one its first wake recorded", found, err)
 	}
-	// The second rule then releases the pod no claim can use. Its mark names no role, so it closes
-	// no resume.
 	marked, err := store.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{{
 			Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
@@ -227,9 +216,6 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no claim owns marked", marked, err)
 	}
 
-	// The teardown's record of that release has locked the mark and written the release's row, and
-	// has not committed: the first two statements of RecordPodRelease. The rest of it changes
-	// nothing here, since the mark names no role and the pod has no hold.
 	rec, err := store.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the record's transaction: %v", err)
@@ -249,7 +235,6 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 		t.Fatalf("read the record's backend: %v", err)
 	}
 
-	// The implementer's backstop fires while the record is open.
 	records := podRecords(t, store)
 	wakeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -295,8 +280,6 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 	if !oldClosed {
 		t.Errorf("the old resume %d is still open; want it closed: its pod went away with release %d", old, newer)
 	}
-	// The wake's own resume ends the idle release, the newest that suspended a role
-	// (LatestPodRelease), and was taken after the newer release.
 	var open, id, release, seen int64
 	if err := store.Pool().QueryRow(ctx, `select count(*), coalesce(max(id), 0), coalesce(max(release_id), 0),
 		coalesce(max(seen_release), 0) from pod_resumes where project = 'legion' and issue = $1
@@ -327,8 +310,6 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 	rootClaim(t, store, claim.RoleImplementer, supervise.StateIdle, "")
 	rootClaim(t, store, claim.RoleArchitect, supervise.StateIdle, "")
 	boundary, stop, _ := releaseTwoRolesThroughTheStore(t, store)
-	// The implementer's stop has suspended its claim as `released`, and has not recorded the role
-	// on the mark yet.
 	releasedClaim(t, store, claim.RoleImplementer)
 	resumes := func() int64 {
 		t.Helper()
@@ -349,7 +330,6 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 		t.Fatalf("pod_resumes holds %d resumes after the delivery wake in the release, want none", n)
 	}
 
-	// The stops record their roles. The mark still stands, and the wake still takes nothing.
 	stoppedByTheRelease(t, store, claim.RoleImplementer, boundary)
 	stoppedByTheRelease(t, store, claim.RoleArchitect, stop)
 	wake, err = store.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, at, 0)
@@ -361,8 +341,6 @@ func TestADeliveryWakeTakesNothingWhileAReleaseMarkStands(t *testing.T) {
 		t.Fatalf("pod_resumes holds %d resumes after the delivery wake in the release, want none", n)
 	}
 
-	// The teardown records the release and clears the mark. The next attempt takes the wake
-	// against that release.
 	release, _, err := store.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
 		Roles: []string{"implementer", "architect"}, At: at.Add(time.Minute)})
 	if err != nil {
@@ -459,7 +437,6 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A wake of the reviewer before the mark: the mark's wake_row is its resume's id.
 	if taken, err := store.TakePodWake(ctx, "legion", rootIssue, reviewer, claim.RoleReviewer, pods.WakeChecks, at.Add(-time.Hour), 0); err != nil || !taken {
 		t.Fatalf("take the reviewer's wake before the mark = %t, %v; want it taken", taken, err)
 	}
@@ -486,7 +463,6 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 		}
 		return nil
 	})
-	// The held wake's start, as the workflow's wake queues it (wakeRow), in the pause's words.
 	const paused = "the pause's words for the settlement"
 	wake, err := record.NewOutboxRow(rootIssue, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
 		Claim: releasedToken, Generation: 1, Task: paused, WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build", Pause: pause.ID}, time.Now().UTC())
@@ -568,7 +544,6 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	// A phase's start the pod was given before the mark, so the mark's rows have an id to name.
 	queueStart(t, store, claim.RoleImplementer, "implementing")
 	last := int64(pauseCount(t, store, `select coalesce(max(id), 0)::int from outbox where issue = $1`, rootIssue))
 	markRelease(t, store, last, last, last, 0, claim.RoleImplementer)
@@ -590,8 +565,6 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 
 	recordIn, resumeIn, resumeMarked := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var recordOnce, resumeOnce, markedOnce sync.Once
-	// meet holds a transaction at its barrier until arrived is closed, or until a transaction of
-	// this test's database waits for a lock that another holds.
 	meet := func(arrived <-chan struct{}, what string) {
 		if !testwait.Holds(20*time.Second, 20*time.Millisecond, func() bool {
 			select {

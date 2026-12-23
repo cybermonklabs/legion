@@ -1,10 +1,5 @@
 package sandbox
 
-// What the launcher's cache trimmer reports of its pod's volume, and what the daemon does with
-// the frame: it serves it, where a frame type the switch does not name closes the connection, and
-// it hands one report per sweep to the seam the daemon's fact path hangs off
-// (Options.VolumeReported, runtime.VolumeReported).
-
 import (
 	"bufio"
 	"bytes"
@@ -22,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// volumeSeam is the daemon's VolumeReported as a test holds it: every report it was given, in
-// order, and the error it answers with.
 type volumeSeam struct {
 	reports chan volumeReport
 	err     error
@@ -42,7 +35,6 @@ func (v *volumeSeam) reported(_ context.Context, issue, podUID string, report sh
 	return v.err
 }
 
-// took is the next report the seam was given, or a failure naming what the test waited for.
 func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 	t.Helper()
 	select {
@@ -54,10 +46,6 @@ func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 	}
 }
 
-// volumeLaunchers is a launchers whose volume seam is the test's, with the leak-check reader and
-// the memory guard's two receivers, an issue pod's and the controller pod's, which no test of the
-// launcher protocol here drives, left nil. It is the one constructor these tests build a
-// launchers with: testLaunchers (rig_test.go) is this one with no seam behind it.
 func volumeLaunchers(seam runtime.VolumeReported) *launchers {
 	return newLaunchers(testLeakCheck, nil, nil, nil, nil, seam, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
@@ -107,8 +95,6 @@ func TestTheLauncherServesAVolumeReportAndHandsItToTheSeam(t *testing.T) {
 		t.Fatalf("the seam was given %+v, want the sweep the launcher reported", got.report)
 	}
 
-	// The connection is still the session's: a frame after the report is read, and the session
-	// still answers as connected. A `default: return` would have closed both.
 	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 7}}); err != nil {
 		t.Fatalf("write the state frame after the report: %v", err)
 	}
@@ -241,8 +227,6 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 		t.Fatalf("write the report the daemon can count: %v", err)
 	}
 
-	// The frame loop hands the reports over in the order they arrived, so the first the seam is
-	// given is the first one that was not dropped.
 	got := seam.took(t, "the report the daemon can count")
 	if got.report.Trimmer != "trim-1" || got.report.Episode != 2 {
 		t.Fatalf("the seam was given trimmer %q episode %d, want the valid report alone: a report the frame's rule refuses must be dropped",
@@ -259,8 +243,6 @@ func TestAVolumeReportTheFramesRuleRefusesIsDroppedAndLeavesTheConnection(t *tes
 		}
 	}
 
-	// The connection is still the session's: the state frame after the dropped reports is read,
-	// and the session answers as connected.
 	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 9}}); err != nil {
 		t.Fatalf("write the state frame after the dropped reports: %v", err)
 	}

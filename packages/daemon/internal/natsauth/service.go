@@ -32,9 +32,9 @@ const (
 type Source string
 
 const (
-	SourceServiceToken Source = "service-token" // ServiceTokenFileKey or ServiceTokenFileVariable
-	SourceDaemonSeed   Source = "daemon"        // DaemonSeed
-	SourcePaneSeed     Source = "pane"          // the pane seed every pane receives
+	SourceServiceToken Source = "service-token"
+	SourceDaemonSeed   Source = "daemon"
+	SourcePaneSeed     Source = "pane"
 	SourceNone         Source = "none"
 )
 
@@ -43,12 +43,8 @@ const (
 // only DaemonCredential makes one with a credential in it; a zero Credential names no source,
 // presents nothing, and waits out only what Unreachable does.
 type Credential struct {
-	source Source
-	// seed is the seed presented, the daemon seed's or the pane seed's; "" for the token or none.
-	seed string
-	// file, setting and account are the service token's: its file, the setting that named it
-	// (ServiceTokenFileKey or ServiceTokenFileVariable) and the account its token names, each ""
-	// unless source is SourceServiceToken.
+	source                 Source
+	seed                   string
 	file, setting, account string
 }
 
@@ -101,9 +97,6 @@ func RefuseServiceTokenBesideDaemonSeed(seedFile, tokenFile string, lookup func(
 	return fmt.Errorf("%s and %s are both set; the daemon's own NATS connection presents one credential, so set one", tokenSetting, seed.setting)
 }
 
-// serviceTokenSetting is the path the service token's setting names, and that setting: tokenFile
-// under ServiceTokenFileKey when legion.yaml names one, else ServiceTokenFileVariable when set,
-// whatever it holds; set is false when neither is.
 func serviceTokenSetting(tokenFile string, lookup func(string) (string, bool)) (path, setting string, set bool) {
 	if tokenFile != "" {
 		return tokenFile, ServiceTokenFileKey, true
@@ -181,14 +174,6 @@ func ServiceIdentity(path, setting string) (string, error) {
 	return account, nil
 }
 
-// userinfoURL refuses the first of urls that carries userinfo (a user name, with or without a
-// password) beside the service token setting names, each read as nats.go reads it: trimmed, an
-// empty one dropped, nats:// added where it names no scheme. nats.go presents a server URL's own
-// userinfo on the CONNECT and then never asks the connection's user handler (connectProto), so a
-// connect to that server would present that user, not natscred.ServiceUser with the token. It names
-// the URL by its position in urls alone, as unreadableURL does: a URL's userinfo is a credential,
-// and its host can be a part of one. A URL that does not parse is unreadableURL's to refuse, and
-// the configuration's (config.readNatsURLs), not this rule's.
 func userinfoURL(urls []string, setting string) error {
 	for index, raw := range urls {
 		server := strings.TrimSpace(raw)
@@ -244,7 +229,6 @@ func ConnectService(urls []string, tokenFile, setting, name string, options ...n
 	if err != nil {
 		return nil, err
 	}
-	// Keep returns once the connection closes, so this goroutine ends with it.
 	go keeper.Keep(context.Background(), conn)
 	return conn, nil
 }
@@ -259,24 +243,8 @@ func Refused(err error) bool {
 	return fault.NATS(fault.NATSServiceAuth, err).RecognizedTransient()
 }
 
-// refusalReportEvery is how often, within one outage, reportRefusals lets a refusal of the
-// connection's credential through. nats.go tries a refused reconnect again about every two seconds
-// (ReconnectWait), and forever under ReconnectForever, so an hour of an auth service that cannot
-// verify the token would be thousands of identical lines; one a minute still names the outage in
-// every log window that matters, as the Envoy bus's failed reconnects do
-// (natsconn.ReconnectErrorInterval).
 const refusalReportEvery = time.Minute
 
-// reportRefusals is ConnectService's refusal report: the connection option that wraps the
-// AsyncErrorCB and ReconnectedCB the options before it set (LogEvents'). A refusal of the
-// connection's credential (Refused), which nats.go reports with no subscription at each refused
-// reconnect, passes on the first of an outage and then once refusalReportEvery of now has gone by
-// since the last that passed, a report exactly that long after it included; a reconnect ends the
-// outage, so the next one's first refusal passes at once. Every other report passes, and leaves the
-// outage's minute where it was: one that names a subscription (a permission violation), and any
-// error that is no refusal. now is a parameter, never a package variable, so a test drives it on a
-// clock of its own while others run beside it. With no AsyncErrorCB set before it, it sets none:
-// nats.go installs its default handler then, and there is no handler of a caller's to hold back.
 func reportRefusals(now func() time.Time) nats.Option {
 	return func(o *nats.Options) error {
 		report, restored := o.AsyncErrorCB, o.ReconnectedCB
@@ -300,9 +268,6 @@ func reportRefusals(now func() time.Time) nats.Option {
 	}
 }
 
-// refusalOutage is reportRefusals' state across a connection's callbacks, which nats.go runs on a
-// goroutine of its own and a test may run from several: whether a refusal of the current outage
-// has passed, and when the last one did.
 type refusalOutage struct {
 	now func() time.Time
 
@@ -311,8 +276,6 @@ type refusalOutage struct {
 	last     time.Time
 }
 
-// pass reports whether a refusal reported now passes: the outage's first does, and after it one
-// once refusalReportEvery has gone by since the last that passed.
 func (r *refusalOutage) pass() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -324,7 +287,6 @@ func (r *refusalOutage) pass() bool {
 	return true
 }
 
-// end ends the outage, so the next refusal is the first of another.
 func (r *refusalOutage) end() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

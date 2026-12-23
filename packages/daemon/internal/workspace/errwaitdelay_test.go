@@ -178,8 +178,6 @@ func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 // budget ran and how much of that the command it ended ran, so a reader can tell the two apart.
 func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 	t.Parallel()
-	// The budget ends 3 s after the command is asked for, so a test held up to 3 s before the
-	// command starts still sees it start and run.
 	budget := 33 * time.Second
 	started := time.Now().Add(-30 * time.Second)
 	ctx, cancel := context.WithDeadline(context.Background(), started.Add(budget))
@@ -197,8 +195,6 @@ func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 	}
 	sinceBudget, _ := strconv.ParseFloat(found[1], 64)
 	inCommand, _ := strconv.ParseFloat(found[2], 64)
-	// The 30 s spent before the command are the budget's and not the command's, whatever the load
-	// spent between the budget's start and the command's.
 	if spentBefore := sinceBudget - inCommand; sinceBudget < 33 || spentBefore < 29.9 || inCommand <= 0 {
 		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 33 s, of which the 30 s before the command are not the command's", sinceBudget, inCommand)
 	}
@@ -259,9 +255,6 @@ func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 	})
 }
 
-// timesOut answers a command argv starts with as one its budget ended (TimedOut, and the -1 exit a
-// kill leaves), a GitHub ls-remote with a HEAD naming refs/heads/main, and every other command
-// with an empty success.
 type timesOut struct{ argv []string }
 
 func (r timesOut) Timeout() time.Duration { return time.Minute }
@@ -303,9 +296,6 @@ func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 	})
 }
 
-// killsOne answers a command argv starts with as one a signal ended after it printed said, a
-// GitHub ls-remote with a HEAD naming refs/heads/main, and every other command with an empty
-// success.
 type killsOne struct {
 	argv []string
 	said string
@@ -354,8 +344,6 @@ func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	})
 }
 
-// cancelOnceExists calls cancel once path exists, which the command under test creates once it
-// runs, so the cancel lands on a running command and never on one not yet started.
 func cancelOnceExists(ctx context.Context, cancel context.CancelFunc, path string) {
 	for ctx.Err() == nil {
 		if _, err := os.Stat(path); err == nil {
@@ -366,8 +354,6 @@ func cancelOnceExists(ctx context.Context, cancel context.CancelFunc, path strin
 	}
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for a command's own lingering child).
 func killPIDFile(t *testing.T, pidFile string) {
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)

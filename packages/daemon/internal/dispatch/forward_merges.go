@@ -53,9 +53,6 @@ func (a ForwardMergeAnswer) Carries() (carries, decided bool) {
 	}
 }
 
-// forwardMergeTimeout leaves one minute for the App's access and branch reads around the
-// conflict client's five-minute bound. The caller's shorter deadline still wins. Other calls
-// keep requestTimeout; the copy preserves transport, authentication and request headers.
 const forwardMergeTimeout = 6 * time.Minute
 
 func (c *HTTPClient) ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error) {

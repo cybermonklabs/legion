@@ -33,8 +33,7 @@ import (
 func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// noRow takes the run's row out after the boot.
+		name  string
 		noRow bool
 	}{
 		{name: "the boot opens the run"},
@@ -62,12 +61,6 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 			planner.endTurn()
 			r.waitPhase(phase.Implementing)
 			if tc.noRow {
-				// The outbox deletes a row only after Dispatch took its write, so Dispatch can show
-				// implementing's start while the outbox still holds that start's row. The wait is for
-				// the outbox to hold no step record of the issue: then every record the fact queued
-				// has reached Dispatch, a record of planning's run too if the fact queued one. The
-				// read of planning comes after that wait, since a read before it can miss a record
-				// that reaches Dispatch between the read and the count.
 				r.waitSteps("every step record of the issue, implementing's start among them", func(got stepRecordsRead) error {
 					if found := got.find("step", 2, 1); found.ID == "" {
 						return errors.New("implementing has no record yet")
@@ -134,13 +127,6 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	}
 }
 
-// plannerTheReleaseBeforeStarted walks the issue into planning, its planner at work, and leaves
-// the store as the release before this one left it: the daemon stopped, no row of step_starts for
-// the issue, the planner's entry on its phases row, where that release kept a phase worker's
-// entry (this release keeps it on the run, record.RunEntry, and the way back of store migration
-// 20261207052831 copies it back there, the run's start as the moment it was raised), and no
-// record of its steps in the outbox or in Dispatch. It boots the daemon again on that store, and
-// answers the planner, whose pane outlived the daemon.
 func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	r.t.Helper()
 	planner := r.worker(claim.RolePlanner)
@@ -172,8 +158,6 @@ func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	return planner
 }
 
-// issueStartRows is every run of step_starts of the walk's issue, whole, in its key's order: the
-// rows of another test's issue can stand in the same store.
 func (r *stepRecordsRig) issueStartRows() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1

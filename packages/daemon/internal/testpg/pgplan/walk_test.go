@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// captured is the plan of a fixture of testdata/, captured from PostgreSQL 18 with the command its
-// first comment line names (each file's first two lines are comments: the command and the
-// server's version).
 func captured(t *testing.T, name string) json.RawMessage {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
@@ -89,12 +86,9 @@ func TestEqualityOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 		{"(md5(c.session) = '6b1a'::text)", "md5(session)", true},
 		{"(other_issue = $1)", "issue", false},
 		{"(issue >= $1)", "issue", false},
-		// record.HeldTodoWake's held read through outbox_project_todo, generic and custom, as
-		// PostgreSQL 18 writes it: the pair pins both columns.
 		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", true},
 		{"((ROW(project, next_at) >= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)) AND (ROW(project, next_at) <= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)))", "next_at", true},
 		{"((ROW(o.project, o.next_at) >= ROW('a(b'::text, $2)) AND (ROW(o.project, o.next_at) <= ROW('a(b'::text, $2)))", "project", true},
-		// One bound, two different rows, or another column pins nothing.
 		{"(ROW(project, next_at) >= ROW($1, $2))", "project", false},
 		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $3)))", "project", false},
 		{"((ROW(project, next_at) > ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", false},
@@ -112,7 +106,6 @@ func TestRangeOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 		cond, column string
 		want         bool
 	}{
-		// The operator's page through claims_project, generic and custom, as PostgreSQL 18 writes it.
 		{"((project = $1) AND (token > ($2)::text))", "token", true},
 		{`((project = 'legion'::text) AND (token > ''::text COLLATE "C"))`, "token", true},
 		{"((project = $1) AND ((token)::text > ($2)::text))", "token", true},
@@ -160,8 +153,6 @@ func TestOutboxBlockGrowthLimit(t *testing.T) {
 	}
 }
 
-// countingTB records Errorf calls instead of failing, so a test can drive RequireOutboxGrowth
-// through its breach cases and check it both returns false and reports.
 type countingTB struct {
 	testing.TB
 	errors int

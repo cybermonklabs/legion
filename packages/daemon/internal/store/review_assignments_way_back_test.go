@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reviewAssignmentsVersion is the version of the migration that records review assignments, whose
-// release adds the failure cause `assigned_head_moved` (supervise.CauseAssignedHeadMoved).
 const reviewAssignmentsVersion = 20261213104702
 
 // The release before review assignments serves claims.failure_cause as it stands, and every

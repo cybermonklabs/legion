@@ -56,7 +56,6 @@ func (p *ScanCancel) Project() string {
 	return ""
 }
 
-// scanCancelTx is a transaction of ScanCancel: once is what calls cancel, at most once.
 type scanCancelTx struct {
 	pgx.Tx
 	pool *ScanCancel
@@ -78,8 +77,6 @@ func (tx *scanCancelTx) Commit(ctx context.Context) error {
 	return tx.Tx.Commit(ctx)
 }
 
-// scanCancelRow is a row of SQL containing the match: its transaction's cancel follows the first
-// of them that scans.
 type scanCancelRow struct {
 	pgx.Row
 	tx *scanCancelTx

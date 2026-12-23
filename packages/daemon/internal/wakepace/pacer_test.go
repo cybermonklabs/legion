@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// paceClock is the pacer tests' clock. It moves only when a test moves it, and fires the timers
-// that fall due on the way in the order of their moments, then of their arming, on the moving
-// goroutine and outside its own lock, since a timer's callback is a pacer's turn, which reads the
-// clock and arms the next timer.
 type paceClock struct {
 	mu     sync.Mutex
 	now    time.Time
@@ -46,11 +42,8 @@ func (c *paceClock) At(at time.Time, f func()) {
 	c.timers = append(c.timers, &paceTimer{at: at, order: c.armed, f: f})
 }
 
-// advance moves the clock d forward, firing each timer that falls due at its own moment.
 func (c *paceClock) advance(d time.Duration) { c.move(d, false) }
 
-// late moves the clock d forward first and then fires what fell due, at the new time: a timer
-// goroutine that ran late, which is how a turn comes to find the bucket refilled.
 func (c *paceClock) late(d time.Duration) { c.move(d, true) }
 
 func (c *paceClock) move(d time.Duration, late bool) {
@@ -73,10 +66,6 @@ func (c *paceClock) move(d time.Duration, late bool) {
 		}
 		if next == nil {
 			c.now = until
-			// The timers that have fired are dropped here, so the scan above stays the length of
-			// what still waits. A test that runs tens of thousands of turns over one clock — the
-			// estimate measure of TestEstimateCountsTheLimiterMeanSpacing — otherwise scans every
-			// timer it has ever armed at every step.
 			c.timers = slices.DeleteFunc(c.timers, func(t *paceTimer) bool { return t.fired })
 			c.mu.Unlock()
 			return
@@ -90,7 +79,6 @@ func (c *paceClock) move(d time.Duration, late bool) {
 	}
 }
 
-// waitingTimers is how many timers are armed and have not fired: the pacer stops none.
 func (c *paceClock) waitingTimers() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -103,21 +91,17 @@ func (c *paceClock) waitingTimers() int {
 	return n
 }
 
-// newPacer builds a pacer of perMinute turns a minute in bursts of burst, with no jitter, so that
-// every turn falls on an exact interval, over a clock standing at origin.
 func newPacer(perMinute, burst int) (*Pacer, *paceClock) {
 	clock := newPaceClock()
 	return NewPacer(New(perMinute, burst, nil), clock.Now, clock.At), clock
 }
 
-// turnAt is the moment k intervals after origin: the k-th turn of a pacer busy from origin on.
 func turnAt(k int) time.Time { return origin.Add(time.Duration(k) * interval) }
 
 func message(i int) string { return fmt.Sprintf("message %d", i) }
 
 func other(i int) string { return fmt.Sprintf("other %d", i) }
 
-// queueOf is the queue a test's wake of that name joined: First for a message, Second otherwise.
 func queueOf(name string) Queue {
 	if strings.HasPrefix(name, "message") {
 		return First
@@ -125,13 +109,11 @@ func queueOf(name string) Queue {
 	return Second
 }
 
-// entry is one let-out a test saw: the wake's name and its Let.
 type entry struct {
 	name string
 	let  Let
 }
 
-// out is the let-out of name from q at the k-th turn after origin, turns turns after its Join.
 func out(name string, q Queue, k, turns int) entry {
 	return entry{name, Let{At: turnAt(k), Queue: q, Turns: turns}}
 }
@@ -142,8 +124,6 @@ func (e entry) String() string {
 
 func sameLet(a, b Let) bool { return a.At.Equal(b.At) && a.Queue == b.Queue && a.Turns == b.Turns }
 
-// letLog keeps every let-out a test's places report, in the order they came, whether at the Join
-// or through a release.
 type letLog struct {
 	mu  sync.Mutex
 	out []entry
@@ -155,7 +135,6 @@ func (g *letLog) add(name string, let Let) {
 	g.out = append(g.out, entry{name, let})
 }
 
-// join takes a place in q for the wake name and binds it to the log.
 func (g *letLog) join(p *Pacer, q Queue, name string) *Place {
 	pl := p.Join(q)
 	if let, ok := pl.Bind(func(let Let) { g.add(name, let) }); ok {
@@ -170,7 +149,6 @@ func (g *letLog) entries() []entry {
 	return slices.Clone(g.out)
 }
 
-// check fails the test unless the log holds exactly want, in order.
 func (g *letLog) check(t *testing.T, want []entry) {
 	t.Helper()
 	got := g.entries()
@@ -224,7 +202,6 @@ func TestAPlaceOnAnIdlePacerIsLetOutAtOnce(t *testing.T) {
 func TestAMessagePlaceGoesAheadOfTwentyWaitingOthers(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
-	// The first place takes the idle bucket's token, so that the twenty wait.
 	log.join(p, Second, "spent")
 	for i := range 20 {
 		log.join(p, Second, other(i))
@@ -275,8 +252,6 @@ func TestMessagePlacesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 			t.Errorf("%s came %s after the let-out before it, want at least %s", got[i], gap, interval)
 		}
 	}
-	// Every message wake keeps the pacer's bound: with k message wakes ahead of it, it runs within
-	// k+2+floor(k/3) turns of its Join.
 	for _, e := range got {
 		var k int
 		if _, err := fmt.Sscanf(e.name, "message %d", &k); err != nil {
@@ -315,7 +290,6 @@ func TestAnOtherQueueThatFillsAfterAMessageRunGetsOneTurnNotARow(t *testing.T) {
 		other(3),
 	}
 	for k, name := range order {
-		// The messages joined at origin, the others ten turns later.
 		turn, turns := 11+k, 11+k
 		if queueOf(name) == Second {
 			turns -= 10
@@ -363,13 +337,11 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 		t.Fatalf("a Leave of b, let out already, undid its let-out")
 	}
 
-	// The turn e leaves stands for f, which joins before it comes.
 	e := log.join(p, Second, "e")
 	e.Leave()
 	clock.advance(interval / 2)
 	log.join(p, Second, "f")
 	clock.advance(interval / 2)
-	// The turn g leaves comes with nobody to take it, and h, joined after it, waits for the next.
 	g := log.join(p, Second, "g")
 	g.Leave()
 	clock.advance(interval)
@@ -465,7 +437,7 @@ func TestAJoinCountsAPassOnlyForThePlacesItNowGoesAheadOf(t *testing.T) {
 // s2's leave count at 0.
 func TestAMarkCountsALeaveForEachPlaceThatNowGoesOutBeforeIt(t *testing.T) {
 	p, _ := newPacer(rate, 1)
-	p.Join(Second) // Spend the burst, with the queue run at zero.
+	p.Join(Second)
 	s1, s2 := p.Join(Second), p.Join(Second)
 	f1, f2, f3 := p.Join(First), p.Join(First), p.Join(First)
 

@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// wakeDelivery is one delivery of the wake durable, standing in for JetStream's message:
-// consumeMessage reads its subject, its data and its metadata, and answers it with an
-// acknowledgement, a nak or a term, which the test reads back.
 type wakeDelivery struct {
 	jetstream.Msg
 	data []byte
@@ -28,7 +25,6 @@ type wakeDelivery struct {
 	mu     sync.Mutex
 	acks   int
 	delays []time.Duration
-	// others are the answers that are neither an acknowledgement nor a nak with a delay.
 	others []string
 }
 
@@ -73,27 +69,18 @@ func (d *wakeDelivery) other(answer string) error {
 	return nil
 }
 
-// answers is what consumeMessage answered the delivery: the acknowledgements, the delays of its
-// naks, and every other answer.
 func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.acks, d.delays, d.others
 }
 
-// wakeSpec is the wake durable's specification for project INFRA, logging to logs. HandlerLimit
-// is set because consumeMessage reads it as given, and a zero limit would cut every handler. The
-// wake durable hears no Dispatch fact, so its reader of Dispatch's events answers every read as
-// failed (dispatchtest.NoStoredEventsReader), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
 }
 
-// consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
-// spec: spec normalized as OpenConsumers normalizes it, the delivery's metadata parsed once and
-// handed on with it, over pool counted as the daemon's own pool is, with handlers.
 func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool store.TxPool, handlers ...Handler) bool {
 	t.Helper()
 	spec, err := normalizedSpec(spec)
@@ -127,9 +114,6 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		}
 		return decoded.Fact
 	}
-	// consumed is one delivery of payload under id, consumed by consumeMessage with a handler
-	// that counts its runs: the runs, and whether processed_events holds a row for id. It fails
-	// the test unless the delivery is answered with one acknowledgement and nothing else.
 	consumed := func(t *testing.T, id, payload string) (called int, processed bool) {
 		t.Helper()
 		pool := migratedPool(t)

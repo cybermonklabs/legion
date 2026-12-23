@@ -44,13 +44,9 @@ func TestTheAppOfARoleIsItsDefinitions(t *testing.T) {
 	if !errors.Is(err, ErrRoleNotDefined) || err.Error() != want {
 		t.Fatalf("AppRoleFor(ghost) = %v; want an error that is ErrRoleNotDefined and reads %q", err, want)
 	}
-	// Every name of Legion's a claim can be on has an App of the switch, whatever a plan or the
-	// deployment says of it. A name an issue pod uses for itself (claim.PodNames) is Legion's too,
-	// and no claim is on it, so it acts as no App.
 	for _, name := range plan.LegionNames() {
 		role := claim.Role(name)
 		want, baselineErr := AppRoleFor(role, nil, Planned{})
-		// Both overrides disagree with the builtin answer, whichever App that answer names.
 		other, typ := Implement, plan.TypeImplementation
 		if want == Implement {
 			other, typ = Review, plan.TypeTesting

@@ -19,9 +19,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
 
-	// Each role takes its start task's turn first. Only once the daemon has seen that turn end is
-	// the host's work set going, so each report the session sends of it is read after that turn
-	// started, as a report sent between turns is.
 	for _, issue := range []idleRigIssue{background, ended} {
 		token := rig.token(issue)
 		idleRigEventually(t, "the end of the start task's turn of "+issue.key+"'s role", func() bool {
@@ -55,8 +52,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			check, issue.pod, line.Outcome, dryAsked[issue.pod])
 	}
 
-	// Every rig release waits first for the reports it reads; each report above postdates its
-	// role's last turn, so here the wait passes at once.
 	rig.awaitReportsSinceLastTurn()
 	args := rig.releaseArgs("--bound", "90s")
 	done := make(chan idleRigCommand, 1)
@@ -126,9 +121,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			t.Errorf("the ask to %s's %s does not say %q, the rule the pod is held to", background.pod, background.role, rule)
 		}
 
-		// Every asked role has answered and no turn runs, so only the report holds the pod: it
-		// must stand past the pod's next reread (projectReleaseReread) as well as the read the
-		// answer itself makes.
 		holdUntil := time.Now().Add(projectReleaseReread + 2*time.Second)
 		idleRigEventually(t, background.pod+" held past a reread after its role answered", func() bool {
 			noteEndedGone()
@@ -146,7 +138,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		t.Logf("%s: %s stood %s after its role answered, its role still reporting a running subagent", check, background.pod,
 			time.Since(answered).Round(time.Millisecond))
 
-		// The subagent ends between turns, and the session reports that nothing runs.
 		rig.agents.setPlan(background.key, string(background.role), answers)
 		reportEnded = time.Now()
 		rig.awaitReported(rig.token(background), "")
@@ -194,8 +185,6 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		if rig.kube.sandbox(ended.pod) != nil {
 			t.Fatalf("%s's Sandbox is still there after the release finished", ended.pod)
 		}
-		// The first pod is the clock: its role reported the subagent from before the release
-		// started until reportEnded, and the release held that pod all along.
 		switch {
 		case endedGone.IsZero():
 			t.Fatalf("%s's Sandbox was not seen gone while the release held %s", ended.pod, background.pod)

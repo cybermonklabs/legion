@@ -71,8 +71,6 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 	}
 }
 
-// pullRefusal is the message of the first error of GitHub's 422 to the open of a pull request
-// (errors[].message), "" where body holds none.
 func pullRefusal(body string) string {
 	var refused struct {
 		Errors []struct {

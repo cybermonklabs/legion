@@ -140,7 +140,6 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		synchronized := func(before, head string, after time.Duration) intake.Fact {
 			return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: before, HeadSHA: head, UpdatedAt: opened.Add(after)}
 		}
-		// The completion before any pull request is held for one at its commit.
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
 			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
 		assertPhase(t, pool, phase.Implementing)
@@ -152,8 +151,6 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		}
 		namesBoth(t, reasons[0], pushed)
 
-		// The synchronize of the head the record holds moves nothing and tells nothing again; the
-		// one that moves it to another head tells that head.
 		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
 		assertPhase(t, pool, phase.Implementing)
 		if reasons = told(t, pool); len(reasons) != 2 {
@@ -254,9 +251,6 @@ func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *
 	assertPhase(t, pool, phase.Testing)
 }
 
-// passedB is heldChildAwaitingAttestation with task b's implementer's row holding head-b, the
-// commit its one step passed at: b stands passed at place 1, and its own pull request #45 is open at
-// head-b.
 func passedB(t *testing.T) *waitRig {
 	t.Helper()
 	rig := heldChildAwaitingAttestation(t, true)
@@ -265,7 +259,6 @@ func passedB(t *testing.T) *waitRig {
 	return rig
 }
 
-// waitTreeNotices is each notice of kind in the outbox of the wait rig's tree, as issue: reason.
 func waitTreeNotices(t *testing.T, rig *waitRig, kind string) []string {
 	t.Helper()
 	return outboxStrings(t, rig.pool, "select issue || ': ' || coalesce(payload->>'reason', '') from outbox where kind = 'notice' "+
@@ -341,7 +334,6 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 				seedStepRun(t, pool, "LEGION-208", 1, []claim.Role{claim.RoleImplementer}, 1, keyed)
 				standAsRows(t, pool, "LEGION-208")
 			}
-			// The implementer stands on entry 1, on the open run of its step (seedEntry).
 			seedEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, seededRaisedAt)
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -351,7 +343,6 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			if err := pool.QueryRow(context.Background(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&reason); err != nil {
 				t.Fatalf("read the notice: %v", err)
 			}
-			// The topic is the one the notice names in backticks, whatever words it says around it.
 			if want := "`" + notify.RoleTopicPrefix + tc.topic + "`"; !strings.Contains(reason, want) {
 				t.Fatalf("the notice names no topic %q: %q", want, reason)
 			}

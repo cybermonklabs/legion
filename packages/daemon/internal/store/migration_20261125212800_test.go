@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// claimsTreeVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimsTreeVersion = 20261125212800
 
 // 20261125212800 adds claims_tree, a btree index of claims on tree, the column

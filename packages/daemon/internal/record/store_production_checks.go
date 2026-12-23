@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// productionCheckColumns reads the look id's three columns and opened_generation, which an older
-// binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
-// result_floor defaults to 0 on rows an older binary inserts; its updates leave an existing floor.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
 	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation, task,
@@ -185,8 +182,6 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 		&check.ResultFloor, &owedCloses); err != nil {
 		return nil, err
 	}
-	// The empty array is what nearly every check holds, so it reads as no owed close without a
-	// decode of its own.
 	if string(owedCloses) != "[]" {
 		if err := json.Unmarshal(owedCloses, &check.OwedCloses); err != nil {
 			return nil, fmt.Errorf("the production check of %s: decode the closes that owe a judgement: %w", check.Issue, err)

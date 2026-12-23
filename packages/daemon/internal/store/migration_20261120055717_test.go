@@ -6,17 +6,10 @@ import (
 	"testing"
 )
 
-// valueSequencesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const valueSequencesVersion = 20261120055717
 
-// valueSequencesRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const valueSequencesRelease = "the release that fences each value of the copy of Dispatch's issues"
 
-// copyRowSequences is one row of the copy of Dispatch's issues as this test reads it: the
-// sequence of the newest reading the row took (dispatch_seq), the sequence of each value, and the
-// two values no release before this one wrote.
 type copyRowSequences struct {
 	DispatchSeq, StatusSeq, ParentSeq, BlockersSeq int64
 	Labels                                         []string
@@ -47,7 +40,6 @@ func TestTheCopysRefillMarksComeFromTheMigrationAndTheWayBack(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// The release before's insert names these columns and no other (record's PutDispatchIssue).
 	const releaseBeforesInsert = `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME', 'in_progress', '{ACME-2}', 5, 'ACME-9'),
 		('ACME-2', 'ACME', 'todo', '{}', 7, null),

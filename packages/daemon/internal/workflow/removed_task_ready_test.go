@@ -24,9 +24,8 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 		name  string
 		state string
 		fact  func(key string) intake.Fact
-		// did holds the did of each skipped step's WARN line, in order.
-		did  []string
-		died int
+		did   []string
+		died  int
 	}{
 		{name: "the ready", state: "ready",
 			fact: func(key string) intake.Fact { return intake.ClaimReady{Issue: key, Role: claim.RolePlanner, Launch: 2} },

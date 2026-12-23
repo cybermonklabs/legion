@@ -39,7 +39,6 @@ func TestLauncherTermDialer(t *testing.T) {
 	} else {
 		_ = conn.Close()
 	}
-	// Written aside and renamed, so the test never reads it half-written.
 	resultFile := os.Getenv("LEGION_LAUNCHER_RESULT")
 	if err := os.WriteFile(resultFile+".tmp", []byte(seen), 0o600); err != nil {
 		os.Exit(3)

@@ -16,17 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerToldVersion is 20261128211638_step_owner_told, whose header carries the way back of the
-// release whose owner does a step, and ownerToldRelease names that release in a failure.
 const (
 	ownerToldVersion = 20261128211638
 	ownerToldRelease = "the release whose owner does a step"
 )
 
-// ownerDoesAStepWayBack is block A of the way back the header of ownerToldVersion carries, with
-// <PROJECT> for the project that rolls back: the statement that runs once for each project that
-// rolls back, before block B. A way back of another shape stops the test by name, since a block
-// this cannot read is a block the test would pass while running nothing.
 func ownerDoesAStepWayBack(t *testing.T) string {
 	t.Helper()
 	block := wayBackOf(t, ownerToldVersion, ownerToldRelease)
@@ -37,11 +31,6 @@ func ownerDoesAStepWayBack(t *testing.T) string {
 	return blockA
 }
 
-// refusedBeforeOwnerDoesAStep is why the release before the one whose owner does a step refuses
-// row, "" where it takes it. That release decodes every payload this release decodes, strictly,
-// but for the notice kind owner-step this release adds, and it fails such a row at every attempt.
-// This is a hand-written stand-in for that release's decode, since its code is not in the tree:
-// it reads each row with this release's decoder and names what that release lacks.
 func refusedBeforeOwnerDoesAStep(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
 	if notice, ok := decodedRow(t, row).(record.Notice); ok && notice.Kind == record.OwnerStepNotice {
@@ -50,7 +39,6 @@ func refusedBeforeOwnerDoesAStep(t *testing.T, row record.OutboxRow) string {
 	return ""
 }
 
-// decodedRow is this release's decode of row, which fails the test where it refuses the row.
 func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	t.Helper()
 	value, err := record.DecodeOutboxPayload(row)
@@ -105,9 +93,8 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 	scoped := ownerDoesAStepWayBack(t)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	for _, tc := range []struct {
-		name  string
-		block string
-		// otherKept says whether OTHER's rows stand as they were queued after the block.
+		name      string
+		block     string
 		otherKept bool
 	}{
 		{name: "control: the block without its project predicate deletes the other project's rows too", block: unscoped},

@@ -78,12 +78,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo"}, rows: []string{"LEGION-900"}},
 		{name: "ControllerTick with observations", fact: intake.ControllerTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-901", Project: testProject, Status: "done", Seq: 6}}}, rows: []string{"LEGION-901"}},
-		// A turn with nothing waiting reads nothing from Dispatch, which is almost every turn.
 		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
-		// A check's state is a reading of Dispatch that carries no value of the copy.
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
 	}
@@ -112,8 +110,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{}, intake.MergeUnread{},
-		// A worker's declared wait, the news its session reports and the wait's time are the
-		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
 		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 	} {
 		rows = append(rows, row{fact: fact})
@@ -177,7 +173,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	mirror := NewMirror(records, testProject)
-	// b's status and rank are the captured event's own; its text is edited for the other three.
 	parent, blockedBy, labels := "LEGION-810", []string{"LEGION-902", "LEGION-903"}, []string{"legion", "urgent"}
 	a := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-800", ParentSeq: 10, Blockers: []string{"LEGION-901"}, BlockersSeq: 10,
 		Labels: []string{"design"}, LabelsSeq: 10, Rank: "a0", RankSeq: 10, Seq: 10}
@@ -334,7 +329,6 @@ func mirrored(t *testing.T, pool *pgxpool.Pool, records record.Store) []record.D
 	return rows
 }
 
-// keysOf is the keys query selects in tx, in its order.
 func keysOf(t *testing.T, tx pgx.Tx, query string) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), query)
@@ -348,9 +342,6 @@ func keysOf(t *testing.T, tx pgx.Tx, query string) []string {
 	return keys
 }
 
-// copyRow is one row of the copy as these tests read it by SQL: each of its five values with the
-// sequence of the reading that wrote it (a parent of none read as ""), and the row's own sequence,
-// the highest of any reading the row took.
 type copyRow struct {
 	Status      string
 	StatusSeq   int64
@@ -366,7 +357,6 @@ type copyRow struct {
 	AppliedSeq  int64
 }
 
-// copiedRow is key's row of the copy, read by SQL.
 func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	var row copyRow
@@ -379,10 +369,6 @@ func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	return row
 }
 
-// capturedIssueEvent is Dispatch's captured issue.updated event (intake's testdata), as Dispatch's
-// event log serves it, made an event of this project's issue <project>-3 at seq, with its parent,
-// its blockers and its labels written into its own JSON text, and decoded by the daemon's own
-// decoder. Its status (todo) and its rank (UUU) are the captured ones.
 func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, labels []string) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")
@@ -422,8 +408,6 @@ func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, label
 	return fact
 }
 
-// factKinds is every fact type of package intake, read from its own source: each type with the
-// method that makes a type an intake.Fact (namedIssue), in name order.
 func factKinds(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob("../intake/*.go")
@@ -473,9 +457,6 @@ func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	}
 }
 
-// migratedPool is a migrated database of this test's own, cloned from the package's template: the
-// mirror's writes are SQL — an upsert fenced in its own where clause — so they are tested against
-// the real schema, as every other package's record tests are.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_blockers_test")

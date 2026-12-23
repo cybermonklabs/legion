@@ -229,12 +229,9 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// caller is the caller's context, given the file the stand-in git writes before it
-		// hangs.
+		name   string
 		caller func(t *testing.T, started string) context.Context
-		// stop checks what the failure says of git's stop.
-		stop func(t *testing.T, err error)
+		stop   func(t *testing.T, err error)
 	}{
 		{
 			name: "the caller cancels",
@@ -308,22 +305,10 @@ func TestLsRemoteStopsWithTheCallersContext(t *testing.T) {
 	}
 }
 
-// pktLine is payload as one pkt-line of git's protocol: its length, the four hex digits
-// included, then the payload.
 func pktLine(payload string) string {
 	return fmt.Sprintf("%04x%s", len(payload)+4, payload)
 }
 
-// gitHubStandIn is a server of the test's own that stands in for GitHub's smart HTTP endpoint,
-// answering by the repository's owner. "public" lists its refs to a request that carries no
-// credential, and refuses one that carries any 401 with a challenge, as GitHub refuses a bad
-// credential for a public repository. "private" answers every request 401 with a challenge, as
-// GitHub answers an anonymous read of a private repository. "throttled" answers as GitHub did a
-// public repository's anonymous clone under unusual traffic in GitHub's community discussion
-// #206581: the advertisement's GET is answered, here with protocol version 2's, so git goes on
-// to POST its ls-refs command, and the POST is answered 401 with GitHub's challenge. "forged"
-// answers the GET with an ERR packet carrying git's own line for a server that asked for a
-// credential. "forbidden" answers 403, and any other owner 404.
 func gitHubStandIn(t *testing.T) *httptest.Server {
 	t.Helper()
 	head := strings.Repeat("1", 40)
@@ -358,8 +343,6 @@ func gitHubStandIn(t *testing.T) *httptest.Server {
 	return server
 }
 
-// realGit is the absolute path of this machine's git, resolved once for the test, which is
-// skipped where there is none.
 func realGit(t *testing.T) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -369,10 +352,6 @@ func realGit(t *testing.T) string {
 	return git
 }
 
-// loopbackEnv is the environment of a guard whose real git reads a server of the test's own on
-// 127.0.0.1, with home as the caller's home, path as its PATH entry and extra on top. The
-// process's own git may use local files alone (TestMain) and the server is http, and no proxy the
-// machine names may stand between git and the server.
 func loopbackEnv(home, path string, extra ...string) []string {
 	env := append(fixtureenv.Isolated(home), path, "GIT_ALLOW_PROTOCOL=http",
 		"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
@@ -392,7 +371,6 @@ func TestLsRemoteReadsWhatARealGitPrints(t *testing.T) {
 	guard := New(Options{Env: loopbackEnv(t.TempDir(), pathWith(filepath.Dir(git)))})
 	for _, tc := range []struct {
 		owner string
-		// fails is what the error says, empty where the read answers public.
 		fails string
 	}{
 		{owner: "public"},
@@ -434,7 +412,6 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 	reset := clock.Now().Add(30 * time.Minute)
 	for _, tc := range []struct {
 		owner string
-		// fails is what the refusal says of git, empty where the call answers public.
 		fails string
 	}{
 		{owner: "public"},
@@ -508,9 +485,7 @@ func TestLsRemoteClearsTheSettingsAGitWrapperAdds(t *testing.T) {
 	repo := server.URL + "/public/invented-repo.git"
 	const header = "=Authorization: Basic aW52ZW50ZWQ6aW52ZW50ZWQ="
 	for _, tc := range []struct {
-		name string
-		// setting is the -c the wrapper adds, empty for none, and env what the caller's
-		// environment holds beyond the test's.
+		name    string
 		setting string
 		env     []string
 	}{

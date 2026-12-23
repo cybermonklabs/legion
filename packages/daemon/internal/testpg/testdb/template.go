@@ -41,15 +41,11 @@ type Template struct {
 	dropFails []string
 }
 
-// spareClone is a clone a spare maker made ahead of the test that takes it, or why it made none.
 type spareClone struct {
 	name string
 	err  error
 }
 
-// spareMakers is how many clones of Main's prefix a Template makes ahead of the tests that ask for
-// them, each on an admin connection that no drop holds (dropSlots). A clone copies the template's
-// files between two checkpoints, which a test would otherwise wait for at its start.
 const spareMakers = templateAdminConns / 2
 
 // Clone returns an isolated database carrying the initial schema, with JIT disabled, generic plans
@@ -96,7 +92,6 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	return clone
 }
 
-// newClone makes a clone of the template named after prefix, with JIT off and generic plans.
 func (s *Template) newClone(prefix string) (string, error) {
 	name, err := RandomName(prefix)
 	if err != nil {
@@ -117,8 +112,6 @@ func (s *Template) newClone(prefix string) (string, error) {
 	return name, nil
 }
 
-// makeSpares makes clones of Main's prefix one after another and hands each to the next Clone of
-// that prefix, until Main's run ends; it drops the clone it holds then.
 func (s *Template) makeSpares() {
 	for {
 		var made spareClone
@@ -147,9 +140,6 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	s.spare, s.stopSpares = make(chan spareClone), make(chan struct{})
 	code := run()
 	close(s.stopSpares)
-	// After run Go's alarm no longer runs, so the makers' wait has a bound of its own. A maker still
-	// in its clone's create database holds an admin connection, which the pool's Close would wait
-	// for: Main then ends here, leaving the template database behind.
 	if !returnsBy(s.spares.Wait, testwait.TeardownDeadline()) {
 		fmt.Fprintf(os.Stderr, "testdb: the spare makers of %s had not ended by the teardown deadline (testwait.TeardownDeadline): a clone is still being made\n", s.prefix)
 		return max(code, 1)
@@ -179,10 +169,6 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	return code
 }
 
-// templateAdminConns is the size of each Template's admin pool. At most half of those connections
-// drop databases at once (dropSlots), leaving connections for clones. A forced drop waits for a
-// checkpoint, so letting drops occupy every connection would move that wait back onto the next
-// test's clock.
 const templateAdminConns = 4
 
 func (s *Template) dropInBackground(name string) {
@@ -203,8 +189,6 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), testwait.TeardownDeadline())
 }
 
-// returnsBy reports whether wait returns before end. A wait still running at end goes on, on a
-// goroutine of its own.
 func returnsBy(wait func(), end time.Time) bool {
 	returned := make(chan struct{})
 	go func() {
@@ -264,7 +248,6 @@ func (s *Template) prepare(dsn string) error {
 	if err := testservicetiming.Template(took, server); err != nil {
 		return err
 	}
-	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
 	}

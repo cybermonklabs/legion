@@ -34,8 +34,6 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				t.Parallel()
 				pool := migratedPool(t)
 				engine := returnEngine()
-				// The twin runs the same names under the other runtime: tmux has no pod
-				// volumes, and Kubernetes keeps no GitHub directory beside claim files.
 				if tc.volume != "" && collides {
 					engine.cfg.Deployment.PodVolumes = []string{tc.volume}
 				}
@@ -183,8 +181,6 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	if len(starts) != 1 || starts[0].Agent != "key:a" {
 		t.Fatalf("the workflow's prober starts = %+v, want one for key:a", starts)
 	}
-	// A start of a role's own claim names none (record.SuperviseRequest.Claim); ClaimOf is the one
-	// reading of the claim a start runs on.
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}

@@ -19,15 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launchProfileVersion is the version of the migration that adds claim_launches.role_profile and
-// claim_launches.confirmed_at, and launchProfileRelease the release whose way back its header
-// carries, as a failure to read that block names it.
 const (
 	launchProfileVersion = 20261205230000
 	launchProfileRelease = "the release that records each launch's role profile"
 )
 
-// readBackClaim is the claim of token as ReadClaim reads it back.
 func readBackClaim(t *testing.T, store *Store, token claim.Token) supervise.Claim {
 	t.Helper()
 	c, found, err := store.ReadClaim(context.Background(), token)
@@ -40,8 +36,6 @@ func readBackClaim(t *testing.T, store *Store, token claim.Token) supervise.Clai
 	return c
 }
 
-// launchRows is each claim_launches row of token as `(generation,profile,confirmed)`, the profile
-// `-` for null, in the generations' order.
 func launchRows(t *testing.T, store *Store, token claim.Token) []string {
 	t.Helper()
 	return rowsAsText(t, store, `select row(generation, coalesce(role_profile, '-'), confirmed_at is not null)::text
@@ -254,22 +248,14 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 		return record.NewStore().KeepRead(ctx, tx, key, read)
 	}
 	for _, tc := range []struct {
-		name string
-		// earlier is the profile of the claim's launch before, at generation 3, "" for none.
-		earlier string
-		// releaseBefore is a launch at generation 4 whose process the release before recorded,
-		// before claim_launches: the claim's row holds its locator and no launch row stands.
-		// Otherwise the try at generation 4 is written launching, with no process.
+		name          string
+		earlier       string
 		releaseBefore bool
-		// first adds the launch's row at generation 4 before any claim write of this release
-		// records the launch's process.
-		first insert
-		// recorded is whether that claim write then lands, built on rebuilt, and a later write of
-		// the same launch built on legacy, the setting read at a later moment.
-		recorded bool
-		refused  bool
-		rows     []string
-		reads    string
+		first         insert
+		recorded      bool
+		refused       bool
+		rows          []string
+		reads         string
 	}{
 		{name: "the actual-start fact inserts first", earlier: "legacy", first: keepLaunch("rebuilt"), recorded: true,
 			rows: []string{"(3,legacy,f)", "(4,rebuilt,f)"}, reads: "rebuilt"},
@@ -295,8 +281,6 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The claim as the machine holds it while the try runs: the profile of its last launch
-			// that started a process, the try's own kept off it.
 			c.LaunchProfile = tc.earlier
 			stood := c
 			if !tc.releaseBefore {
@@ -325,7 +309,6 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 				}
 			}
 			if tc.recorded {
-				// Neither the actual-start fact nor a later locator write may backfill the row.
 				if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					return record.NewStore().KeepLaunch(ctx, tx, record.LaunchKey{Claim: c.Token, Generation: c.Generation}, "rebuilt")
 				}); err != nil {
@@ -396,8 +379,6 @@ func TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce(t *testing.T) {
 	}
 }
 
-// runTheLaunchProfileWayBack runs this migration's way back on conn. A rollback runs it
-// in the place the store's recorded application order determines.
 func runTheLaunchProfileWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, launchProfileVersion, launchProfileRelease), ""); err != nil {
@@ -419,7 +400,6 @@ func TestTheLaunchProfileWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, launchProfileVersion)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	// Seed this migration's schema directly, without requiring the current claim writer's columns.
 	execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('`+string(c.Token)+`', 'legion', 'LEGION-208', 'LEGION-209', 'implementer', 4,

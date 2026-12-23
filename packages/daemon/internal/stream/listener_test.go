@@ -27,8 +27,6 @@ func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
 			h := startListener(t, harnessOptions{addr: addr})
 			got := h.listener.Addr()
 			if strings.HasPrefix(addr, "tcp://") {
-				// The kernel's port, not the :0 the listener was asked for: this is the address
-				// a shim is told to dial.
 				if !strings.HasPrefix(got, "tcp://127.0.0.1:") || strings.HasSuffix(got, ":0") {
 					t.Fatalf("Addr() = %q, want tcp://127.0.0.1:<bound port>", got)
 				}
@@ -287,7 +285,6 @@ func TestAHelloForAClaimBoundByALiveConnectionIsRejected(t *testing.T) {
 	if h.conn() != bound {
 		t.Fatal("the rejected hello replaced the live binding")
 	}
-	// The first stream still speaks.
 	first.send(shimwire.AgentStart{})
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
 		t.Fatalf("event = %#v, want the first stream's TurnStart", event)
@@ -356,7 +353,6 @@ func TestAwaitReturnsWhenTheRegistrationLands(t *testing.T) {
 	if got != any(h.conn()) {
 		t.Fatal("Await returned a connection other than the registered one")
 	}
-	// Already registered: at once.
 	conn, err := h.listener.Await(context.Background(), testClaim)
 	if err != nil || conn != any(h.conn()) {
 		t.Fatalf("Await on a registered claim = %v, %v", conn, err)
@@ -481,7 +477,6 @@ func TestAV1HelloIsRefusedByName(t *testing.T) {
 	}
 }
 
-// launcherServe records the launcher connection a resolver accepted and the frames it read.
 type launcherServe struct{ frames chan shimwire.Frame }
 
 func (s *launcherServe) ServeLauncher(_ net.Conn, reader *bufio.Reader, _ *shimwire.Writer) {
@@ -623,7 +618,6 @@ func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
 	p.send(shimwire.LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "l-1"})
-	// While no acceptor exists the hello is neither answered nor refused: it is parked.
 	select {
 	case frame := <-p.frames:
 		t.Fatalf("a hello sent before the acceptor was answered with %s", frame.FrameType())
@@ -642,7 +636,6 @@ func TestALauncherHelloBeforeTheAcceptorIsServedAfterIt(t *testing.T) {
 	if ack.VolumeTrim == nil || *ack.VolumeTrim != handed {
 		t.Fatalf("the ack served after the wait carries %v, want %+v", ack.VolumeTrim, handed)
 	}
-	// The same connection, and now the handler's: what the launcher sends next reaches it.
 	p.send(shimwire.LauncherState{})
 	select {
 	case frame := <-served.frames:

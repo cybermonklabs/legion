@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// gen0SettleState gives task a one testing step and two open runs of that place, both of the
-// state's own generation, so a settle before a start finds both of them over.
 func gen0SettleState(generation int64) workflow.State {
 	return workflow.State{
 		Issue: "LEG-7", Generation: generation,

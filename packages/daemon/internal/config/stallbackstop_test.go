@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// backstopFile is minimalFile with the key under test, written so each case names only its own
-// roles.
 func backstopFile(t *testing.T, body string) string {
 	t.Helper()
 	return writeConfigFile(t, minimalFile+"controller: daemon\n"+body)
@@ -126,9 +124,6 @@ func TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline(t *testing.T) {
 		if got := cfg.StallLadderFor(role); got != floor {
 			t.Errorf("StallLadderFor(%s) = %s, want the hour the host clamps a declared deadline to, %s", role, got, floor)
 		}
-		// Twice a half-hour bound is below that floor, so the default every role the file leaves
-		// out runs on is the floor itself: a default below it would end a turn the file is
-		// refused for ending.
 		if got := cfg.StallBackstopFor(role); got != floor {
 			t.Errorf("StallBackstopFor(%s) = %s, want the floor %s: twice this bound is below it", role, got, floor)
 		}
@@ -161,8 +156,6 @@ func TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero(t *testing.
 		}
 	}
 
-	// The floor is the role's own too, so a file that would have been refused with the watch on
-	// is refused with it off.
 	_, err = Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 4}\n"), env)
 	want := "worker_stall_backstop_hours.implementer (4h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
 	if err == nil || err.Error() != want {
@@ -187,9 +180,6 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		t.Fatalf("Load = %v, want %q", err, want)
 	}
 
-	// The same numbers move the default every role the file leaves out runs on, the
-	// implementer's included: the variable replaces the role's own default for every role alike,
-	// and the default is twice it.
 	cfg, err := Load(backstopFile(t, ""), env)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -203,8 +193,6 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 		}
 	}
 
-	// A value the worker's own plugin would refuse — not a whole number of milliseconds, or
-	// below zero — is the default there and here, since the default is what that worker runs on.
 	bad := envMap(map[string]string{"LEGION_STALL_CALL_BOUND_MS": "soon", "LEGION_STALL_STEP_MS": "-1"})
 	cfg, err = Load(backstopFile(t, ""), bad)
 	if err != nil {
@@ -253,18 +241,15 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 	const none = -1
 	for _, tc := range []struct {
 		raw  string
-		want time.Duration // none where the plugin's default stands
+		want time.Duration
 	}{
 		{"5", 5 * time.Millisecond},
 		{"0", 0},
 		{"007", 7 * time.Millisecond},
 		{"1800000", 30 * time.Minute},
-		// The three strings the two grammars divide on: strconv.Atoi refuses each, and the
-		// plugin takes each.
 		{" 5 ", 5 * time.Millisecond},
 		{"0x10", 16 * time.Millisecond},
 		{"1.44e7", 4 * time.Hour},
-		// The rest of what Number reads.
 		{"0X10", 16 * time.Millisecond},
 		{"0o17", 15 * time.Millisecond},
 		{"0b101", 5 * time.Millisecond},
@@ -279,8 +264,6 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 		{"\n7\t", 7 * time.Millisecond},
 		{"\u00a05\u00a0", 5 * time.Millisecond},
 		{"\v5", 5 * time.Millisecond},
-		// What Number answers NaN for, or no whole number of 0 or more: each is the plugin's
-		// default, and so this reader's.
 		{"", none},
 		{"   ", none},
 		{".5", none},
@@ -298,13 +281,7 @@ func TestStallMillisecondsReadsThePluginsOwnSetOfStrings(t *testing.T) {
 		{"0x", none},
 		{"0xzz", none},
 		{"1n", none},
-		// The one string the two read differently, and the reason: the daemon cannot hold a
-		// number of milliseconds a time.Duration has no room for.
 		{"1e21", none},
-		// The same line drawn through a based literal, which is read as a 64-bit integer
-		// before it is a number at all: the largest a Duration holds (maxStallMilliseconds,
-		// 0x8637bd05af6) is taken, the next one up and the largest literal ParseUint reads
-		// at all leave the plugin's default standing.
 		{"0x8637bd05af6", time.Duration(maxStallMilliseconds) * time.Millisecond},
 		{"0x8637bd05af7", none},
 		{"0xFFFFFFFFFFFFFFFF", none},
@@ -387,7 +364,6 @@ func TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault(t *testing.T) {
 						role, backstop, ladder)
 				}
 			}
-			// And the floor still refuses what it exists to refuse.
 			if _, err := Load(backstopFile(t, "worker_stall_backstop_hours: {implementer: 0.5}\n"), env); err == nil {
 				t.Error("a half-hour backstop bound loaded, want the floor's refusal")
 			}

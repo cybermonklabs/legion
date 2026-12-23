@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// stepRunsMigration is the version of the migration that keeps one row of step_starts for each run
-// of a step (20261207052831_step_runs.up.sql).
 const stepRunsMigration = 20261207052831
 
-// releaseBeforeTheStepRuns is a store on a database of its own that the release before the step
-// runs wrote: every embedded migration below stepRunsMigration, each applied with its version row
-// as store.apply applies it, the version column widened at the first timestamped one, as
-// releaseBeforeTheTaskCopies applies them. The caller seeds it in that release's columns and
-// migrates it.
 func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 	t.Helper()
 	return releaseBefore(t, stepRunsMigration)

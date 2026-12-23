@@ -60,10 +60,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		}
 	})
 
-	// The hold runs whatever `agent_secrets` says: a daemon with no secrets broker refuses the
-	// registration of another claim's session exactly as one with a broker does, and records
-	// nothing of it (acceptance of #4220, row 12). The control (the pull request records the run):
-	// register's hold run only when a broker is set; the registration is admitted.
 	t.Run("a registration of another claim's session with no secrets broker", func(t *testing.T) {
 		h := newHarness(t)
 		if h.deps.Secrets != nil {
@@ -83,10 +79,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		}
 	})
 
-	// The recorded session registering again (reregister) is held as a first registration is,
-	// before anything of it is written: a claim a daemon before the hold recorded on a session the
-	// store holds for another claim is refused its re-registration, and its record and the broker
-	// are left as they were.
 	t.Run("a re-registration of a session another claim holds", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -112,11 +104,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 	t.Run("a re-adopted claim's session held for no claim", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
-		// A claim a daemon before the hold launched and recorded: ready on its session, its shim
-		// connected without the pod's identity, so nothing was enrolled yet.
 		h.reach(StateReady)
-		// Two claims recorded the session before the daemon held sessions: the migration holds it
-		// for neither, and a daemon restarted onto it re-adopts the claim recording it.
 		h.store.setHold(sessionID(session), "")
 		h.restart()
 		h.helloWithIdentity()
@@ -154,19 +142,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		wantRefusedResume(t, h, err)
 	})
 
-	// A claim the boot could not suspend keeps its live process (review rounds 12 and 13 of #4220):
-	// one a daemon from before the hold enrolled, ready on a session the store now holds for
-	// another claim. That process keeps its enrollment's file and renewer across connections, so
-	// the enrollment is revoked at the broker rather than only withheld from the new connection; a
-	// task for it is held back unsent and a compaction of its session is not taken, since either
-	// would put that process to work under the other claim's session. The refusal asked again at
-	// each sweep is written at Warn once.
-	//
-	// The controls (the pull request records the runs): the handover in ensureEnrolled without its
-	// holdRecorded check hands the enrollment over again and revokes nothing; one that only
-	// withholds it revokes nothing; sendPending without its check sends the task; compactStart
-	// without its check compacts the session; holdRecorded writing every refusal writes the Warn
-	// line at each sweep.
 	t.Run("a live claim whose session another claim holds is sent nothing", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -220,16 +195,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		}
 	})
 
-	// A revocation the broker does not answer stays owed: the enrollment is kept recorded, handed
-	// to no connection, and each later observation asks the broker again until it confirms
-	// (revokeUnheld, reviews rounds 13 and 14 of #4220), across a restart of the daemon too, since
-	// the claim's record carries the enrollment. The process renews its lease while it lives, so
-	// forgetting an enrollment the broker never revoked would leave it live with nothing left to
-	// revoke it.
-	//
-	// The control (the pull request records the run): the enrollment cleared before the broker
-	// answers, the let-go's revoke left to retry it, as round 14 first did; the claim then records
-	// no enrollment after the failed revocation, and nothing revokes it.
 	revokeLater := func(t *testing.T, restart bool) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -280,9 +245,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 	t.Run("a revocation the broker fails three times is tried again", func(t *testing.T) { revokeLater(t, false) })
 	t.Run("a revocation the broker fails is tried again after a restart", func(t *testing.T) { revokeLater(t, true) })
 
-	// An operator settles an id held for no claim by recording its rightful holder, and that claim's
-	// next registration on the same machine is admitted: the refusal of an id held for no claim is
-	// never kept, as a claim's hold is.
 	t.Run("an id held for no claim, once an operator records this claim as its holder", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -303,9 +265,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 	})
 }
 
-// sessionRecorder is a Registrar that records the session of every registration a machine
-// starts, and the names of every release it asks, answering each release with the next of
-// releaseErrs, nil once they run out.
 type sessionRecorder struct {
 	mu          sync.Mutex
 	sessions    []string
@@ -338,7 +297,6 @@ func (r *sessionRecorder) registered() []string {
 	return slices.Clone(r.sessions)
 }
 
-// released is the names of every release the machine asked, in order.
 func (r *sessionRecorder) released() [][]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -401,9 +359,6 @@ func TestARefusedSessionIsNeverRegistered(t *testing.T) {
 		if got := recorder.registered(); !slices.Equal(got, []string{session}) {
 			t.Fatalf("the first process registered %v, want %s once", got, session)
 		}
-		// As a daemon before the hold leaves it, or a release another claim then took the id after:
-		// the store holds the recorded session for another claim, and a daemon restarted onto the
-		// claim re-adopts it, its cache of held names gone.
 		h.store.setHold(sessionID(session), other)
 		h.restart()
 		hello()
@@ -413,10 +368,6 @@ func TestARefusedSessionIsNeverRegistered(t *testing.T) {
 		}
 	})
 
-	// A contained claim keeps its hello identity, so every observation asks the registration again
-	// and is refused again; the refusal is written at Error once for the incarnation and session
-	// (Machine.registrationRefused, review round 14 of #4220, note 42). The control (the pull
-	// request records the run): every refusal written, one line per observation.
 	t.Run("a refused registration asked again at each observation is written once", func(t *testing.T) {
 		h, recorder, hello := rig(t)
 		h.launch()
@@ -511,8 +462,6 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		// A claim a daemon before the hold recorded: its own session, and a transcript naming the
-		// tester's Claude session, which a resume would continue.
 		stored := h.store.load(h.token)
 		stored.SessionFile = transcript
 		if err := h.store.PutClaim(h.ctx, stored); err != nil {
@@ -551,8 +500,6 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 	t.Parallel()
 	const holder = claim.Token("legion-legion-LEGION-209-tester")
-	// The holder's two sessions, each named so that one kind of name alone holds what a search
-	// finds it by.
 	const named = "/legion/state/sessions/--legion-workspaces-legion-209--/holder-session.jsonl"
 	const stamped = "/legion/state/sessions/--legion-workspaces-legion-209--/2026-11-16T10-00-00-000Z_ses-stamped.jsonl"
 	holdFor := func(h *harness, session, file string) {
@@ -609,8 +556,6 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		// A claim a daemon before the hold recorded: its own session, and a file of the tester's
-		// name under another folder, which a resume finds the tester's session by.
 		stored := h.store.load(h.token)
 		stored.SessionFile = "/legion/state/home/.omp/agent/sessions/--pod-workspace--/holder-session.jsonl"
 		if err := h.store.PutClaim(h.ctx, stored); err != nil {
@@ -632,8 +577,6 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		wantRefusedResume(t, h, err)
 	})
 
-	// What the hold leaves as it was (R9): a pod's session carried onto a tmux host sits in another
-	// folder under the same name (sessionFileOf), and the claim that recorded it registers it there.
 	t.Run("this claim's own file, carried to another folder", func(t *testing.T) {
 		h := newHarness(t)
 		h.launch()
@@ -726,10 +669,6 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 		if got, want := h.store.heldBy(h.token), MaxHeldNamesPerClaim-names+1; got != want {
 			t.Fatalf("the claim holds %d names after the refusal, want the %d it held before", got, want)
 		}
-		// The operator's way out is on the refusal's line: the command that frees the names of its
-		// other sessions once the broker carries nothing of them (ReleaseNames), spelled here rather
-		// than read from ReleaseNamesCommand, so a wrong command fails the row (side review of
-		// #4355).
 		lines := h.records.of(heldNamesCapLine)
 		if len(lines) != 1 {
 			t.Fatalf("the refusal was logged %d times, want once", len(lines))
@@ -793,7 +732,6 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	h.ready()
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-	// The operator's release freed the forgotten session's names, and another claim registered it.
 	for _, name := range RecordedHolds(session, sessionFile) {
 		h.store.setHold(name, taker)
 	}
@@ -884,7 +822,6 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("s", claim.MaxSessionNameBytes+45)
 	const unclean = "/state/sessions/2026-11-16T00-00-00-000Z_ses_mine.jsonl/.."
-	// record writes the claim's row as an earlier daemon left it, under session and file.
 	record := func(h *harness, session, file string) {
 		h.t.Helper()
 		stored := h.store.load(h.token)
@@ -1032,7 +969,6 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 		t.Fatalf("the runtime was asked to resume %d times, want none", len(calls))
 	}
 
-	// Settled for this claim, the resume relaunches its session as before.
 	h.store.setHold(sessionID(session), h.token)
 	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	if calls := h.calls("Resume")[resumes:]; len(calls) != 1 {
@@ -1079,7 +1015,6 @@ func TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) 
 		t.Fatalf("the runtime was asked to resume %d times, want none", len(calls))
 	}
 
-	// Settled for this claim, the controller's resume relaunches its session.
 	h.store.setHold(sessionID(session), h.token)
 	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
 	if calls := h.calls("Resume")[resumes:]; len(calls) != 1 {
@@ -1115,16 +1050,8 @@ func TestAReleaseReportsNoAbandonedSessionTheClaimRecordsAgain(t *testing.T) {
 	}
 }
 
-// freshSessionTool is the remedy a refusal of a session the claim does not hold names for the
-// controller (resumeRefusal), beside the operator's forget-session: the controller holds no
-// operator's token, and its `legion` tool's fresh_session starts the agent in a new session.
 const freshSessionTool = "the `fresh_session` of the controller's `legion` tool"
 
-// wantRefusedResume is the outcome of an operator's resume of a claim recording a session it does
-// not hold (resumeRefusal): a RefusedError, which the operator's route answers 409, and the claim
-// still suspended with no launch charged, so no process ran under the session and the claim keeps
-// its whole launch budget for the resume after its forget-session. Before the resume asked the
-// hold itself, the relaunch was refused at start and charged to the budget until the claim failed.
 func wantRefusedResume(t *testing.T, h *harness, err error) {
 	t.Helper()
 	var refused *RefusedError
@@ -1222,14 +1149,10 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.store.setHold(sessionID(session), other)
-	// The death itself is charged one launch failure (relaunchAfterFailure), and the relaunch start
-	// refuses is charged the second, which spends the budget (launchTries).
 	h.deps.Limits.LaunchFailures = 2
 	h.restart()
 	resumes := len(h.calls("Resume"))
 
-	// At the budget the refused relaunch fails the claim, and the death's handling answers nil or
-	// the refusal: the failure is the claim's, recorded below.
 	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {

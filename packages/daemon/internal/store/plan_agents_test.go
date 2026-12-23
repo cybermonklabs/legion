@@ -63,8 +63,6 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		if err := put(tx, "OTHER-7", 1, []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-9"}}); err != nil {
 			return err
 		}
-		// Each issue is seeded over its plan's rows (recordtest.SeedAt), in implementing, but the
-		// one with no plan rows, which stands at admitted: a working phase stands on plan rows.
 		for _, seeded := range []struct {
 			issue record.Issue
 			at    phase.Phase

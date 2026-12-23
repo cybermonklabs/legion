@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sweepClock is the time a sweep test runs on (ConsumerSpec.Clock): the wall clock, moved on by
-// the test, so a pass, a write and the pass after it are each later than the one before by at
-// least the step. Every deadline it gives is the wall clock's own (clock.Real): these rows move
-// the time the records keep, not a bound.
 type sweepClock struct {
 	clock.Clock
 	ahead atomic.Int64
@@ -32,11 +28,8 @@ func newSweepClock() *sweepClock { return &sweepClock{Clock: clock.Real()} }
 
 func (c *sweepClock) Now() time.Time { return c.Clock.Now().Add(time.Duration(c.ahead.Load())) }
 
-// step moves the clock a second on.
 func (c *sweepClock) step() { c.ahead.Add(int64(time.Second)) }
 
-// failsCapture3 is a handler that fails every fact of CAPTURE-3 and applies every other one as one
-// write of intake_test_writes.
 var failsCapture3 = handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	if issue, ok := fact.(DispatchIssue); ok && issue.Key == "CAPTURE-3" {
 		return Result{}, errAlwaysFails
@@ -45,7 +38,6 @@ var failsCapture3 = handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) 
 	return Result{}, err
 })
 
-// waitOpenFailures waits for an open failure of each of consumer's messages at seqs.
 func waitOpenFailures(t *testing.T, pool *pgxpool.Pool, consumer string, seqs ...uint64) {
 	t.Helper()
 	testwait.Eventually(t, "an open failure of each failing message", func() bool {
@@ -58,7 +50,6 @@ func waitOpenFailures(t *testing.T, pool *pgxpool.Pool, consumer string, seqs ..
 	})
 }
 
-// waitAckFloor waits for consumer's ack floor to reach seq.
 func waitAckFloor(t *testing.T, stream jetstream.Stream, consumer string, seq uint64) {
 	t.Helper()
 	testwait.Eventually(t, "the ack floor at the failing messages", func() bool {
@@ -76,9 +67,7 @@ func waitAckFloor(t *testing.T, stream jetstream.Stream, consumer string, seq ui
 func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// deliverNew makes the durable again at the next message; otherwise OpenConsumers makes it
-		// again at the position the fact applied after the failing messages stored.
+		name       string
 		deliverNew bool
 	}{
 		{name: "made again at the next message", deliverNew: true},
@@ -91,8 +80,6 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 			clock := newSweepClock()
 			spec := consumerSpec(&lockedBuffer{})
 			spec.Clock = clock
-			// The fake Dispatch the facts are read back from: the captured events, and each failing
-			// message's event of its own.
 			feed := capturedFeed(t)
 			spec.ReadDispatchEvent = feed.read
 			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
@@ -149,7 +136,6 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 				t.Fatalf("the record of message %d = %+v, want it open: a delivery wrote it after the first pass", touched.Sequence, f)
 			}
 
-			// Run's own sweep, at a period a test can wait out.
 			again, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)

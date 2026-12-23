@@ -61,7 +61,6 @@ func commitIDs(n int) []string {
 	return ids
 }
 
-// olderWorkspaceWork is WorkspaceWork as a shim and a launcher built before MergedHeads decode it.
 type olderWorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// gatePublication is the one design_gates_publish row of issue and the set it carries, with the
-// number of such rows the outbox holds for it: the enqueue keeps one row per issue (the partial
-// index of 20261110235320), and every assertion below reads the row and that count together, so a
-// second row queued beside the first would fail wherever it was written.
 func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, DesignGatesPublish, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,8 +77,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 	}
 	id := queued.ID
 
-	// The lane runs the row and Dispatch is down, so it waits on its backoff: attempts 1, due in
-	// five minutes. This is the window a gate change lands in.
 	claim := func(at time.Time, lease time.Duration) OutboxRow {
 		t.Helper()
 		var claimed OutboxRow
@@ -102,8 +96,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 		must(t, records.RetryOutbox(ctx, tx, id, attempt.LeaseToken, retried, "Dispatch is down", nil))
 	})
 
-	// A gate change while the row waits replaces what it carries, and leaves the row itself alone:
-	// the same row, due at the same moment, with the attempts it has already spent.
 	enqueue(both, now.Add(time.Minute))
 	waiting, carried, rows := gatePublication(t, st, issue)
 	if rows != 1 || waiting.ID != id {
@@ -117,10 +109,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 			issue, waiting.Attempts, waiting.NextAt, retried)
 	}
 
-	// The lane claims the row and is inside the PUT, carrying the set it read, when a gate change
-	// writes a newer one. The replacement marks the lease queued again, so that worker's finish
-	// frees the row rather than deleting it: the newer set waits for no lease to lapse, and is
-	// lost by no delete.
 	leased := claim(retried, time.Minute)
 	enqueue(spec, retried)
 	marked, carried, rows := gatePublication(t, st, issue)
@@ -146,8 +134,6 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 			issue, survived.LeaseToken, survived.Attempts, survived.NextAt, retried)
 	}
 
-	// A publication of the set the row already carries writes nothing at all: the lane that holds
-	// the row keeps its lease, so the attempt sending exactly that set finishes it.
 	running := claim(retried.Add(time.Hour), time.Minute)
 	enqueue(spec, retried.Add(time.Hour))
 	unchanged, carried, rows := gatePublication(t, st, issue)

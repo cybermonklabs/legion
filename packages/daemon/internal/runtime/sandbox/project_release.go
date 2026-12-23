@@ -80,9 +80,6 @@ func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSa
 	return listed
 }
 
-// projectSandboxKind is the kind labels name: a probe's and a cache's marks first, since neither
-// carries an issue or a role, then the two kinds podKindOf tells apart, and unknown for any other
-// labelling.
 func projectSandboxKind(labels map[string]string) runtime.ProjectSandboxKind {
 	switch {
 	case labels[labelProbe] != "":

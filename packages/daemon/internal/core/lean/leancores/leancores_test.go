@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// The Lake project and modules.bzl, beside this package (its BUILD.bazel holds them in data).
 const projectDir = ".."
 
 // modules.bzl is what `leancores generate` writes from the project, as Gazelle's diff holds a
@@ -192,7 +191,6 @@ const stepEntry = `{
   "theorems": [{"name": "a", "module": "Cores.A", "test": "TestLean_a"}]
 }`
 
-// writeProject writes a project of files, with the harness entry every project has.
 func writeProject(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()

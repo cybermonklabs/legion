@@ -52,8 +52,6 @@ func Head(text string, n int) (kept string, cut int) {
 	return kept, len(text) - len(kept)
 }
 
-// headOf is Bytes' cut of text, which the rule has read: text where it is n bytes or fewer, and
-// otherwise its first n bytes, the end moved back as Bytes says.
 func headOf(text string, n int) string {
 	if len(text) <= n {
 		return text
@@ -79,7 +77,6 @@ func Tail(text string, n int) (tail string, cut int) {
 	return tailOf(URLCredentials(text), n)
 }
 
-// tailOf is Tail's cut of text, which the rule has read.
 func tailOf(text string, n int) (tail string, cut int) {
 	if len(text) <= n {
 		return text, 0
@@ -117,8 +114,6 @@ func Ends(text string, n int) string {
 	if len(text) <= n {
 		return text
 	}
-	// The count the mark names is less than the text's length, so the mark of that length is as
-	// long as any mark this text can take.
 	room := n - endsMarkLen(len(text))
 	if room < 0 {
 		return headOutsideURLs(text, n)
@@ -137,7 +132,6 @@ func Ends(text string, n int) string {
 	return ends.String()
 }
 
-// endsMarkOpen and endsMarkClose are what EndsMark writes before and after its count.
 const (
 	endsMarkOpen  = " ["
 	endsMarkClose = " bytes cut] "
@@ -149,7 +143,6 @@ func EndsMark(cut int) string {
 	return endsMarkOpen + strconv.Itoa(cut) + endsMarkClose
 }
 
-// endsMarkLen is len(EndsMark(cut)), cut at least 0, counted rather than built.
 func endsMarkLen(cut int) int {
 	digits := 1
 	for ; cut >= 10; cut /= 10 {
@@ -158,8 +151,6 @@ func endsMarkLen(cut int) int {
 	return len(endsMarkOpen) + digits + len(endsMarkClose)
 }
 
-// headOutsideURLs is headOf's start of text, which the rule has read, its end moved back to the
-// start of the word that holds a "://" it falls inside (urlWordAround).
 func headOutsideURLs(text string, n int) string {
 	head := headOf(text, n)
 	if start, _, inside := urlWordAround(text, len(head)); inside {
@@ -168,8 +159,6 @@ func headOutsideURLs(text string, n int) string {
 	return head
 }
 
-// tailOutsideURLs is tailOf's end of text, which the rule has read, its start moved forward to the
-// end of the word that holds a "://" it falls inside (urlWordAround).
 func tailOutsideURLs(text string, n int) string {
 	tail, cut := tailOf(text, n)
 	if _, end, inside := urlWordAround(text, cut); inside {
@@ -178,11 +167,6 @@ func tailOutsideURLs(text string, n int) string {
 	return tail
 }
 
-// urlWordAround is the word of text a cut at the index at falls inside, text[start:end], where
-// that word holds a "://": a run of runes none of which ends a URL (endsURL), the run the rule
-// reads a URL in, which starts before at and ends after it. inside is false where at is at either
-// end of text or next to a rune that ends a URL, so between two words, and where the word holds
-// no "://".
 func urlWordAround(text string, at int) (start, end int, inside bool) {
 	if at <= 0 || at >= len(text) {
 		return 0, 0, false

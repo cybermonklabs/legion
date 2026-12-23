@@ -112,20 +112,14 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		"LEGION-303": {Status: "done"},
 	}
 	issues := []record.Issue{
-		// The root of a live tree, admitted and slotted, with a child held behind an unfinished
-		// issue and one whose blockers are all done.
 		{Key: "LEGION-208", Tree: "LEGION-208", Phase: phase.Implementing},
 		{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted},
 		{Key: "LEGION-214", Tree: "LEGION-208", Phase: phase.Admitted},
-		// A child already past `admitted`: its own start read the links once and is done with them.
 		{Key: "LEGION-215", Tree: "LEGION-208", Phase: phase.Planning},
-		// Three roots in the waiting line: one blocked, one carrying a run into a tree of its own,
-		// and one whose blocker Dispatch has not recorded at all.
 		{Key: "LEGION-211", Tree: "LEGION-211", Phase: phase.Admitted},
 		{Key: "LEGION-212", Tree: "LEGION-212", Phase: phase.Testing},
 		{Key: "LEGION-213", Tree: "LEGION-213", Phase: phase.Admitted},
 	}
-	// The line as admission reads it: three roots whose trees have still to be opened.
 	line := []record.LineEntry{
 		{Issue: issues[4], Kind: record.LineQueuedRoot},
 		{Issue: issues[5], Kind: record.LineQueuedRoot},

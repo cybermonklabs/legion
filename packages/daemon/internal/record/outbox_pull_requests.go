@@ -12,23 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// MergeQueueRead is the daemon's one read of a pull request that GitHub reported leaving the merge
-// queue (intake.PullRequestDequeued). The transaction that applies that event writes it, while the
-// issue is in merging at the head the event names and GitHub gives no reason, or a reason other
-// than the merge (intake.DequeuedByMerge), and its executor reads the pull request from
-// GitHub once, retrying only a read that failed. A merged answer applies the merge, as the
-// webhook's merge would. Any other answer, or no answer from any read the executor makes, applies
-// the fact that writes the merger's message (MergeQueueRemoval), and ends this row. Number is the
-// pull request, and Head the head that left the queue.
-//
-// The read and the message are two rows because no row's payload is rewritten and every retry is
-// an attempt: one row that both read and waited for the merger's session would read GitHub again
-// at each of those waits, and a later failed read would hold back a message an earlier read had
-// already decided. A durable row, rather than a read held in memory, is what a restart between the
-// event and the read cannot lose, since the event is acknowledged once its transaction commits.
-// repoOrIssues is the repository a row names, repo, and its issue's, issueRepo, for a row that
-// names none: a payload that names a pull request by its number names its repository, and the
-// release before read each such row in its issue's repository, so a row it wrote means that one.
 func repoOrIssues(repo, issueRepo string) string {
 	if repo == "" {
 		return issueRepo
@@ -350,11 +333,7 @@ type MergeForwardMessage struct {
 	Why         ConflictWhy      `json:"why,omitempty"`
 	Checks      []string         `json:"checks,omitempty"`
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
-	// Claim is the claim the message is for, the agent that works Role's step when the workflow
-	// writes it, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a
-	// row a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
-	// this field refuses a row that carries it (DisallowUnknownFields).
-	Claim claim.Token `json:"claim,omitempty"`
+	Claim       claim.Token      `json:"claim,omitempty"`
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
@@ -363,18 +342,6 @@ func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForwa
 // whose repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p MergeForwardMessage) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
-// mergeForwardReason is the sentence the ask and the hold give for why, one of R0's reasons
-// (ConflictWhy), of the base branch base, and "" for any other word. validateOutboxPayload refuses
-// a row whose why this answers "" for, save the empty why of a landed or a review, which gives no
-// reason, so no message can go out with a reason it cannot state.
-//
-// For ConflictCheckNotGreen it says that the head conflicts with its base and names each of
-// checks, the required checks with no pass on the head (MergeForwardMessage.Checks), and with no
-// checks, as a row a release before them queued carries, it says that a check the base requires
-// has no pass on the head. A check's name is whoever wrote the workflow's text, and the sentence
-// is read into an agent's prompt, so each name is quoted as a Go string (strconv.Quote), as
-// workflow's settledChecks quotes the names it lists. Neither form says what GitHub runs: a head
-// that conflicts with its base can still have checks running.
 func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 	switch why {
 	case ConflictMergeNext:
@@ -513,7 +480,7 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			" The daemon asks the role whose merge it is when the next step needs the merge."+
 			" Write no handoff and make no completion for this message.",
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
-	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
+	default:
 		tell := "the architect what you decided, on its role topic"
 		if worker := p.tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
@@ -526,11 +493,6 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 	}
 }
 
-// tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (MessageOf): the row names a phase and no run, so it is the one of Legion's own
-// roles but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer,
-// the tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
-// such role, as in accepting. It is "" for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
@@ -543,10 +505,6 @@ func (p MergeForwardMessage) tells() claim.Role {
 	return ""
 }
 
-// roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
-// from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
-// architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
-// the merger.
 func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	if at, ok := pods.RunPhase(PlaceStep, role); ok && at == p {
 		return true
@@ -554,13 +512,6 @@ func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
-// readMerge is how the landed and the review tell their role to read what a landed merge forward
-// changed (MessageOf): for a merge of the base, `git show --remerge-diff` for how the merge resolved
-// the conflict (cybermonklabs/legion#4979), and `git diff --stat` against the merge's first parent
-// for the files the base brought in; for any other new head, `git diff` from the old head to the
-// new, whose diff holds the base's own changes too. A review role (reviews, MessageOf) also checks
-// the full pull request at the recorded launch head and identifies the source commit and edits of
-// local runs.
 func (p MergeForwardMessage) readMerge(reviews bool) string {
 	if reviews {
 		return fmt.Sprintf("use ordinary Git after the relaunch at recorded head %s."+
@@ -619,17 +570,10 @@ func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullReques
 // generation Generation, and decides nothing of that close in that transaction. It is a durable row
 // for the reason MergeQueueRead is: a restart between the close and the read loses nothing.
 type PullRequestBranchRead struct {
-	// Generation is the issue's generation at the close: the fact of a read queued at another
-	// generation decides nothing.
-	Generation uint64 `json:"generation"`
-	// Repo and Number name the pull request that closed, in its own repository, which need not be
-	// the issue's: a linked pull request is of the set too.
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
-	// Branches is each branch a task of the issue holds in the issue's repository
-	// (StoredPlan.HoldsBranch), in name order: the issue's own branch for an issue with no plan
-	// rows.
-	Branches []string `json:"branches"`
+	Generation uint64   `json:"generation"`
+	Repo       string   `json:"repo"`
+	Number     int      `json:"number"`
+	Branches   []string `json:"branches"`
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }

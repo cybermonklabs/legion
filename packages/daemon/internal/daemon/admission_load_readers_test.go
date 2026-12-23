@@ -2,10 +2,6 @@
 
 package daemon
 
-// The readers of the admission-pass load rig (admission_load_live_test.go, which
-// scripts/e2e/admission-pass-load.sh runs): what the rig reads of the daemon's JSON log, of
-// GET /legion/v1/state's consumers and of pg_stat_statements.
-
 import (
 	"bufio"
 	"bytes"
@@ -30,52 +26,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
-// The messages of the log lines the rig reads, as the daemon writes them.
 const (
-	// loadCompletionMsg is the completion route's line for each answer (api's handoffComplete).
-	loadCompletionMsg = "api: handoff completion answered"
-	// loadBehindMsg is intake's line for a durable consumer behind its stream (intake's lagWatch).
-	loadBehindMsg = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
-	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
-	// listenerLive).
-	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
-	// The base arm's stage sample calibrates handler cost at X; the head supplies no such sample.
-	loadStageMsg = "intake: fact stage timing"
-	// loadRefreshMsg is the line of each timed read of the live records, which only a tree with
-	// temporary instrumentation writes (a base through LOAD_BASE_PATCH); a head without it writes
-	// none, and its run reads no refresh.
-	loadRefreshMsg = "daemon: live records refresh timing (temporary)"
-	// loadTurnHolderMsg is the line of each fact that held the fact turn long, which the rig's
-	// temporary turn patch adds (scripts/e2e/admission-pass-load-turn-holder.patch).
-	loadTurnHolderMsg = "intake: a fact held the fact turn (temporary)"
-	// loadRankReadMsg is the line of each ask the rank reader took, which the rig's temporary rank
-	// patch adds (scripts/e2e/admission-pass-load-rank-reader.patch).
-	loadRankReadMsg = "delivery rank: a read (temporary)"
-	// loadConfirmFailedMsg is the workflow runtime's line for a task confirmation whose apply failed
-	// (workflow_supervision.go's taskConfirmed), which it drops for the next tick to decide.
+	loadCompletionMsg    = "api: handoff completion answered"
+	loadBehindMsg        = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
+	loadListenerOldMsg   = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
+	loadStageMsg         = "intake: fact stage timing"
+	loadRefreshMsg       = "daemon: live records refresh timing (temporary)"
+	loadTurnHolderMsg    = "intake: a fact held the fact turn (temporary)"
+	loadRankReadMsg      = "delivery rank: a read (temporary)"
 	loadConfirmFailedMsg = "apply the confirmation of a task"
-	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
-	loadWaitsMsg = "admission waits for what this issue waits on"
-	// loadRankFallbackMsg opens the line a daemon writes when Dispatch serves no delivery-rank
-	// route (delivery_rank.go): a run whose daemon writes it never read a rank, so it is not run.
-	loadRankFallbackMsg = "delivery rank fallback: Dispatch serves no delivery-rank route"
-	// loadOpenedRunsMsg is the boot's line for the runs it opened that no start of this release
-	// counted (internal/daemon's openUncountedRuns), with their count.
-	loadOpenedRunsMsg = "opened the runs a start of an earlier release began"
-	// loadCutoverRepairMsg opens the boot's line of the cutover merger repair (workflow's
-	// cutoverMergerRepair), which goes on with the count of mergers it owed a start;
-	// loadCutoverDuplicate ends the line of a boot that took the repair as a duplicate, since an
-	// earlier boot ran it (internal/daemon's repairCutoverMergers).
+	loadWaitsMsg         = "admission waits for what this issue waits on"
+	loadRankFallbackMsg  = "delivery rank fallback: Dispatch serves no delivery-rank route"
+	loadOpenedRunsMsg    = "opened the runs a start of an earlier release began"
 	loadCutoverRepairMsg = "cutover merger repair: owed a start to "
 	loadCutoverDuplicate = "; the repair ran at an earlier boot"
-	// loadNotStoredMsg is intake's line for a delivered Dispatch fact it dropped because its
-	// read-back found no event Dispatch stores of its event_id, or because its event_id names none
-	// (intake's dropNotStored): load the rig published that the daemon never applied.
-	loadNotStoredMsg = intake.DispatchEventNotStoredLine
+	loadNotStoredMsg     = intake.DispatchEventNotStoredLine
 )
 
-// loadLine is one line of the daemon's JSON log: its time, level and message, and each attribute
-// as the handler wrote it.
 type loadLine struct {
 	Time  time.Time
 	Level string
@@ -83,8 +50,6 @@ type loadLine struct {
 	attrs map[string]json.RawMessage
 }
 
-// readLoadLine decodes one line of the daemon's JSON log (slog's JSON handler: time, level, msg
-// and the attributes beside them).
 func readLoadLine(text []byte) (loadLine, error) {
 	var attrs map[string]json.RawMessage
 	if err := json.Unmarshal(text, &attrs); err != nil {
@@ -107,7 +72,6 @@ func readLoadLine(text []byte) (loadLine, error) {
 	return line, nil
 }
 
-// field decodes the attribute name into into, failing where the line has none.
 func (l loadLine) field(name string, into any) error {
 	raw, ok := l.attrs[name]
 	if !ok {
@@ -119,7 +83,6 @@ func (l loadLine) field(name string, into any) error {
 	return nil
 }
 
-// fields decodes each named attribute, the first failure ending the read.
 func (l loadLine) fields(named map[string]any) error {
 	for name, into := range named {
 		if err := l.field(name, into); err != nil {
@@ -129,15 +92,11 @@ func (l loadLine) fields(named map[string]any) error {
 	return nil
 }
 
-// has says whether the line carries the attribute name.
 func (l loadLine) has(name string) bool {
 	_, ok := l.attrs[name]
 	return ok
 }
 
-// loadPass is one `admission: pass` line: the fact that ran the pass, whether it was the owed
-// pass, when it began and its duration to its commit, the owed count it paid, the reads of the
-// project it made, whether the pause stopped it, and what it admitted and released.
 type loadPass struct {
 	At       time.Time
 	Fact     string
@@ -161,8 +120,6 @@ func (l loadLine) pass() (loadPass, error) {
 	return p, err
 }
 
-// loadOwedFailure is one line of a failed apply of the owed pass: the error and the failures in a
-// row it counts.
 type loadOwedFailure struct {
 	At       time.Time
 	Error    string
@@ -175,10 +132,6 @@ func (l loadLine) owedFailure() (loadOwedFailure, error) {
 	return f, err
 }
 
-// loadCompletion is one completion route answer: the issue, role and claim of its grant, the
-// record it named, the status and refusal code it was answered with, and, where the line carries
-// them (a release that writes them), took, from the request's arrival to its answer, and started,
-// the next step's worker its own fact queued.
 type loadCompletion struct {
 	At         time.Time
 	Issue      string
@@ -207,8 +160,6 @@ func (l loadLine) completion() (loadCompletion, error) {
 	return c, err
 }
 
-// loadBehind is one line of a durable consumer behind its stream: how far behind the message it
-// reached was, how many wait behind it, and where it stands.
 type loadBehind struct {
 	At            time.Time
 	Consumer      string
@@ -227,8 +178,6 @@ func (l loadLine) behind() (loadBehind, error) {
 	return b, err
 }
 
-// loadListenerOld is one refusal of the idle release for an old listener report: the report's
-// time, its age and the window it was held to.
 type loadListenerOld struct {
 	At       time.Time
 	Reported time.Time
@@ -252,8 +201,6 @@ func (l loadLine) listenerOld() (loadListenerOld, error) {
 	return o, nil
 }
 
-// loadRefresh is one timed read of the live records (loadRefreshMsg): the wait for the fact
-// lock, the read, and the time the lock was held.
 type loadRefresh struct {
 	At       time.Time
 	LockWait time.Duration
@@ -286,8 +233,6 @@ func (l loadLine) stage() (loadStage, error) {
 	return s, err
 }
 
-// dispatchStageHandlers is the handler durations of applied Dispatch issue stage lines in stages,
-// within [from, to] where either bound is non-zero.
 func dispatchStageHandlers(stages []loadStage, consumer, fact string, from, to time.Time) []time.Duration {
 	var found []time.Duration
 	for _, s := range stages {
@@ -305,7 +250,6 @@ func dispatchStageHandlers(stages []loadStage, consumer, fact string, from, to t
 	return found
 }
 
-// medianDuration is the median of values in seconds, 0 for none.
 func medianDuration(values []time.Duration) float64 {
 	if len(values) == 0 {
 		return 0
@@ -318,9 +262,6 @@ func medianDuration(values []time.Duration) float64 {
 	return (sorted[len(sorted)/2-1].Seconds() + sorted[len(sorted)/2].Seconds()) / 2
 }
 
-// loadTurnHold is one fact that held the fact turn long (loadTurnHolderMsg): the fact's type, its
-// source and event id, how long it held the turn, its wait for the fact lock, each handler's
-// time, named by the handler's Go type, and its settle's time.
 type loadTurnHold struct {
 	At       time.Time
 	Fact     string
@@ -332,7 +273,6 @@ type loadTurnHold struct {
 	Settle   time.Duration
 }
 
-// loadTurnHandler is one handler's time on a fact that held the turn long.
 type loadTurnHandler struct {
 	Handler string        `json:"handler"`
 	Took    time.Duration `json:"took"`
@@ -356,15 +296,12 @@ func (h loadTurnHold) String() string {
 		strings.Join(parts, ", "))
 }
 
-// longestTurnHolds is the n holds of holds that held the turn longest, longest first.
 func longestTurnHolds(holds []loadTurnHold, n int) []loadTurnHold {
 	sorted := slices.Clone(holds)
 	slices.SortStableFunc(sorted, func(a, b loadTurnHold) int { return cmp.Compare(b.Held, a.Held) })
 	return sorted[:min(n, len(sorted))]
 }
 
-// loadConfirmFailure is one task confirmation whose apply failed (loadConfirmFailedMsg): the
-// claim it confirmed and the error.
 type loadConfirmFailure struct {
 	At    time.Time
 	Claim string
@@ -377,12 +314,6 @@ func (l loadLine) confirmFailure() (loadConfirmFailure, error) {
 	return f, err
 }
 
-// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has no
-// committed row (launchesUnsettled reads that row by the daemon's event id, whenever it
-// committed), had it fail since the boot at booted (a loadConfirmFailedMsg line naming the claim
-// after booted), and whether no confirmation failed in the 5 s before now. The workflow
-// runtime drops a failed confirmation for the next tick to decide, so a claim whose confirmation
-// failed is as settled as one whose confirmation committed.
 func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, booted, now time.Time) bool {
 	failed := map[string]bool{}
 	for _, f := range failures {
@@ -402,10 +333,6 @@ func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, b
 	return true
 }
 
-// loadRankRead is one ask the rank reader took (loadRankReadMsg), written once the read's fact
-// applied: the ask's id, when the ask committed, when the reader took it, the fetch's duration,
-// whether Dispatch answered or why the read is unread, whether admission took the answer, and the
-// reader's failures and the backoff it kept after it.
 type loadRankRead struct {
 	At       time.Time     `json:"at"`
 	Ask      uint64        `json:"ask"`
@@ -428,8 +355,6 @@ func (l loadLine) rankRead() (loadRankRead, error) {
 	return r, err
 }
 
-// outcome is the read's outcome: the answer admission took, an answer it did not take, or the
-// reason the read is unread, with the reader's failures and backoff where it was not taken.
 func (r loadRankRead) outcome() string {
 	switch {
 	case r.Taken:
@@ -446,8 +371,6 @@ func (r loadRankRead) String() string {
 		r.Took.UTC().Format(time.RFC3339Nano), r.Fetch.Seconds(), r.At.UTC().Format(time.RFC3339Nano), r.outcome())
 }
 
-// rankReadingAt names the rank reads of reads, in the log's order, around at (a step's dump): the
-// last one applied at or before it, and the next one applied after it, with how long after.
 func rankReadingAt(reads []loadRankRead, at time.Time) string {
 	last, next := "none", "none"
 	for _, r := range reads {
@@ -461,8 +384,6 @@ func rankReadingAt(reads []loadRankRead, at time.Time) string {
 	return fmt.Sprintf("the last read before it: %s; the next read: %s", last, next)
 }
 
-// loadAskGap is one read's ask and the first read at or after it, in the log's order, whose
-// answer admission took: the wait for a rank the ask asked for.
 type loadAskGap struct {
 	Read  loadRankRead `json:"read"`
 	Taken loadRankRead `json:"taken"`
@@ -471,8 +392,6 @@ type loadAskGap struct {
 // Gap is the time from the ask's commit to the apply of the taken read.
 func (g loadAskGap) Gap() time.Duration { return g.Taken.At.Sub(g.Read.Asked) }
 
-// askGaps is each read of reads with the first taken read at or after it; a read that no taken
-// read follows has none.
 func askGaps(reads []loadRankRead) []loadAskGap {
 	var gaps []loadAskGap
 	taken := -1
@@ -488,16 +407,12 @@ func askGaps(reads []loadRankRead) []loadAskGap {
 	return gaps
 }
 
-// longestAskGaps is the n gaps of gaps that waited longest, longest first.
 func longestAskGaps(gaps []loadAskGap, n int) []loadAskGap {
 	sorted := slices.Clone(gaps)
 	slices.SortStableFunc(sorted, func(a, b loadAskGap) int { return cmp.Compare(b.Gap(), a.Gap()) })
 	return sorted[:min(n, len(sorted))]
 }
 
-// admissionDiff names up to three differing paths between two admission dumps on one line, never
-// containing a newline so a RESULT line stays whole through line-based readers. Both inputs are
-// already known to differ (dumpDiff).
 func admissionDiff(base, head json.RawMessage) string {
 	var b, h any
 	if json.Unmarshal(base, &b) != nil || json.Unmarshal(head, &h) != nil {
@@ -587,8 +502,6 @@ func collectJSONDiffs(path string, base, head any, out *[]string, limit int) {
 	}
 }
 
-// loadListed is one listed fact the rig drove: its fact, when it was driven, the processed event
-// it applied as where it has one, and the pass lines of its fact that began after it was driven.
 type loadListed struct {
 	Fact      string     `json:"fact"`
 	Driven    time.Time  `json:"driven"`
@@ -597,15 +510,6 @@ type loadListed struct {
 	Passes    []loadPass `json:"passes"`
 }
 
-// listedOwnPass is l's fact's own pass, nil where none was read. A pass is matched by where it
-// stands against the fact's own transaction, never by its fact's type alone, since another fact of
-// the same type (another position fact of the same boot, say) can run its pass after l was driven
-// and before l's own. Where the fact has a processed event, its processed time is when its
-// transaction wrote its processed_events row, before its handlers ran, so its own pass is the
-// first not-owed pass of its type that began at or after that time: a pass of its type that began
-// before it is another fact's, which committed before this one's transaction began. Where it has
-// none (the P0 bound, the boot, the rank read the boot asks for), its own pass is the first
-// not-owed pass of its type after it was driven.
 func listedOwnPass(l loadListed) *loadPass {
 	for n := range l.Passes {
 		p := &l.Passes[n]
@@ -616,9 +520,6 @@ func listedOwnPass(l loadListed) *loadPass {
 	return nil
 }
 
-// ownTransaction is why l's fact did not run its pass in its own transaction, "" where it did: its
-// own pass (listedOwnPass), with no owed pass beginning between the fact's transaction (its
-// processed event, where it has one, else when it was driven) and that pass's end.
 func ownTransaction(l loadListed, passes []loadPass) string {
 	own := listedOwnPass(l)
 	if own == nil {
@@ -639,7 +540,6 @@ func ownTransaction(l loadListed, passes []loadPass) string {
 	return ""
 }
 
-// loadWaits is one line naming what an issue waits on.
 type loadWaits struct {
 	At       time.Time
 	Issue    string
@@ -652,7 +552,6 @@ func (l loadLine) waits() (loadWaits, error) {
 	return w, err
 }
 
-// loadOpenedRuns is one boot's line of the runs it opened that no start of this release counted.
 type loadOpenedRuns struct {
 	At    time.Time
 	Count int
@@ -664,8 +563,6 @@ func (l loadLine) openedRuns() (loadOpenedRuns, error) {
 	return o, err
 }
 
-// loadCutoverRepair is one boot's line of the cutover merger repair: the count of mergers it owed
-// a start, and whether the boot took the repair as a duplicate.
 type loadCutoverRepair struct {
 	At        time.Time
 	Count     int
@@ -678,9 +575,6 @@ func (l loadLine) cutoverRepair() (loadCutoverRepair, error) {
 	return c, err
 }
 
-// loadNotStored is one line of a Dispatch fact the daemon dropped as not stored (loadNotStoredMsg):
-// the envelope's event_id, the issue and project its subject names, and the sequence its payload
-// claims.
 type loadNotStored struct {
 	At      time.Time
 	EventID string
@@ -695,10 +589,6 @@ func (l loadLine) notStored() (loadNotStored, error) {
 	return n, err
 }
 
-// notStoredResult is the outcome and reason of a check's result at an arm whose daemon's log held
-// notStored lines of loadNotStoredMsg: not-run, naming the count ahead of the reason the check's
-// own rule gave, since each line is a Dispatch event the run published that the daemon dropped
-// unapplied, so the arm ran less load than its check states. An arm with none keeps its result.
 func notStoredResult(outcome, reason string, notStored int) (string, string) {
 	if notStored == 0 {
 		return outcome, reason
@@ -706,8 +596,6 @@ func notStoredResult(outcome, reason string, notStored int) (string, string) {
 	return "not-run", fmt.Sprintf("the daemon's log holds %d %q line(s), each a Dispatch event dropped unapplied; %s", notStored, loadNotStoredMsg, reason)
 }
 
-// loadLog is what the rig reads of a daemon's log: each line of a kind it reads, in the log's order,
-// and whether the daemon wrote the rank fallback.
 type loadLog struct {
 	Passes        []loadPass
 	OwedFailures  []loadOwedFailure
@@ -726,12 +614,9 @@ type loadLog struct {
 	Minutes       []loadMinuteReading
 	Acks          []loadAckReading
 	RankFallbacks int
-	// Other counts the lines of every other message, which the rig reads nothing of.
-	Other int
+	Other         int
 }
 
-// add reads one line into the log, by its message: a line of a kind the rig reads that does not
-// decode is an error, so a reader never counts a line it could not read.
 func (g *loadLog) add(line loadLine) error {
 	var err error
 	switch line.Msg {
@@ -837,8 +722,6 @@ func (g *loadLog) add(line loadLine) error {
 	return err
 }
 
-// read adds each line r holds to the log. A line that is not JSON is one the daemon did not write
-// through its handler (a panic's trace, a child's stderr), and is counted as Other.
 func (g *loadLog) read(r io.Reader) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
@@ -859,8 +742,6 @@ func (g *loadLog) read(r io.Reader) error {
 	return scanner.Err()
 }
 
-// loadPushPayload is the payload Envoy's listener publishes for a push of one commit to branch of
-// repo (intake/testdata/github/push.json's fields).
 func loadPushPayload(repo, branch, head string) map[string]string {
 	return map[string]string{
 		"kind": "push", "repo": repo, "ref": "refs/heads/" + branch, "after": head,
@@ -869,17 +750,9 @@ func loadPushPayload(repo, branch, head string) map[string]string {
 	}
 }
 
-// loadGitHubMixKinds is every kind of stored GitHub envelope scripts/e2e/github_mix.py counts, by
-// the subject the listener stored it on: a workflow run, its default-branch copy, an Actions job,
-// a merge group, a mention copy, a push to an issue's branch, to another branch and of a tag, a
-// checks settlement, a review, a comment, a pull request's lifecycle and an issue's.
 var loadGitHubMixKinds = []string{"base_push", "comment", "default_branch_workflow", "issue", "issue_push", "job",
 	"mention", "merge_group", "pull_request", "push_other", "review", "settlement", "workflow"}
 
-// loadMixedGitHubEnvelope is the subject and payload of the n-th envelope of kind that names no
-// seeded issue: a run, a job, a merge group, a tag push, an issue, and a pull request with its
-// review, comment or mention copy that no issue records. The daemon acknowledges each with no
-// fact transaction. The seed's own kinds (settlement, issue_push, base_push) are the publishers'.
 func loadMixedGitHubEnvelope(kind string, n int, repo string) (string, map[string]string, error) {
 	prefix := "notifications.github." + strings.ReplaceAll(strings.ReplaceAll(repo, ".", "_"), "/", ".") + "."
 	number := strconv.Itoa(900000 + n)
@@ -926,8 +799,6 @@ func loadMixedGitHubEnvelope(kind string, n int, repo string) (string, map[strin
 	return subject, payload, nil
 }
 
-// loadMixKind is the kind a draw in [0, 1) picks by shares: the kinds in name order, each taking a
-// slice of [0, 1) as wide as its share, the last taking whatever rounding leaves.
 func loadMixKind(shares map[string]float64, draw float64) string {
 	kinds := slices.Sorted(maps.Keys(shares))
 	for _, kind := range kinds {
@@ -938,10 +809,6 @@ func loadMixKind(shares map[string]float64, draw float64) string {
 	return kinds[len(kinds)-1]
 }
 
-// loadGitHubMix is the measured GitHub mix scripts/e2e/github_mix.py writes: the window [From, To)
-// of the listener's log it read, its subject filters and its two log queries, each kind's count
-// (loadGitHubMixKinds) and each subject's, their total, each kind's share and the rate a second.
-// The head run and each planted-fault run read one recorded file, and each report keeps it.
 type loadGitHubMix struct {
 	From          time.Time          `json:"from"`
 	To            time.Time          `json:"to"`
@@ -955,9 +822,6 @@ type loadGitHubMix struct {
 	Source        string             `json:"source"`
 }
 
-// readGitHubMix reads a measured mix and refuses one whose window is not 24 hours, that names no
-// filter, not both queries or a kind with no publisher, or whose counts, total, shares and rate
-// disagree.
 func readGitHubMix(data []byte) (*loadGitHubMix, error) {
 	var mix loadGitHubMix
 	if err := json.Unmarshal(data, &mix); err != nil {
@@ -982,12 +846,6 @@ func readGitHubMix(data []byte) (*loadGitHubMix, error) {
 	return &mix, nil
 }
 
-// loadObservedEvent is one envelope the hot-tree rig published: its event id, the source and tree
-// it names (none for an envelope of no tree), its stream sequence, whether the rig expects a
-// processed_events row of it, its publish time, the first observer poll that found its row, its
-// acknowledgement in the rig's acknowledgement record, the first poll at which its consumer's
-// acknowledgement floor covered it (context only), and the row's processed_at, read once after the
-// window (evidence only: it is the transaction's start, never a completion).
 type loadObservedEvent struct {
 	ID, Source, Tree                                       string
 	Sequence                                               uint64
@@ -995,9 +853,6 @@ type loadObservedEvent struct {
 	Published, Committed, Acknowledged, Floor, ProcessedAt time.Time
 }
 
-// completed is when the envelope completed: the poll that found its processed_events row, else, for
-// an envelope the daemon acknowledged with no fact transaction, its acknowledgement; zero when
-// neither was seen.
 func (e loadObservedEvent) completed() time.Time {
 	if !e.Committed.IsZero() {
 		return e.Committed
@@ -1005,21 +860,13 @@ func (e loadObservedEvent) completed() time.Time {
 	return e.Acknowledged
 }
 
-// loadHotTreeConsumers are the three consumers c-hot-tree judges apart, by the source the rig
-// published each envelope as: Dispatch issue events, GitHub envelopes and listener wakes.
 var loadHotTreeConsumers = []struct{ source, name string }{{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"envoy", "wake"}}
 
-// p99Of is the 99th percentile of durations, nearest rank; durations is sorted in place.
 func p99Of(durations []time.Duration) time.Duration {
 	slices.Sort(durations)
 	return durations[(99*len(durations)+99)/100-1]
 }
 
-// hotTreeFailures is what of c-hot-tree's rule events break: an envelope with no completion, a hot
-// burst event completing more than 10 minutes after the burst ends, and, for each consumer apart,
-// the p99 completion of the other trees' facts published during the burst and the 10 minutes after
-// it above 10 s, or no such fact at all (UNKNOWN). It also answers the pooled p99 over the three
-// consumers, as context.
 func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEnd time.Time) ([]string, string) {
 	var failures, unfinished []string
 	other := map[string][]time.Duration{}
@@ -1075,9 +922,6 @@ type loadAckReading struct {
 	Sequence uint64
 }
 
-// loadPendingReading is one per-minute JetStream read of a consumer (loadConsumerReading): when, its
-// pending count, how many seconds behind it is (its next message's age, NextAge), and the read's
-// error, set when the read failed and its numbers mean nothing.
 type loadPendingReading struct {
 	At       time.Time
 	Consumer string
@@ -1086,15 +930,12 @@ type loadPendingReading struct {
 	Error    string
 }
 
-// INFRA-9065's Verification run line for c-load-github-9x and c-hot-tree: the full seed (scale 1) and the
-// 2de1253f run's read delays, Y in each live-records read and X in each pass read, in seconds.
 const (
 	loadMeasuredScale           = 1
 	loadMeasuredLiveIssuesSleep = 0.158
 	loadMeasuredPassReadSleep   = 1.5
 )
 
-// loadMeasuredShapeRefusal is why a head-only check's run is not at the Verification's run line, or "" when it is.
 func loadMeasuredShapeRefusal(scale, liveIssuesSleep, passReadSleep float64) string {
 	if scale != loadMeasuredScale || liveIssuesSleep != loadMeasuredLiveIssuesSleep || passReadSleep != loadMeasuredPassReadSleep {
 		return fmt.Sprintf("the run's scale %g, Y %gs and X %gs are not the Verification's %g, %gs and %gs", scale, liveIssuesSleep, passReadSleep,
@@ -1103,8 +944,6 @@ func loadMeasuredShapeRefusal(scale, liveIssuesSleep, passReadSleep float64) str
 	return ""
 }
 
-// loadMixRateRefusal is why a run's stated GitHub rate is not factor times its measured mix's rate
-// (9 for c-load-github-9x, 1 for c-hot-tree), or "" when it is.
 func loadMixRateRefusal(stated, mixRate, factor float64) string {
 	want := factor * mixRate
 	if math.Abs(stated-want) > 1e-9*max(1, want) {
@@ -1113,17 +952,6 @@ func loadMixRateRefusal(stated, mixRate, factor float64) string {
 	return ""
 }
 
-// judgeNineX applies c-load-github-9x's rule to a run of [start, end) from its per-minute JetStream
-// reads and the daemon's minute lines:
-//   - the lag: every read at or after minute 5 has each consumer at most 10 s behind (its next
-//     message's age), and every minute from minute 5 to the end has a read of each consumer;
-//   - context: each consumer's prefixLagSeconds in a minute line after minute 5 above 10 s, a line
-//     that names no consumer, and the minute lines missing are named, and decide nothing;
-//   - the pending rule: no consumer's pending count is higher at its last read, at or after the end,
-//     than at its first read at or after minute 10.
-//
-// A read that failed is no sample: it is named, and a lag or pending rule it leaves unread is
-// unknown. A broken rule fails the run whatever else is unknown; an unknown one makes it not-run.
 func judgeNineX(start, end time.Time, minutes []loadMinuteReading, readings []loadPendingReading, consumers []string) (string, string) {
 	if len(consumers) == 0 {
 		return "not-run", "no consumers"
@@ -1230,9 +1058,6 @@ func judgeNineX(start, end time.Time, minutes []loadMinuteReading, readings []lo
 	return "pass", reason()
 }
 
-// readLoadConsumers reads the consumers member of GET /legion/v1/state, alone (`jq .consumers`) or
-// in the whole body: every durable consumer's waiting count, its oldest message and its age, when
-// it last handled one, whether it is stalled, and what NATS did not answer (Unavailable).
 func readLoadConsumers(body []byte) ([]api.ConsumerLagView, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
@@ -1254,9 +1079,6 @@ func readLoadConsumers(body []byte) ([]api.ConsumerLagView, error) {
 	return consumers, nil
 }
 
-// loadStatement is one row of pg_stat_statements as the rig reads it: its calls, its total
-// execution time, the rows it returned and its text as the extension normalizes it (constants as
-// $n).
 type loadStatement struct {
 	Calls     int64
 	TotalTime time.Duration
@@ -1264,18 +1086,10 @@ type loadStatement struct {
 	Query     string
 }
 
-// loadStatementsQuery is the read of pg_stat_statements the rig makes, through `psql -At --csv`,
-// which writes each row as CSV with no header.
 const loadStatementsQuery = "select calls, total_exec_time, rows, query from pg_stat_statements where query like '%from issues%' order by calls desc"
 
-// liveIssuesMark is the part of the live records read (record's liveIssuesSQL) that survives
-// pg_stat_statements' normalization, which replaces its constants with $n, and that no other
-// statement of the daemon's holds.
 const liveIssuesMark = "key in (select issue from slots)"
 
-// liveIssuesStatement is the one row of rows that is the live records read, found by
-// liveIssuesMark; none, or more than one, is an error, since either would count reads that are not
-// that statement's.
 func liveIssuesStatement(rows []loadStatement) (loadStatement, error) {
 	var found []loadStatement
 	for _, row := range rows {
@@ -1289,17 +1103,11 @@ func liveIssuesStatement(rows []loadStatement) (loadStatement, error) {
 	return found[0], nil
 }
 
-// loadMix is event-mix.json's reading of one hour of a project's Dispatch events: the share of the
-// events on each class of issue, which the rig's Dispatch publisher draws each event's issue by,
-// and the hour's rate.
 type loadMix struct {
 	Classes map[string]float64 `json:"classShares"`
 	Rate    float64            `json:"ratePerSecond"`
 }
 
-// readLoadMix decodes event-mix.json, refusing a mix with no class, a share that is not positive,
-// shares that do not sum to one (within the rounding of four decimals over six classes), or no
-// rate.
 func readLoadMix(raw []byte) (loadMix, error) {
 	var mix loadMix
 	if err := json.Unmarshal(raw, &mix); err != nil {
@@ -1318,7 +1126,6 @@ func readLoadMix(raw []byte) (loadMix, error) {
 	return mix, nil
 }
 
-// loadFixture is one file of testdata/admission-load.
 func loadFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "admission-load", name))
@@ -1328,9 +1135,6 @@ func loadFixture(t *testing.T, name string) []byte {
 	return raw
 }
 
-// noticeOf is a publish to project's controller role topic as kind and issue, where its payload
-// names them, else its topic. Other topics are no controller notice and answer nothing.
-// project is the normalized project token, as claim.ControllerToken takes it.
 func noticeOf(p listenerPublish, project string) string {
 	if p.Topic != notify.RoleTopicPrefix+string(claim.ControllerToken(project)) {
 		return ""

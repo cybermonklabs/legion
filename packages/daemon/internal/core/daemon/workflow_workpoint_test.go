@@ -23,7 +23,6 @@ func TestWorkflowWorkPointRoutesToIssue(t *testing.T) {
 			issues := []workflow.State{{Issue: tc.issue}}
 			r := workflowRouting{s: WorkflowState{Issues: issues}}
 			r.workPoint(0, tc.ref)
-			// An issue with no matching waiter is copied only if the core was called.
 			if got := &r.s.Issues[0] != &issues[0]; got != tc.routed {
 				t.Fatalf("routed to %q = %v, want %v", tc.issue, got, tc.routed)
 			}

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// stopOf is the stop pauseLegion asked of token among stops, which fails the test where it asked
-// none.
 func stopOf(t *testing.T, stops []PauseStopClaim, token claim.Token) PauseStopClaim {
 	t.Helper()
 	for _, stop := range stops {
@@ -25,8 +23,6 @@ func stopOf(t *testing.T, stops []PauseStopClaim, token claim.Token) PauseStopCl
 	return PauseStopClaim{}
 }
 
-// recordStopIn records pause's stop of stop at at in pod, as the stop transaction records it
-// (LockIssueForPause, RecordPauseStopTx), and answers whether it was the stop's first record.
 func recordStopIn(t *testing.T, st *Store, pause Pause, stop PauseStopClaim, pod string, at time.Time) bool {
 	t.Helper()
 	var first bool
@@ -41,7 +37,6 @@ func recordStopIn(t *testing.T, st *Store, pause Pause, stop PauseStopClaim, pod
 	return first
 }
 
-// stopRowOf is how pause's newest stop row of token ended and the pod it names, "<null>" for none.
 func stopRowOf(t *testing.T, st *Store, pause int64, token claim.Token) (string, string) {
 	t.Helper()
 	var end, pod string
@@ -52,8 +47,6 @@ func stopRowOf(t *testing.T, st *Store, pause int64, token claim.Token) (string,
 	return end, pod
 }
 
-// samePauseStopPods is whether got says what want says: the same pods, in order, and the same
-// Unbound.
 func samePauseStopPods(got, want pods.PauseStopPods) bool {
 	return slices.Equal(got.Pods, want.Pods) && got.Unbound == want.Unbound
 }
@@ -96,7 +89,6 @@ func TestAPauseStopRecordWritesThePodItStoppedTheRoleIn(t *testing.T) {
 		t.Fatalf("the tester's cancelled row after its stop = %s in %s, want stopped in pod-t", end, pod)
 	}
 
-	// The architect, released before the pause, has no row of it: its stop is written ended.
 	architect := PauseStopClaim{Claim: "legion-legion-legion-208-architect", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect}
 	if !recordStopIn(t, st, pause, architect, "", at) {
 		t.Fatal("the architect's stop answered that it was on record already")

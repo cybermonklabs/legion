@@ -31,13 +31,9 @@ type GitRepo struct {
 	owner, name   string
 	defaultBranch string
 	dir           string
-	// env is the environment of each git the fake runs.
-	env []string
-	// mu holds each of the fake's own operations whole, so two requests, or a request and a test's
-	// Commit, never interleave their reads and writes of one ref or of pulls.
-	mu sync.Mutex
-	// pulls is each pull request the fake opened, the one numbered n at n-1.
-	pulls []PullRequest
+	env           []string
+	mu            sync.Mutex
+	pulls         []PullRequest
 }
 
 // GitRepository is owner/name on a fake GitHub: a bare repository under t.TempDir() whose HEAD names
@@ -91,7 +87,6 @@ func (g *GitRepo) TryCommit(branch string, files map[string]string, message stri
 	if err != nil {
 		return "", fmt.Errorf("read the head of %s: %w", branch, err)
 	}
-	// The tree is built in an index of the commit's own, since a bare repository has none.
 	indexDir, err := os.MkdirTemp(filepath.Dir(g.dir), "index-")
 	if err != nil {
 		return "", fmt.Errorf("make the index of a commit on %s: %w", branch, err)
@@ -162,8 +157,7 @@ type PullRequest struct {
 	Title, Body, Base, Head string
 	State                   string
 	OpenedWith              string
-	// closedAt is when the fake closed it, the zero time for a pull request it has not.
-	closedAt time.Time
+	closedAt                time.Time
 }
 
 // PullRequests is each pull request the fake opened, in the order it opened them.
@@ -250,9 +244,6 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// readTree answers the read of the tree sha names, a commit's root tree for a commit, each entry
-// as GitHub lists it, and every entry below it where recursive asks; a sha that is no full object
-// id, or one the repository holds no tree for, is 404.
 func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 	if !commitPattern.MatchString(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
@@ -281,8 +272,6 @@ func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries, "truncated": false})
 }
 
-// readBlob answers the blob sha names in its own bytes, which git's output carries untrimmed; a
-// sha that is no full object id, or one the repository holds no blob of, is 404.
 func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
 	if !commitPattern.MatchString(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
@@ -301,8 +290,6 @@ func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
 	_, _ = w.Write(out)
 }
 
-// readRef answers the read of branch's ref; a branch that is no name the fake takes is one the
-// repository lacks.
 func (g *GitRepo) readRef(w http.ResponseWriter, branch string) {
 	if !branchPattern.MatchString(branch) || lockOrHead(branch) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
@@ -321,14 +308,11 @@ func (g *GitRepo) readRef(w http.ResponseWriter, branch string) {
 	}
 }
 
-// createRef answers the create of the branch ref r's body names, at the commit it names.
 func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	var create struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	}
-	// The ref and the sha are read into variables of their own before they are checked, and git is
-	// handed only those: the ref spelled again from the branch the check passed.
 	err := json.NewDecoder(r.Body).Decode(&create)
 	branch, heads := strings.CutPrefix(create.Ref, "refs/heads/")
 	sha := create.SHA
@@ -354,7 +338,6 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	g.answer(w, http.StatusCreated, refAnswer(ref, sha))
 }
 
-// merge answers the merge of the head r's body names into its base, with its commit message.
 func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 	var merge struct {
 		Base          string `json:"base"`
@@ -365,8 +348,6 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Invalid request.")
 		return
 	}
-	// The base and head are read into variables of their own before they are checked, and git is
-	// handed only those. A base or head that is no name the fake takes is one the repository lacks.
 	baseName, headName, message := merge.Base, merge.Head, merge.CommitMessage
 	if !branchPattern.MatchString(baseName) || lockOrHead(baseName) {
 		g.refuse(w, http.StatusNotFound, "Base does not exist")
@@ -379,16 +360,11 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 	if message == "" {
 		message = "Merge " + headName + " into " + baseName
 	}
-	// The message reaches git on its standard input (-F -) rather than as an argument, ended with
-	// a line break as -m ends it, so the merge commit is the one -m would make.
 	if !strings.HasSuffix(message, "\n") {
 		message += "\n"
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// A push into Dir() takes no lock of the fake's, so base can move between its read and the
-	// merge commit's move of it; the merge is then made again on base's new head, as GitHub makes
-	// a merge on the head base has when it lands.
 	for attempt := 1; ; attempt++ {
 		base, err := g.head(baseName)
 		if err != nil {
@@ -446,11 +422,8 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// compare answers the compare of the two commits basehead names, base...head.
 func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	baseName, headName, ok := strings.Cut(basehead, "...")
-	// A base or head that is no name the fake takes, a branch's or a commit id's (whose 40 hex
-	// digits are a branch name too), is one the repository lacks.
 	if !ok || !branchPattern.MatchString(baseName) || lockOrHead(baseName) || !branchPattern.MatchString(headName) || lockOrHead(headName) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
@@ -497,8 +470,6 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	})
 }
 
-// distance is how many commits head has that base lacks, how many base has that head lacks, and
-// their merge base.
 func (g *GitRepo) distance(base, head string) (ahead, behind int, mergeBase string, err error) {
 	if mergeBase, err = g.git("merge-base", "--end-of-options", base, head); err != nil {
 		return 0, 0, "", err
@@ -518,8 +489,6 @@ func (g *GitRepo) distance(base, head string) (ahead, behind int, mergeBase stri
 	return ahead, behind, mergeBase, nil
 }
 
-// changedFiles is each file head changes since from, as GitHub lists a comparison's files: its
-// name, its name before a rename, and what the change did to it. It is empty, not nil, for none.
 func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
 	out, err := g.git("diff", "--name-status", "-M", "-z", "--end-of-options", from, head)
 	if err != nil {
@@ -540,12 +509,8 @@ func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
 	return files, nil
 }
 
-// pullDocumentation is the documentation_url of GitHub's 422 for the open of a pull request.
 const pullDocumentation = "https://docs.github.com/rest/pulls/pulls#create-a-pull-request"
 
-// openPull answers the open of the pull request r's body names: 201 with the pull request, or 422
-// as GitHub refuses a head that has an open pull request already, a head that holds no commit base
-// lacks, and a head or base the repository lacks.
 func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
 	var open struct {
 		Title string `json:"title"`
@@ -565,9 +530,6 @@ func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
 		}
 		branch = named
 	}
-	// The head and base are matched before any git runs, as every name of a request is
-	// (branchPattern, lockOrHead): one that is no name the fake takes is a branch the repository
-	// lacks.
 	if !branchPattern.MatchString(branch) || lockOrHead(branch) {
 		g.invalidPull(w, "head")
 		return
@@ -614,9 +576,6 @@ func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
 	g.answer(w, http.StatusCreated, g.pullAnswer(pull, head, base, false))
 }
 
-// listPulls answers the list of the pull requests the fake opened that r's head and state name,
-// the newest first, as GitHub lists by default. An item has no `merged`, as GitHub's list has
-// none.
 func (g *GitRepo) listPulls(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	state := query.Get("state")
@@ -642,7 +601,6 @@ func (g *GitRepo) listPulls(w http.ResponseWriter, r *http.Request) {
 	g.answer(w, http.StatusOK, listed)
 }
 
-// readPull answers the read of the pull request numbered number.
 func (g *GitRepo) readPull(w http.ResponseWriter, number string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -656,9 +614,6 @@ func (g *GitRepo) readPull(w http.ResponseWriter, number string) {
 	}
 }
 
-// updatePull answers the update of the pull request numbered number that r's body names, which is
-// its close alone (state closed): 200 with the pull request closed, whether it was open or closed
-// already; 422 for any other state, which the fake has no call for.
 func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number string) {
 	var update struct {
 		State string `json:"state"`
@@ -683,7 +638,6 @@ func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number stri
 	}
 }
 
-// pullNumbered is the pull request numbered number, and whether the fake gave that number.
 func (g *GitRepo) pullNumbered(number string) (PullRequest, bool) {
 	n, err := strconv.Atoi(number)
 	if err != nil || n < 1 || n > len(g.pulls) {
@@ -692,9 +646,6 @@ func (g *GitRepo) pullNumbered(number string) (PullRequest, bool) {
 	return g.pulls[n-1], true
 }
 
-// pullRead is GitHub's body of pull, its head and base branches at the commits they stand at now
-// (pullAnswer), and whether the fake could read them; where it could not it has failed the test
-// and answered 500.
 func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool) (map[string]any, bool) {
 	head, err := g.head(pull.Head)
 	if err == nil {
@@ -707,9 +658,6 @@ func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool)
 	return nil, false
 }
 
-// pullAnswer is GitHub's body of pull, its head branch at head and its base branch at base: its
-// number, state, title and body, the commits and the repository of its two branches, and when it
-// closed. A list's item has no `merged`, listed.
 func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) map[string]any {
 	repo := map[string]string{"full_name": g.owner + "/" + g.name}
 	answer := map[string]any{
@@ -728,8 +676,6 @@ func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) m
 	return answer
 }
 
-// invalidPull answers 422 as GitHub refuses the open of a pull request whose field, head or base,
-// names a branch the repository lacks.
 func (g *GitRepo) invalidPull(w http.ResponseWriter, field string) {
 	g.answer(w, http.StatusUnprocessableEntity, map[string]any{
 		"message":           "Validation Failed",
@@ -738,8 +684,6 @@ func (g *GitRepo) invalidPull(w http.ResponseWriter, field string) {
 	})
 }
 
-// customPull answers 422 as GitHub refuses the open of a pull request for a reason it words:
-// `Validation Failed`, with the reason in errors[].message.
 func (g *GitRepo) customPull(w http.ResponseWriter, reason string) {
 	g.answer(w, http.StatusUnprocessableEntity, map[string]any{
 		"message":           "Validation Failed",
@@ -748,8 +692,6 @@ func (g *GitRepo) customPull(w http.ResponseWriter, reason string) {
 	})
 }
 
-// commitOf is the commit name names, a branch first and else a full commit id (commitPattern), or
-// "" where the repository has neither.
 func (g *GitRepo) commitOf(name string) (string, error) {
 	if commit, err := g.head(name); err != nil || commit != "" || !commitPattern.MatchString(name) {
 		return commit, err
@@ -757,12 +699,10 @@ func (g *GitRepo) commitOf(name string) (string, error) {
 	return g.verify(name)
 }
 
-// head is branch's head commit, or "" where the repository has no such branch.
 func (g *GitRepo) head(branch string) (string, error) {
 	return g.verify("refs/heads/" + branch)
 }
 
-// verify is the commit rev names, or "" where the repository has no such commit.
 func (g *GitRepo) verify(rev string) (string, error) {
 	commit, err := g.git("rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	var exit *exec.ExitError
@@ -772,7 +712,6 @@ func (g *GitRepo) verify(rev string) (string, error) {
 	return commit, err
 }
 
-// exitsZero runs git with args and answers whether it exited 0, where it exited 0 or 1.
 func (g *GitRepo) exitsZero(args ...string) (bool, error) {
 	_, err := g.git(args...)
 	var exit *exec.ExitError
@@ -782,16 +721,10 @@ func (g *GitRepo) exitsZero(args ...string) (bool, error) {
 	return err == nil, err
 }
 
-// git runs git with args in the repository and answers its standard output, trimmed. Its error is
-// the *exec.ExitError of a run that exited other than 0, with what git printed on stderr.
 func (g *GitRepo) git(args ...string) (string, error) {
 	return g.gitWith(g.env, "", args...)
 }
 
-// gitWith is git under env, with stdin as its standard input. It runs its own command rather than
-// a fixturegit.Runner's: a request's git runs on the server's goroutine, where a failure is an
-// answer of the fake's and no fatal of the test's, and git's standard output is read apart from
-// its stderr.
 func (g *GitRepo) gitWith(env []string, stdin string, args ...string) (string, error) {
 	command := exec.Command("git", args...)
 	command.Dir = g.dir
@@ -806,7 +739,6 @@ func (g *GitRepo) gitWith(env []string, stdin string, args ...string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
-// answer writes status and body, as JSON, under the JSON content type Server sets.
 func (g *GitRepo) answer(w http.ResponseWriter, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -817,24 +749,19 @@ func (g *GitRepo) answer(w http.ResponseWriter, status int, body any) {
 	_, _ = w.Write(encoded)
 }
 
-// refuse writes status with GitHub's body of a refusal, its message.
 func (g *GitRepo) refuse(w http.ResponseWriter, status int, message string) {
 	g.answer(w, status, map[string]string{"message": message})
 }
 
-// failed fails the test for a failure of the fake's own, what it was doing and err, and answers 500.
 func (g *GitRepo) failed(w http.ResponseWriter, what string, err error) {
 	g.t.Errorf("the fake GitHub could not %s: %v", what, err)
 	w.WriteHeader(http.StatusInternalServerError)
 }
 
-// refAnswer is GitHub's body of a ref and the commit it names.
 func refAnswer(ref, sha string) map[string]any {
 	return map[string]any{"ref": ref, "object": map[string]string{"sha": sha, "type": "commit"}}
 }
 
-// orZero is old, the value a ref must hold for update-ref to move it, or git's id of no object
-// where the ref must not exist yet.
 func orZero(old string) string {
 	if old == "" {
 		return strings.Repeat("0", 40)
@@ -842,26 +769,15 @@ func orZero(old string) string {
 	return old
 }
 
-// firstLine is the first line of out.
 func firstLine(out string) string {
 	line, _, _ := strings.Cut(out, "\n")
 	return line
 }
 
-// branchPattern matches a branch name of the shape the fake takes, one `git check-ref-format
-// --branch` accepts: letters, digits and `-` in `/`-separated components, each a run of them with
-// single `.`s between runs. So it starts with no `-`, which git would read as an option, and no
-// `/`; it ends with no `/` and no `.`; and it holds no `//`, no `..`, no component that starts
-// with `.`, and no `@{`. A handler matches each name a request gives with it in the `if` that
-// refuses the request, before the name reaches git. git still refuses two kinds of name it
-// matches: HEAD, and a name with a component that ends with `.lock` (lockOrHead).
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
 
-// commitPattern matches a full commit id as GitHub writes one: 40 lower-case hex digits.
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// lockOrHead says whether name, which branchPattern matches, is still no branch name git takes:
-// HEAD, or a name one of whose components ends with `.lock`.
 func lockOrHead(name string) bool {
 	return name == "HEAD" || strings.HasSuffix(name, ".lock") || strings.Contains(name, ".lock/")
 }

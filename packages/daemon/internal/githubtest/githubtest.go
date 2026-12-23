@@ -20,12 +20,8 @@ import (
 
 // Spec is what a fake GitHub server is made of beyond its own handler.
 type Spec struct {
-	// Token, when set, is the bearer every request must carry; one that does not gets 401.
-	Token string
-	// Record, when set, is called with each request before the handler, from the server's own
-	// goroutine, so a recorder a test reads keeps a lock of its own.
+	Token  string
 	Record func(*http.Request)
-	// Handle is the caller's own switch, its default arm included.
 	Handle http.HandlerFunc
 }
 

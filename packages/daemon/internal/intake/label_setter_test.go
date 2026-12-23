@@ -8,21 +8,16 @@ import (
 	"testing"
 )
 
-// logEvent is one event of an issue's Dispatch event log as dispatch.Client.EventsAfter serves it,
-// which is the shape the durable stream carries: type typ at seq, written by an actor of kind,
-// with payload as its payload.
 func logEvent(seq int, typ, kind string, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":%q,"id":"%s-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ","payload":%s}`,
 		seq, seq, typ, kind, kind, seq, payload))
 }
 
-// payloadlessLogEvent is an event of type typ at seq, written by a person, with no payload field.
 func payloadlessLogEvent(seq int, typ string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":"user","id":"user-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ"}`,
 		seq, seq, typ, seq))
 }
 
-// issueLogEvent is an issue.created or issue.updated event whose issue carries labels.
 func issueLogEvent(seq int, typ, kind string, labels ...string) json.RawMessage {
 	quoted := make([]string, len(labels))
 	for i, label := range labels {

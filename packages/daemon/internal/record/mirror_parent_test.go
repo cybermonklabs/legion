@@ -27,7 +27,6 @@ func TestTheMirrorTakesAChildOutFromUnderItsParent(t *testing.T) {
 			t.Fatalf("the children of LEGION-800 = %#v, want the one Dispatch filed under it", children)
 		}
 
-		// The person takes the parent off the child, and Dispatch reports it with no parent.
 		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 6,
 			Status: Carry("todo"), Parent: Carry(""), Blockers: Carry[[]string](nil)}))
 		children, err = records.DispatchChildren(ctx, tx, []string{"LEGION-800"})

@@ -1,12 +1,5 @@
 package daemon
 
-// The update round's ask reaches each role on one channel: the sweep publishes it once per claim
-// per round, as a role-message outbox row (record.UpdateAsk) to that claim's own Envoy topic, and
-// no claim is queued or sent a task for the round (dispatch://INFRA-2981 R1, verification's
-// c-one-channel). "Once" counts the asks that reached a session: the row marks its claim asked
-// when its publish reached a session, and an ask whose topic had no live holder is asked again
-// (podupdate_undelivered_ask_test.go). These cases drive the pod-update rig of podupdate_test.go.
-
 import (
 	"encoding/json"
 	"slices"
@@ -22,17 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// asks is every update-ask row the sweep enqueued on the rig's issue, decoded, oldest first: the
-// rows the outbox holds now and every row the rig's lane has finished and deleted since
-// (runLane), which this read kept the first time it saw them (asksOn).
 func (r *podUpdateRig) asks() []record.UpdateAsk {
 	r.t.Helper()
 	return r.asksOn(podUpdateIssue)
 }
 
-// asksOn is asks for issue, the rig's own or one secondIssue seeded. Each read records every row
-// the outbox holds with its issue, so a row the lane deletes later is still answered; a row of any
-// other issue fails, since nothing in the rig seeds one.
 func (r *podUpdateRig) asksOn(issue string) []record.UpdateAsk {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
@@ -59,7 +46,6 @@ func (r *podUpdateRig) asksOn(issue string) []record.UpdateAsk {
 	return asks
 }
 
-// prompts is how many prompts every role's connection has received, by role.
 func (r *podUpdateRig) prompts() map[claim.Role]int {
 	r.t.Helper()
 	sent := map[claim.Role]int{}
@@ -206,7 +192,6 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 		rig.awaitRound(role, podUpdateRound)
 	}
 
-	// The pod drifts again under the open round: a second key moves.
 	rig.drifts(podUpdateDrift, "disk")
 	for range 3 {
 		rig.clock.advance(time.Minute)

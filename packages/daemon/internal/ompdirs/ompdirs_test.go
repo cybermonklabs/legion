@@ -95,10 +95,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 			},
 			want: func(home, _ string) string { return filepath.Join(home, ".omp-alt") },
 		},
-		// OMP_CONFIG_ROOT, trimmed, `~` expanded against HOME, and cleaned, is the config root in
-		// place of PI_CONFIG_DIR under HOME where it is absolute; a relative, empty or blank one is
-		// ignored (getConfigRootOverride, resolveAbsoluteDir). The root here lies outside HOME and
-		// is never made: Oh My Pi tests no config root for existence.
 		{
 			name: "an absolute OMP_CONFIG_ROOT is the config root in place of PI_CONFIG_DIR under HOME",
 			env: func(home, xdg string) map[string]string {
@@ -185,9 +181,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 			layout: func(t *testing.T, _, xdg string) { mkdir(t, filepath.Join(xdg, "omp")) },
 			want:   func(_, xdg string) string { return filepath.Join(xdg, "omp") },
 		},
-		// Under an OMP_CONFIG_ROOT, the agent directory a profile hands down is that profile's under
-		// the override (isProfileDerivedAgentDir over getProfileAgentDir): that one keeps the XDG
-		// data root, and the same profile's under HOME is an agent directory like any other.
 		{
 			name: "the agent directory PI_PROFILE hands down under OMP_CONFIG_ROOT keeps the XDG data root",
 			env: func(home, xdg string) map[string]string {

@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// cancelAtCheckLaunch is the store whose launch recheck (CheckLaunch) is where the daemon's stop
-// lands: once the relaunch's admission has committed, it cancels the decision's context, as the stop
-// does.
 type cancelAtCheckLaunch struct {
 	*memStore
 	cancel context.CancelFunc

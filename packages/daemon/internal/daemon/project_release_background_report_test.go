@@ -108,9 +108,6 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 	}
 }
 
-// reportRelease is a project release over one issue pod whose roles' activity reports a test
-// drives (reportOf): each ask of it is answered at once (answerAtOnce) and counted (answered),
-// each read of a role's report is counted (reads), and its finish comes on records.finished.
 type reportRelease struct {
 	records  *releaseRecord
 	pods     *releasePods
@@ -119,10 +116,6 @@ type reportRelease struct {
 	boundAt  time.Time
 }
 
-// releaseOverReports starts a project release of the project legion, bounded by bound, over
-// sup's machines and the one pod of issue, whose role's shim reads unpushed, nil for a pod read
-// through no shim, and whose launcher reads a clean workspace. The release looks at an asked pod
-// again every 10 ms.
 func releaseOverReports(t *testing.T, sup *supervisor, issue string, unpushed *runtime.UnpushedWork, bound time.Duration) *reportRelease {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,8 +146,6 @@ func releaseOverReports(t *testing.T, sup *supervisor, issue string, unpushed *r
 	return rel
 }
 
-// awaitAnswered waits until the release has asked the pod and its roles have answered, and fails
-// t where the release finished first, having asked the pod nothing, though why holds.
 func (rel *reportRelease) awaitAnswered(t *testing.T, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the answers to the release's ask of the pod, or the release's finish", func() bool {
@@ -165,9 +156,6 @@ func (rel *reportRelease) awaitAnswered(t *testing.T, why string) {
 	}
 }
 
-// heldWhileReported fails t unless the release reads the pod's reports three times more, the
-// looks of three of its rereads (wait), and deletes nothing and does not finish meanwhile, while
-// why holds.
 func (rel *reportRelease) heldWhileReported(t *testing.T, why string) {
 	t.Helper()
 	from := rel.reads.Load()
@@ -179,7 +167,6 @@ func (rel *reportRelease) heldWhileReported(t *testing.T, why string) {
 	}
 }
 
-// finished is the result the release's finish recorded, and when the test read it.
 func (rel *reportRelease) finished(t *testing.T) (api.ProjectReleaseResult, time.Time) {
 	t.Helper()
 	raw := testwait.Receive(t, "the release's finish", rel.records.finished)
@@ -191,16 +178,12 @@ func (rel *reportRelease) finished(t *testing.T) (api.ProjectReleaseResult, time
 	return result, at
 }
 
-// deleted is the issues whose pods the release deleted, in order.
 func (rel *reportRelease) deleted() []string {
 	rel.pods.mu.Lock()
 	defer rel.pods.mu.Unlock()
 	return slices.Clone(rel.pods.deleted)
 }
 
-// reportOf stores token's activity report as the activity route stores it, read at at and naming
-// kinds as the background work that runs, none where kinds is empty: the route writes the store
-// alone, and the release reads the report from there (background).
 func reportOf(t *testing.T, sup *supervisor, token claim.Token, at time.Time, kinds ...string) {
 	t.Helper()
 	stored := sup.deps.Store.(*outboxClaimStore)

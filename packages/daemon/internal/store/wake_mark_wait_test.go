@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// markWhileAWriteHolds runs mark while write, run in a transaction of its own, holds every lock it
-// took: it waits until mark's own connection waits on the write's (pg_blocking_pids), then commits
-// write, and answers mark's error. mark runs on a pool of one connection over config, st's own
-// pool's where config is nil, so the connection its statements wait on is the one the wait reads.
-// what names mark in the waits' failures. A write that fails, or that ends before it holds its
-// locks, fails the test.
 func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.Config, write func(context.Context, pgx.Tx) error, mark func(*Pool) error) error {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -176,8 +170,6 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	repeatable.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 
-	// aMachinesWriteOf stores c and answers a machine's write of it that changes its row: the write
-	// each mark waits on.
 	aMachinesWriteOf := func(c supervise.Claim) func(context.Context, pgx.Tx) error {
 		t.Helper()
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -186,8 +178,6 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 		c.LastTurnStart = at.Add(-time.Hour)
 		return func(ctx context.Context, tx pgx.Tx) error { return st.PutClaimTx(ctx, tx, c) }
 	}
-	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
-	// read, which would leave this test proving nothing.
 	atRepeatableRead := func(pool *Pool) error {
 		var level string
 		if err := pool.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {

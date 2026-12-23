@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// The definitions below take what a caller knows at a moment as plain values, frozen as it stands
-// at that moment: a function named Next reads the moments after it as the caller's record would
-// stand if no new event came, and answers the first moment at which the signal would start or stop
-// binding by the comparison of Value.Binds.
-
 // IdleShare is the share of holders that are idle with an idle time (idleSince, one for each idle
 // holder) at least after before at: 0 where there is no holder.
 func IdleShare(holders int, idleSince []time.Time, at time.Time, after time.Duration) float64 {
@@ -106,9 +101,6 @@ func QueueNext(c Coverage, waits []Wait, at time.Time, limit float64) (time.Time
 	})
 }
 
-// reachOf is the shortest wait that reads limit hours or more: the least d with d.Hours() at or
-// above limit, found by that comparison itself and so exact where a product of floating-point
-// numbers would be a nanosecond off. It answers false for a limit no wait can reach.
 func reachOf(limit float64) (time.Duration, bool) {
 	if math.IsNaN(limit) || limit*float64(time.Hour) >= math.MaxInt64 {
 		return 0, false
@@ -126,7 +118,6 @@ func reachOf(limit float64) (time.Duration, bool) {
 	return d, true
 }
 
-// medianDuration is the median of waits, the mean of the middle two of an even number, 0 for none.
 func medianDuration(waits []time.Duration) time.Duration {
 	if len(waits) == 0 {
 		return 0

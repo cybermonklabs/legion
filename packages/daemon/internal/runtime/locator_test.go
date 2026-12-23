@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The two shapes a locator is ever written in. They are goldens rather than assertions about
-// fields because the bytes are what survives: a locator is persisted as jsonb on the claim row
-// and projected into the state the plugin reads, so a Go-side rename that the tests only read
-// back through Go would be invisible until a daemon restart failed to find its own panes.
-//
-// A sandbox is named for its issue: the project and issue lowercased to a DNS-1123 name. Every
-// role in an issue shares it and its one container, `roles`. The project controller's sandbox is
-// named for its token and runs the controller alone, in its container `controller`. The locator's
-// pod UID, container and generation identify one process, and the composed incarnation fences
-// stale process events.
 const (
 	tmuxLocatorJSON = `{"runtime":"tmux","claim":"legion-omp-legion-208-tester",` +
 		`"incarnation":"31847:918273","tmux":{"window":"@3","pane":"%41"}}`
@@ -50,9 +40,6 @@ func sandboxLocator() Locator {
 	}
 }
 
-// controllerLocator is the project controller's process: the one launcher of its own Sandbox,
-// whose container is the controller's, as its token is the controller's
-// (claim.Token.IsController).
 func controllerLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeSandbox,

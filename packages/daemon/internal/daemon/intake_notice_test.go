@@ -31,8 +31,6 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A registered controller, as `legion controller start` and its session's registration leave
-	// the row: with none, a give-up counts itself in no notice.
 	if _, err := pool.Exec(ctx, `insert into controllers (project, capability_hash, generation, session, secret_hash, registered_at)
 		values ($1, $2, 1, 'ses-controller', $3, now())`, token, []byte("capability"), []byte("secret")); err != nil {
 		t.Fatalf("register %s's controller: %v", project, err)
@@ -65,7 +63,6 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses-controller")
 	runner := &outbox{pool: pool, records: records, notices: publisher, project: token, dispatchProject: project, log: quietLogger(),
-		// Past the minute the notice waits for the give-ups after its first to join it.
 		now: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox: %v", err)

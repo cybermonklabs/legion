@@ -73,12 +73,6 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 			continue
 		}
 		if !steprecord.TaskIDHolds(block.ID) {
-			// Every task block holds the task form, an element too: a later version can move an
-			// element to the top, where it is a task whose steps Dispatch records by its id, and each
-			// id of a task block reaches a reason and a refusal's task as it is written. The error
-			// gives no length of its own: quoted's mark gives the length of what the URL rule left of
-			// a cut id, and the length of the id as written would give away the length of a credential
-			// it holds.
 			return Plan{}, fmt.Errorf("the task %s has an id outside the form of a task id, %s, so Dispatch could record none of its steps. "+
 				"A task block under another holds the form too, because a later version can move it to the top", quoted(block.ID), steprecord.TaskIDRule)
 		}
@@ -118,9 +112,6 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	return resolveNeeds(elementNeeds(p, document), document), nil
 }
 
-// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` and `issue` are kept whole as ParentRef and IssueRef;
-// `merges` is read by its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
@@ -147,10 +138,6 @@ func taskOf(block Block) (Task, error) {
 	return task, nil
 }
 
-// elementOf is task, read from block, as an element of a task (place): under, the block it stands
-// directly under, and each attribute it names that only a task carries out, read as taskOf reads
-// each one, `steps` with a step, `owner` with a role, `merges` by its presence and `issue` with
-// its qualified source.
 func elementOf(block Block, task Task, place Place, under string) Element {
 	element := Element{ID: task.ID, Of: place.Task, Under: under, IssueRef: task.IssueRef}
 	if task.NamesSteps() {
@@ -168,14 +155,6 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 	return element
 }
 
-// elementNeeds is p with each task's `needs` words that name an element of p (Plan.Elements)
-// moved to Task.ElementNeeds in the block's order, each once. A word names an element where it
-// names a block of the plan's document whose id is an element's (idInDocument). A reference to a
-// block of another document or another issue names none, whatever its id. Every other word stays
-// whole in Task.Needs, in its order, for resolveNeeds. Validate refuses each word it moves, since
-// Legion does not carry out an element. Each word moved is looked up in a set of the words moved
-// already, so the read takes time linear in the words of a block, where a scan of the moved list
-// for each word would be quadratic.
 func elementNeeds(p Plan, document string) Plan {
 	if len(p.Elements) == 0 {
 		return p
@@ -204,15 +183,6 @@ func elementNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// resolveNeeds is p with each task's Needs as task ids: each word's id read against document
-// (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
-// id (blockref.ID), or the word itself where it holds no "#b-". So a reference to a block of another
-// document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
-// keep the order the block writes the words in, and a task a block names twice is needed once. A
-// reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
-// other word that names no task of p in Task.Unresolved, each once however often the block writes
-// it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
-// element is never one of them.
 func resolveNeeds(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -228,11 +198,6 @@ func resolveNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// idInDocument is the id of the block of document that word names, read as blockref.ID reads it: a
-// reference to a block of document (`<document>#b-<id>`, as ParentOf reads a `parent`), or a word
-// that is no `dispatch://` reference, the id of a block of the plan's own document. It is "" for a
-// reference to anything else: a block of another document or another issue, an ask, a comment or
-// a message.
 func idInDocument(word, document string) string {
 	if strings.HasPrefix(word, "dispatch://") && !strings.HasPrefix(word, document+"#b-") {
 		return ""
@@ -240,15 +205,6 @@ func idInDocument(word, document string) string {
 	return blockref.ID(word)
 }
 
-// resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), the words that name none, and the references into an issue other than
-// issue, document's own (issueOf), each kept once in the block's order. Each word is looked up in a
-// set of what is kept already, so the read takes time linear in the words, where a scan of the
-// kept list for each word would be quadratic in the words of one block, and one `needs` attribute
-// within Dispatch's document limit holds hundreds of thousands of words.
-// TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
-// kept here would see a scan. A word is a reference into another issue or it is not, so one set
-// holds the words kept in either list.
 func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
 	if len(words) == 0 {
 		return nil, nil, nil
@@ -277,12 +233,6 @@ func resolved(words []string, ids map[string]bool, document, issue string) (need
 	return needs, unresolved, outside
 }
 
-// issueOf is the issue a `needs` word names when it is a `dispatch://` reference, as Dispatch reads
-// one (parseDispatch in packages/envoy/internal/dispatch/text): the key the reference starts with,
-// before its first `/` or `#`, when that key is an issue key. It is "" for a word with no
-// `dispatch://`, which names a task or a block of the plan's own document, and for a reference
-// that starts with a project's key, `agent` or anything else, which names no issue. It reads the
-// plan's document (FromBlocks's document) the same way, for the plan's issue.
 func issueOf(word string) string {
 	rest, ok := strings.CutPrefix(word, "dispatch://")
 	if !ok {
@@ -352,7 +302,6 @@ func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal
 		writer, inNext := after[id]
 		switch {
 		case !inNext && removedWithItsTask(heldWriter, before, after):
-			// It goes with its task, which no part outlives.
 		case inHeld && heldWriter != giver:
 			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
 		case inNext && writer != giver:
@@ -362,7 +311,6 @@ func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal
 	return refusals
 }
 
-// writersOf is the writer of each task of p (WriterOf), by its id.
 func writersOf(p Plan) map[string]Giver {
 	writers := make(map[string]Giver, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -371,8 +319,6 @@ func writersOf(p Plan) map[string]Giver {
 	return writers
 }
 
-// ownershipRefusal is the reason giver may not change task, whose writer (WriterOf) is writer: it
-// names the task and who writes it, and the owner's reason says what the owner can do instead.
 func ownershipRefusal(task string, writer, giver Giver) Refusal {
 	if writer == "" {
 		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
@@ -386,10 +332,6 @@ func ownershipRefusal(task string, writer, giver Giver) Refusal {
 	return Refusal{Task: task, Reason: reason}
 }
 
-// removedWithItsTask says whether a held task that the next version lacks, a part of the task
-// partOf where partOf is not "", is a part of a task the next version lacks too, directly or
-// through its tasks: before and after are the writers of the held plan's and of the next
-// version's tasks, by id (writersOf). A writer other than the owner is the id of a task.
 func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 	seen := map[string]bool{}
 	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
@@ -404,34 +346,16 @@ func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 	return false
 }
 
-// sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
-// tasks they name. Neither side holds a word that names no task: the held plan's needs are read
-// from stored rows, which hold task ids, and a later version passed Validate, which refuses each
-// such word.
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
-// sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
-// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
-// (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
-// (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
-// a word that names none of these (Unresolved). register_plan's Validate refuses a version that
-// holds a word of the last three before the workflow compares it, and a held plan, whose needs are
-// read from stored rows and whose part, parent and owner alone from the blocks of its version
-// (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
-// of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
-// sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one
-// block: each is compared without a trailing pin (`@v<N>`, blockref.Unpinned), which names a
-// version of the same block and no other block. A block that names no parent has "", which equals ""
-// alone.
 func sameParent(a, b string) bool {
 	return blockref.Unpinned(a) == blockref.Unpinned(b)
 }
@@ -462,9 +386,6 @@ func RunningTaskChanged(task string) Refusal {
 	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
 }
 
-// sameRoles says whether each role a step of t names is the same in both versions: defined by
-// neither, or by both with one type, one model and one prompt. ChangedTasks and RunningChange ask
-// it only of a task whose steps are the same in both versions, so t's steps are the steps of both.
 func sameRoles(t Task, held, next map[string]PlanRole) bool {
 	for _, step := range t.Steps {
 		was, inHeld := held[step.Role]
@@ -476,7 +397,6 @@ func sameRoles(t Task, held, next map[string]PlanRole) bool {
 	return true
 }
 
-// rolesByName is the roles p defines, by name.
 func rolesByName(p Plan) map[string]PlanRole {
 	roles := make(map[string]PlanRole, len(p.Roles))
 	for _, role := range p.Roles {

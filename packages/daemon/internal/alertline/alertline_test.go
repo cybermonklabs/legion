@@ -52,8 +52,6 @@ func TestAnAlertIsOneWarnEntryWithItsFields(t *testing.T) {
 	}
 }
 
-// fakeTopics is a stand-in for Pub/Sub's REST API that keeps each message a publish to one topic
-// carries, decoded, and answers each publish with status (200 by default).
 type fakeTopics struct {
 	mu       sync.Mutex
 	status   int
@@ -97,7 +95,6 @@ func (f *fakeTopics) published() ([]string, [][]byte) {
 	return append([]string(nil), f.paths...), append([][]byte(nil), f.messages...)
 }
 
-// routeTo is a route of project LEGION whose topic is topic on server, with no credential.
 func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic string) *Route {
 	t.Helper()
 	route, err := NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION", topic,

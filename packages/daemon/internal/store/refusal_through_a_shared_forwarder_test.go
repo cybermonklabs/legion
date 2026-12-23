@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// beginThrough is a forwarder the compiler keeps as one function, as it keeps intake.ApplyFact
-// and the daemon's other forwarders that are too large to inline: every caller's refusal passes
-// through the same program counters here and in the guarded BeginTx beneath it. It asks the pool
-// straight, since a TransactWith on a context whose transaction is open joins it.
-//
 //go:noinline
 func beginThrough(ctx context.Context, pool *Pool) error {
 	_, err := pool.BeginTx(ctx, pgx.TxOptions{})

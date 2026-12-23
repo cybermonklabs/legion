@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// rankBotIssue is one issue of the c-rank-readers-bot step (readersBot). Place is its own board
-// place, lower first. Pull is its pull request's number, 0 where it has none. WaitedOnBy names the
-// issue that waits on it, filed after it, whose rank it inherits.
 type rankBotIssue struct {
 	Name       string
 	Project    string
@@ -19,25 +16,17 @@ type rankBotIssue struct {
 	WaitedOnBy string
 }
 
-// rankBotEdit is one numeric-level write of the step's re-check.
 type rankBotEdit struct {
 	Name  string
 	Level int
 }
 
-// rankBotFixture is the step's data: its issues in the order the step files them, Dispatch's order
-// of the issues with a pull request, which the step requires Dispatch's answer to equal, and the
-// level writes, in order. The step opens the pull requests in number order, so the order in which
-// they become ready is their number order.
 type rankBotFixture struct {
 	Filed []rankBotIssue
 	Want  []string
 	Edits []rankBotEdit
 }
 
-// readersBotFixture is the data that the c-rank-readers-bot step runs.
-// TestRankBotFixtureDefeatsEverySimpleRule holds that no simple rule over what the merge bot can
-// read orders its pull requests as Want.
 var readersBotFixture = rankBotFixture{
 	Filed: []rankBotIssue{
 		{Name: "G2", Project: "A", Level: 1, Place: 20, Pull: 1},
@@ -50,21 +39,10 @@ var readersBotFixture = rankBotFixture{
 	Edits: []rankBotEdit{{Name: "G1", Level: 1}, {Name: "G2", Level: 3}},
 }
 
-// rankBotRuleHit is one simple rule that orders a fixture's pull requests as its Want: the rule's
-// family, the tie-break it uses where it has one, and the point at which it does.
 type rankBotRuleHit struct {
 	Family, Tie, At string
 }
 
-// rankBotRules answers each simple rule over what the merge bot can read of fx that orders fx's
-// pull requests as fx.Want, at the first group and after each edit. The families, each in either
-// direction: pull request number, which is also readiness order; the issue's own creation; its
-// effective creation, where an issue that inherits takes its dependant's; its own board place; its
-// key (project, then number in the project, rankBotKeyNumbers); the key's number alone; and its
-// numeric level at that point. Then: each project first; a turn per project, starting from each
-// project; and, after each edit, each issue edited so far first or last with the others in Want's
-// order. A rule that leaves a tie breaks it by Want's order, by pull request number or creation
-// either way, or by own place.
 func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 	byName := map[string]rankBotIssue{}
 	created, key := map[string]int{}, rankBotKeyNumbers(fx)
@@ -198,9 +176,6 @@ func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 	return hits
 }
 
-// rankBotKeyNumbers answers each issue's number in its project's keys, as Dispatch gives them when
-// the step files fx.Filed in order into projects of its own: 1, 2, ... in each project. readersBot
-// requires the keys Dispatch gives to be these.
 func rankBotKeyNumbers(fx rankBotFixture) map[string]int {
 	numbers, perProject := map[string]int{}, map[string]int{}
 	for _, issue := range fx.Filed {
@@ -210,7 +185,6 @@ func rankBotKeyNumbers(fx rankBotFixture) map[string]int {
 	return numbers
 }
 
-// rankBotFamilies answers the families of hits, each once, in order.
 func rankBotFamilies(hits []rankBotRuleHit) []string {
 	families := map[string]bool{}
 	for _, h := range hits {

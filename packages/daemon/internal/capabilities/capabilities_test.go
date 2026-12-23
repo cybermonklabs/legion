@@ -73,9 +73,6 @@ func TestWithheldRowsCiteALegionIssue(t *testing.T) {
 	}
 }
 
-// unreported is a normalised report as Normalize fills one out from a wire that sent nothing:
-// every live row in Table order, not OK, saying the session did not report it — with the given
-// rows in their names' place.
 func unreported(sent ...Row) []Row {
 	rows := make([]Row, 0, len(Live()))
 	for _, name := range Live() {
@@ -203,7 +200,6 @@ func TestNormalizeKeepsTheLiveRowsInTableOrder(t *testing.T) {
 	}
 }
 
-// readFixture decodes one file of packages/contracts/fixtures into into.
 func readFixture(t *testing.T, name string, into any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", name))
@@ -215,9 +211,6 @@ func readFixture(t *testing.T, name string, into any) {
 	}
 }
 
-// redactionCase is one entry of packages/contracts/fixtures/capability-redaction.json's patterns:
-// a detail and what it reads cleaned, each prefixed with Pad letters `a` where it has one. The
-// plugin's cleanDetail is held to the same cases (packages/pi-legion/src/capability-report.test.ts).
 type redactionCase struct {
 	Pattern string `json:"pattern"`
 	Name    string `json:"name"`
@@ -277,16 +270,6 @@ func TestRedactCredentialsReachesAFixedPointWithinItsBound(t *testing.T) {
 	}
 }
 
-// cutBoundaryPads are the lengths of the run of letters a case whose cleaned text is `cleaned`
-// bytes long is pushed by, so that the MaxReportDetail cut lands at each boundary of that text in
-// turn. A sweep of every length between them cleans each case ten thousand times over and reads
-// nothing these eight do not. In order, each is: no letters at all, the case cleaned on its own;
-// the start of the window a sweep covers, sixteen bytes short of the first cut; the longest pad
-// that still leaves the case whole; the shortest pad whose cut takes the case's last byte, and one
-// past it; the pad whose cut lands in the middle of the case, where a label can be parted from its
-// value; the pad whose cut lands on the case's first byte, so all of its own text goes; and the end
-// of that window, where the cut lands inside the letters themselves. Each is clamped into the
-// window and the list de-duplicated, so a case as long as the cut answers fewer than eight.
 func cutBoundaryPads(cleaned int) []int {
 	first := MaxReportDetail - cleaned
 	pads := []int{0, first - 16, first - 1, first, first + 1, MaxReportDetail - cleaned/2, MaxReportDetail - 1, MaxReportDetail + 8}
@@ -322,8 +305,6 @@ func TestCleanDetailKeepsWhatCameBeforeTheCutAndIsIdempotent(t *testing.T) {
 			if !strings.HasPrefix(once, padding[:min(letters, MaxReportDetail)]) {
 				t.Errorf("%s: lost its padding: %q", label, once)
 			}
-			// With no letters there is no space before the case either: cleaning drops that one
-			// separator, so what the push cleans to is the case cleaned whole.
 			pushed := strings.TrimPrefix(padding+" "+whole, " ")
 			if testCase.Pad == 0 && !strings.HasPrefix(pushed, once) {
 				t.Errorf("%s: %q is not a prefix of the case cleaned whole, %q", label, once, whole)

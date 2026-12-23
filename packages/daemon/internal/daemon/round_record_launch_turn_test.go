@@ -1,15 +1,5 @@
 package daemon
 
-// GPT-6.1 Sol's point 2 on #5285 at fa9deb04 (the Legion reviewer's minor point 1), which
-// the spec's architect ruled a fix inside R7: a launch that makes a round's own replacement
-// (roundPodEndsAtLaunch) commits the replacement's record, and only then keeps in memory that it
-// replaced the pod (replacedAtLaunch), all under the pod's launch turn, and suspends the pod after.
-// A sweep that reads the record in that gap sees no launch in memory and the pod still running. It
-// must not forget the record: the sweep reads a recorded replacement only under the pod's launch
-// turn (runtime.ActReader), and a turn the launch holds leaves the record standing. Once the launch
-// has replaced the pod, a later sweep finishes the replacement from its record, and the architect is
-// told what the launcher's read before it found.
-
 import (
 	"context"
 	"sync"
@@ -23,11 +13,6 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 
-	// The launch's hook, as the boot binds it, with a sweep's finish of the standing records in the
-	// gap between the record's commit and the launch's in-memory record of its replacement: the
-	// hook has done both by the time it answers, so the in-memory record is taken away first, as it
-	// stands in that gap. The sweep runs on this launch's own goroutine, under the pod's launch turn
-	// the launch holds.
 	var (
 		mu        sync.Mutex
 		midLaunch = -1

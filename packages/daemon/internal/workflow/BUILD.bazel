@@ -629,7 +629,6 @@ go_test(
         "working_copy_shell_test.go",
         "workspace_after_release_test.go",
     ],
-    # After its tests pass, check the held-merge-close and workflow-regression cases.
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -640,24 +639,10 @@ go_test(
     deadline = 900,  # keep
     embed = [":workflow"],
     env_inherit = [],
-    # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
-    # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
-    # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand. Both servers
-    # have arm64 builds, so it needs no x86_64 runner.
     services = [
         "nats_jetstream_pool",
         "postgres",
     ],
-    # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
-    # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
-    # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
-    # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
-    # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
-    # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
-    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
-    # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
-    # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
     tags = ["cpu:4"],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -711,15 +696,12 @@ go_test(
     ],
 )
 
-# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
-# cases and the workflow-regression cases for joining failed checks to an open change.
 # keep
 required_cases_check(
     name = "held_merge_close_check",
     cases = "held-merge-close.json",
 )
 
-# The check over the real workflow declaration, with missing, skipped and filtered results.
 # keep
 harness_test(
     name = "workflow_required_cases_test",
@@ -731,13 +713,11 @@ harness_test(
     ],
 )
 
-# The skill-scenario rig runs this executable with its own -test.run selection.
 go_test_part(
     name = "rig_binary",
     of = "workflow_test",
     args = [],
     data = [],
-    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
     deadline = 0,
     gotags = ["e2e"],
     services = [],
@@ -745,9 +725,6 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# The sources of this package's test binary and of everything it imports, which
-# packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",
@@ -756,8 +733,6 @@ go_srcs(
     deps = [":workflow_test"],
 )
 
-# The data file the wake task embeds, which src/workspace-recreated.test.ts of //packages/pi-shared
-# holds the notice's words to.
 # keep
 filegroup(
     name = "reads_pi_shared",

@@ -22,21 +22,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// question is the answer every test's searches run in, and key what the provider's key file holds,
-// which no line the tool logs and no result it answers may carry.
 const (
 	question = "dispatch:m-1"
 	key      = "sk-ant-fixture-key-never-logged"
 )
 
-// price is the search model's answers.prices entry, USD per million tokens, and fee its
-// answers.web_search.price_per_search.
 var (
 	price = config.AnswerPrice{Input: 5, Output: 25, CacheWrite: 6.25, CacheRead: 0.5}
 	fee   = 0.01
 )
 
-// fakeRecorder is answer_tool_calls as the tool writes it.
 type fakeRecorder struct {
 	mu   sync.Mutex
 	rows map[int]store.AnswerToolCall
@@ -71,8 +66,6 @@ func (f *fakeRecorder) row(seq int) (store.AnswerToolCall, bool) {
 	return row, ok
 }
 
-// recorded is one request the stand-in Anthropic endpoint took: its method, path, headers and
-// body, and whether the call's record was started before it came.
 type recorded struct {
 	method, path string
 	header       http.Header
@@ -80,14 +73,11 @@ type recorded struct {
 	started      bool
 }
 
-// reply is one answer the stand-in gives: a status (200 when 0) and a body.
 type reply struct {
 	status int
 	body   string
 }
 
-// fixture is one answer's web_search tool over a stand-in Anthropic Messages endpoint that
-// records each request and answers each with the next of its replies.
 type fixture struct {
 	t       *testing.T
 	server  *httptest.Server
@@ -156,8 +146,6 @@ func (f *fixture) requests() []recorded {
 	return append([]recorded(nil), f.got...)
 }
 
-// requireRead fails the test unless what the model reads of the call (result), the call's record
-// (row) and the one line the tool logged each hold want.
 func (f *fixture) requireRead(result Result, row store.AnswerToolCall, want string) {
 	f.t.Helper()
 	var line struct {
@@ -175,10 +163,8 @@ func (f *fixture) requireRead(result Result, row store.AnswerToolCall, want stri
 
 var bounds = config.AnswerBounds{OutputTokens: 4000, GHOutputChars: 60000}
 
-// usage is a Messages API usage object.
 type usage struct{ Input, Output, CacheWrite, CacheRead int }
 
-// message is a Messages API response of content, each a content block, with u its usage.
 func message(u usage, content ...any) string {
 	encoded, err := json.Marshal(map[string]any{
 		"id": "msg_standin", "type": "message", "role": "assistant", "model": "claude-standin",
@@ -223,7 +209,6 @@ func searchError(id, code string) map[string]any {
 	return map[string]any{"type": "web_search_tool_result", "tool_use_id": id, "content": map[string]any{"type": "web_search_tool_result_error", "error_code": code}}
 }
 
-// plumReply is a reply that searched once, found two sources and cites the first.
 func plumReply(u usage) string {
 	return message(u,
 		text("I will search for that."),
@@ -234,7 +219,6 @@ func plumReply(u usage) string {
 	)
 }
 
-// call is a call of the tool with query, its seq and its number among the answer's searches n.
 func call(seq, n int, query string) Call {
 	input, _ := json.Marshal(map[string]string{"query": query})
 	return Call{Seq: seq, N: n, Input: string(input)}

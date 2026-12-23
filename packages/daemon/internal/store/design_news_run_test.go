@@ -29,13 +29,10 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 	rootSeed := map[record.DesignStep]int{record.DesignStepSpec: 5}
 	rootTold := map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}
 	for _, tc := range []struct {
-		name string
-		// unmarked says the copy names no run; moved is the issue whose generation the record
-		// raises after the confirmation, "" for none.
+		name     string
 		unmarked bool
 		moved    string
-		// root is what the root's architect reads as having taken afterwards.
-		root map[record.DesignStep]int
+		root     map[record.DesignStep]int
 	}{
 		{name: "the issue's own generation moved", moved: toldChild, root: rootTold},
 		{name: "its tree root's generation moved", moved: toldRoot, root: rootSeed},
@@ -50,7 +47,6 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				if err := json.Unmarshal(confirmed.News, &copied); err != nil {
 					t.Fatal(err)
 				}
-				// The copy as JSON that names neither member, which the struct always writes.
 				plain := map[string]any{"task": copied.Task,
 					"items": []map[string]any{
 						{"issue": toldChild, "audience": "holder", "step": "spec", "artifact": "artifact-spec", "from": 3, "to": 5},
@@ -73,9 +69,6 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				r.wantTold("after the confirmation, in the run the copy was rendered in", toldRoot, record.AudienceArchitect, rootTold, false)
 			}
 			if tc.moved != "" {
-				// A root set back to todo reruns its whole tree, which raises the tree's run with
-				// the root's generation (record.Postgres.ClearTreeGeneration); a child's own
-				// generation moves alone.
 				r.exec(`update issues set generation = generation + 1,
 					tree_generation = case when key = tree then generation + 1 else tree_generation end where key = $1`, tc.moved)
 			}

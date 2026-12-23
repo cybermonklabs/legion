@@ -56,8 +56,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	}
 	records := record.NewStore()
 	now := time.Now().UTC()
-	// A slot's index is unique across every project's slots, so the seeded ones take indices above
-	// any the shared database already holds.
 	var base int
 	root := func(key, status, rank string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: other, Title: "Another project's root", Phase: phase.Admitted, Generation: 1, Status: status, Rank: rank}
@@ -80,8 +78,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 				return err
 			}
 		}
-		// Due a minute ago, so an outbox that claimed across projects would run it before any row
-		// this daemon's admission enqueues.
 		row, err := record.NewOutboxRow(running, record.OrdinaryStatusWrite("in_progress", "todo", ""), now.Add(-time.Minute))
 		if err != nil {
 			return err
@@ -96,8 +92,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		}
 	})
 
-	// ownRun closes when the outbox first reaches Dispatch for this project's issue: its first batch
-	// after admission has run, and the other project's older row would have run before it.
 	ownRun := make(chan struct{})
 	var ownOnce sync.Once
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +105,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 			t.Errorf("the daemon asked Dispatch about another project's issue: %s %s", r.Method, r.URL.Path)
 		}
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			// This project's own writes after admission are not what this test is about.
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -212,8 +205,6 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	raw := record.NewStore()
 	records := projectRecords{Store: raw, project: "LEGION"}
-	// Each project holds a running root, a child in its tree, and a queued root whose chain of
-	// parents runs through LEGION-1.
 	of := func(project, key, tree, status string, stands phase.Phase) record.Issue {
 		issue := record.Issue{Key: key, Tree: tree, Project: project, Title: key, Phase: stands, Generation: 1, Status: status,
 			DispatchStatus: status, Rank: key, HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -346,8 +337,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	// rowsOf is every outbox row keyed key as it stands — its id, kind, payload, due time and
-	// lease — in id order.
 	rowsOf := func(t *testing.T, key string) []string {
 		t.Helper()
 		found, err := pool.Query(ctx, `select concat_ws(' ', id, kind, payload, next_at, lease_token, lease_until)
@@ -361,8 +350,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		}
 		return rows
 	}
-	// seed writes row through the raw store, as the daemon of its key's project writes its own
-	// rows, and answers it with its id.
 	seed := func(t *testing.T, row record.OutboxRow) record.OutboxRow {
 		t.Helper()
 		write(t, func(tx pgx.Tx) error {
@@ -372,8 +359,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		})
 		return row
 	}
-	// refused checks that the project's write of a row keyed key left the rows of that key as
-	// they stood before it, and logged one Warn naming the row's kind, its key and the project.
 	refused := func(t *testing.T, kind record.OutboxKind, key string, before []string) {
 		t.Helper()
 		if after := rowsOf(t, key); !slices.Equal(after, before) {
@@ -410,8 +395,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			return mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleImplementer, Generation: 1,
 				Phase: phase.Implementing, Task: task}, now)
 		}
-		// The other project's daemon owes its issue a start, which a start written through
-		// EnqueueStart takes out and writes over.
 		seed(t, start("OTHERPROJECT-2", "Implement it."))
 		before := rowsOf(t, "OTHERPROJECT-2")
 		write(t, func(tx pgx.Tx) error {
@@ -465,8 +448,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		gates := func(key, artifact string) record.DesignGatesPublish {
 			return record.DesignGatesPublish{Issue: key, Gates: []record.DesignGateDocument{{Step: record.DesignStepSpec, ArtifactID: artifact}}}
 		}
-		// The other project's daemon is sending its issue's set: it holds the row's lease, which this
-		// project's replacement of the payload would mark queued again.
 		write(t, func(tx pgx.Tx) error {
 			if err := raw.EnqueueDesignGates(ctx, tx, gates("OTHERPROJECT-5", "spec-1"), now); err != nil {
 				return err
@@ -485,8 +466,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 		}
 	})
 	t.Run("EnqueueGatedSteps", func(t *testing.T) {
-		// The publish is keyed by the bare project key, under which the other project's daemon
-		// has queued its own list.
 		write(t, func(tx pgx.Tx) error {
 			return raw.EnqueueGatedSteps(ctx, tx, record.GatedStepsPublish{Project: "OTHERPROJECT", Steps: []record.DesignStep{}}, now)
 		})
@@ -553,10 +532,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			t.Errorf("the project's own rows keyed LEGION-10 after the drop = %q, want the wake that names its time alone", got)
 		}
 	})
-	// A clear of a generation deletes the design gates it covers and answers each issue it
-	// emptied, whose publication of the empty set its caller queues (record.Postgres.clearGates,
-	// workflow's Engine.ClearGeneration). A clear of another project's issue empties nothing and
-	// answers nothing.
 	gated := func(t *testing.T, project, key string) {
 		t.Helper()
 		write(t, func(tx pgx.Tx) error {
@@ -693,9 +668,6 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	}
 }
 
-// acrossProjectsBasis is a person's approval of version 3 of LEGION-1's spec, as OTHR-2's
-// registration on it records it: OTHR-2 is a root of project OTHR, under OTHR-1 (done) under
-// LEGION-1 in Dispatch, so no Dispatch child of LEGION-1's is open for it.
 func acrossProjectsBasis() record.GateBasis {
 	return record.GateBasis{Issue: "LEGION-1", ArtifactID: "artifact-legion-1", Version: 3, Approval: record.EventMark{Seq: 40, At: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)},
 		Approver: "user:alice", Serves: []string{"dispatch://LEGION-1/spec#b-r1@v3"}, Reason: "OTHR-2 delivers r1 of LEGION-1.", Session: "session-architect",
@@ -743,7 +715,6 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
 		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
 	}
-	// OTHR-2 closes as its own daemon's merge leaves it: done, on the rows its run wrote (seedIssueAt).
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		resting, err := raw.Issue(ctx, tx, "OTHR-2")
 		if err != nil || resting == nil {

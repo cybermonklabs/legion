@@ -22,7 +22,6 @@ import (
 func LineBeforeRank(issues []Issue, line []LineEntry, facts LineFacts) []LineEntry {
 	byKey := passOver(issues, facts).own()
 	ordered := slices.Clone(line)
-	// Waiting lays the returned part out first and the starting part after it.
 	if first := slices.IndexFunc(ordered, func(entry LineEntry) bool { return entry.Part == PartStarting }); first >= 0 {
 		starting := ordered[first:]
 		sort.SliceStable(starting, func(i, j int) bool {
@@ -41,10 +40,6 @@ func LineBeforeRank(issues []Issue, line []LineEntry, facts LineFacts) []LineEnt
 	return ordered
 }
 
-// priorityBeforeRank is the priority that placed issue in the line before the reader release: the
-// one Dispatch resolves it to where Dispatch sent one (Issue.AdmissionPriority), else its own, else
-// its tree root's, else NoPriority. root is the record of issue's tree root. The tree root's
-// priority orders the line alone: it never makes an issue P0 for a start (Issue.StartsNow).
 func priorityBeforeRank(issue, root Issue) Priority {
 	if issue.Resolved.Known || issue.Priority != NoPriority {
 		return issue.AdmissionPriority()
@@ -52,8 +47,6 @@ func priorityBeforeRank(issue, root Issue) Priority {
 	return root.Priority
 }
 
-// bandBeforeRank is where priority's band stood in the line before the reader release, lower
-// first: P0 to P3 in their order, and NoPriority after P3.
 func bandBeforeRank(priority Priority) uint8 {
 	if priority == NoPriority {
 		return uint8(P3) + 1

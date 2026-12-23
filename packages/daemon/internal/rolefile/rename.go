@@ -18,9 +18,6 @@ func RenameNoReplace(dirfd int, from, to string) error {
 	return renameNoReplace(dirfd, from, to, renameExclusive)
 }
 
-// The first attempt is an argument so a test can give the refusal, since CI's file systems take
-// the flag. errors.ErrUnsupported is ENOSYS, ENOTSUP and EOPNOTSUPP, each with its own system's
-// number (syscall.Errno.Is).
 func renameNoReplace(dirfd int, from, to string, exclusive func(dirfd int, from, to string) error) error {
 	err := exclusive(dirfd, from, to)
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, errors.ErrUnsupported) {

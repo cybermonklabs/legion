@@ -66,7 +66,6 @@ func TestAJoinBesideARoleOfThePlanIsRefusedForEachCause(t *testing.T) {
 	}
 }
 
-// countRefusal is how many times refusals names want.
 func countRefusal(refusals []Refusal, want Refusal) int {
 	n := 0
 	for _, r := range refusals {

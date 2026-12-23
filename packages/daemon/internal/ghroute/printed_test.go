@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// madeUpGhToken is the made-up token these rows write where a person or a CI checkout could, the
-// one ghroutetest.PrintedSelectorCalls write.
 const madeUpGhToken = ghroutetest.MadeUpToken
 
-// ghPrinted is err as `legion gh` writes it to stderr (PrintRefusal).
 func ghPrinted(err error) string {
 	var stderr bytes.Buffer
 	PrintRefusal(&stderr, err)
@@ -64,8 +61,6 @@ func TestLegionGhPrintsNoTokenOfASelectorOrAMarker(t *testing.T) {
 				markerLine("remote.origin.gh-resolved " + value)}, nil
 		}
 	}
-	// A marker value markerShown does not print is named by the rule's own words for a URL not
-	// printed (redact.URLNotPrinted), read from the rule, never written out here.
 	markerNotPrinted := "remote.origin.gh-resolved " + redact.URLNotPrinted
 	type row struct {
 		argv    []string
@@ -212,7 +207,6 @@ func TestLegionGhPrintsAnSSHRemotesLoginAsTheMark(t *testing.T) {
 		if want := redact.URL(gh); got != want {
 			t.Errorf("remoteShown(%q) = %q, want %q, the rule's text of %q", raw, got, want, gh)
 		}
-		// Every row's user info ends in an "@", the login alone included: none may print.
 		if strings.Contains(got, at) {
 			t.Errorf("remoteShown(%q) = %q, which holds the remote's user info", raw, got)
 		}
@@ -247,7 +241,6 @@ func TestPrintGhRefusalWritesEveryURLThroughTheRule(t *testing.T) {
 	if strings.Contains(printed, madeUpGhToken) {
 		t.Errorf("PrintRefusal wrote %q, which holds the token", printed)
 	}
-	// The rule's text of the URL, read from the rule and never written out here.
 	if want := "d " + redact.URLCredentials(tokenUser) + " and"; !strings.Contains(printed, want) {
 		t.Errorf("PrintRefusal wrote %q, want %q", printed, want)
 	}

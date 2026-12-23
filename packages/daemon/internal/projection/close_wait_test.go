@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// withStoredWait is issue with wait as its stored wait (issues.close_wait).
 func withStoredWait(t *testing.T, issue record.Issue, wait record.StoredWait) record.Issue {
 	t.Helper()
 	encoded, err := json.Marshal(wait)

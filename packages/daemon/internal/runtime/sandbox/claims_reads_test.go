@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retiredElsewhere is 10,000 retired claims of other issues and trees of the rig's project: "the
-// fixture" a read of the runtime's must not walk.
 func retiredElsewhere() []supervise.Claim {
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	claims := make([]supervise.Claim, 0, 10000)
@@ -118,15 +116,10 @@ func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
 	}
 }
 
-// provisionedFor gives a pod spec the init container a pod of issue runs (workspace-init with
-// --issue <key>, manifest.go), the one place the issue's whole key stands when it is longer than
-// a label holds.
 func provisionedFor(spec *corev1.PodSpec, issue string) {
 	spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{"legion", "workspace-init", "--issue", issue}}}
 }
 
-// longIssue is an issue key longer than the 63 characters a label holds, so the issue label of its
-// pod and its Sandbox is not its key (labelValue).
 var longIssue = "LEGION-" + strings.Repeat("7", 70)
 
 // The pod a caller runs in answers its issue by the key its workspace-init container names, the

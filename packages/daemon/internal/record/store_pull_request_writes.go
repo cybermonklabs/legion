@@ -51,15 +51,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: encode moves: %w", describe, err)
 	}
-	// No head run is null.
 	var run []byte
 	if pr.Run != nil {
 		if run, err = json.Marshal(pr.Run); err != nil {
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	// No first conflicting read, ask to merge forward, forward read, conflict notice or review
-	// decision are null, as no head run is.
 	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
@@ -90,16 +87,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
 	}
-	// The row is the pull request of its repository and number (the key, and the unique index on
-	// the lowered repository and the number, migration 20261204192929), so a write replaces the row
-	// of that pull request in any spelling of its repository, and writes the spelling it carries,
-	// which what the pull request remembers of its settled heads follows (on update cascade). The
-	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
-	// moves it to another. No task and no link is written: a row's task is the task whose branch it
-	// is on and its link the link its issue holds, each read at each read. A write that does not say
-	// merged, onto a row that merged, writes nothing: GitHub merges a pull request once, so every
-	// column of such a write was read before the merge. A write that says merged, onto a row that
-	// merged, keeps where it merged (merged_into_issue_base).
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
@@ -140,8 +127,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// A write read before the merge of a merged row: nothing was written, so no issue write is
-		// noted, and the settled heads and the runs' pull requests stay as they are.
 		return nil
 	}
 	if err != nil {
@@ -154,11 +139,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-// nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
-// of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
-// the run names another or none, and nothing where the branch holds no own pull request. An ended
-// run keeps the pull request it named, which is the history of its run; so does a run of an
-// earlier generation.
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {
 	own, err := ownOnBranch(ctx, tx, issue, branch, describe, "nameRunsPullRequest")
 	if err != nil || own == nil {
@@ -251,8 +231,6 @@ func (s *Postgres) DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string
 		`delete from pull_requests where lower(repo) = lower($1) and number = $2 returning issue`, repo, number)
 }
 
-// writePullRequestOf runs statement, a write of one pull request's row that returns its issue,
-// and names that issue among the writes of ctx where it matched a row (noteIssueWrite).
 func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) error {
 	var issue string
 	err := tx.QueryRow(ctx, statement, args...).Scan(&issue)

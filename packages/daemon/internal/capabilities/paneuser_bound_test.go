@@ -44,9 +44,6 @@ func TestARunAsThePaneUserEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// answeringSwitch is the pane user's helper as a switch of the test's own that answers every run
-// op with the one line it holds, as the helper writes it: the pane user owns the helper, so what it
-// answers is that user's to write, as long as it likes.
 type answeringSwitch struct{ line string }
 
 func (s answeringSwitch) Host(_ context.Context, op string, _ any, answer func(line []byte) error) error {

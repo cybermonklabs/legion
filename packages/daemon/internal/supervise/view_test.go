@@ -177,7 +177,6 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
-	// reached says which came first: the step record's write, held, or the decision's return.
 	reached := make(chan string, 2)
 	held := &stepHeldStore{memStore: h.store, reached: reached, release: make(chan struct{})}
 	h.deps.Store = held
@@ -195,8 +194,6 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 		releaseOnce sync.Once
 	)
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	// A failure below lets the held decision go and waits for it, so no decision outlives the
-	// test holding the machine's lock.
 	t.Cleanup(func() {
 		release()
 		testwait.Receive(t, "the held turn start's decision", decided)
@@ -225,8 +222,6 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	}
 }
 
-// stepHeldStore holds the first step record written once it is armed until the test lets it
-// through, and says on reached that it holds it.
 type stepHeldStore struct {
 	*memStore
 	armed   atomic.Bool
@@ -264,8 +259,6 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
-	// What only a claim recording a compatible running process may hold, on a claim that is ready
-	// and records none: the write takes neither, so neither may the publish.
 	h.m.mu.Lock()
 	h.m.claim.Locator, h.m.claim.SuspendedBy, h.m.claim.DeathCharged = nil, SuspendedByOperator, true
 	err := h.m.putClaimAndPending(h.ctx)

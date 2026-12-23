@@ -37,18 +37,8 @@ func TestVolumeTrimSettlesEachMemberTheFileLeavesOut(t *testing.T) {
 		{"low alone", "    volume_trim: {low_percent: 50}\n", VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 50, MinAgeMinutes: 15, IntervalSeconds: 60}},
 		{"age alone", "    volume_trim: {min_age_minutes: 120}\n", VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}},
 		{"interval alone", "    volume_trim: {interval_seconds: 3600}\n", VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 70, MinAgeMinutes: 15, IntervalSeconds: 3600}},
-		// The accepted side of two refusals below, each one step from it: a high mark at 99,
-		// where 100 is refused, and a low mark one below the high one, where marks that meet
-		// are refused. R2 has the marks "whole numbers from 1 to 99 with low_percent below
-		// high_percent", and the rows above stand four points or more inside either bound.
 		{"a high mark at the maximum", "    volume_trim: {high_percent: 99}\n", VolumeTrimConfig{Enabled: true, HighPercent: 99, LowPercent: 70, MinAgeMinutes: 15, IntervalSeconds: 60}},
 		{"a low mark one below the high one", "    volume_trim: {high_percent: 80, low_percent: 79}\n", VolumeTrimConfig{Enabled: true, HighPercent: 80, LowPercent: 79, MinAgeMinutes: 15, IntervalSeconds: 60}},
-		// The age at the maximum, and the refusal above it below, are written from the wire's
-		// own constant rather than from its value: the launcher's trimmer checks the settings
-		// against that same constant a second time (launcher's refusedTrimSettings), and one
-		// value is what keeps a file this loader accepted from being refused by every pod's
-		// trimmer (shimwire.VolumeMinAgeMax's doc comment). A loader widened on its own fails
-		// the pair of them.
 		{
 			"an age at the maximum", fmt.Sprintf("    volume_trim: {min_age_minutes: %d}\n", shimwire.VolumeMinAgeMax),
 			VolumeTrimConfig{Enabled: true, HighPercent: 85, LowPercent: 70, MinAgeMinutes: shimwire.VolumeMinAgeMax, IntervalSeconds: 60},
@@ -93,8 +83,6 @@ func TestVolumeTrimRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, block, want string
 	}{
-		// `off` is no YAML boolean to this loader's reader: it reaches the reader as the string,
-		// as `production_check`'s does (readProject), and the key takes true or false alone.
 		{
 			"enabled off", "    volume_trim: {enabled: off}\n",
 			"runtime.kubernetes.volume_trim.enabled must be true or false",
@@ -135,19 +123,10 @@ func TestVolumeTrimRefusals(t *testing.T) {
 			"a zero age", "    volume_trim: {min_age_minutes: 0}\n",
 			"runtime.kubernetes.volume_trim.min_age_minutes must be a positive integer",
 		},
-		// An age past the maximum is refused by name rather than loaded: the sweep's cutoff is
-		// its start less that many minutes of time.Duration, int64 nanoseconds, so a large age
-		// wraps it past the start and the sweep deletes every entry of every root however
-		// recently it was written (launcher's sweep). The maximum is the wire's own, as the
-		// case at it above is.
 		{
 			"an age past the maximum", fmt.Sprintf("    volume_trim: {min_age_minutes: %d}\n", shimwire.VolumeMinAgeMax+1),
 			fmt.Sprintf("runtime.kubernetes.volume_trim.min_age_minutes must be at most %d", shimwire.VolumeMinAgeMax),
 		},
-		// A zero period is no nicety: a time.Ticker armed with it panics on a non-positive period,
-		// in the process that is PID 1 of the pod's roles container. The launcher's trimmer
-		// refuses one too, before it arms a clock (launcher's refusedTrimSettings), so the
-		// loader's refusal is the first of two.
 		{
 			"a zero interval", "    volume_trim: {interval_seconds: 0}\n",
 			"runtime.kubernetes.volume_trim.interval_seconds must be a positive integer",

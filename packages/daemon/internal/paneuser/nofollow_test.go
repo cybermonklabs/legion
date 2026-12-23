@@ -19,9 +19,7 @@ import (
 func TestApplyChangesNothingASymlinkLeadsToWhereverItStands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// below is the symlink's place under the state directory, and applied the path Apply is
-		// handed; the two are the same name where the symlink is the last element.
+		name           string
 		below, applied string
 	}{
 		{name: "the last element of the path", below: "swapped", applied: "swapped"},
@@ -29,12 +27,8 @@ func TestApplyChangesNothingASymlinkLeadsToWhereverItStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The pane user's group is this process's own: a process may give a path only to a
-			// group it is in, and this pod has one user.
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
-			// A directory of the daemon's own, outside the state directory, with one of its own
-			// under it: the daemon's home, or the directory its legion.yaml stands in.
 			daemons := filepath.Join(root, "daemons-own")
 			under := filepath.Join(daemons, "below")
 			if err := os.MkdirAll(under, 0o700); err != nil {
@@ -49,8 +43,6 @@ func TestApplyChangesNothingASymlinkLeadsToWhereverItStands(t *testing.T) {
 			if err := os.Mkdir(stateDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// What the pane user does with a name in a directory it writes: the name the daemon
-			// made, gone, and a symlink of its own there in its place.
 			swapped := filepath.Join(stateDir, tc.below)
 			if err := os.Symlink(daemons, swapped); err != nil {
 				t.Fatal(err)
@@ -84,8 +76,6 @@ func TestApplyChangesNothingASymlinkLeadsToWhereverItStands(t *testing.T) {
 // owner's own bits are the ones that must lack read: 0100 stands in for that 0711.
 func TestApplyPassesThroughADirectoryItMayNotRead(t *testing.T) {
 	t.Parallel()
-	// The pane user's group is this process's own: a process may give a path only to a group it
-	// is in, and this pod has one user.
 	modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	passed := filepath.Join(t.TempDir(), "passed-through")
 	applied := filepath.Join(passed, "state")
@@ -95,8 +85,6 @@ func TestApplyPassesThroughADirectoryItMayNotRead(t *testing.T) {
 	if err := os.Chmod(passed, 0o100); err != nil {
 		t.Fatal(err)
 	}
-	// Put the mode back before the temporary directory's own removal, which could read neither
-	// the directory nor what is under it at 0100: a cleanup registered here runs before that one.
 	t.Cleanup(func() { _ = os.Chmod(passed, 0o700) })
 
 	if err := modes.Apply(applied, modes.SharedDir()); err != nil {
@@ -116,12 +104,8 @@ func TestApplyPassesThroughADirectoryItMayNotRead(t *testing.T) {
 // the open would then give that file the directory's group and 02770, which every pane writes.
 func TestApplyGivesADirectorysGroupAndModeToNothingThatIsNoDirectory(t *testing.T) {
 	t.Parallel()
-	// The pane user's group is this process's own: a process may give a path only to a group it
-	// is in, and this pod has one user, so the mode is what says whether the file was given away.
 	modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	root := t.TempDir()
-	// A file of the daemon's own, outside the state directory: the legion.yaml that holds its
-	// database URL.
 	daemons := filepath.Join(root, "daemons-own")
 	if err := os.Mkdir(daemons, 0o700); err != nil {
 		t.Fatal(err)
@@ -134,7 +118,6 @@ func TestApplyGivesADirectorysGroupAndModeToNothingThatIsNoDirectory(t *testing.
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// What the pane user leaves where the daemon makes a directory of its own.
 	linked := filepath.Join(stateDir, "claude")
 	if err := os.Link(held, linked); err != nil {
 		t.Fatal(err)

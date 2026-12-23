@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestOfWrite is the pull request a step record names as `repo#number`, "" for none.
 func pullRequestOfWrite(write *record.StepRecord) string {
 	if write == nil || write.StepPullRequest == nil {
 		return ""
@@ -21,8 +20,6 @@ func pullRequestOfWrite(write *record.StepRecord) string {
 	return prName(write.StepPullRequest.Repo, write.StepPullRequest.Number)
 }
 
-// replacePullRequest records LEGION-208's #42 closed and #43 open at headTwo on the issue's
-// branch, as a pull request replaced while a run of the issue is open.
 func replacePullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	branch := claim.IssueBranch("LEGION-208")
@@ -32,8 +29,6 @@ func replacePullRequest(t *testing.T, pool *pgxpool.Pool) {
 		Branch: branch, HeadSHA: headTwo, Failing: []string{}, Cancelled: []string{}})
 }
 
-// assertEndPairs fails unless run's start names no pull request and its end names #43 beside the
-// end commit headTwo, #43's head: the pull request and the commit one read at the run's end gave.
 func assertEndPairs(t *testing.T, run string, start, end *record.StepRecord) {
 	t.Helper()
 	if start == nil || end == nil {
@@ -191,7 +186,6 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 		t.Fatal("the person's approval ended the review before the reviewer completed")
 	}
 
-	// A replacement pull request can have the same head. The commit alone does not identify it.
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestClosed{Repo: repo, Number: 42, HeadSHA: headOne},
 		intake.PullRequestOpened{Repo: repo, Number: 43, Branch: branch, Base: "main", HeadSHA: headOne},

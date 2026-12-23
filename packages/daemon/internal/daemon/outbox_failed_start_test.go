@@ -49,8 +49,6 @@ func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	const task = "Continue. Reason: retry held phase."
 
-	// The transition's own request: the task, the phase it is for, and the mark that held the
-	// row until the issue's slot came.
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: task, NeedsSlot: true}, time.Now())
 	row.ID = 92

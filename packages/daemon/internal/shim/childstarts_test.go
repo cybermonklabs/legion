@@ -1,7 +1,3 @@
-// The walk loads the shim and every package it imports from source and builds a call graph over the
-// whole program, twice, as the launcher's walk does (internal/launcher's childstarts_test.go), and
-// the race detector multiplies its time and memory, so the race build leaves this file out.
-
 //go:build !race
 
 package shim_test
@@ -21,11 +17,6 @@ const (
 	subreaperPackage = "github.com/sjawhar/legion/daemon/internal/subreaper"
 )
 
-// shimHeldStarts are the calls of a process start the shim's process may reach, each keyed by the
-// function that makes it and the start it calls (startwalk.Start.Call), with how many call sites
-// make it and why no pass of the shim's reaper takes its child's exit. Any other start the walk
-// reaches is one that reaper can take the exit of, under --reap-orphans, which fails the child's
-// own wait with `waitid: no child processes`. A count that changes fails too, in either direction.
 var shimHeldStarts = map[string]struct {
 	sites int
 	why   string
@@ -95,15 +86,11 @@ func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 	})
 }
 
-// plantShim is startwalk.Plant in this package's files and the workspace's, importing os/exec and
-// procgroup where the file does not.
 func plantShim(t *testing.T, overlay map[string][]byte, file, anchor, replacement string) {
 	t.Helper()
 	startwalk.Plant(t, overlay, filepath.FromSlash(file), anchor, replacement, "os/exec", "github.com/sjawhar/legion/daemon/internal/procgroup")
 }
 
-// shimProcessStarts walks the shim's process from shim.Run and workspace.WarmCodegraphIndex, with
-// overlay, and answers every call outside the standard library of a process start it reaches.
 func shimProcessStarts(t *testing.T, overlay map[string][]byte) []startwalk.Start {
 	t.Helper()
 	starts, err := startwalk.Walk(".", overlay,

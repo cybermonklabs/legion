@@ -9,7 +9,6 @@ import (
 // Rename is one configured pair: the repository as it was, and the one it moved to.
 type Rename struct{ From, To Repository }
 
-// side is the pair's from where from is true, and its to otherwise.
 func (r Rename) side(from bool) Repository {
 	if from {
 		return r.From
@@ -33,16 +32,8 @@ func (r Rename) side(from bool) Repository {
 // `from`: once none is, no record names the old repository and the pair can go.
 // dispatch://INFRA-3532's own change removes the pass.
 type Renames struct {
-	// pairs are the configured pairs, in configured order.
-	pairs []Rename
-	// partner is each repository's other name, keyed by the lowercased `<owner>/<name>`: both
-	// ways of every pair, so one lookup answers from either side. Nil in the zero value.
+	pairs   []Rename
 	partner map[string]Repository
-	// movedTo is each pair's `to`, keyed by the lowercased `<owner>/<name>` of its `from` alone,
-	// so a lookup answers in one direction where `partner` answers in both. `Serving` must tell a
-	// pair's `from` from its `to` and sits on the path of every GitHub call the daemon makes, so
-	// the direction is a map built once here rather than a scan of `pairs` per call. Nil in the
-	// zero value.
 	movedTo map[string]Repository
 }
 
@@ -86,7 +77,6 @@ func NewRenamesNamed(pairs []Rename, named func(index int, from bool) (repositor
 		_, name := named(index, from)
 		return name
 	}
-	// describe is the pair at index as a refusal names it, `<from> -> <to>`.
 	describe := func(index int) string { return repository(index, true) + " -> " + repository(index, false) }
 	for index, pair := range pairs {
 		switch {
@@ -124,8 +114,6 @@ func NewRenamesNamed(pairs []Rename, named func(index int, from bool) (repositor
 		from := strings.ToLower(pair.From.String())
 		renames.partner[from] = pair.To
 		renames.partner[strings.ToLower(pair.To.String())] = pair.From
-		// The `from` side alone, since this is the lookup `Serving` reads to tell a name recorded
-		// before a transfer from the name GitHub has now.
 		renames.movedTo[from] = pair.To
 	}
 	return renames, nil
@@ -158,9 +146,6 @@ func (r Renames) Left(from, now string) bool {
 // Partner is the other name of name's pair, and whether a pair names it. It answers from either
 // side: the repository as it was answers the one it moved to, and the other way round.
 func (r Renames) Partner(name string) (Repository, bool) {
-	// The zero value every deployment that configures no rename carries holds a nil map, and the
-	// lowercasing below allocates whenever the name carries GitHub's capitals: this comparison is
-	// made wherever the daemon compares a repository, so the nil map answers before it.
 	if r.partner == nil {
 		return Repository{}, false
 	}
@@ -174,10 +159,6 @@ func (r Renames) Partner(name string) (Repository, bool) {
 // is the direction-aware half of the equivalence, the half `Serving` needs: `Partner` answers from
 // either side, which cannot tell a name recorded before a transfer from the one GitHub has now.
 func (r Renames) MovedTo(recorded Repository) (Repository, bool) {
-	// The zero value every deployment that configures no rename carries holds a nil map, and the
-	// joining and lowercasing below allocate whenever the name carries GitHub's capitals:
-	// `Serving` is on the path of every GitHub call the daemon makes, so the nil map answers
-	// before either.
 	if r.movedTo == nil {
 		return Repository{}, false
 	}

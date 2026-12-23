@@ -30,16 +30,12 @@ import (
 )
 
 const (
-	hiddenLookID     = "LOOKIDSECRET77777777777777"
-	hiddenCheckRoot  = "LEGION-208"
-	hiddenCheckChild = "LEGION-209"
-	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
-	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
+	hiddenLookID      = "LOOKIDSECRET77777777777777"
+	hiddenCheckRoot   = "LEGION-208"
+	hiddenCheckChild  = "LEGION-209"
 	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
-// lookIDFixture is a live API server backed by a real Postgres store whose production check on
-// LEGION-209 and tester claim's pending delivery both carry hiddenLookID.
 type lookIDFixture struct {
 	h        *harness
 	openedAt time.Time
@@ -49,12 +45,6 @@ type lookIDFixture struct {
 	task     string
 }
 
-// projectedLookState builds State directly from the store's real production check and claims, so
-// GET /legion/v1/state (both default and ?view=observed) and GET /legion/v1/issues/{key}/record
-// exercise ClaimViewOf and PendingTaskViewOf over the fixture's stored records. Its CheckView is
-// the test's own copy of the projection's check view (projection's checkView), since api cannot
-// import projection; internal/projection's TestTheProjectedCheckHoldsNoLookID holds the real one
-// to the same search.
 type projectedLookState struct {
 	st      *store.Store
 	records record.Store
@@ -129,11 +119,6 @@ func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.To
 	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
-// newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
-// pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
-// When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
-// When sent is true, the claim has registered, connected and readied so the task has been sent
-// onto its fake connection (DeliveredAt non-zero, still pending until a turn ends).
 func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	t.Helper()
 	h := newHarness(t)
@@ -237,7 +222,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		return f
 	}
 
-	// Register, connect and ready so the pending look task is sent over the fake connection.
 	conn := fake.NewConn()
 	h.conns.Register(token, conn)
 	if err := machine.Handle(ctx, supervise.StreamHello{Claim: token, Generation: machine.Claim().Generation}); err != nil {
@@ -270,7 +254,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	return f
 }
 
-// assertBodyHidesLookID fails if rec's response body carries the fixture's secret look id.
 func assertBodyHidesLookID(t *testing.T, label string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	body := rec.Body.String()
@@ -280,12 +263,8 @@ func assertBodyHidesLookID(t *testing.T, label string, rec *httptest.ResponseRec
 }
 
 type lookIDRouteEntry struct {
-	// notRead states why this route is not a read of check/claim state (empty when searched).
 	notRead string
-	// search calls a searched route over a fixture whose claim holds the look's task, after that
-	// task is sent and, where the row says so, before it, and on the refusals the row names. It
-	// fails the row on any response body that holds hiddenLookID.
-	search func(t *testing.T)
+	search  func(t *testing.T)
 }
 
 // TestEveryRouteIsSearchedForTheLookID holds the R3 surface inventory: every route NewServer
@@ -300,8 +279,6 @@ type lookIDRouteEntry struct {
 func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 	patterns := registeredPatterns(t)
 
-	// Shared read-only fixtures (unsent and sent) keep non-mutating route checks fast while
-	// mutating routes build fresh fixtures so no route's side effects taint another.
 	readOnlyUnsent := newLookIDFixture(t, false)
 	readOnlySent := newLookIDFixture(t, true)
 
@@ -320,7 +297,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 	}
 
 	classified := map[string]lookIDRouteEntry{
-		// --- Searched read & answer-bearing surfaces ---
 		"GET /legion/v1/state": {
 			search: func(t *testing.T) {
 				for _, target := range []string{"/legion/v1/state", "/legion/v1/state?view=observed", "/legion/v1/state?view=unknown"} {
@@ -353,7 +329,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 					}
 					return rec
 				})
-				// Refusal answer for an unknown issue.
 				assertBodyHidesLookID(t, "unknown issue refusal", readOnlySent.h.operator(http.MethodGet, "/legion/v1/issues/LEGION-999/record", nil))
 			},
 		},
@@ -384,7 +359,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 					t.Fatalf("claims/owed = %d, want 200: %s", rec.Code, rec.Body)
 				}
 				assertBodyHidesLookID(t, "after send 200", rec)
-				// Refusal with wrong secret (before and after send).
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{
 						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret",
@@ -410,15 +384,11 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/claims/wait": {
 			search: func(t *testing.T) {
-				// A declaration answers the wait on the claim's stored run with the id of the delivery
-				// whose work it took (WaitView.TakenDelivery), here the look task's, or its refusal:
-				// either is searched, on a fixture of its own, since a declaration writes the run.
 				wakeAt := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 				fresh := newLookIDFixture(t, true)
 				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
 					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitingOn: "the look's result", WakeAt: wakeAt,
 				}, nil))
-				// Refusal with wrong secret (before and after send).
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
 						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitingOn: "the look's result", WakeAt: wakeAt,
@@ -428,13 +398,10 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/claims/wait-news": {
 			search: func(t *testing.T) {
-				// The news report applies its fact for the claim's session and answers whether it
-				// ended the wait it names, on a fixture of its own, since an ended wait is written.
 				fresh := newLookIDFixture(t, true)
 				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
 					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitID: "no-such-wait",
 				}, nil))
-				// Refusal with wrong secret (before and after send).
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
 						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitID: "no-such-wait",
@@ -448,8 +415,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				grant := liveClaim{h: f.h, token: f.token, session: f.session, secret: f.secret, tree: hiddenCheckRoot, issue: hiddenCheckChild}.grant(t)
 				opened := f.openedAt
 				wrongOpened := opened.Add(-time.Hour)
-				// Each row is a refusal. The missing verdict gives the current look's id, so it is
-				// refused after the route takes that id as the current look's.
 				for _, tc := range []struct {
 					name   string
 					body   HandoffCompleteRequest
@@ -469,7 +434,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 					assertBodyHidesLookID(t, tc.name, rec)
 					refused(t, rec, tc.status, tc.code)
 				}
-				// Before send (invalid grant refusal).
 				assertBodyHidesLookID(t, "before send refusal", readOnlyUnsent.h.request(http.MethodPost, "/legion/v1/handoff/complete",
 					HandoffCompleteRequest{GrantID: "no-such-grant", Verdict: "pass", Summary: "done"}, nil))
 			},
@@ -501,7 +465,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims": {
 			search: func(t *testing.T) {
-				// Refusal when spawning an already-existing claim carrying a pending look task.
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
 						Tree: hiddenCheckRoot, Issue: hiddenCheckChild, Role: claim.RoleTester, Prompt: "prompt",
@@ -511,7 +474,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/deliver": {
 			search: func(t *testing.T) {
-				// Refused behind the pending look task (409) before and after send.
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/deliver", DeliverRequest{Task: "another task"})
 				})
@@ -538,10 +500,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 						stage = "after send"
 					}
 					f := newLookIDFixture(t, sent)
-					// Refusal while not suspended.
 					assertBodyHidesLookID(t, stage+" refusal", f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/resume", nil))
 					if sent {
-						// Suspend first, then resume to inspect the OperatorClaim body.
 						if suspended := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil); suspended.Code != http.StatusOK && suspended.Code != http.StatusAccepted {
 							t.Fatalf("suspend (%s) = %d, want 200 or 202: %s", stage, suspended.Code, suspended.Body)
 						}
@@ -569,7 +529,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/retry": {
 			search: func(t *testing.T) {
-				// Refusal on launching/ready claim carrying a pending look task.
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/retry", RetryRequest{})
 				})
@@ -590,7 +549,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 		"POST /legion/v1/operator/claims/{token}/forget-session": {
 			search: func(t *testing.T) {
-				// Refusal on live claim, and 200 OperatorClaim on suspended claim carrying pending look task.
 				assertBodyHidesLookID(t, "before send refusal", readOnlyUnsent.h.operator(http.MethodPost,
 					"/legion/v1/operator/claims/"+string(readOnlyUnsent.token)+"/forget-session", ForgetSessionRequest{Session: readOnlyUnsent.session}))
 				f := newLookIDFixture(t, true)
@@ -684,7 +642,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 			},
 		},
 
-		// --- Non-read routes (each explicitly classified with its reason) ---
 		"POST /legion/v1/claims/register":              {notRead: "registers a launching process and returns only its claim's token, tree, issue, role and generation, its session secret, the task agents its role's prompts dispatch and the session it replaces"},
 		"POST /legion/v1/claims/ready":                 {notRead: "marks a claim ready for prompts and answers 204 with no body"},
 		"POST /legion/v1/claims/ready-for-update":      {notRead: "signals a pod-update readiness ack and answers 204 with no body"},
@@ -722,7 +679,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
-				// Refusal on a non-root workflow claim carrying a pending look task.
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/close", nil)
 				})
@@ -739,8 +695,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 			notRead: "operator P0 bound clear; returns only the bound",
 		},
 
-		// The confirmation of the release of an issue pod that no path can read, and the reads of an
-		// issue's records: each answers that issue's records alone.
 		"POST /legion/v1/issues/pod-release-confirmation":          {notRead: "records a person's confirmation of an issue pod's release and returns only that issue's pod release records, which read no claim or check"},
 		"GET /legion/v1/issues/pod-release-records":                {notRead: "returns only an issue's pod release records, which read no claim or check"},
 		"POST /legion/v1/operator/issues/pod-release-confirmation": {notRead: "operator confirmation of an issue pod's release; returns only the issue's pod release records"},
@@ -776,8 +730,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		}
 	}
 
-	// Guard: the state route serves the fixture's check, open at look 1, so the state rows above
-	// searched a body that holds the check; that body holds no look id either.
 	var stateBody State
 	rec := readOnlySent.h.operator(http.MethodGet, "/legion/v1/state", nil)
 	assertBodyHidesLookID(t, "state", rec)

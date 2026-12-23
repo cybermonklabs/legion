@@ -36,9 +36,7 @@ const (
 // Log is one dialler's count of its failures since its start or its last connection. The zero
 // Log has counted none.
 type Log struct {
-	failures int
-	// since is when the first of the failures was counted, logged the time of the last line
-	// asked for, and text the last failure's text as textOf reads it.
+	failures      int
 	since, logged time.Time
 	text          string
 }
@@ -71,9 +69,6 @@ func (l *Log) Failures() int { return l.failures }
 // Since is when the first of those failures was counted.
 func (l *Log) Since() time.Time { return l.since }
 
-// textOf removes the local socket address from an OpError. A DNS timeout may instead contain its
-// resolver socket's address inside DNSError.Err as text; there only its ephemeral port is removed,
-// so a change in local address, DNS server or cause is still a change in the failure.
 func textOf(err error) string {
 	text := fmt.Sprint(err)
 	var op *net.OpError

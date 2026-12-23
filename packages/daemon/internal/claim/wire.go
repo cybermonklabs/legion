@@ -31,22 +31,14 @@ type RegisterRequest struct {
 // that registers with the controller capability holds no claim and gets
 // api.ControllerRegisterResponse instead.
 type RegisterResponse struct {
-	ClaimToken Token  `json:"claimToken"`
-	Tree       string `json:"tree"`
-	Issue      string `json:"issue"`
-	Role       Role   `json:"role"`
-	Generation uint64 `json:"generation"`
-	Secret     string `json:"secret"`
-	// PromptAgents is the sorted names of every task agent the role's prompts dispatch; never
-	// null on the wire, so a role whose prompts name none answers an empty list.
+	ClaimToken   Token    `json:"claimToken"`
+	Tree         string   `json:"tree"`
+	Issue        string   `json:"issue"`
+	Role         Role     `json:"role"`
+	Generation   uint64   `json:"generation"`
+	Secret       string   `json:"secret"`
 	PromptAgents []string `json:"promptAgents"`
-	// Replaces is the session this registration's session replaces: the session the claim
-	// abandoned when it last forgot one, where that is not the session registering now, no
-	// operator's release has freed it, and it was not another agent's than the one the claim
-	// records now. The session names it as `previous_session_id` in its Envoy role claim, so the
-	// Envoy listener hands it the unread messages of the session it replaces. Absent when the claim
-	// replaces none.
-	Replaces string `json:"replaces,omitempty"`
+	Replaces     string   `json:"replaces,omitempty"`
 }
 
 // ReadyRequest says the agent has finished booting and can be prompted. It is a separate call
@@ -154,9 +146,6 @@ type BootCaller struct {
 func (AgentCaller) isTurnOutcomeCaller() {}
 func (BootCaller) isTurnOutcomeCaller()  {}
 
-// named is whether a body named this identity at all. Any one of the agent's three fields counts:
-// a body that named two of them meant this identity and gave it incompletely, which the route
-// answers by naming the field it left out rather than by reading it as the other caller.
 func (c AgentCaller) named() bool {
 	return c.ClaimToken != "" || c.SessionID != "" || c.Secret != ""
 }
@@ -451,12 +440,6 @@ func HeldNamesCapRefusal(max int) Refusal {
 		"this claim holds the most session names one claim may (%d), so it registers no new session: a session it records still resumes, but a new one waits until an operator frees the names of its other sessions (`legion claims release-names`, which the daemon's log names)", max)}
 }
 
-// staleContract renders the opening sentence a stale-caller refusal shares: got is the contract
-// the plugin declared, 0 when it declared none; want is the daemon's own (api.DaemonAPIVersion,
-// which this package cannot import, so the caller names it). remedy is the clause that tells the
-// caller what happens next — StalePluginContract's relaunch, StaleControllerContract's restart
-// instruction. The sentence is a contract item — quoted in pi-legion's changelog and its docs —
-// and may not be reworded here alone.
 func staleContract(got, want int, remedy string) Refusal {
 	if got == 0 {
 		return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(

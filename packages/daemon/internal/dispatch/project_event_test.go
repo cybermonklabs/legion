@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// requireOneLogRead holds the read to one GET of the global log, at the requested id minus one,
-// with limit=1, no other query and no body.
 func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	t.Helper()
 	want := feedRequest{method: http.MethodGet, path: "/api/v1/events/log", query: fmt.Sprintf("after=%d&limit=1", id-1)}

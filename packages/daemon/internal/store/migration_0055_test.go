@@ -42,10 +42,8 @@ func TestTheGatesReviewMarksArriveWith0055(t *testing.T) {
 	}
 	for _, accepted := range []string{
 		`update design_gates set approved_seq = 12, approved_at = now() where issue = 'LEGION-208'`,
-		// The older daemon's write of a changes request: approved_version alone.
 		`update design_gates set approved_version = null where issue = 'LEGION-208'`,
 		`update design_gates set told_changes_version = 4, told_changes_reason = 'name the rollback path', told_changes_seq = 13, told_changes_at = now() where issue = 'LEGION-208'`,
-		// The older daemon's write of an approval, which knows nothing of the told record.
 		`update design_gates set approved_version = 4 where issue = 'LEGION-208'`,
 	} {
 		if _, err := store.Pool().Exec(ctx, accepted); err != nil {

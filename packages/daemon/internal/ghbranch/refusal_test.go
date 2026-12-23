@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// answering is a scripted answer of the fake (github.answer): the request of method at path is
-// answered status with body, and every other request as the fake answers it.
 func answering(method, path string, status int, body string) func(*http.Request) (int, string, bool) {
 	return func(r *http.Request) (int, string, bool) {
 		if r.Method != method || r.URL.Path != path {
@@ -25,7 +23,6 @@ func answering(method, path string, status int, body string) func(*http.Request)
 	}
 }
 
-// The fake's routes the scripted answers name.
 const (
 	repositoryPath = "/repos/acme/widgets"
 	refsPath       = "/repos/acme/widgets/git/refs"
@@ -33,11 +30,8 @@ const (
 	graphQLPath    = "/graphql"
 )
 
-// write is one call of Create or Reset against g: Create of legion/WIDGETS-12 at main, or Reset of
-// legion/ACME-1 from base to the head of main's fallback, from the merged head, each under rules.
 type write func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error
 
-// creating and resetting are the two writes a case makes.
 var (
 	creating write = func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error {
 		t.Helper()
@@ -103,8 +97,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		{name: "a create at a base ref with no commit", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created,
 			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit,
 			prefix: "read refs/heads/main of acme/widgets: "},
-		// The repository is one GitHub shows, naming its default branch as every such repository
-		// does: Reset reads it before it names the base missing, so a hidden repository is not-found.
 		{name: "a move with neither its base nor its fallback", write: resetting, g: &github{refs: map[string]string{resetBranch: mergedCommit}, defaultBranch: "main"}, want: RefusedNoBase,
 			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a move whose base ref names no commit", write: resetting, g: &github{refs: atMerge(),
@@ -116,9 +108,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		{name: "a move whose repository GitHub does not show", write: resetting, g: &github{refs: atMerge(),
 			answer: answering(http.MethodGet, repositoryPath, http.StatusNotFound, `{"message":"Not Found","status":"404"}`)}, want: RefusedNotFound,
 			prefix: "read the node id of acme/widgets: "},
-		// A token that cannot see the repository is answered 404 for every read under it, which
-		// is GitHub hiding the repository, not a branch it lacks: not-found, as a create names it,
-		// never no-base, which would send the architect after a base nobody deleted.
 		{name: "a move by a token that cannot see the repository", write: resetting, g: &github{refs: atMerge(),
 			answer: func(r *http.Request) (int, string, bool) {
 				if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, repositoryPath) {

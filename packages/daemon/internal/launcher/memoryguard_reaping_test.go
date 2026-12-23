@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The pids the reaping cases add to controllerTree: direct children of the shim that the shim
-// adopted, each younger than Oh My Pi (the fake /proc's start time is the pid's).
 const (
 	ctlAdopted = 1600 + iota
 	ctlAdoptedHelper

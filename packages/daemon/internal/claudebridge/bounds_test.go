@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// longSpan is the span these tests give programbound beside a deadline an hour away: longer than
-// that hour, so the deadline less the margin comes first and is what each bound read here takes.
 const longSpan = 2 * time.Hour
 
 // Each stop bound of the bridge is registered: under a deadline, a wait takes what is left of it
@@ -72,8 +70,6 @@ func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 	inputAt := clock.AwaitArmed(t, "the input-ending grace", 1)[0]
 	inputGrace := inputAt.Sub(clock.Now())
 
-	// Resetting the deadline leaves the already armed input wait intact, but the kill wait
-	// that starts afterward must take the product grace rather than that earlier hour.
 	programbound.SetDeadline(time.Time{}, 0)
 	clock.Set(inputAt)
 	killAt := clock.AwaitArmed(t, "the SIGTERM-to-kill grace", 1)[0]
@@ -120,8 +116,6 @@ func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 		t.Fatalf("the initial kill wait is %s, want the product's %s with no deadline", killGrace, Grace)
 	}
 
-	// The kill timer proves end has entered with no deadline. The later input timer must
-	// take the newly set deadline, not the product grace that end saw on entry.
 	deadline := time.Now().Add(time.Hour)
 	programbound.SetDeadline(deadline, longSpan)
 	most := time.Until(deadline) - programbound.Margin
@@ -147,7 +141,6 @@ func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 	}
 }
 
-// startBridgeGraceChild starts a real child that ignores SIGTERM, ready before either grace fires.
 func startBridgeGraceChild(t *testing.T) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
 	child := exec.Command("/bin/sh", "-c", "trap '' TERM\nprintf 'ready\\n'\nexec sleep 86400\n")

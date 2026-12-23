@@ -32,7 +32,6 @@ go_test(
         "runes_test.go",
         "unicode_test.go",
     ],
-    # TestUnicodeTablesCurrent reads the Lean module of Go's tables.
     data = ["//packages/daemon/internal/core/lean:Cores/Close/UnicodeTables.lean"] + glob(["testdata/**"]),
     embed = [":leancopy"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],

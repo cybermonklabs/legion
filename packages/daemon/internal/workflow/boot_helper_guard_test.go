@@ -26,9 +26,8 @@ import (
 func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		write func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
-		// refuses is the run the pass must refuse to open, "" for a control.
+		name    string
+		write   func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
 		refuses string
 	}{
 		{name: "a fact that moves the issue into a step and counts no start", refuses: "LEGION-208 default step 3", write: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -58,7 +57,6 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 			engine := stepEngine(nil)
-			// The scenario's boot, before its first fact, opens the implementer's run.
 			bootBefore(t, pool, engine)
 			factLeft(t, pool)
 			tc.write(t, pool, engine)
@@ -73,10 +71,6 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 	}
 }
 
-// seedsPlanIn writes a later version of the root's plan at generation 1 in tx beside the task of
-// today's line it stands on (seedAt): task a of steps words, running at its first step and needing
-// that task, so a is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks): a plan of two such tasks is held, and the boot opens no run of it.
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -93,15 +87,11 @@ func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	}
 }
 
-// testingRoot is stepRoot's LEGION-208 standing in testing.
 func testingRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 }
 
-// moveToTestingUncounted is a write of a fact that moves the root's task into testing through the
-// store, and its copy through the one writer (putStanding), and counts no start of it: the gap the
-// pass's check is for.
 func moveToTestingUncounted(engine *Engine) func(ctx context.Context, tx pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")

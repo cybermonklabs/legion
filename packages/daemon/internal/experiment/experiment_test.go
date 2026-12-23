@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoArms is the experiment the mode cases below draw over: two arms of equal weight, the first of
-// them the arm `on` names.
 func twoArms(mode config.ExperimentMode) config.Experiment {
 	return config.Experiment{
 		Name:      "memory",
@@ -130,8 +128,6 @@ func TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn(t *testing.T) {
 		}
 	}
 
-	// A source that answers at its own bound belongs to no arm, and is refused rather than
-	// rounded into the last one.
 	beyond := &seededSource{answers: []uint64{10}}
 	if got, err := Draw(experiment, "", beyond.draw); err == nil || got != "" {
 		t.Fatalf("a source answering 10 below the bound 10 drew %q, %v; want no variant and an error", got, err)
@@ -185,7 +181,6 @@ func TestTheWeightsDecideTheSharesOfManyDraws(t *testing.T) {
 	})
 }
 
-// drawMany draws experiment for units units over the daemon's own source and counts the arms.
 func drawMany(t *testing.T, experiment config.Experiment, units int) map[string]int {
 	t.Helper()
 	drawn := map[string]int{}
@@ -334,8 +329,6 @@ func TestTheDefaultSourceReadsCryptoRandAndNotMathRand(t *testing.T) {
 	}
 }
 
-// seededSource stands in for the random source: it answers its values in their order, keeps every
-// bound it was asked under, counts the reads, and refuses them all once err is set.
 type seededSource struct {
 	answers []uint64
 	bounds  []uint64
@@ -357,8 +350,6 @@ func (s *seededSource) draw(bound uint64) (uint64, error) {
 	return answer, nil
 }
 
-// countingReader stands in for crypto/rand.Reader: it serves give for every byte asked of it,
-// counts the reads, and refuses them all once err is set.
 type countingReader struct {
 	give  byte
 	err   error
@@ -378,14 +369,11 @@ func (r *countingReader) Read(p []byte) (int, error) {
 
 var _ io.Reader = (*countingReader)(nil)
 
-// fakeRecords stands in for the records a draw reads and writes: it holds the issue records of
-// issues' keys, nil for every other key, and keeps every PutAssignments call in its order.
 type fakeRecords struct {
 	issues map[string]record.Issue
 	puts   []recordedPut
 }
 
-// recordedPut is one PutAssignments call fakeRecords was given: the key and the rows.
 type recordedPut struct {
 	issue string
 	rows  []record.Assignment

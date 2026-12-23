@@ -53,8 +53,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// replacement is what the rule writes for each NUL, each run of invalid bytes and each refused
-// JSON escape: U+FFFD, the replacement character.
 const replacement = "\uFFFD"
 
 // Text is s as the store takes it: each run of bytes that is not UTF-8 becomes U+FFFD, as
@@ -69,7 +67,6 @@ func Text(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, replacement), "\x00", replacement)
 }
 
-// storable reports whether Text keeps s as it is: s is valid UTF-8 and holds no NUL.
 func storable(s string) bool {
 	return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0
 }
@@ -120,16 +117,9 @@ func JSON(b []byte) []byte {
 	if enc.Encode(storableValue(v)) != nil {
 		return b
 	}
-	return out.Bytes()[:out.Len()-1] // Encode ends the value with a newline
+	return out.Bytes()[:out.Len()-1]
 }
 
-// storableValue is v, a value json.Decoder decoded with UseNumber, with Text applied to every
-// string and key; of two keys the rule makes one, the entry of the greater original key is kept
-// (originalKeys). It is a walk of its own rather than Strings because Strings stops at maxDepth,
-// and a decoded value costs it two levels for each array or object (the container and the
-// interface that holds it): a string nested deeper would be left as Go decoded it, its NUL encoded
-// as \u0000 again, and the server would refuse the whole value. A decoded value holds no pointer,
-// so no cycle, and Go's decoder bounds its nesting itself, so this walk needs no bound.
 func storableValue(v any) any {
 	switch v := v.(type) {
 	case string:
@@ -152,14 +142,8 @@ func storableValue(v any) any {
 	return v
 }
 
-// originalKeys is the one rule that decides a key collision, for both walks that apply Text to a
-// map's keys (storableValue and Strings): of two or more keys that the rule makes one, the entry
-// of the greatest original key is kept, so the result does not depend on a map's order. It maps
-// each key as the rule makes it to the original key of the entry kept under it so far.
 type originalKeys map[string]string
 
-// keeps reports whether the entry of original key original, whose key the rule makes key, is kept
-// over every entry put under key so far, and records it as the one kept when it is.
 func (o originalKeys) keeps(key, original string) bool {
 	if kept, found := o[key]; found && kept > original {
 		return false
@@ -179,10 +163,6 @@ func Changes(s string) bool {
 	return !storable(s) || refusedEscape(s)
 }
 
-// refusedEscape reports whether s holds a JSON escape that jsonb refuses: \u0000, a low surrogate
-// escape (\udc00 to \udfff) that no high one comes just before, or a high surrogate escape (\ud800
-// to \udbff) that no low one comes just after. An escape is read whole, so an escaped backslash
-// is one escape: `\\u0000` is a backslash, then the text u0000, and no NUL.
 func refusedEscape[T string | []byte](s T) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '\\' {
@@ -213,7 +193,6 @@ func refusedEscape[T string | []byte](s T) bool {
 	return false
 }
 
-// hex4 is the value of the four hex digits of s at i, and false when s holds no four there.
 func hex4[T string | []byte](s T, i int) (rune, bool) {
 	if i+4 > len(s) {
 		return 0, false
@@ -285,9 +264,6 @@ func FarSideErrorEnds(s string) string {
 	return text[:head] + "…" + text[tail:]
 }
 
-// logPartBytes bounds one part of the text LogWhole writes. A JSON handler writes a character of a
-// cleaned text in at most six bytes (a control character's \u00XX escape), so a part's line stays
-// under 192 KiB, below the 256 KiB Cloud Logging takes in one entry.
 const logPartBytes = 32 << 10
 
 // LogWhole writes to log the whole of text, a far side's error text, when FarSideError would cut

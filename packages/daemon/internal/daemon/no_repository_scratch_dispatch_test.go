@@ -23,12 +23,9 @@ import (
 func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("the real Dispatch, a project with no repository", func(t *testing.T) {
-		// testnats.URL empties the server of streams. The scratch fixture provisions
-		// ENVOY_NOTIFICATIONS before Dispatch starts.
 		natsURL := testnats.URL(t)
 		baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 		cfg := workflowConfig(t, natsURL)
-		// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
 		cfg.Project = "N" + randomSuffix(t)[:9]
 		cfg.Projects = map[string]config.Project{cfg.Project: {}}
 		cfg.PostgresDSN = blockersDatabase(t)
@@ -36,7 +33,6 @@ func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 		if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 			t.Fatalf("write the scratch Dispatch bearer: %v", err)
 		}
-		// Create the project without a default repository, so Dispatch resolves no repository for it.
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "No repository"}, nil)
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		o.workflowTokens = &workflowTokenRecorder{}
@@ -45,8 +41,6 @@ func TestADaemonBootsAndServesForAProjectWithNoRepository(t *testing.T) {
 	})
 }
 
-// servesWithNoRepository waits for d to answer /readyz 200 and requires its state to list no
-// repository: a project with no record names none.
 func servesWithNoRepository(t *testing.T, d *daemon) {
 	t.Helper()
 	if !testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 20*time.Millisecond, func() bool {

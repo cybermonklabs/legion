@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reportClock is a Config.Clock on which only a turn report's bound passes, and only once the row
-// releases it: every other timer of the bridge's, its stop's, never fires on it.
 type reportClock struct {
 	release chan struct{}
 }
@@ -45,7 +43,7 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 		}
 	}))
 	t.Cleanup(daemon.Close)
-	t.Cleanup(func() { close(hang) }) // runs before daemon.Close, which waits for the handler
+	t.Cleanup(func() { close(hang) })
 	tokenFile := filepath.Join(t.TempDir(), "boot-token")
 	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -61,8 +59,6 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	r.waitFor("the bridge to log the report given up at its bound: "+want, func() bool { return strings.Contains(r.log.String(), want) })
 }
 
-// reportingRig is a rig whose pane names a daemon: every turn the bridge ends is reported to the
-// stub, which answers as the daemon's route does.
 type reportingRig struct {
 	*rig
 	reports chan claim.TurnOutcomeRequest
@@ -115,7 +111,6 @@ func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig 
 	return r
 }
 
-// reported is the next turn the bridge reported, waited for under waitBound.
 func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	r.t.Helper()
 	select {
@@ -127,12 +122,6 @@ func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	}
 }
 
-// untilTurnEnds reads the bridge's frames up to and including the turn's end, and the
-// `prompt_result` behind it. A turn the daemon's prompt started ends with two frames, not one:
-// `agent_end`, which names no prompt, because a turn Claude Code started by itself when a
-// background task finished ends with one just like it, and then the `prompt_result` that says
-// whose turn it was. Every turn of these cases is a prompt's, so leaving the second frame unread
-// would hand it to the next read of the stream.
 func (r *rig) untilTurnEnds() {
 	r.t.Helper()
 	for r.next()["type"] != "agent_end" {
@@ -197,7 +186,6 @@ func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
 	r.prompt("p1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
-	// The bridge logs this line only when it makes no reporter.
 	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
 }
 
@@ -217,10 +205,6 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 		t.Fatalf("the turn Claude Code's own turn cap ended was reported %+v, want it clean", report)
 	}
 
-	// The second turn's step is refused with a delivery already queued behind it, so the bridge
-	// sends that delivery as the next step of the same turn and the turn ends on a step that ran.
-	// The order is the test's to fix, not a race to be hoped for: the delivery goes in first, the
-	// bridge's own log says it is queued, and only then is the refusal let go.
 	inbox := r.dialInbox()
 	r.prompt("p2", "fail-when go")
 	r.expect("agent_start", nil)

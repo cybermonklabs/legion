@@ -56,8 +56,6 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failure below ends the test inside the transaction; the rollback gives the connection back
-	// before the store's own cleanup closes the pool. The release absorbs a second rollback.
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	before := phaseWorkScans(t, ctx, tx)
 	if _, err := tx.Exec(ctx, migrationNamed(t, "20261211130303_phase_work_revision.up.sql")); err != nil {
@@ -114,13 +112,8 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	}
 }
 
-// phaseWorkScanCount is the sequential scans of one table and the rows they read.
 type phaseWorkScanCount struct{ scans, read int64 }
 
-// phaseWorkScans is the sequential scans of claims and of pending_task_deliveries that tx's
-// session counted so far and has not yet flushed, with the rows they read
-// (pg_stat_xact_user_tables). A session flushes its counts only between transactions, so the
-// difference of two readings in one transaction is what ran between them.
 func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]phaseWorkScanCount {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select relname::text, seq_scan, seq_tup_read from pg_stat_xact_user_tables
@@ -143,13 +136,8 @@ func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]pha
 	return counts
 }
 
-// phaseWorkShapesEnv, set to 1, runs TestPhaseWorkRevisionTimeAtProductionClaimShapes, which
-// writes gigabytes of claims: a build Job sets it (scripts/e2e/daemon-go-job.sh --env), and no CI
-// run does.
 const phaseWorkShapesEnv = "LEGION_PHASE_WORK_REVISION_SHAPES"
 
-// phaseWorkInlineChecks is the migration as #8908 merged it, each check inline in its column's
-// ADD COLUMN: the control, which PostgreSQL validates by reading every row of each table.
 const phaseWorkInlineChecks = `alter table claims
   add column work_revision bigint not null default 0 check (work_revision >= 0),
   add column work_revision_op text not null default '',
@@ -157,8 +145,6 @@ const phaseWorkInlineChecks = `alter table claims
 alter table pending_task_deliveries
   add column phase_assignment_revision bigint not null default 0 check (phase_assignment_revision >= 0);`
 
-// phaseWorkShape is one daemon database's claims heap: its pages, its live claims, and where the
-// figures come from.
 type phaseWorkShape struct {
 	Name   string `json:"name"`
 	Pages  int64  `json:"target_pages"`
@@ -166,9 +152,6 @@ type phaseWorkShape struct {
 	Source string `json:"source"`
 }
 
-// phaseWorkShapeResult is what the timing test measured on one shape: the heap it built, each
-// rolled-back run of the control and of the migration's own text, and the migration as the daemon
-// applies it.
 type phaseWorkShapeResult struct {
 	Shape          phaseWorkShape `json:"shape"`
 	HeapBytes      int64          `json:"heap_bytes"`
@@ -219,8 +202,6 @@ func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
 	}
 }
 
-// timePhaseWorkRevisionAt builds shape in a database of its own and times the migration on it
-// (TestPhaseWorkRevisionTimeAtProductionClaimShapes).
 func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) phaseWorkShapeResult {
 	t.Helper()
 	ctx := context.Background()
@@ -229,8 +210,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 	total := shape.Pages * 3
 	for _, statement := range []string{
 		`alter table claims alter column session_file set storage plain`,
-		// Row n is live where n*live/total steps up, so the live rows spread evenly to the heap's last
-		// page and VACUUM truncates none of it.
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n,
@@ -259,8 +238,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 		Scan(&result.HeapBytes, &result.HeapPages, &result.LiveRows, &result.Server); err != nil {
 		t.Fatal(err)
 	}
-	// The shape is what the times are about: a heap that missed the production page count, or the
-	// live rows, would time some other table.
 	if result.LiveRows != shape.Live || result.HeapPages < shape.Pages*99/100 || result.HeapPages > shape.Pages*101/100 {
 		t.Fatalf("%s's claims came out at %d pages and %d live rows, want %d pages (within 1%%) and %d live rows",
 			shape.Name, result.HeapPages, result.LiveRows, shape.Pages, shape.Live)
@@ -306,8 +283,6 @@ func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) ph
 	return result
 }
 
-// timePhaseWorkArm runs sql in a transaction it then rolls back, and answers the milliseconds sql
-// took. Each table must have been scanned scans times, each scan reading its live rows.
 func timePhaseWorkArm(t *testing.T, ctx context.Context, st *Store, name, sql string, scans, live int64) float64 {
 	t.Helper()
 	tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})

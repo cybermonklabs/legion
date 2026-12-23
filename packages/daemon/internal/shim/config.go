@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The readers below are the command's refusals, each one naming the flag and the path or value at
-// fault, and each run before the shim dials or spawns anything (worker-shim.ts:630-676). A pane
-// has nothing to show but that one line.
-
 // ParseAddress reads --connect: the daemon's worker stream as `unix:///<absolute path>` or
 // `tcp://<host>:<port>`, the two families the listener accepts. It returns the network and
 // address net.Dial takes. A unix address is read as the listener reads it (stream's parseAddr),

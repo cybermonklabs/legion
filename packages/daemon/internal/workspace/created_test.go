@@ -53,8 +53,6 @@ func TestAJJSwappedForALinkAfterItsOpenReachesNoOtherDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// workspace is a workspace with a real .jj and another directory, elsewhere; swap moves the
-	// real .jj aside and puts a link to elsewhere at .jj.
 	workspace := func(t *testing.T) (dir, elsewhere string, swap func()) {
 		t.Helper()
 		dir, elsewhere = t.TempDir(), t.TempDir()

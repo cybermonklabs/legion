@@ -60,10 +60,10 @@ type Target struct {
 	Command             []string
 	Sent                *leakguard.GhSent
 	WritesNothing       bool
-	PrivateNames        bool           // This write to Legion needs the separate private-name rules file.
-	PrivateNamesGraphQL bool           // A GraphQL write whose repository may need a node lookup.
-	FileArguments       []FileArgument // For a protected write, the operands to replace with scanned copies.
-	RewrittenArgs       []string       // Non-nil only when an endpoint was expanded.
+	PrivateNames        bool
+	PrivateNamesGraphQL bool
+	FileArguments       []FileArgument
+	RewrittenArgs       []string
 	PrintsOnly          bool
 }
 
@@ -79,31 +79,10 @@ type FileArgument struct {
 	Path  string
 }
 
-// printsOnly is TargetOf's target of a command gh only prints for — `gh --version` and `gh -h`,
-// each the whole argv (TargetOf refuses any other -h before the leaf's name), `gh` with no
-// command, a group with no leaf, a leaf whose help is asked for, by `--help` or by a `-h` no
-// option of the leaf takes, and `gh help`, with a command or without — which names no owner and
-// sends nothing beside its argv. command is the leaf's path, as gh's own help names it, for a
-// call asking for that leaf's help, and nil for every other: a caller that refuses a command by
-// its name, or logs the command a call names, reads a leaf's help call as that leaf's
-// (Target.Command), and a caller that changes a leaf's arguments tells the help call apart by
-// its PrintsOnly, which only this target sets. Its Sent is the zero GhSent, so a caller's guard
-// opens no file its options name: `gh pr comment 1 --body-file <path> --help` prints the leaf's
-// help and reads no <path>, and a guard that read the leaf's options with tables of its own would
-// refuse the call where no file is at <path>.
 func printsOnly(command []string) Target {
 	return Target{Command: command, Sent: &leakguard.GhSent{}, PrintsOnly: true}
 }
 
-// sentFileOptions are the options of gh 2.98.0, by long name, whose value names a file gh
-// sends to GitHub as content, each with the use its value of `-` makes of standard input
-// (leakguard.StdinUse): the request body for `gh api`'s --input, the value of a field for
-// --field, whose file is the `@<path>` half of a `<name>=@<path>` value, and text GitHub stores as
-// it stands for the rest. They are the options leakguard's own tables read (its readGhArgv),
-// read here by their long names because the leaf's own help has already said which option each
-// argument is: a `-F` is --body-file in `gh pr create`, --notes-file in `gh release create` and
-// --field in `gh api` and `gh workflow run`, and a short cluster (`-dF <path>`) and an attached
-// value (`-F=<path>`) are read as pflag reads them.
 var sentFileOptions = map[string]leakguard.StdinUse{
 	"body-file":  leakguard.StdinText,
 	"notes-file": leakguard.StdinText,
@@ -112,34 +91,6 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 	"field":      leakguard.StdinField,
 }
 
-// sentFiles is what the parsed command would send to GitHub beside its argv (leakguard.GhSent),
-// for the leak guard to read as one answer (leakguard.GhRequest.Sent): the files it sends as
-// content, each named once and each named by the option it came from, whose text the guard
-// reads; the use the command makes of standard input; and whether it sends that input as content
-// at all. command is the leaf's path. What each option's value names is leakguard.GhSent's rule,
-// the one the guard's own reader of a bare argv keeps to, so the two readers name what one
-// option's value sends the same way. Finding the values is this parse's reading by the leaf's
-// help, which reads calls the guard's own reader cannot, such as `gh pr create -dF <path>`
-// (`--draft --body-file <path>`), and the guard takes this answer in place of its own reading.
-// The answer is never nil, so a command that sends nothing is a command the guard reads nothing
-// of, rather than one it reads the argv of again with tables of its own. A file a field names
-// (`-F <name>=@<path>` in `gh api`) carries the field's name (leakguard.GhFile.Field), which is
-// what tells the guard that the file of a `gh api graphql` call's `query` field is a GraphQL
-// query.
-//
-// A value of `-`, and an `@-`, is standard input, which is no file to open, and which the guard
-// reads as leakguard.GhRequest.Sent says. What is answered for it instead is that it is sent and
-// the use the option that named it makes of it (sentFileOptions), since that says what the
-// input is: `gh api --input -` makes it the request body, a `--field <name>=@-` the value of
-// a field, and each other option text GitHub stores as it stands. `gh workflow run --json`, where
-// its last value is true (ghArgs.booleans), names it too (leakguard.GhSent.UsesStdin): gh reads
-// the run's inputs from it as one JSON object (cmd/legion's testdata/gh-help/workflow_run.txt),
-// and GitHub keeps each input apart, so it is a JSON request body, read one string at a time.
-// Only the command path says so, since `--json` takes the names of fields to print in every other
-// gh command. (leakguard.GhSent.UsesStdin says what two options naming it with different uses
-// answer.) The options are read in the order their names sort, since a parse holds each option's
-// values together and not the argv's order across options, and a report that named two files
-// must name them the same way twice.
 func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
 	sent := &leakguard.GhSent{}
 	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
@@ -147,7 +98,6 @@ func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.Gh
 		for _, value := range parsed.values[name] {
 			path, field := sentFileValue(value, use)
 			if privateNames && path != "" && path != "-" {
-				// One file can be sent as both a literal field and a JSON request body.
 				file := leakguard.GhFile{Option: option, Path: path, Field: field}
 				if !slices.Contains(sent.Files, file) {
 					sent.Files = append(sent.Files, file)
@@ -261,15 +211,11 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if name := CallerToken(env); name != "" {
 		return Target{}, fmt.Errorf("%s is set, and gh sends it in place of the token of the owner the command targets, so it sends no token; unset %s", name, name)
 	}
-	// `--version` and `-h` are gh's two print-only words that stand alone: `gh --version` prints
-	// gh's version, and `gh -h` alone names no command and prints gh's help.
 	if len(argv) == 1 && (argv[0] == "--version" || argv[0] == "-h") {
 		return printsOnly(nil), nil
 	}
 	walk := ghWalk{help: help}
 	var rest []string
-	// cmd is the leaf the arguments run; runs is the group the walk read last where that group runs
-	// by itself (ghCommand.runs), which is the leaf unless the next word names a subcommand it lists.
 	var cmd, runs *ghCommand
 	for i := 0; i < len(argv) && cmd == nil; i++ {
 		arg := argv[i]
@@ -287,12 +233,8 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			i++
 		case strings.HasPrefix(arg, "--repo=") || (strings.HasPrefix(arg, "-R") && len(arg) > 2) ||
 			arg == "--help" || strings.HasPrefix(arg, "--help="):
-			// The leaf reads these as its own, in order with the rest of its arguments.
 			rest = append(rest, arg)
 		case runs != nil && !runs.listed[arg]:
-			// The word after a group that runs by itself names no subcommand it lists: it is an
-			// option of the group's own or its argument, read with the rest as the leaf's, unless
-			// gh, passing over options as cobra does, still finds a subcommand after it.
 			if runs.findsSubcommand(argv[i:]) {
 				return Target{}, cannotPlace("an option given before the subcommand's name", "is refused: gh runs the subcommand a later word names, and only -R/--repo and --help may come before it", false)
 			}
@@ -301,27 +243,10 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		case strings.HasPrefix(arg, "-"):
 			switch {
 			case len(walk.path) == 0 && arg == "--version":
-				// gh reads a word after it as a command, an alias's or an extension's among them.
 				return Target{}, cannotPlace(`"--version"`, "comes before the command's name, and only -R/--repo and --help may (gh's version is `gh --version` alone)", false)
 			case arg == "-h":
-				// cobra v1.10.2, the one gh 2.98.0 pins (command.go), finds the command before it
-				// adds a help flag (InitDefaultHelpFlag runs in execute, after Find, and adds none
-				// to gh, whose root defines --help itself, a persistent boolean with no -h), and
-				// neither gh's root nor any of its groups defines a -h. Find strips each command's
-				// options on the way with stripFlags, which reads a two-letter option the command
-				// does not define as a boolean (shortHasNoOptDefVal) as one whose value is the next
-				// word, but only when two or more words follow it
-				// (`if len(args) <= 1 { break Loop }`). So with two or more words after it, gh
-				// takes the first as the -h's value and runs the command the later words name,
-				// whose own -h, where it has one (--hostname, --host, --homepage), reads a later
-				// -h: `gh -h status config set -h github.com editor x` runs `gh config set`. With
-				// one word after it, stripFlags stops there, Find goes no deeper, and pflag answers
-				// the undefined -h with the help of the command found so far. Either way the walk
-				// refuses it, since gh's contract (docs/deployment.md) admits only -R/--repo and
-				// --help before the command; --help, a boolean, takes no word.
 				return Target{}, cannotPlace(`"-h"`, "comes before the command's name, and only -R/--repo and --help may (gh can take the word after such a -h as its value and run another command; ask for help with --help)", false)
 			}
-			// Any other option is a value a person typed, named by its place (Shown).
 			return Target{}, cannotPlace(Shown(arg, "an option given before the command's name"), "is refused: only -R/--repo and --help may come there", false)
 		default:
 			if err := walk.check(arg); err != nil {
@@ -343,11 +268,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		}
 	}
 	if cmd == nil {
-		// A group that runs by itself, with no word after it but -R/--repo and --help, runs.
 		cmd = runs
 	}
 	if cmd == nil {
-		// No leaf: `gh`, or a group alone, which prints its help.
 		return printsOnly(nil), nil
 	}
 	parsed, err := cmd.parse(rest)
@@ -355,12 +278,8 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		return Target{}, err
 	}
 	if parsed.help {
-		// No read grammar names --help or -h (readLeaves, apiReadOptions), so a help call is no
-		// call that writes nothing (writesNothing): it sends nothing, and a caller's guard that
-		// reads it reads its argv alone.
 		return printsOnly(cmd.path), nil
 	}
-	// A refused command only prints under --help, as any command does.
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
@@ -413,7 +332,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	if privateNames || graphQL {
 		sent.AttachedText = parsed.attachedText
-		// File options can only occur after the command name, in the contiguous tail of rest.
 		for i := range parsed.files {
 			parsed.files[i].Index += len(argv) - len(rest)
 		}
@@ -432,13 +350,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}, nil
 }
 
-// cannotPlace is TargetOf's refusal of an argument it cannot place: name, what it is, and why,
-// and how to name the repository instead, which for gh api is its endpoint (it has no -R). name is
-// never a person's value as written: its callers pass Shown's words for one (an argument by its
-// position, a selector by its kind, any other value by its place), or a name gh's own help gave
-// (an option the leaf lists, its command path). A value a person gives where no place is (`gh
-// secret set NAME <secret>` without --body, a header given without -H) is the likeliest
-// credential on the line, and gh itself, refusing it, prints none of it.
 func cannotPlace(name, why string, api bool) error {
 	advice := "pass -R <owner>/<repo>"
 	if api {
@@ -447,8 +358,6 @@ func cannotPlace(name, why string, api bool) error {
 	return fmt.Errorf("cannot tell which repository the command targets: %s %s, so it sends no token; %s", name, why, advice)
 }
 
-// ordinalArgument names the positional argument at position n, counting from 1: "the 2nd
-// argument".
 func ordinalArgument(n int) string {
 	suffix := "th"
 	if n%100 < 11 || n%100 > 13 {
@@ -464,15 +373,6 @@ func ordinalArgument(n int) string {
 	return fmt.Sprintf("the %d%s argument", n, suffix)
 }
 
-// findsSubcommand says whether gh, given args after c, a group that runs by itself (runs), runs a
-// subcommand c lists rather than c: cobra's Find (v1.10.2, the one gh 2.98.0 pins, command.go)
-// runs the subcommand the first word its stripFlags leaves names. stripFlags passes over every
-// option, and over the word after an option spelled `--name` or `-x` with no `=` that does not
-// take its value only after `=` (pflag's NoOptDefVal: a boolean, an optional value), an option c's
-// help does not list among them; it stops looking at `--`, and where at most one word follows
-// such an option (`if len(args) <= 1 { break Loop }`). So `gh codespace ports -c x forward 1:2`
-// and `gh codespace ports -h x forward 1:2` run forward, and `gh codespace ports -c forward` and
-// `gh codespace ports --json visibility` run ports.
 func (c *ghCommand) findsSubcommand(args []string) bool {
 	for len(args) > 0 {
 		arg := args[0]
@@ -501,32 +401,16 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 	return false
 }
 
-// ghArgs is a leaf's arguments as pflag reads them: its positional arguments in order, every
-// value given each option that takes one, by long name, the last value given each boolean option
-// but --help, by long name, and whether gh only prints the leaf's help.
 type ghArgs struct {
 	positionals     []string
 	firstPositional int
 	values          map[string][]string
 	files           []FileArgument
 	attachedText    []string
-	// booleans are the boolean options given but --help, by long name, each at its last value,
-	// which is the one pflag keeps (`gh workflow run --json --json=false` reads no inputs). They
-	// are kept apart from values, every option of which is read for what it selects
-	// (selectors.fromOptions), and a boolean selects nothing.
-	booleans map[string]bool
-	help     bool
+	booleans        map[string]bool
+	help            bool
 }
 
-// parse reads args, the arguments of the leaf with its path taken out, as pflag does, refusing an
-// option the leaf's help does not list or does not say the arity of. --help is a boolean whose
-// last value decides; a -h no option of the leaf takes is pflag's request for help, which ends
-// the reading there. After `--` every argument is positional, but for a leaf whose usage passes
-// them on (`gh repo clone <repository> [<directory>] [-- <gitflags>...]`), where gh, as cobra
-// hands it every positional, takes the first one as the repository even after the dash and passes
-// the rest on: so the first argument after `--` is positional when none came before it. What such
-// a leaf passes on to git clone, every positional but its first, is judged whole
-// (cloneGitFlags).
 func (c *ghCommand) parse(args []string) (ghArgs, error) {
 	api, leaf := c.isAPI(), c.quoted()
 	parsed := ghArgs{values: map[string][]string{}, booleans: map[string]bool{}}
@@ -565,7 +449,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				case !flag.value:
 					value, hasValue = "true", true
 				case flag.optional:
-					// Its default, which names nothing.
 				case i+1 == len(args):
 					return ghArgs{}, cannotPlace(strconv.Quote("--"+name), "has no value", api)
 				default:
@@ -580,9 +463,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				parsed.recordContentOption(name, value, i, i == at)
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
-			// pflag's shorthands, each in turn: `-f=value` gives any its value; a boolean or an
-			// optional value takes its default and leaves the rest of the word to the next
-			// shorthand; any other takes the rest of the word, or the next argument.
 			for shorts := arg[1:]; shorts != ""; {
 				short, rest := shorts[0], shorts[1:]
 				name, ok := c.shorts[short]
@@ -636,8 +516,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 	return parsed, nil
 }
 
-// passedOn is what gh hands git clone of a leaf's positionals: every one but the first, the
-// repository (cli/cli v2.104.0 pkg/cmd/repo/clone/clone.go:88, repo/fork/fork.go:114).
 func passedOn(positionals []string) []string {
 	if len(positionals) == 0 {
 		return nil
@@ -645,11 +523,6 @@ func passedOn(positionals []string) []string {
 	return positionals[1:]
 }
 
-// cloneGitFlagTakes are the git clone flags a leaf passing `<gitflags>` on may hand it, each by
-// its exact spelling, with whether it takes a value: what the clone fetches (its depth, its
-// branches, its tags, a filter), how it is laid out (bare, a mirror, sparse, no checkout, the
-// remote's name) and how much it prints. None sets the clone's configuration, its template, its
-// submodules, or where its objects come from.
 var cloneGitFlagTakes = map[string]bool{
 	"--quiet": false, "-q": false, "--verbose": false, "-v": false, "--progress": false, "--no-progress": false,
 	"--single-branch": false, "--no-single-branch": false, "--no-tags": false, "--sparse": false,
@@ -658,20 +531,6 @@ var cloneGitFlagTakes = map[string]bool{
 	"--branch": true, "-b": true, "--origin": true, "-o": true, "--filter": true,
 }
 
-// cloneGitFlags refuses what the leaf hands git clone (passed, passedOn) unless it is, after a
-// directory gh takes as the clone's target when it comes first (cli/cli v2.104.0 git/client.go,
-// parseCloneArgs), only flags of cloneGitFlagTakes, each spelled exactly, a value-taking one
-// with its value as `--name=value` or as the next argument, which git takes whatever it says.
-// It is an allowlist because git clone's other flags hand the token on, and git takes any
-// unambiguous abbreviation of each: measured with git 2.43 under the environment `legion gh`
-// gives gh's git, `--config http.https://github.com/.sslVerify=false`, and the same spelled
-// `--conf`, sent a man-in-the-middle proxy the credential helper's token; `--recurse-submodules`
-// and `--recursive` clone every submodule with its own configuration; `--template` installs hooks
-// and configuration; `--reference` and `--separate-git-dir` take objects or the git directory from
-// a path the call names. A joined short flag (`-qn`, `-bmain`) and a stray argument are refused
-// too, so nothing reaches git that this has not read the way git reads it. Such a word is named by
-// its place (Shown), never as written: `--config=http.extraheader=AUTHORIZATION: <token>` is
-// what a checkout writes; a flag of the table is named by the table's spelling.
 func cloneGitFlags(leaf string, passed []string) error {
 	i := 0
 	if len(passed) > 0 && !strings.HasPrefix(passed[0], "-") {
@@ -694,16 +553,10 @@ func cloneGitFlags(leaf string, passed []string) error {
 	return nil
 }
 
-// cloneGitFlagList is cloneGitFlagTakes' names, sorted, for a refusal to name.
 func cloneGitFlagList() string {
 	return strings.Join(slices.Sorted(maps.Keys(cloneGitFlagTakes)), ", ")
 }
 
-// set records value given the option name: --help's as a boolean; another boolean's as pflag
-// reads it (strconv.ParseBool), the last given deciding (booleans), where a value that is no
-// boolean leaves the option as it was, since gh refuses that call itself; any other's taking a
-// value in the order given. An option of refusedOptions is refused first, named by its long
-// name, never by the value in arg.
 func (p *ghArgs) set(name string, flag ghFlag, value, arg string, api bool) error {
 	if why, refused := refusedOptions[name]; refused {
 		return fmt.Errorf("%q %s, so it sends nothing", "--"+name, why)
@@ -718,7 +571,6 @@ func (p *ghArgs) set(name string, flag ghFlag, value, arg string, api bool) erro
 	case flag.value:
 		p.values[name] = append(p.values[name], value)
 	default:
-		// A value that is no boolean leaves the option as it was: gh refuses that call itself.
 		if on, err := strconv.ParseBool(value); err == nil {
 			p.booleans[name] = on
 		}
@@ -726,39 +578,12 @@ func (p *ghArgs) set(name string, flag ghFlag, value, arg string, api bool) erro
 	return nil
 }
 
-// refusedOptions are the options, by long name, TargetOf refuses on any leaf, each with why:
-//
-//   - --editor (-e on `gh issue comment`, `gh issue create`, `gh pr comment` and `gh pr create`, at
-//     gh 2.98.0 and 2.104.0 alike) runs an editor program after the leak guard has read the call
-//     and posts whatever it wrote: gh picks the program from GH_EDITOR, gh's config `editor`, VISUAL
-//     or EDITOR, or else its own default (cmdutil.DetermineEditor), and asks GitHub for the issue
-//     before it runs it (pkg/cmd/pr/shared/commentable.go, CommentableRun), so no environment gh is
-//     given keeps the text from GitHub.
-//   - --attach, gh 2.104.0's, on eight leaves (`gh issue` and `gh pr` comment, create and edit,
-//     and `gh issue artifact create` and `edit`), uploads the file it names as an asset GitHub
-//     then serves: an image up to 10 MiB, an SVG's text among them, or a video up to 100 MiB
-//     (cli/cli v2.104.0 internal/attachments). It has no short spelling. The leak guard reads no
-//     such file.
-//   - --recurse-submodules, `gh pr checkout`'s, runs `git submodule update --init --recursive`
-//     after the checkout (cli/cli v2.104.0 pkg/cmd/pr/checkout/checkout.go:172-180), and that
-//     update fetches each submodule with the submodule's own configuration
-//     (.git/modules/<name>/config), which no check of `legion gh` reads: measured with git 2.43,
-//     a URL-scoped http.sslVerify=false there and the caller's proxy handed a man-in-the-middle
-//     proxy the token. No configuration turns an explicit update off, as `legion gh`'s forced git
-//     configuration (cmd/legion's ghForcedGitConfig) turns off the recursion a fetch or a
-//     checkout would make by itself.
 var refusedOptions = map[string]string{
 	"editor":             "runs an editor program after the leak guard has read the call and posts the text that program wrote, which the guard never read; write the text in --body or --body-file, which it reads",
 	"attach":             "uploads the file it names to GitHub, which the leak guard does not read; write the text in --body or --body-file, which the guard reads",
 	"recurse-submodules": "runs `git submodule update --init --recursive`, which fetches each submodule with the submodule's own git configuration, which `legion gh` does not read; check out without it, then run `git submodule update` yourself",
 }
 
-// helpTimeout is the longest ReadHelp waits for the real gh to print a command's help. The real
-// gh prints it from its own binary in well under a second; a gh that has not in 30 s is hung, and
-// whoever runs the command, the person running `legion gh` among them, gets a refusal that names
-// the wait rather than a call that never returns. A test shortens it to read that the stop comes.
-// It is a variable so that a test binary can give it its own deadline otherwise (programbound);
-// ReadHelp reads it through programbound.Of.
 var helpTimeout = 30 * time.Second
 
 func init() {
@@ -821,27 +646,6 @@ func ReentryRefusal(real string) error {
 	return fmt.Errorf("the real gh %s ran `legion gh` again, so it is no real gh but a wrapper or shim that leads back to this one; set LEGION_GH_PATH to the real gh's install path", real)
 }
 
-// refusedCommands are the gh commands TargetOf refuses for everybody, by the path their help
-// names, each with why; a group's path refuses every command under it. None is a command a Legion
-// role runs.
-//
-//   - `gh agent-task` sends the token, as a bearer, to the Copilot API host GitHub's own answer
-//     names (cli/cli v2.104.0 pkg/cmd/agent-task/capi/client.go:74-79).
-//   - `gh auth login`, `logout`, `refresh` and `switch` write or swap the token the gh directory
-//     holds, which the daemon alone writes (ghconfig.WriteBundle): login takes one on standard input
-//     or from a browser, for any host; refresh fetches a new one; switch makes another account's
-//     the active one; logout removes it.
-//   - `gh auth setup-git` writes a credential helper into git's global configuration, which the
-//     git `legion gh` runs never reads (GIT_CONFIG_GLOBAL is /dev/null, cmd/legion's
-//     ghChildForced), so git answers it "could not lock config file /dev/null"; a pane's own git
-//     authenticates through `legion git-credential`, which the runtime names on its command line.
-//   - `gh config set` writes the gh directory the call runs with, and gh 2.104.0 sends every API
-//     request for github.com, with its token, to the host its `api_host` key names; its
-//     `http_unix_socket` sends them through a socket; and gh writes a key it does not know all
-//     the same, a token's `oauth_token` among them.
-//   - `gh gist edit` opens an editor program by default and posts the text it wrote, which the
-//     leak guard never read (cli/cli v2.104.0 pkg/cmd/gist/edit/edit.go:302-326): the editor
-//     opens unless a file is named, and gh reads it whatever prompts allow.
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
@@ -853,8 +657,6 @@ var refusedCommands = map[string]string{
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
 
-// refusedCommand is the refusal of path, a command's path as its help names it, when it is one
-// of refusedCommands or under one, naming the refused command and why, and nil for any other.
 func refusedCommand(path []string) error {
 	for n := len(path); n > 0; n-- {
 		refused := strings.Join(path[:n], " ")

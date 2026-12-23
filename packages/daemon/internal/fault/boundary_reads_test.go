@@ -36,15 +36,11 @@ const (
 	listenerWirePath = "github.com/sjawhar/envoy/listenerwire"
 )
 
-// boundaryRead is one decision input, at the identifier that reads it.
 type boundaryRead struct {
 	pos  token.Pos
 	name string
 }
 
-// boundaryChecks has one row per policy. New boundaries add a row, not a new
-// package walk. Each row names an input by its type or declaration, not by the
-// spelling of its import or of a local variable that holds it.
 var boundaryChecks = []struct {
 	name   string
 	read   func(*types.Info, ast.Node) []boundaryRead
@@ -224,35 +220,19 @@ func planted(err error) bool {
 	}
 }
 
-// daemonInventory is the daemon module's packages that the boundary inventory reads, and the
-// compiler's types of what they import (daemonInventoryOnce).
 type daemonInventory struct {
-	// root is the daemon module's directory in the checkout: under Bazel the test runs in its
-	// runfiles, which hold no module (testcheckout).
-	root string
-	// packages is each package of the module that no exemption covers (exemptBoundaryPackage),
-	// in the go command's order.
+	root     string
 	packages []daemonPackage
-	// lookup opens the compiler's types of each package those packages import and of each
-	// package a planted file imports (plantedImports), from the build cache
-	// (testtypes.CompiledDependencies). It names no package of the module that nothing imports,
-	// cmd/legion and the test helpers among them, since no check reads their own types and the
-	// go command would build each of them for nothing.
-	lookup importer.Lookup
+	lookup   importer.Lookup
 }
 
-// daemonPackage is one package of the daemon module, by its import path and its directory.
 type daemonPackage struct{ path, dir string }
 
-// plantedImports is each package a planted file of the inventory tests imports, which the lookup
-// holds beside the module's own imports.
 var plantedImports = []string{
 	"errors", "fmt", "io/fs", "log", "os", "path/filepath", "strconv", "syscall",
 	pgconnPath, unixPath, daemonModule + "/internal/claim", faultPath,
 }
 
-// daemonInventoryOnce lists the daemon module and builds the export data of what it imports once
-// for the test binary: both inventory tests read it.
 var daemonInventoryOnce = sync.OnceValues(listDaemonInventory)
 
 func listDaemonInventory() (daemonInventory, error) {
@@ -305,11 +285,6 @@ func listDaemonInventory() (daemonInventory, error) {
 	return inv, err
 }
 
-// reads type-checks each package of the inventory and answers the boundary reads of each, in the
-// inventory's order, and why each package that did not check did not. GOMAXPROCS workers check
-// packages beside each other, each through an importer of its own over the one lookup, since the
-// gc importer keeps the packages it has imported in a map that no lock guards. The check fails t
-// where the workers have not checked every package by the end of checkSpan.
 func (inv daemonInventory) reads(t *testing.T, fset *token.FileSet) (rows []string, errs []error) {
 	type result struct {
 		rows []string
@@ -347,8 +322,6 @@ func (inv daemonInventory) reads(t *testing.T, fset *token.FileSet) (rows []stri
 	return rows, errs
 }
 
-// checkSpan bounds reads' type-check of every daemon package: pure CPU over the whole module,
-// which on a loaded machine, or one with few CPUs for its GOMAXPROCS workers, takes minutes.
 const checkSpan = testwait.Span(15 * time.Minute)
 
 type plantedBoundaryRead struct {
@@ -377,7 +350,7 @@ func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.
 			t.Errorf("no planted read at %s containing %q", prefix, read.text)
 			continue
 		}
-		rows[i] = "" // Consume this row so it cannot satisfy another expectation.
+		rows[i] = ""
 	}
 	for _, row := range rows {
 		if row != "" {
@@ -386,9 +359,6 @@ func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.
 	}
 }
 
-// These support packages build test inputs, not daemon decisions. They have
-// non-test Go files so tests in several packages can share them. The fault
-// package itself owns the boundary code reads.
 func exemptBoundaryPackage(path string) bool {
 	for _, prefix := range []string{"internal/test", "internal/fixture"} {
 		if strings.HasPrefix(path, daemonModule+"/"+prefix) {
@@ -404,10 +374,6 @@ func exemptBoundaryPackage(path string) bool {
 	return false
 }
 
-// ENOENT, EACCES and EPERM also describe file operations. The type checker
-// cannot tell which path an error came from without following its data flow.
-// Exempt only these audited functions, and only for those three errnos.
-// ESRCH and ECHILD are process-only even in an exempt function.
 var fileErrnoFunctions = map[string]string{
 	daemonModule + "/cmd/legion.deniedRead":                           "read faccessat's answer for a path the pane user may not read",
 	daemonModule + "/cmd/legion.openSessionFileBeneath":               "open a session file on the tree volume",
@@ -448,8 +414,6 @@ func enclosingFunc(info *types.Info, stack []ast.Node) *types.Func {
 	return nil
 }
 
-// These readers receive the proc root or PID directory rather than naming it.
-// Each checks an error from a process read, not from a file on another volume.
 var procReaderFunctions = map[string]string{
 	daemonModule + "/internal/memoryguard.Scan":                       "read the process identity under the supplied proc root",
 	daemonModule + "/internal/memoryguard.unreadOrEnded":              "handle the failed exe or ns/pid read and reread stat",
@@ -458,9 +422,6 @@ var procReaderFunctions = map[string]string{
 	"(*" + daemonModule + "/internal/memoryguard.Guard).assess":       "read the process smaps under the guard's proc root",
 }
 
-// A proc reader names a proc path, uses a variable or parameter that holds one,
-// or is listed in procReaderFunctions. This is a clue, not error data flow:
-// audit matches for ordinary file operations.
 func inProcReader(info *types.Info, stack []ast.Node, roots procRoots) bool {
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch fn := stack[i].(type) {
@@ -483,8 +444,6 @@ func hasProcPath(info *types.Info, body *ast.BlockStmt, roots procRoots) bool {
 	return false
 }
 
-// readBoundaryCodes reports each read in source order. Assignment targets and
-// literal field keys are writes, not reads. A compound assignment is both.
 func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package) []string {
 	var rows []string
 	roots := passedProcRoots(pkg)
@@ -507,7 +466,6 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 					}
 				}
 			case *ast.CallExpr:
-				// A structured log copies the raw answer without judging it.
 				if fn, ok := objectOf(pkg.Info, n.Fun).(*types.Func); ok && fn.FullName() == "(*log/slog.Logger).Info" {
 					for _, arg := range n.Args {
 						writes[ast.Unparen(arg)] = true
@@ -524,7 +482,7 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 		var sites []site
 		ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
 			if x, ok := n.(ast.Expr); ok && writes[x] {
-				return true // still visit the expression's operands
+				return true
 			}
 			record := func(boundary string, r boundaryRead, exempt func(*types.Info, []ast.Node, boundaryRead, procRoots) bool) {
 				if exempt == nil || !exempt(pkg.Info, stack, r, roots) {
@@ -571,9 +529,6 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 	return rows
 }
 
-// postgresReads checks PgError fields and SQLState calls, the pgconn retry
-// predicate, ConnectError type tests, pgerrcode constants, and comparisons of
-// the fault.SQLState result. The latter helper can still supply text or records.
 func postgresReads(info *types.Info, n ast.Node) []boundaryRead {
 	if x, ok := n.(ast.Expr); ok {
 		if r, ok := postgresCode(info, x); ok {
@@ -633,7 +588,6 @@ func postgresCode(info *types.Info, x ast.Expr) (boundaryRead, bool) {
 				return boundaryRead{n.Sel.Pos(), "pgconn.PgError." + f.Name()}, true
 			}
 		}
-		// The direct walk visits the selector's identifier, which names the constant.
 	case *ast.Ident:
 		if obj, ok := info.Uses[n].(*types.Const); ok && inPackage(obj, pgerrcodePath) {
 			return boundaryRead{n.Pos(), "pgerrcode." + obj.Name()}, true
@@ -664,8 +618,6 @@ func pointsTo(typ types.Type, path, name string) bool {
 	return ok && namedType(ptr.Elem(), path, name)
 }
 
-// comparedOperands returns the explicit inputs of comparisons and expression
-// switches. A condition in a tagless switch is visited as its own expression.
 func comparedOperands(n ast.Node) []ast.Expr {
 	switch n := n.(type) {
 	case *ast.BinaryExpr:
@@ -683,8 +635,6 @@ func comparedOperands(n ast.Node) []ast.Expr {
 	return nil
 }
 
-// boundaryOperand unwraps parentheses and explicit type conversions. It
-// leaves function calls intact, not their inputs.
 func boundaryOperand(info *types.Info, expr ast.Expr) ast.Expr {
 	x := ast.Unparen(expr)
 	for call, ok := x.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType(); call, ok = x.(*ast.CallExpr) {
@@ -693,8 +643,6 @@ func boundaryOperand(info *types.Info, expr ast.Expr) ast.Expr {
 	return x
 }
 
-// procReads checks errno and file sentinels used as decision inputs, not as
-// values to carry onward. exemptProcRead limits the file sentinels to proc readers.
 func procReads(info *types.Info, n ast.Node) []boundaryRead {
 	exprs := comparedOperands(n)
 	errorsIs := false
@@ -736,8 +684,6 @@ func procCode(info *types.Info, x ast.Expr, allowFileSentinel bool) (boundaryRea
 	return boundaryRead{}, false
 }
 
-// providerReads flags comparisons and switches on an outcome field. Passing
-// the raw status onward to the policy or a log does not judge it.
 func providerReads(info *types.Info, n ast.Node) []boundaryRead {
 	var found []boundaryRead
 	for _, expr := range comparedOperands(n) {
@@ -794,10 +740,6 @@ func natsReads(info *types.Info, n ast.Node) []boundaryRead {
 	return found
 }
 
-// Only notify and the controller liveness probe use HTTP for this boundary.
-// Other HTTP clients have their own policy rows. Copying a status to a log,
-// error or classifier does not decide from it. The status a failed role lookup
-// carries is the listener's answer too, so no package decides from it.
 func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
 	if call, ok := n.(*ast.CallExpr); ok && isFunc(objectOf(info, call.Fun), listenerWirePath, "Outage") {
 		return []boundaryRead{{identifierPos(call.Fun), "listenerwire.Outage"}}
@@ -831,7 +773,6 @@ func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead, _ pr
 	return fn == nil || !(inPackage(fn, daemonModule+"/internal/notify") || inPackage(fn, daemonModule+"/internal/controller") && fn.Name() == "Probe")
 }
 
-// fieldOf also recognizes a promoted field of the original struct type.
 func fieldOf(info *types.Info, s *ast.SelectorExpr, path, name string) bool {
 	selection := info.Selections[s]
 	if selection == nil || selection.Kind() != types.FieldVal {

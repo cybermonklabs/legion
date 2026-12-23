@@ -42,7 +42,6 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 	}
 }
 
-// withRoleField is data, an envelope as the stream stores it, with a top-level `role` member.
 func withRoleField(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var envelope map[string]json.RawMessage

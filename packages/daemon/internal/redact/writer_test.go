@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// writes is a writer that keeps each write it is given as one entry, and fails each with err when
-// err is set.
 type writes struct {
 	got [][]byte
 	err error

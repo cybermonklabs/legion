@@ -1,7 +1,5 @@
 //go:build e2e
 
-// The implement App the Stage 4a harness mints provisioning tokens from. The rig is live_test.go.
-
 package sandbox
 
 import (
@@ -19,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// implementTokens is the harness's ProvisionTokens: the implement App's installation-wide
-// read-only token for the repository's owner, from the token command the caller hands the harness
-// (resolveApp), so the harness holds no App key. repos are the run's
-// repositories, the first the run's own. installed and left are the two records the bundles
-// write and the directory set reads — the owners each App's last bundle read installed, and
-// what those mints find GitHub refuses — as the daemon's three share one pair
-// (appauth.Installed, appauth.LeftOut, internal/daemon's sandboxRuntime).
 type implementTokens struct {
 	apps      *appauth.Manager
 	repos     []ghrepo.Repository
@@ -34,9 +25,6 @@ type implementTokens struct {
 }
 
 func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
-	// The reading lease and nothing else, as the daemon's own adapter mints it (internal/daemon's
-	// implementTokens): a refusal is returned as it came, since the App is this run's own and a
-	// refusal here is a misconfigured proof that must fail the run loudly.
 	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	return lease.Token, err
 }
@@ -60,8 +48,6 @@ func (t implementTokens) ControllerCredential(ctx context.Context, defaultOwner 
 		slog.Default())(ctx, defaultOwner)
 }
 
-// implementApp mints every lease, and reads every installation, as the implement App, whichever
-// App role asks: the harness holds that App alone.
 type implementApp struct{ apps *appauth.Manager }
 
 func (a implementApp) Token(ctx context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -84,22 +70,10 @@ func (t implementTokens) ProjectDirs(repo ghrepo.Repository, roles []appauth.App
 	return appauth.GitHubDirs(servesOneOf(t.repositories), ghrepo.Renames{}, t.installed, t.left, roles, repo)
 }
 
-// repositories is the run's repositories, which the harness serves (servesOneOf) as the daemon
-// serves a repository GitHub answers both role Apps installed on (internal/daemon's
-// servesRepository).
 func (t implementTokens) repositories() []ghrepo.Repository { return t.repos }
 
-// resolveApp mints the implement App's tokens through the token command the caller hands the
-// harness (LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND): lib/github-apps.sh's own app_token_command,
-// which asks the secrets broker's github-app secret for a release of installation tokens, so the
-// broker client's argv lives in the lib alone. The token manager runs it in token mode
-// (appauth's TokenCommand) for each of the run's two repositories' owners, and with those tokens
-// reads each repository's default branch as GitHub names it, the base every launch on it
-// provisions at. No key reaches the harness.
 func (r *liveRig) resolveApp() (err error) {
 	apps := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: r.env.appID, TokenCommand: r.env.appTokenCommand}}, appauth.Options{})
-	// The rig owns the manager once it is stored in r.tokens, and closes it in close; until then a
-	// failure closes it here, so a token command still running never outlives the harness.
 	defer func() {
 		if err != nil {
 			apps.Close()

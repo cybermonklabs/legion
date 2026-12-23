@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// attestersPlan is a plan whose steps attest across tasks: a and b implement; c, which needs both
-// and implements nothing, tests and reviews them and ends in the owner's acceptance, which attests
-// nothing; d, which needs a, implements and reviews its own work; e, which needs c and a, tests the
-// implementations it reads through them; and f opens with a critic before its implementer, which
-// attests nothing, and a reviewer after it.
 func attestersPlan(attestations bool) *StoredPlan {
 	return &StoredPlan{TaskAttestations: attestations, Tasks: []PlanTask{
 		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},

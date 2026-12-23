@@ -49,8 +49,6 @@ func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	failures := 0
 	for it := 0; it < iters && failures < 3; it++ {
 		pushes, facts := randomHistory(rng)
-		// A push webhook lost for good: neither order delivers it, and the run it leaves waiting
-		// stays open in both, its judgement the same.
 		lost := rng.IntN(5) == 0
 		if lost {
 			drop := rng.IntN(len(pushes))
@@ -94,8 +92,6 @@ func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	}
 }
 
-// randomHistory is one history for the order fuzz: its pushes, and its other facts in the order
-// they happen.
 func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 	n := 2 + rng.IntN(4)
 	var pushes []record.ClassifiedPush
@@ -104,9 +100,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		pushes = append(pushes, p)
 	}
 	var facts []runFact
-	// GitHub numbers every check run, next the last number it gave; a check's run on a head is
-	// reported until it runs again. Each head's listener record numbers its settlements from the
-	// generation gens holds for it, and lastRuns holds the runs of its last report.
 	checks := []string{"ci", "lint", "e2e"}
 	next, current := int64(1), map[string]int64{}
 	run := func(head, name string) record.AttemptRun {
@@ -122,8 +115,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		generation := gens[head] + 1 + int64(rng.IntN(2))
 		var reported []record.AttemptRun
 		if prior := lastRuns[head]; len(prior) > 0 && rng.IntN(3) == 0 {
-			// The record written again numbers afresh, no higher than before, and reports the
-			// runs it reported last, with another check's at times.
 			generation = 1 + int64(rng.IntN(int(gens[head])))
 			reported = append(reported, prior...)
 			if name := checks[rng.IntN(len(checks))]; !slices.ContainsFunc(reported, func(r record.AttemptRun) bool { return r.Name == name }) {
@@ -175,7 +166,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		at := heads[rng.IntN(len(heads))]
 		facts[at] = runFact{reopen: facts[at].head}
 	}
-	// A settlement of a head delivered before that head arrives, and redelivered after it.
 	var heads []int
 	for i, f := range facts {
 		if f.head != "" {
@@ -189,7 +179,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		facts = append(facts[:after], append([]runFact{early}, facts[after:]...)...)
 		facts = append(facts[:before], append([]runFact{early}, facts[before:]...)...)
 	}
-	// The listener's redelivery of a settlement, later in the history.
 	for k := rng.IntN(3); k > 0; k-- {
 		var settled []int
 		for i, f := range facts {
@@ -207,10 +196,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 	return pushes, facts
 }
 
-// deliver applies f as the daemon does (workflow's pullRequestSynchronized): a synchronize is late,
-// and only names its move while a head run is open, when GitHub's clock puts it before the newest
-// applied (LateLifecycle, the workflow's rule) or it moves no head (MovesBy) - whatever the history
-// that drew it marked.
 func deliver(f runFact, pr record.PullRequest) record.PullRequest {
 	if f.head != "" {
 		f.late = LateLifecycle(f.at, pr.HeadUpdatedAt) || !MovesBy(pr, f.head)

@@ -92,8 +92,6 @@ func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	// Entry 2's task is queued and the daemon suspends the claim before a turn takes it. That
-	// suspension ends the claim's phase, so settle retires the task unconfirmed.
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:41", Row: 41,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
 	if c := h.claim(); c.GivenEntry != 2 {

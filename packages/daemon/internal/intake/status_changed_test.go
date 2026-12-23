@@ -10,19 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// scratchStatusWalk is the event log of one issue of a scratch Dispatch, the server the daemon's
-// tests start (internal/daemon's startScratchDispatch), as the answer of
-// `dispatch api --path /api/v1/issues/<scratch-key>/events` gives it. Its producer is a capture
-// run against that scratch server alone, which walks one issue through the events the status
-// readers tell apart: a session's creation, a person's rename, a person's write of the status the
-// issue already shows, a person's and a session's status changes, and a person's done. The tests
-// here require each of those cases to be in it, and the daemon's set-back tests read its moves in
-// the order the capture makes them.
 const scratchStatusWalk = "scratch-status-walk.json"
 
-// capturedIssueEvent is one issue event of a capture as the test reads it straight from its JSON,
-// apart from the decoder and StatusChangeOf: its raw bytes, issue key, type, sequence, actor's
-// kind, the status its payload leaves, its changed list and whether Dispatch sent one.
 type capturedIssueEvent struct {
 	raw        json.RawMessage
 	key        string
@@ -34,8 +23,6 @@ type capturedIssueEvent struct {
 	hasChanged bool
 }
 
-// capturedIssueEvents is every issue event of the capture name under testdata/dispatch-events, in
-// the log's order, and the count of its other events.
 func capturedIssueEvents(t *testing.T, name string) ([]capturedIssueEvent, int) {
 	t.Helper()
 	var events []capturedIssueEvent
@@ -74,9 +61,6 @@ func capturedIssueEvents(t *testing.T, name string) ([]capturedIssueEvent, int) 
 	return events, others
 }
 
-// movedStatus says whether the capture's own JSON shows the event moving the status: an
-// issue.closed, or an issue.updated whose changed list holds status. It is the test's statement
-// of the rule, written apart from statusChanged.
 func (e capturedIssueEvent) movedStatus() bool {
 	return e.typ == "issue.closed" || e.typ == "issue.updated" && slices.Contains(e.changed, "status")
 }

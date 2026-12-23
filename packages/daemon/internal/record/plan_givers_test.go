@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// readVersion is the version in force of the plan of issue at generation.
 func readVersion(t *testing.T, tx pgx.Tx, issue string, generation uint64) PlanVersion {
 	t.Helper()
 	plan := readPlan(t, tx, issue, generation)
@@ -23,8 +22,6 @@ func readVersion(t *testing.T, tx pgx.Tx, issue string, generation uint64) PlanV
 	return plan.Version
 }
 
-// addGiver adds giver, at at, to version of the plan of issue at generation (AddPlanGiver), and
-// fails unless the add answers changed: whether it changed the version's row.
 func addGiver(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time, changed bool) {
 	t.Helper()
 	got, err := NewStore().AddPlanGiver(context.Background(), tx, issue, generation, version, giver, at)
@@ -112,10 +109,8 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 		seedAt(t, tx, member, member.Phase)
 		putPlan(t, tx, first, firstTasks, firstSteps)
 		putPlan(t, tx, second, secondTasks, secondSteps)
-		// LEGION-300's architect, a sub-architect of the tree, gives version 3 of generation 0 again.
 		addGiver(t, tx, planIssue, 0, 3, otherOwner, planGivenAt.Add(2*time.Hour), true)
 	})
-	// LEGION-300 then stands in a tree of its own: its architect owns nothing of LEGION-208.
 	member.Tree = member.Key
 	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 

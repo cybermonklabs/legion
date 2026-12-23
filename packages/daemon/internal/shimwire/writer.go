@@ -24,8 +24,6 @@ var ErrEmbeddedNewline = errors.New("shimwire: a frame line may not contain a ne
 // the writer's one slot, so two goroutines sharing a stream can never interleave their lines or
 // lose a newline between them.
 type Writer struct {
-	// slot is a one-slot semaphore rather than a mutex. So a frame that waits for the writer
-	// still answers to its own context (WriteFrameContext).
 	slot chan struct{}
 	dst  io.Writer
 	buf  bytes.Buffer
@@ -46,9 +44,6 @@ func NewWriter(dst io.Writer) *Writer {
 	return w
 }
 
-// newFrameEncoder is the encoder every frame line is encoded with, the Writer's and FrameLen's:
-// JSON.stringify does not escape <, > or &, and a prompt message is arbitrary task text, so a Go
-// peer writes the same bytes the shipped one does.
 func newFrameEncoder(dst io.Writer) *json.Encoder {
 	encoder := json.NewEncoder(dst)
 	encoder.SetEscapeHTML(false)
@@ -66,7 +61,6 @@ func FrameLen(f Frame) (int, error) {
 	return int(line), nil
 }
 
-// byteCount is an io.Writer that keeps nothing of what it is written but its length.
 type byteCount int
 
 func (c *byteCount) Write(p []byte) (int, error) {
@@ -88,7 +82,6 @@ func (w *Writer) WriteFrameContext(ctx context.Context, f Frame) error {
 	}
 	defer w.release()
 	w.buf.Reset()
-	// Encode terminates the value with the newline that frames it.
 	if err := w.json.Encode(f); err != nil {
 		return fmt.Errorf("encode the %s frame: %w", f.FrameType(), err)
 	}
@@ -106,8 +99,6 @@ func (w *Writer) WriteLine(line []byte) error {
 	return w.writeHeld(context.Background())
 }
 
-// take waits for the writer's slot, or for ctx to end, and then returns ctx's cause. A context
-// that has already ended takes no slot, even a free one, so its frame is never written.
 func (w *Writer) take(ctx context.Context) error {
 	if ctx.Err() == nil {
 		select {
@@ -119,12 +110,8 @@ func (w *Writer) take(ctx context.Context) error {
 	return context.Cause(ctx)
 }
 
-// release gives the writer's slot back to the next frame.
 func (w *Writer) release() { <-w.slot }
 
-// writeHeld sends the buffered line — newline included — after refusing the two shapes that
-// would desynchronise the peer's framing rather than reach it as one frame. The caller holds the
-// writer's slot.
 func (w *Writer) writeHeld(ctx context.Context) error {
 	line := w.buf.Bytes()
 	if i := bytes.IndexByte(line[:len(line)-1], '\n'); i >= 0 {

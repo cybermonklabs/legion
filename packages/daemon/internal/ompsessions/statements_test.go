@@ -21,41 +21,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
-// helperName is the one function of this package that opens a transaction: inTransaction, whose
-// transaction pins search_path, and the rest, before anything else runs in it.
 const helperName = "inTransaction"
 
-// pinnedName is the type of the transaction the helper hands its function: only the helper builds
-// one, and only its methods run a statement on it.
 const pinnedName = "pinned"
 
-// connName is the type Connect and ConnectURL answer, the connection a caller holds: only the
-// constructor builds one, and only the helper, the constructor and its connMethods reach the
-// connection it holds, so no other package can hand it to code of its own.
 const connName = "Conn"
 
-// constructorName is the one function that builds a Conn. The helper opens a new connection only in
-// place of one that ended, inside the Conn it was handed, and builds none.
 const constructorName = "connectSessionURL"
 
-// connMethods are the methods of Conn that may reach its connection: they close it, and say
-// whether it is closed, and run no statement.
 var connMethods = []string{"Close", "IsClosed"}
 
-// refusedImports are the packages the package's code may not import: reflect, which builds a
-// value of any type and sets one whole from a value of its shape, and unsafe, which reads and
-// writes any memory. Through either, code builds a pinned or a Conn, or sets the field of one,
-// with no composite literal, conversion or selector the check reads.
 var refusedImports = []string{"reflect", "unsafe"}
 
-// driverPackage identifies the database driver packages whose calls can send statements.
 func driverPackage(path string) bool {
 	return path == "github.com/jackc/pgx/v5" || strings.HasPrefix(path, "github.com/jackc/pgx/v5/") ||
 		path == "database/sql" || path == "database/sql/driver"
 }
 
-// allowedDriverMethods names methods that run no statement resolving a server name.
-// Each key uses the type that declares the method.
 var allowedDriverMethods = []string{
 	"github.com/jackc/pgx/v5.Conn.Close",
 	"github.com/jackc/pgx/v5.Conn.IsClosed",
@@ -77,8 +59,6 @@ var allowedDriverMethods = []string{
 	"database/sql.Rows.Close",
 }
 
-// driverConstructors names functions that parse connection settings or open a connection with its
-// startup packet alone. They send no SQL and are permitted only in the connection constructor.
 var driverConstructors = []string{
 	"github.com/jackc/pgx/v5.Connect",
 	"github.com/jackc/pgx/v5.ConnectConfig",
@@ -86,8 +66,6 @@ var driverConstructors = []string{
 	"database/sql.Open",
 }
 
-// declaringType gives the declaring type's path-qualified key and display name. An unnamed
-// interface receiver uses selection's receiver when one is available.
 func declaringType(method *types.Func, selection *types.Selection) (key, name string) {
 	signature := method.Type().(*types.Signature)
 	if signature.Recv() == nil {
@@ -109,57 +87,11 @@ func declaringType(method *types.Func, selection *types.Selection) (key, name st
 	return object.Pkg().Path() + "." + object.Name(), pointer + object.Pkg().Name() + "." + object.Name()
 }
 
-// place is where statementsOutside found a statement can run outside the helper, and what runs.
 type place struct {
 	pos  token.Pos
 	what string
 }
 
-// statementsOutside is every place in files, which info type-checked as pkg, where a statement
-// can run outside the helper, in source order, and how many places it found where one runs inside
-// it. A place is:
-//
-//   - a call of, or a method value taken from, a method or a function of a driver package
-//     (driverPackage) outside the helper's own body and the bodies of pinned's methods, unless
-//     allowedDriverMethods names the method, or driverConstructors names the function and it is
-//     in the constructor's body;
-//   - a pinned built, by a composite literal or a conversion, outside the helper's body, since
-//     only the transaction the helper pinned may be one, and a Conn built outside the
-//     constructor's body, since only the connection the constructor opened may be one. What is
-//     built is a value of a type whose values are a pinned or a Conn, or point at one (isOf): the
-//     type under any alias of it, a struct type of its shape written out, which is assignable to
-//     it, and a type parameter whose constraint names types (namesTypes) and which it satisfies;
-//     so an element of a composite literal of pointers, whose &T the literal elides, a pointer
-//     conversion, and a generic literal or conversion each build one too. A conversion of nil
-//     builds none;
-//   - a value of the struct type pinned or Conn is declared with, written out with no name of its
-//     own, outside the body that may build one: it becomes one with no conversion wherever one is
-//     wanted, returned as one, handed to a function as one or assigned whole to one. A composite
-//     literal and a conversion are the rule above's to name, and the value a field is selected
-//     from the rule below's;
-//   - a field of pinned, or of a type whose values are a pinned, reached outside pinned's methods,
-//     and one of Conn reached outside the helper's body, the constructor's and Conn's
-//     connMethods: how a pinned or a Conn made from its zero value, by new, or as a struct of its
-//     shape would be given a transaction or a connection of another's, and how a raw connection
-//     would leave the package's own code;
-//   - a field of Conn that is exported, or embedded, whose methods Conn promotes even where its
-//     name is unexported: code outside the package reaches the connection through it, where the
-//     rule above cannot see;
-//   - an interface, declared or written as a constraint anywhere in the files, that a type of a
-//     driver package implements: a driver handle held in one runs its statements through methods
-//     no driver package declares, which the first rule cannot see;
-//   - an import of reflect or unsafe (refusedImports), through which code builds a pinned or a
-//     Conn, or sets the field of one, with no composite literal, conversion or selector the rules
-//     above read.
-//
-// So the only raw connections in the package's code are the constructor's and the helper's, and a
-// caller holds a Conn no other package's interface or function takes. Inside is a watched call in
-// the helper's body or a method of pinned. A method of pinned or of Conn is one whose receiver is
-// of it (isOf), under whatever alias it declares. With no helper every place is outside. What the
-// check does not follow is a driver handle a caller hands the package's code as an argument, which
-// is the caller's own, and nothing in the package takes one; nor what the helper's body, pinned's
-// methods and the constructor do with the handles they hold, which is the code a reader of the
-// package checks by eye: each is a few lines.
 func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *types.Package) (outside []string, inside int) {
 	helper := helperOf(pkg)
 	lookupType := func(name string) *types.TypeName {
@@ -170,10 +102,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 	constructor, _ := pkg.Scope().Lookup(constructorName).(*types.Func)
 	var helperBody, constructorBody *ast.BlockStmt
 	var bodies, pinnedMethods, connMethodBodies []*ast.BlockStmt
-	// isOf reports whether a value of typ is a value of typeName, or points at one: typ, or the type
-	// it points at, is assignable to typeName's type, as it is under any alias of either and as a
-	// struct type of its shape written out, or is a type parameter whose constraint names types and
-	// which typeName's type, or a pointer to it, satisfies.
 	isOf := func(typ types.Type, typeName *types.TypeName) bool {
 		if typ == nil || typeName == nil {
 			return false
@@ -188,7 +116,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 		}
 		return types.AssignableTo(typ, typeName.Type())
 	}
-	// receiverOf is the type a method declares its receiver as, nil for a function.
 	receiverOf := func(function *ast.FuncDecl) types.Type {
 		if function.Recv == nil || len(function.Recv.List) != 1 {
 			return nil
@@ -240,8 +167,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 				connName, field.Name(), connName)})
 		}
 	}
-	// holderOf is the type whose own field selection selects: the type of the value it selects
-	// from, or of the embedded field it selects through.
 	holderOf := func(selection *types.Selection) types.Type {
 		holder, path := selection.Recv(), selection.Index()
 		for _, i := range path[:len(path)-1] {
@@ -299,22 +224,16 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 		}
 		places = append(places, place{ident.Pos(), fmt.Sprintf("%s.%s (a function of %s)", function.Pkg().Name(), function.Name(), function.Pkg().Name())})
 	}
-	// qualifier writes a type of pkg by its name alone, and one of another package by its package's
-	// name, as the package's code writes it.
 	qualifier := func(other *types.Package) string {
 		if other == pkg {
 			return ""
 		}
 		return other.Name()
 	}
-	// built names a value of pinned or Conn that expression, a composite literal or a conversion,
-	// builds outside the one body that may.
 	built := func(expression ast.Expr) {
 		typ := info.Types[expression].Type
 		written := types.ExprString(expression)
 		if literal, ok := expression.(*ast.CompositeLit); ok && literal.Type == nil {
-			// An element of a composite literal, whose type the literal elides, with a pointer's &:
-			// written whole, as a reader writes it.
 			elements := "{}"
 			if len(literal.Elts) > 0 {
 				elements = "{…}"
@@ -331,7 +250,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 			places = append(places, place{expression.Pos(), fmt.Sprintf("%s (a %s built outside %s)", written, connName, constructorName)})
 		}
 	}
-	// shapeOf is the struct type typeName is declared with, nil where there is none.
 	shapeOf := func(typeName *types.TypeName) *types.Struct {
 		if typeName == nil {
 			return nil
@@ -340,14 +258,10 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 		return structure
 	}
 	pinnedShape, connShape := shapeOf(pinnedType), shapeOf(connType)
-	// selected is every expression a field or a method is selected from: the field rule names a
-	// field reached, and the value it is reached on becomes no pinned and no Conn there.
 	selected := map[ast.Expr]bool{}
 	for selector := range info.Selections {
 		selected[ast.Unparen(selector.X)] = true
 	}
-	// shaped names a value expression is of pinned's or Conn's struct type, written out with no
-	// name of its own, outside the one body that may build one.
 	shaped := func(expression ast.Expr) {
 		value, ok := info.Types[expression]
 		if !ok || !value.IsValue() || selected[expression] {
@@ -381,7 +295,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 				case !info.Types[node.Fun].IsType():
 					shaped(node)
 				case len(node.Args) == 1 && info.Types[node.Args[0]].IsNil():
-					// A conversion of nil is a nil pointer, which holds nothing.
 				default:
 					built(node)
 				}
@@ -394,7 +307,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 					places = append(places, place{node.Pos(), "an interface a driver handle implements"})
 				}
 			case *ast.ParenExpr:
-				// The expression it holds is read for itself.
 			case ast.Expr:
 				shaped(node)
 			}
@@ -408,10 +320,6 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 	return outside, inside
 }
 
-// namesTypes reports whether constraint names a type: a union, or an embedded type that is no
-// interface, in it or in a constraint it embeds. A type parameter whose constraint names none
-// (any, comparable, a set of methods) converts only a value of its own type and has no composite
-// literal, so it builds no pinned and no Conn, though each satisfies it.
 func namesTypes(constraint *types.Interface) bool {
 	for i := range constraint.NumEmbeddeds() {
 		embedded, ok := constraint.EmbeddedType(i).Underlying().(*types.Interface)
@@ -422,8 +330,6 @@ func namesTypes(constraint *types.Interface) bool {
 	return false
 }
 
-// driverTypes is every named type the driver packages pkg imports, directly or not, declare, and
-// a pointer to each that is no interface: what a driver handle can be.
 func driverTypes(pkg *types.Package) []types.Type {
 	var handles []types.Type
 	seen := map[*types.Package]bool{}
@@ -458,14 +364,10 @@ func driverTypes(pkg *types.Package) []types.Type {
 	return handles
 }
 
-// describePlace is how statementsOutside names a place where a statement runs outside helper:
-// its file and line, what runs there, and the helper's name.
 func describePlace(position token.Position, what, helper string) string {
 	return fmt.Sprintf("%s:%d: %s runs a statement outside %s", filepath.Base(position.Filename), position.Line, what, helper)
 }
 
-// typeCheck parses files and type-checks them as one package, reading what they import from
-// where the compiler left it for each of patterns (testtypes.CompiledDependencies).
 func typeCheck(t *testing.T, path string, files []string, patterns ...string) (*token.FileSet, []*ast.File, *types.Info, *types.Package) {
 	t.Helper()
 	var lookups []importer.Lookup
@@ -508,18 +410,13 @@ func typeCheck(t *testing.T, path string, files []string, patterns ...string) (*
 	return fset, parsed, info, pkg
 }
 
-// helperOf is pkg's helper, nil where pkg declares none.
 func helperOf(pkg *types.Package) *types.Func {
 	helper, _ := pkg.Scope().Lookup(helperName).(*types.Func)
 	return helper
 }
 
-// wantComment is a fixture's mark of a line the check must name: `// want "<what>"`, what being
-// the place as statementsOutside describes it.
 var wantComment = regexp.MustCompile(`^// want "(.*)"$`)
 
-// wanted is what a fixture's want comments say the check names, each with its file and line, as
-// statementsOutside writes a place.
 func wanted(fset *token.FileSet, file *ast.File) []string {
 	var want []string
 	for _, group := range file.Comments {
@@ -561,8 +458,6 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	t.Parallel()
 	t.Run("this package", func(t *testing.T) {
 		t.Parallel()
-		// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document
-		// of its package (bazel/go/defs.bzl, test_files).
 		names, err := filepath.Glob("*.go")
 		if err != nil {
 			t.Fatal(err)
@@ -600,14 +495,6 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 		t.Logf("%d statements inside %s and %s's methods in %v", inside, helperName, pinnedName, files)
 	})
 
-	// Each shape that would carry the package's connection to another package's code, round 3's
-	// and round 4's: held as that package's interface, assigned to it as part of a tuple, returned
-	// as it as part of one, stored in a struct field of its type, and handed to its function. Each
-	// is a package outside this one that opens the connection with ConnectURL, type-checked against
-	// the package as the compiler left it, and each must be refused, since the connection
-	// ConnectURL answers is a Conn no other package's interface can hold. The control is each same
-	// shape with the connection pgx.Connect answers, which must type-check, so the refusal is the
-	// Conn's and no fault of the shape.
 	t.Run("the connection cannot leave the package", func(t *testing.T) {
 		t.Parallel()
 		shapes := map[string]string{
@@ -681,9 +568,6 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	}
 }
 
-// outsider is a package outside this one whose function shape opens a connection and carries it
-// toward store's code, which opens a transaction on any pool it is handed (store.TxPool): BODY is
-// the shape, written with OPEN for the function that opens it.
 const outsider = `package outsider
 
 import (
@@ -704,9 +588,6 @@ func shape(ctx context.Context, dsn string) (store.TxPool, error) {
 }
 `
 
-// typeCheckSource type-checks source as a package of its own, reading what it imports from where
-// the compiler left it for each of patterns, and answers every error the type check found, joined,
-// nil for none. A parse error fails the test: the source is the test's own.
 func typeCheckSource(t *testing.T, source string, patterns ...string) error {
 	t.Helper()
 	var lookups []importer.Lookup

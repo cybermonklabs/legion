@@ -30,8 +30,6 @@ import (
 
 const branchBaseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// branchCreated, branchExists, branchRefused and branchFailed are GitHub's answers to a create of a
-// ref: a create, a ref GitHub has, a refusal a retry meets again, and GitHub's own trouble.
 var (
 	branchCreated = func() (int, string) {
 		return http.StatusCreated, `{"ref":"refs/heads/legion/LEGION-208","object":{"sha":"` + branchBaseCommit + `"}}`
@@ -47,12 +45,6 @@ var (
 	}
 )
 
-// branchGitHub is GitHub's REST API for acme/widgets as an issue_branch row calls it: the
-// repository, naming defaultBranch (main unless a test sets another before its first request), the
-// ref of that branch, and each create of a ref answered by answer. It records each read's path, in
-// order, and each create, with the launches the runtime had made when it came. A booted daemon's
-// start lists the repository's open pull requests, none, and that listing is not recorded as a
-// read.
 type branchGitHub struct {
 	url           string
 	mu            sync.Mutex
@@ -130,7 +122,6 @@ func (g *branchGitHub) answerWith(answer func() (int, string)) {
 	g.answer = answer
 }
 
-// roleTokens mints a token named for the App it is minted as, so a request shows which App made it.
 type roleTokens struct{}
 
 func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -141,9 +132,6 @@ func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner str
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// branchAdmission is an outbox over a fresh database whose admission admits LEGION-208 when the
-// test applies its todo, on acme/widgets at the default branch GitHub named when admission recorded
-// it, release/v7.1, with GitHub answered by github and the runner's clock the test's own.
 type branchAdmission struct {
 	runner *outbox
 	rt     *fake.Runtime
@@ -183,7 +171,6 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 	return &branchAdmission{runner: runner, rt: rt, clock: &clock, logs: &logs}, github
 }
 
-// run runs the outbox's due rows once, a minute of the runner's clock after its previous run.
 func (b *branchAdmission) run(t *testing.T) {
 	t.Helper()
 	*b.clock = b.clock.Add(time.Minute)
@@ -313,7 +300,6 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	}
 }
 
-// refusingOwnerTokens refuses every mint, naming nothing, so a test reads what the caller names.
 type refusingOwnerTokens struct{}
 
 func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {

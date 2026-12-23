@@ -27,22 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonGrantAccount is the ServiceAccount whose projected token the daemon presents to the hub's
-// auth service in TestTheConsumersRunUnderTheAuthServicesDaemonGrant, listed under a daemon/-/*
-// entry, which the service answers with natsgrant.Daemon() whole.
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
-// daemonGrantCalls is natsgrant.Daemon() as data: each entry of the daemon's grant, by its
-// direction and subject, with the call of the daemon's that needs it and the test whose run makes
-// that call under the grant the auth service answers. Every NATS call the daemon makes today but
-// one is one of these: its intake consumers' JetStream API requests and acknowledgements, the
-// role-lane exceptions subscription, and the replies every request is answered on. Its notices go
-// over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is
-// each start's delete of the consumers its earlier releases made (deletePreviousConsumers), which
-// the grant does not hold, since it names no project: the hub refuses it, and the start goes on
-// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
-// TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
-// not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
 	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -62,14 +48,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 }
 
-// daemonGrantCall is one row of daemonGrantCalls: a grant entry's direction ("publish" or
-// "subscribe") and subject, the call that needs it, and the test that makes that call through the
-// auth service.
 type daemonGrantCall struct{ direction, subject, call, test string }
 
-// readDaemonGrantToken is the hub's verifier of the daemon's token in the broker's place
-// (testnatscallout.Verifier): the account, issue and expiry the unsigned token names, read
-// unverified, as natscred's rig reads a platform token (natscred/rig_test.go, readPlatformToken).
 func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -89,9 +69,6 @@ func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Tim
 	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
 }
 
-// daemonGrantTokenFile is a file of its own under t's temporary directory holding a token of
-// daemonGrantAccount's that lives an hour, written as the kubelet writes a projected token: whole,
-// to a file beside it, renamed into place.
 func daemonGrantTokenFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -105,10 +82,6 @@ func daemonGrantTokenFile(t *testing.T) string {
 	return path
 }
 
-// daemonGrantRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined,
-// but the lines naming the delete of one of project's earlier consumers (consumerDeleteSubject),
-// which natsgrant.Daemon() does not hold.
 func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project string) string {
 	earlierDelete := func(line string) bool {
 		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {

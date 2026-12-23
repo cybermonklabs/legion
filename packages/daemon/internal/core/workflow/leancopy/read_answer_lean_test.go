@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readAnswerState is a plan of a, passed at head-a, and b, which needs a and waits for its attestation
-// at its implementer's step, its own head hb. The ancestry read of hb compares b's input a at head-a,
-// and its answer finds head:b and a.
 var readAnswerState = workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 1, Attests: true, Tasks: []workflow.Task{
 	{ID: "a", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/implementer",
 		Implements: true}}, At: 1, State: workflow.TaskPassed, PassedHead: "head-a"},
@@ -34,8 +31,6 @@ var (
 	readAnswerCompared = map[string]string{"a": "head-a"}
 )
 
-// copyReadAnswer is the task the copy's write of b's read's answer leaves (answeredTask, Fact.lean),
-// given the answer, the digest and the compared inputs' value the engine writes.
 func copyReadAnswer(t *testing.T) workflow.Task {
 	t.Helper()
 	var answer []workflow.Input
@@ -54,8 +49,6 @@ func copyReadAnswer(t *testing.T) workflow.Task {
 	return task
 }
 
-// readAnswerDiff names the first difference between the task the copy's write leaves and the joined
-// inputs the engine writes as the loader loads them (workflowcore.LoadedRead), "" where they agree.
 func readAnswerDiff(copied workflow.Task, joined map[string]string, task string) string {
 	inputs, compared, known := workflowcore.LoadedRead(joined, task)
 	if !reflect.DeepEqual(copied.JoinedInputs, inputs) {
@@ -140,10 +133,6 @@ func TestDigestOnlyReadLoadsAsTheCopyModelsIt(t *testing.T) {
 	}
 }
 
-// carriedSettle is the state the store loads for a carried b, which has no run at its place and a
-// digest-only read of hb for {a: ha}, while a runs at its step waiting for its attestation, its row
-// completed (corerun/workflowcore's TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands, as its
-// runner loaded it), with each task's read loaded as the loader loads it now (workflowcore.LoadedRead).
 func carriedSettle(t *testing.T) workflow.State {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/digest_only_carried_settle.json")
@@ -188,8 +177,6 @@ func TestDigestOnlyCarriedReadSettlesAsTheCopy(t *testing.T) {
 	if d != nil {
 		t.Fatalf("Go and the copy settle the carried state differently: %s", d)
 	}
-	// b's read stood, so the settle moved it into its merge (place past its attesting step), rather than
-	// returning it to its implementation step (place 1, Pass raised) as a stale read would.
 	if a, b := after.Tasks[0], after.Tasks[1]; a.State != workflow.TaskDone || b.At <= 1 || b.Pass != 0 {
 		t.Fatalf("after one Settle a is %s and b stands at place %d (pass %d), %s: want a done and b moved into its merge",
 			a.State, b.At, b.Pass, b.State)

@@ -199,9 +199,6 @@ func TestAPausedDisksReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testin
 	}
 }
 
-// depthFetchCases are the states of the reads after a fetch with a depth: the fetch with no depth,
-// its control; the fetch with a depth; the fetch with a depth under a commit of the workspace that
-// origin does not hold; and the fetch with a depth that a fetch of the whole history followed.
 var depthFetchCases = []depthFetchCase{
 	{name: "control: after a fetch with no depth, main's history is no work"},
 	{name: "after a fetch with a depth, main's history is no work", depth: true},
@@ -209,9 +206,6 @@ var depthFetchCases = []depthFetchCase{
 	{name: "after a fetch with a depth and one that unshallows, main's history is no work", depth: true, unshallow: true},
 }
 
-// depthFetchCase is one state of depthFetchCases: whether the clone fetched main's new tip with a
-// depth, whether a fetch of the whole history followed, and whether the workspace holds a commit
-// origin does not hold.
 type depthFetchCase struct {
 	name                       string
 	depth, unshallow, unpushed bool
@@ -252,14 +246,6 @@ func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
 	}
 }
 
-// newDepthFetchFixture is the pod's whole clone of a main of three commits, the workspace on main,
-// and then a fourth commit merged into origin's main, which the clone fetches with a depth of one
-// where tc.depth is set, and with no depth otherwise, before jj imports it as every jj command a
-// role runs does; where tc.unshallow is set, a fetch of the whole history and jj's import follow.
-// The clone's local bookmark main stays at the third commit, where the clone made it, as a pod's
-// clone keeps it (workspace's setIssueHeads). The fixture holds that the fetch with a depth leaves
-// jj with main's tip as a commit with no parent, and the clone shallow until the whole history is
-// fetched, and that the fetch with no depth leaves neither, so each case reads the state it names.
 func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 	t.Helper()
 	f := newRemoteFixture(t, "first", "second", "third")
@@ -283,8 +269,6 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 	return f
 }
 
-// readAllWork is the read of a disk a project's pause holds (workspace.ReadAllWork) in the
-// fixture's workspace.
 func (f *originFixture) readAllWork() (string, bool, []string, error) {
 	return workspace.ReadAllWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
@@ -448,19 +432,13 @@ func TestAReadOfOriginLeavesTheReadAgainHalfTheCallersBound(t *testing.T) {
 	}
 }
 
-// provisionToken is the provisioning token the rig's runtime mints for the repository its specs
-// clone (staticTokens), which the fixture's origin takes.
 var provisionToken = func() string {
 	token, _ := staticTokens{}.Token(context.Background(), testRepository)
 	return token
 }()
 
-// testRepository is the repository the rig's specs clone (testSpec), which the pod's workspace-init
-// names.
 var testRepository = ghrepo.MustParse("sjawhar/legion-smoke")
 
-// withOriginTips gives the rig's runtime the read of f's origin, made with the rig's provisioning
-// tokens and trusting the origin's certificate.
 func withOriginTips(f *originFixture) rigOption {
 	return withOptions(func(o *Options) {
 		read, err := workspace.NewOriginTips(workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, o.Tokens.Token)
@@ -471,13 +449,6 @@ func withOriginTips(f *originFixture) rigOption {
 	})
 }
 
-// originFixture is an issue pod's workspace on a remote that a git origin serves: a bare remote
-// holding main, which the seed writes, the pod's colocated clone of it with Legion's
-// git.abandon-unreachable-commits = false, and the issue workspace added to that clone, which a
-// role commits in. The clone and the workspace are where workspace.Location lays them out, from
-// which the read derives the clone's Git directory. The origin serves the remote as the rig's
-// repository and takes the rig's provisioning token. No command fetches after the clone unless a
-// test runs one, so the clone's view of origin is the clone's.
 type originFixture struct {
 	t                       *testing.T
 	run                     fixturegit.Runner
@@ -494,8 +465,6 @@ func newOriginFixture(t *testing.T) *originFixture {
 	return f
 }
 
-// newRemoteFixture is an originFixture with its remote alone, whose main holds one commit for each
-// of files, in order; it makes no clone and no workspace.
 func newRemoteFixture(t *testing.T, files ...string) *originFixture {
 	t.Helper()
 	for _, tool := range []string{"jj", "git"} {
@@ -524,8 +493,6 @@ func newRemoteFixture(t *testing.T, files ...string) *originFixture {
 	return f
 }
 
-// pushMain commits file in the seed, with the file's name as its message, pushes main to the
-// remote, as a merge into origin's main moves it, and answers the commit's id.
 func (f *originFixture) pushMain(file string) string {
 	f.t.Helper()
 	f.write(f.seed, file)
@@ -535,12 +502,8 @@ func (f *originFixture) pushMain(file string) string {
 	return f.git(f.seed, "rev-parse", "HEAD")
 }
 
-// cloneAndAdd makes the pod's clone of the remote, with args added to its git clone, and adds the
-// issue workspace to it at rev, or where jj adds one where rev is empty: on the clone's main.
 func (f *originFixture) cloneAndAdd(rev string, args ...string) {
 	f.t.Helper()
-	// --no-local, and a file:// URL, which a fetch with a depth honours: a pod clones over the
-	// network and gets only what the remote's refs reach.
 	f.git(filepath.Dir(f.remote), slices.Concat([]string{"clone", "--quiet", "--no-local"}, args, []string{"file://" + f.remote, f.clone})...)
 	f.run.Run(f.clone, fixturegit.JJInit(f.clone, true)...)
 	f.run.Run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
@@ -552,7 +515,6 @@ func (f *originFixture) cloneAndAdd(rev string, args ...string) {
 	f.origin = fixturegit.NewHTTPOrigin(f.t, f.remote, testRepository.String(), provisionToken)
 }
 
-// commit commits a file of its own in the workspace with message and answers the commit's id.
 func (f *originFixture) commit(message string) string {
 	f.t.Helper()
 	f.commits++
@@ -561,16 +523,12 @@ func (f *originFixture) commit(message string) string {
 	return f.run.Out(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id")
 }
 
-// readWork is the workspace read a role's shim and the pod's launcher make (workspace.ReadWork),
-// leaving out heads and their ancestors.
 func (f *originFixture) readWork(heads []string) (string, bool, []string, error) {
 	return workspace.ReadWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
 	}, "jj", f.ws, f.t.TempDir(), heads)
 }
 
-// read is readWork answered as a shim answers it (shimwire.AnswerWorkspaceWork): the first
-// shimwire.MaxWorkspaceWorkCommits work commits listed and all of them counted.
 func (f *originFixture) read(heads []string) runtime.WorkspaceWork {
 	f.t.Helper()
 	answer, refused := shimwire.AnswerWorkspaceWork(shimwire.WorkspaceWork{ID: "read", Issue: testTree, TimeoutMs: 60_000, MergedHeads: heads},
@@ -593,9 +551,6 @@ func (f *originFixture) git(dir string, args ...string) string {
 	return f.run.Run(dir, append([]string{"git"}, args...)...)
 }
 
-// readingConn is a role's connection whose shim answers each workspace read with read, given the
-// read's merged heads, and records the heads of each. Where again is set, every read after the
-// first fails with it.
 type readingConn struct {
 	*fake.Conn
 	read  func(heads []string) runtime.WorkspaceWork
@@ -615,7 +570,6 @@ func (c *readingConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration
 	return c.read(mergedHeads), nil
 }
 
-// asked is the merged heads of each read the shim was asked, in order.
 func (c *readingConn) asked() [][]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

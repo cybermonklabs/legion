@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The launcher's part of the guard's end of a role's grown agent: which process is each role's
-// agent (podClassifier, memoryguard.Class.Agent), how each role's acknowledgement reaches the guard
-// (Guard.Apply), and which connection a report of an agent the guard ended goes on
-// (sendMemoryKills).
-
-// The pids of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's pod, besides the launcher,
-// which is the test process.
 const (
 	inventoryHeldScript = 2500 + iota
 	inventoryHeldChild
@@ -55,8 +48,6 @@ const (
 	inventoryReviewerFakeMCP
 )
 
-// plannerNamespace is the PID namespace of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's
-// planner role.
 const plannerNamespace = "pid:[4026532300]"
 
 // The pod's classifier marks as the agent one process of each role, by the session peer's rule,
@@ -217,21 +208,18 @@ func TestControllerClassifierMarksNoAgent(t *testing.T) {
 	}
 }
 
-// agentKillReport is a report of the agent the guard ended, pid, as sequence of the guard's kills.
 func agentKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	r := guardKillReport(sequence, pid)
 	r.Cause = shimwire.MemoryKillCauseGuardAgent
 	return r
 }
 
-// guardKillReport is a report of a command the guard ended, pid, as sequence of the guard's kills.
 func guardKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "0123456789abcdef", Sequence: sequence, PID: pid, Executable: "omp",
 		SizeBytes: 1500 * guardMiB, ReadingBytes: 3200 * guardMiB, CounterBytes: 3900 * guardMiB, LimitBytes: guardLimit,
 		At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)}
 }
 
-// agentKillsAck is the issue pod's default acknowledgement, with AgentKills as agentKills says.
 func agentKillsAck(agentKills bool) shimwire.LauncherHelloAck {
 	ack := defaultsAck()
 	ack.AgentKills = agentKills
@@ -262,8 +250,6 @@ func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementC
 		t.Fatalf("the launcher logged %s, want the line %q", stderr.String(), dropped(1, 901))
 	}
 
-	// reconnect ends conn from the daemon's end, waits until the launcher has seen it end, queues
-	// report while no connection is up, and answers the next connection, acknowledged with ack.
 	reconnect := func(conn *roleConn, report shimwire.LauncherMemoryKill, ack shimwire.LauncherHelloAck) *roleConn {
 		t.Helper()
 		ended := func() int { return strings.Count(stderr.String(), "tester: launcher: daemon connection: ") }
@@ -292,7 +278,6 @@ func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementC
 	}
 }
 
-// The pids of agentRoles' pod.
 const (
 	agentTesterInit = 2600 + iota
 	agentTesterShim
@@ -304,14 +289,6 @@ const (
 	agentReviewerCommand
 )
 
-// agentRoles is an issue pod of two Oh My Pi roles, tester and reviewer, served as Run's roles-dir
-// branch serves them, in the guard's pod (useGuardPod) as rig runs it: the launcher, which is the
-// test process, each role's role-init, shim and agent, each agent at 1 GiB, and under it a command
-// of command bytes, the tester's, and of 100 MiB, the reviewer's. Each role's manager runs its
-// generation 7, the role-init, whose agent executable is the agents' (child.agent), and serves one
-// connection to the test's daemon end (serve, not serveUntil, so its end stops no generation: this
-// one is no process of the test's, and a stop of noMemoryKill's, of generation 1, finds no
-// generation of its), which it answers with the connections, by role, and the launcher's log.
 func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *lockedBuffer) {
 	t.Helper()
 	exe := launcherExe(t)
@@ -374,8 +351,6 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	return pod, rig, conns, stderr
 }
 
-// baseStay takes readings in the band, 2800 MiB at an issue pod's defaults, until the guard has
-// taken the stay's band scan, whose line it writes as it keeps each agent's base from it.
 func (r *guardRig) baseStay() {
 	r.t.Helper()
 	r.pod.setAnon(2800 * guardMiB)

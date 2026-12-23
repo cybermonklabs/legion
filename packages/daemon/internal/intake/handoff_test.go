@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// captureToken is the Legion project token of CAPTURE (claim.ProjectToken), which its hand-offs
-// and their subjects name.
 const captureToken = "capture"
 
 func handoffJSON(t *testing.T, project, session string) []byte {
@@ -38,8 +36,6 @@ func handoffJSON(t *testing.T, project, session string) []byte {
 	return data
 }
 
-// deliverHandoff runs consumeHandoff on d as the hand-off consumer of CAPTURE does
-// (Handoffs.consume): d's metadata parsed once and handed on with it.
 func deliverHandoff(ctx context.Context, d *fakeDelivery, run consumerRun, handle HandoffHandler) bool {
 	metadata, _ := d.Metadata()
 	return consumeHandoff(ctx, d, metadata, run, captureToken, handle)
@@ -145,7 +141,6 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 		{listenerwire.ExpectsReplyRequired, `"expects_reply":"required"`},
 		{listenerwire.ExpectsReplyOptional, `"expects_reply":"optional"`},
 	} {
-		// The bytes the listener publishes: its own hand-off body, marshalled as handOffToLegion does.
 		data, err := json.Marshal(listenerwire.LegionHandoff{
 			OriginalTopic: "notifications.agent.ses_tester", TargetSession: "ses_tester", RoleToken: "legion-legion-legion-9-tester", Project: captureToken,
 			Envelope: listenerwire.Envelope{EventID: "evt-1", Source: "agent", SourceEventID: "src-1", SourceSession: "ses_asker",
@@ -391,7 +386,6 @@ func TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare(t *testing.T) {
 	}
 }
 
-// readHandoffFixture decodes the hand-off testdata/handoff/<name>.json holds and its Dispatch event.
 func readHandoffFixture(t *testing.T, name string) DispatchEvent {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "handoff", name+".json"))
@@ -433,8 +427,6 @@ func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 	if handed.Actor.Person() || handed.Payload.AskWaitingOn != "human" || handed.HandsTurnBack() {
 		t.Fatalf("agent's reply = %+v; want the agent's, handing the ask to the person, not back to the agent", handed)
 	}
-	// A person's reply under a closed ask records no turn; it is the only answer they can still give
-	// there, and it is relayed as a decision too.
 	closed := reply
 	closed.Payload.AskWaitingOn = ""
 	if !closed.HandsTurnBack() {

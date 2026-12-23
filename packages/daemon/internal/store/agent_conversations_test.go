@@ -20,7 +20,6 @@ func testerConversation(session string, started time.Time) AgentConversation {
 	}
 }
 
-// sameConversation compares two rows field by field, with the times compared as instants.
 func sameConversation(t *testing.T, got, want AgentConversation) {
 	t.Helper()
 	if !got.StartedAt.Equal(want.StartedAt) || !got.RecordedAt.Equal(want.RecordedAt) {

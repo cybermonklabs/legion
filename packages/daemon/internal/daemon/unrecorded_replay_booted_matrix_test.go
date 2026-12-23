@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replayKeptKind is the kind kept_pull_request_facts names a fact of matrix kind by.
 var replayKeptKind = map[string]string{"synchronize": "synchronize", "close": "closed", "merge": "merged", "dequeue": "dequeued", "review": "review",
 	"settlement": "checks"}
 
-// replayMatrixSpec is the row of one run of the matrix: the issue of a handoff's run stands in
-// implementing with its implementer mid-launch, the issue of a dequeue's in merging, so the dequeue
-// writes the merge-queue read, and every other in reviewing with its reviewer's round completed, so
-// a person's approval decides it.
 func replayMatrixSpec(recorder, kind string, before, factFirst bool) replayRowSpec {
 	stored := map[bool]string{true: "stored-before", false: "stored-after"}[before]
 	commits := map[bool]string{true: "fact-commits-first", false: "recorder-commits-first"}[factFirst]
@@ -34,9 +29,6 @@ func replayMatrixSpec(recorder, kind string, before, factFirst bool) replayRowSp
 	return spec
 }
 
-// triggerRead starts recorder, a read that records the row's pull request, once GitHub shows the
-// pull request open, and answers what waits for its end: the handoff route's completion answered,
-// or the outbox's read of the issue's branches or of its link applied.
 func (r *replayRow) triggerRead(recorder string) func() {
 	t := r.t()
 	t.Helper()
@@ -76,22 +68,6 @@ func (r *replayRow) triggerRead(recorder string) func() {
 	return nil
 }
 
-// recordAgainst runs the row's fact of kind against recorder in one of the four runs of its pair:
-// the fact's message stored before the recorder's point (before) or after it, and the fact
-// committing before the recorder (factFirst) or after it, each order forced with the row's hooks.
-//
-// The opened from the stream and the fact are delivered by one consumer, one message at a time, so
-// a commit order against their stream order is forced the way the stream makes it: the first of
-// the two is held at the start of its apply until the second is stored, and its apply then fails,
-// so the consumer naks it and delivers it again after its delay, once the second has committed.
-//
-// For a read, the delivery order is whether the fact's message is stored before the read takes its
-// point, the stream's last sequence, which it reads before it reads GitHub. A fact stored before
-// is published before the read starts (for the read of the branches, which the close of the
-// issue's other pull request queues on the same consumer, the outbox holds that read until the fact
-// is stored); a fact stored after is published while the read is held at the start of its apply,
-// past its point. A fact that commits after the recorder is held at the start of its apply until
-// the recorder has committed.
 func (r *replayRow) recordAgainst(recorder, kind string, before, factFirst bool) {
 	t := r.t()
 	t.Helper()
@@ -171,7 +147,6 @@ func (r *replayRow) recordAgainst(recorder, kind string, before, factFirst bool)
 	r.awaitMark("github", fact)
 }
 
-// awaitOutboxRow waits until the outbox holds a row of kind for the row's issue.
 func (r *replayRow) awaitOutboxRow(kind string) {
 	t := r.t()
 	t.Helper()
@@ -184,19 +159,10 @@ func (r *replayRow) awaitOutboxRow(kind string) {
 	})
 }
 
-// replayRecordsAt says whether recorder records the row's pull request when the fact of kind,
-// stored before (before) or after its point, is the only message of it: a read that lists the open
-// pull requests of a branch (the handoff route's and the read of the branches) finds none once a
-// close or a merge stored before it closed the pull request on GitHub.
 func replayRecordsAt(recorder, kind string, before bool) bool {
 	return !(before && (kind == "close" || kind == "merge") && (recorder == "handoff" || recorder == "branch read"))
 }
 
-// replayCheckRule holds a run's final record to R6: a synchronize, a close or a merge older than
-// the recording does nothing (a read recorder's own read then shows what GitHub held at its
-// point), one newer applies; a dequeue, a review and a settlement apply whether older or newer;
-// nothing stays kept of a recorded pull request, and a pull request no path recorded keeps its
-// fact.
 func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before bool) replayRecord {
 	t.Helper()
 	rec := r.record()
@@ -246,13 +212,6 @@ func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before b
 	return rec
 }
 
-// replayRecordsEqual fails t naming each field where got, the record of the run whose fact
-// committed first, differs from want, the run whose recorder did.
-//
-// The merge state is left out: only the merge-state read writes it, the read an opened asks for
-// (Engine.mergeStateOwed), which runs after the recording commits, on its own goroutine, and which
-// Verification v41 says the check does not rest on. Whether it ran before a newer close, merge or
-// synchronize the recording applied in its own transaction is a matter of time, not of R6.
 func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 	t.Helper()
 	gotRow, wantRow := got.row, want.row

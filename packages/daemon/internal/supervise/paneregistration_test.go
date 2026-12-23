@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The directories a pane of these rows keeps its own data in, as the tmux runtime names them
-// under a pane user (tmux.Runtime.PaneDataDirs): the pane user's home, the XDG_DATA_HOME its
-// panes are given, and, for a Claude Code claim, that claim's own Claude Code directory.
 const (
 	paneHome     = "/home/legion-pane"
 	paneData     = "/home/legion-pane-data/.local/share"
@@ -39,11 +36,8 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 	claudeDirs := []string{paneHome, paneData, claimsClaude}
 	for _, tc := range []struct {
 		name string
-		// dirs is what the runtime names for the claim, and nil a deployment that names none.
 		dirs []string
 		file string
-		// want is the refusal the registration is answered, and the zero Refusal a
-		// registration the rule admits.
 		want claim.Refusal
 	}{
 		{name: "a file under the pane's own home", dirs: ompDirs, file: paneHome + "/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"},
@@ -88,8 +82,6 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 		})
 	}
 
-	// The same rule on the re-registration of a session already recorded (reregister), which is
-	// the one other way a claim records a session file: the claim keeps the file it recorded.
 	t.Run("a re-registration naming a file under none of them", func(t *testing.T) {
 		recorded := paneHome + "/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"
 		outside := "/home/legion/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"

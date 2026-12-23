@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// streamStandIn is the Envoy listener in front of the notification stream, as a controller notice
-// meets it: every role lookup names ses_controller, live, and a publish is stored under the message
-// id of its dedupe key unless the stream holds a message under that id already, which it answers
-// as a duplicate and stores nothing (packages/envoy/cmd/listener's ForwardMsgID and KeptMsgID, and
-// the stream's 72-hour duplicate window). With maybeStored, the first publish of each key is
-// stored and answered 503 maybe_stored, as a listener whose bus did not acknowledge the write.
 type streamStandIn struct {
 	mu          sync.Mutex
 	maybeStored bool
@@ -71,16 +65,12 @@ func (s *streamStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// publishes is every publish the stand-in was sent, in order, and how many messages the stream
-// stored.
 func (s *streamStandIn) publishes() ([]controllerRolePublish, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]controllerRolePublish(nil), s.sent...), len(s.stored)
 }
 
-// streamOutbox is an outbox over a store of its own, cloned from the package's migrated template,
-// with a registered controller, publishing to the stand-in at url.
 func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -89,20 +79,15 @@ func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 		notices: notify.New(url, ""), project: "legion", now: now}
 }
 
-// rowReader is what reads one row of the store: a pool of either kind, or a transaction.
 type rowReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// rowKey is the key outbox row id must go out under: legion-outbox:<id>:<created_at>, its
-// created_at as Postgres stored it, in integer microseconds since the epoch. It reads the row, so
-// it is called while the row is still queued.
 func rowKey(t testing.TB, pool rowReader, id int64) string {
 	t.Helper()
 	return fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, pool, id).UnixMicro())
 }
 
-// rowCreatedAt is outbox row id's created_at as Postgres stored it.
 func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	t.Helper()
 	var createdAt time.Time

@@ -22,8 +22,6 @@ import (
 //nolint:paralleltest // it sets atSync, which every write of this package's other tests would call.
 func TestAWriteHoldsTheForkLockOnlyWhileAProgramIsOpen(t *testing.T) {
 	t.Cleanup(func() { atSync = nil })
-	// The pane user's group is this process's own: a process may give a path only to a group it
-	// is in, and this pod has one user.
 	paneUser := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	for _, modes := range []struct {
 		name  string
@@ -43,9 +41,6 @@ func TestAWriteHoldsTheForkLockOnlyWhileAProgramIsOpen(t *testing.T) {
 				atSync = func(string) {
 					synced = true
 					if file.program {
-						// TryLock fails while any reader holds the lock, as this write does, so a
-						// fork elsewhere in this binary can only make the row read a hold where
-						// there is one.
 						if held = !syscall.ForkLock.TryLock(); !held {
 							syscall.ForkLock.Unlock()
 						}

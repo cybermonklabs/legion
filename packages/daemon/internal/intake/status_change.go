@@ -13,26 +13,11 @@ import (
 // the event's sequence, whether the event changed the status, who made the event, and the marked
 // status write that made it.
 type StatusChange struct {
-	// Seq is the event's place in its issue's event log.
-	Seq int64
-	// Changed is true for an issue.closed, and for an issue.updated whose payload.changed holds
-	// "status" (statusChanged, the rule the decoder reads the same event by). Every other event is
-	// false: a comment, a message, a document version, a claim, an issue.created, and an
-	// issue.updated that moved other fields. Dispatch leaves changed out of an event whose write
-	// moved no field (its IssueEventPayload carries the list with omitzero), so a write of the
-	// status the issue already shows is false too.
-	Changed bool
-	// Actor is who Dispatch names as the author of the event.
-	Actor dispatch.Actor
-	// DaemonActor is true when the daemon made the event, by the rule the decoder applies to the
-	// same event (DispatchIssue.DaemonActor): the actor is the session of the event's issue that
-	// dispatch.DaemonSession names. The set-back's check passes over the daemon's own changes.
+	Seq         int64
+	Changed     bool
+	Actor       dispatch.Actor
 	DaemonActor bool
-	// WriteID is the UUID of the marked status write that made the event, as the decoder reads it
-	// on the same event (DispatchIssue.WriteID): the issue's `write_id` on an issue.updated or an
-	// issue.closed, empty on every other event and on the event of every other write. The outbox's
-	// recovery read of a next change's todo looks for its own write's UUID among them.
-	WriteID string
+	WriteID     string
 }
 
 // Person is the Dispatch user who made the change, by the rule the decoder names its event's
@@ -41,7 +26,6 @@ func (c StatusChange) Person() string {
 	return personOf(c.Actor)
 }
 
-// personOf is the person actor names as an event's author: only a user actor with an id is one.
 func personOf(actor dispatch.Actor) string {
 	if actor.Person() && actor.ID != "" {
 		return actor.ID
@@ -78,13 +62,6 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	return change, nil
 }
 
-// statusChanged is the one rule of whether a Dispatch event of type typ, whose payload's changed
-// list is changed, changed its issue's status: an issue.closed, or an issue.updated whose changed
-// holds "status". StatusChangeOf reads an event of the log by it, and the decoder reads an event of
-// the stream by it (DispatchIssue.StatusChanged), so the workflow and the outbox's set-back judge
-// one event alike. An issue.updated with no changed list says false: Dispatch sends none for a write
-// that moved no field, and an event of an older Dispatch carries none. An issue.closed says true
-// whatever its payload carries.
 func statusChanged(typ string, changed []string) bool {
 	return typ == "issue.closed" || typ == "issue.updated" && slices.Contains(changed, "status")
 }
@@ -133,8 +110,6 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
-			// EventsAfter serves no event whose seq does not decode, and one that did not would
-			// stay at sequence 0, at or below upTo, and be this error all the same.
 			_ = json.Unmarshal(raw, &event)
 			if event.Seq > upTo {
 				break
@@ -205,20 +180,6 @@ func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchAr
 	return a, nil
 }
 
-// statusChangedAfter is the sequence of the first issue event after seq, in an issue's Dispatch
-// event log as dispatch.Client.EventsAfter serves it from sequence 0, oldest first, that changed
-// the issue's status; 0 when no event after seq changed it. The issue events are the ones
-// walkIssueEvents gives, each carrying the issue's status as the event leaves it; every other
-// event (a comment, a claim, a review) is passed over. The status at seq is the status of the
-// last issue event at or before it, and an issue event after seq changes the status when it
-// carries another status than the issue event before it. When no issue event stands at or before
-// seq, the first one after it sets the status the later ones are compared with, and is no change
-// itself. For a log walkIssueEvents cannot read, it returns the walk's *dispatch.EventLogError,
-// since a log the daemon cannot read cannot say the status stayed.
-//
-// The walk reads the log from sequence 0 because an event carries the status it leaves, not the
-// one it found: no event after seq says what the status was at seq, and the walk tells a change
-// by comparing each issue event's status with the issue event before it.
 func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
 	status, known := "", false
 	for event, err := range walkIssueEvents(events) {

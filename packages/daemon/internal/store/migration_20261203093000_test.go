@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// agentMessageKindVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const agentMessageKindVersion = 20261203093000
 
-// agentMessageKindRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
 // 20261203093000 inserts agent_message into outbox_kinds, so the table after the migration is the
@@ -27,8 +23,6 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	if err := queueRowOfKind(store, "agent_message"); !refusedForItsKind(err) {
 		t.Fatalf("an agent_message row queued before the migration: %v; want outbox_kind_fkey to refuse it (23503)", err)
 	}
-	// The rows are read in byte order (collate "C"), the order slices.Sort gives, whatever the
-	// server's collation.
 	before := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`)
 
 	migrateThrough(t, store, agentMessageKindVersion)
@@ -64,8 +58,6 @@ func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 		t.Fatalf("no embedded migration has version %d", agentMessageKindVersion)
 	}
 	migration := all[index]
-	// schema is every column and every constraint of the store's schema, which a migration that
-	// changes nothing leaves as it found them.
 	const schema = `select table_name || '.' || column_name from information_schema.columns where table_schema = current_schema()
 		union all select conrelid::regclass::text || ' ' || conname from pg_constraint where connamespace = current_schema()::regnamespace
 		order by 1`

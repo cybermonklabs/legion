@@ -20,9 +20,6 @@ func GraphQLEndpoint(endpoint string) string {
 	return strings.TrimRight(endpoint, "/") + "/graphql"
 }
 
-// graphQLAccept is the media type a query asks for: the merge-info preview, under which GitHub
-// documents a pull request's `mergeStateStatus`, the field the merge-state reads ask for. GitHub
-// reads the GraphQL API's previews from the Accept header, as gh's own client sends this one.
 const graphQLAccept = "application/vnd.github.merge-info-preview+json"
 
 // GraphQLError is one entry of the `errors` list a GraphQL answer carries: GitHub's message, its
@@ -51,10 +48,6 @@ func (e GraphQLErrors) Error() string {
 	return "GitHub answered the GraphQL query with errors: " + strings.Join(messages, "; ")
 }
 
-// rateLimited says whether e, the errors of a 200 GitHub sent with headers, is GitHub's rate
-// limit: an error of GraphQL's own type for it (RATE_LIMITED), or, whatever the errors' types, the
-// signals a REST answer's limit carries (limitSignals: a retry-after, x-ratelimit-remaining: 0, or a
-// message naming the secondary limit), which GitHub documents it may answer a query 200 with.
 func (e GraphQLErrors) rateLimited(headers http.Header) bool {
 	for _, entry := range e {
 		if entry.Type == "RATE_LIMITED" {
@@ -98,8 +91,6 @@ func (c Client) GraphQL(ctx context.Context, query string, variables map[string]
 		if target, err := url.Parse(c.API); err == nil {
 			path = c.answerPath(target)
 		}
-		// A primary limit of a query is GraphQL's own budget, which GitHub names in
-		// x-ratelimit-resource; spent reads a budget named nowhere as the REST API's core one.
 		body, budget := answer.Errors.Error(), spent(headers, []byte(answer.Errors.Error()))
 		if budget == BudgetCore {
 			budget = BudgetGraphQL

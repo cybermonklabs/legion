@@ -83,7 +83,6 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 
-		// The implementer pushes its merge anyway: a new head, which the merger's ask follows.
 		landsMergeForward(t, pool)
 		if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"merger landed"}) {
 			t.Errorf("the implementer's push after the merger was asked queued %v, want the merger told the new head", got)

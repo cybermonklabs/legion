@@ -22,8 +22,6 @@ type SourceCall struct {
 	Text      func(ast.Node) string
 }
 
-// shownCallees are how a call of ghroute.Shown reads in the source: by its own name inside
-// internal/ghroute, and by its package's name in cmd/legion.
 var shownCallees = []string{"Shown", "ghroute.Shown"}
 
 // SourceCalls is every call in the non-test files glob matches, in each function's body. It is
@@ -92,13 +90,6 @@ func SourceCalls(t *testing.T, glob string) []SourceCall {
 	return calls
 }
 
-// shownPaths is every call of ghroute.Shown in the non-test files glob matches (SourceCalls), the
-// refusal paths that put a value a person gave into a refusal, each keyed by the function that
-// makes it (a method by its receiver's type) and the source of its place argument (a literal, or
-// a variable such as repositoryTarget's kind), with the file and line it stands at. It is read
-// from the source, so a call added to the code is a path here without anyone listing it. A place
-// two calls of one function share would key both as one, and is refused; so is a source holding
-// no call at all, since rows held to it would test nothing.
 func shownPaths(t *testing.T, glob string) map[string]string {
 	t.Helper()
 	paths := map[string]string{}
@@ -220,8 +211,6 @@ func RequireReviewed(t *testing.T, sites, reviewed map[string]string, table stri
 	t.Logf("%d places format a value without ghroute.Shown, each reviewed", len(sites))
 }
 
-// literalString is expr's value when expr is a string literal or literals joined with "+", and
-// whether it is.
 func literalString(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -246,7 +235,6 @@ func literalString(expr ast.Expr) (string, bool) {
 	return "", false
 }
 
-// sumPieces is expr read as the "+" of its pieces, each piece that is no "+" itself.
 func sumPieces(expr ast.Expr) []ast.Expr {
 	switch e := expr.(type) {
 	case *ast.ParenExpr:
@@ -259,7 +247,6 @@ func sumPieces(expr ast.Expr) []ast.Expr {
 	return []ast.Expr{expr}
 }
 
-// formatVerbs is the verb of each argument format formats, in order; %% takes none.
 func formatVerbs(format string) []rune {
 	var verbs []rune
 	runes := []rune(format)

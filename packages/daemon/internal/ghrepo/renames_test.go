@@ -88,7 +88,6 @@ func TestConfiguredRenamesAreOneRepositoryBothWays(t *testing.T) {
 	if pairs := renames.Pairs(); !slices.Equal(pairs, want) {
 		t.Errorf("Pairs() = %v, want the configured order %v", pairs, want)
 	}
-	// Pairs hands out a copy: changing it changes no answer.
 	renames.Pairs()[0] = MustRename("other/one", "other/two")
 	if !renames.Same("sjawhar/legion", "cybermonklabs/legion") {
 		t.Error("changing the slice Pairs returned changed the equivalence")
@@ -182,8 +181,6 @@ func TestNewRenamesOfNoneIsTheZeroValue(t *testing.T) {
 func TestUnderReadsTheNameThenItsPartner(t *testing.T) {
 	var zero Renames
 	renames := MustRenames(MustRename("sjawhar/legion", "cybermonklabs/legion"), MustRename("acme/widgets", "acme/gadgets"))
-	// read answers the one name held, as a store holding one row does, and records every name it
-	// was read under. Its *string is nil — the zero value Under reads on — for every other name.
 	read := func(reads *[]string, held string) func(string) (*string, error) {
 		return func(name string) (*string, error) {
 			*reads = append(*reads, name)
@@ -239,8 +236,6 @@ func TestUnderReadsTheNameThenItsPartner(t *testing.T) {
 	})
 }
 
-// servedBy is the predicate OwnerAliases and Serving take, over the repositories a project
-// serves, compared without case as GitHub compares names.
 func servedBy(repositories ...string) func(Repository) bool {
 	return func(repository Repository) bool {
 		return slices.ContainsFunc(repositories, func(r string) bool { return strings.EqualFold(r, repository.String()) })
@@ -306,22 +301,11 @@ func TestOwnerAliasesAndServingOverAConfiguredRename(t *testing.T) {
 			},
 		},
 		{
-			// The M3 row, which a symmetric rule gets wrong: the pair is configured before the
-			// transfer, so the project still serves the repository under the name it will move
-			// away from. A rule that answered from either side, as Partner does, would answer
-			// the second line below with sjawhar/legion and address the repository the transfer
-			// moves away from — this failure in reverse — while the daemon's own records of a
-			// repository GitHub already holds under the pair's to need no resolution at all.
 			name:  "M3: the project serves the repository the pair moved from, and not the one it moved to",
 			pairs: []Rename{transfer}, served: []string{"sjawhar/legion", "acme/widgets"},
 			serving: map[string]string{"sjawhar/legion": "sjawhar/legion", "CyberMonkLabs/legion": "CyberMonkLabs/legion"},
 		},
 		{
-			// The M5 row, which "resolve whenever the to is served" gets wrong: somebody made a
-			// repository at the old location, which deletes GitHub's redirect, so the two names
-			// are two repositories and each is addressed under the name it was recorded with. A
-			// rule that read the to alone would answer the first line below with
-			// CyberMonkLabs/legion and address the wrong repository of the two.
 			name:  "M5: the project serves both names, which GitHub then holds as two repositories",
 			pairs: []Rename{transfer}, served: []string{"sjawhar/legion", "CyberMonkLabs/legion"},
 			serving: map[string]string{"sjawhar/legion": "sjawhar/legion", "CyberMonkLabs/legion": "CyberMonkLabs/legion"},

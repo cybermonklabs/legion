@@ -95,10 +95,6 @@ func (r Remote) Fetch(ctx context.Context, dir string, env []string, options []s
 	return nil
 }
 
-// check refuses a Remote Env cannot scope: a URL that is not https with a host, or that carries
-// user information, which git would send in place of Token; no token; and a CA file named by a
-// relative path, which each git would read from its own working directory. The refusal of a URL
-// does not quote it, since its user information can be a credential.
 func (r Remote) check() error {
 	u, err := url.Parse(r.URL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {

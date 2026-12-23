@@ -50,8 +50,6 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// planAt writes key's plan of one task for each of positions, a, b and on, each with the steps
-	// `implementer checker` of agents of its own and running at its position.
 	planAt := func(tx pgx.Tx, key string, positions ...int) error {
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
@@ -193,8 +191,6 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		if _, err = start(tx, b.ID, 1, other); err != nil {
 			return err
 		}
-		// The issue is seeded over its plan of two tasks and their runs, which the seed leaves as
-		// the test wrote them (recordtest.SeedAt).
 		_, err = recordtest.SeedAt(ctx, tx, records, root, phase.Testing)
 		return err
 	}); err != nil {
@@ -272,7 +268,6 @@ func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
 						return err
 					}
 				}
-				// The issue is recorded first: a phases row is of a recorded issue (phases_issue_fkey).
 				if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root",
 					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {

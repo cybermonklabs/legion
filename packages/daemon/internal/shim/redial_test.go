@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// streamLines is every line of the shim's log about its daemon stream.
 func streamLines(log *syncBuffer) []string {
 	var lines []string
 	for line := range strings.Lines(log.String()) {
@@ -22,8 +21,6 @@ func streamLines(log *syncBuffer) []string {
 	return lines
 }
 
-// noListener is the error a dial of path meets while nothing listens there, as the shim's own dial
-// meets it.
 func noListener(t *testing.T, path string) string {
 	t.Helper()
 	conn, err := net.Dial("unix", path)
@@ -64,8 +61,6 @@ func TestAStreamAwayForFiveMinutesLogsTheFailureThenALineAMinute(t *testing.T) {
 		return fmt.Sprintf("[worker-shim] daemon stream %s still unavailable (%s), %d failures since %s; retrying in 5000ms",
 			path, failed, failures, start.Format(time.RFC3339))
 	}
-	// Failed at 0, 0.2, 0.6, 1.4, 3 and 6.2 s, and every 5 s after: a line at the first failure and
-	// at the 17th, 29th, 41st and 53rd, at 61.2, 121.2, 181.2 and 241.2 s.
 	wantLines := []string{
 		fmt.Sprintf("[worker-shim] daemon stream %s unavailable (%s); retrying in 200ms", path, failed),
 		still(17), still(29), still(41), still(53),

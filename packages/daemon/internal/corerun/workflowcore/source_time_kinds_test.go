@@ -70,7 +70,6 @@ func TestCompletionGivesItsReceiptAsTheReportsSourceTime(t *testing.T) {
 	}
 }
 
-// givenEvents is a completion runner that keeps each event it is given and applies none.
 type givenEvents struct{ events []composed.WorkflowEvent }
 
 func (g *givenEvents) Apply(_ context.Context, _, _ string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {

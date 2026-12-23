@@ -21,12 +21,10 @@ import (
 func TestTheGitOriginsBundleIsABundleOfCertificates(t *testing.T) {
 	t.Parallel()
 	one := originCertificate(t)
-	// many is a bundle of distinct certificates, one more each time, until it passes 64 KiB.
 	var many []byte
 	for len(many) <= 64<<10 {
 		many = append(many, originCertificate(t)...)
 	}
-	// padded is one certificate with newlines after it to size bytes, text outside its block.
 	padded := func(size int) []byte {
 		return slices.Concat(one, bytes.Repeat([]byte("\n"), size-len(one)))
 	}

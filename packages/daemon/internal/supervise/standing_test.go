@@ -60,11 +60,6 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 	})
 }
 
-// startInTheRuntime kills the idle claim's process, so its relaunch is a start in flight that
-// holds the machine's lock inside the runtime's Resume until its context ends, which a
-// suspension's cancel does (stopStart), or until finish lets the start run to its end.
-// cut receives the context's error when the start was cut short, and dying what the
-// relaunch's decision answered.
 func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan error) {
 	t.Helper()
 	started := make(chan struct{})

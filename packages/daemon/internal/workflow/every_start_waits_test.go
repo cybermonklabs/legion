@@ -54,9 +54,6 @@ import (
 // the start where the engine stands rather than handing it to the core, failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
-	// These rows seed y already running or stopped, so the issue is past admitted. Start the
-	// waiting x through the ready-task producer, as a plan update does, rather than reopen the
-	// gate, which correctly starts nothing once a task has left admitted.
 	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -182,7 +179,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
 					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
 				apply := applyFacts(t, pool, engine)
-				// Seed a stored hold on y so the retry can settle its review round.
 				heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
 				mustTake(t, "the retry of y settles its review round", apply("retry-y",
 					intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "y", Reason: "try y again"}))

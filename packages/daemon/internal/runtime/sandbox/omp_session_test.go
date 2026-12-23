@@ -42,17 +42,10 @@ func TestSessionEvidenceFlagNamesTheActualOhMyPiSession(t *testing.T) {
 	}
 }
 
-// recordedSessionID is the session id an Oh My Pi claim recorded at its registration, as a
-// resume's spec carries it (SpawnSpec.ResumeSessionID): another id than the one resumeSession's
-// name gives, so a launch that resumes by it is told apart from one that read the file's name.
 const recordedSessionID = "019a2b3c-4d5e-7f60-8a71-92b3c4d5e6f7"
 
-// unnamedSession is a recorded session file whose name gives no session id, `<timestamp>_<id>`
-// being the only name that gives one.
 const unnamedSession = ompSessionsDir + "/--legion-workspaces-sjawhar-legion-smoke-legion-208--/recorded.jsonl"
 
-// sessionWords are the words of an agent argv that name its session, in the argv's order:
-// `--session-id <id>`, `--resume <id>`, and `--resume=<file>` or `--resume=<id>`.
 func sessionWords(argv []string) []string {
 	var words []string
 	for i, word := range argv {
@@ -66,8 +59,6 @@ func sessionWords(argv []string) []string {
 	return words
 }
 
-// resumeAt is spec resumed at generation 2 from file, with the session id the claim recorded
-// beside it (id, "" for a claim that recorded none).
 func resumeAt(spec runtime.SpawnSpec, file, id string) runtime.SpawnSpec {
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.ResumeSessionID = 2, "boot-"+string(spec.Claim)+"-g2", file, id
 	return spec

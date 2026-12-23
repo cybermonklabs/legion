@@ -23,17 +23,11 @@ import (
 // relative loads made absolute.
 func TestAStateDirThatHoldsALineBreakIsRefused(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// stateDir is the value the file gives state_dir.
+		name     string
 		stateDir string
-		// under is the directory, inside the one the test writes the file in, that holds the file
-		// instead, "" for none.
-		under string
-		// relative is whether the load names the file by its base name, from its own directory as
-		// the working directory, as `legion start --config legion.yaml` does.
+		under    string
 		relative bool
-		// refused is whether the load refuses the file.
-		refused bool
+		refused  bool
 	}{
 		{name: "a line feed", stateDir: "/srv/legion\nstate", refused: true},
 		{name: "a carriage return", stateDir: "/srv/legion\rstate", refused: true},
@@ -63,8 +57,6 @@ func TestAStateDirThatHoldsALineBreakIsRefused(t *testing.T) {
 			if tc.relative {
 				t.Chdir(filepath.Dir(path))
 				named = filepath.Base(path)
-				// The load makes a relative state_dir absolute against the working directory as the
-				// process reads it, which is what it stores and what the refusal names.
 				wd, err := os.Getwd()
 				if err != nil {
 					t.Fatal(err)

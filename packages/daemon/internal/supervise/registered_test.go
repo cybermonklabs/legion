@@ -75,7 +75,6 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	registration := RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
 	answered, done := make(chan error, 1), make(chan struct{})
-	// A registration that never answers is let go by the daemon's stop, so the test ends.
 	t.Cleanup(func() { h.shutdown(); testwait.Receive(t, "the registration's goroutine after the stop", done) })
 	go func() {
 		defer close(done)

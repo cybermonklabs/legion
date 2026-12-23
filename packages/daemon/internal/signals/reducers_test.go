@@ -68,7 +68,6 @@ func TestALimitIsLegalOnlyInItsSignalsRange(t *testing.T) {
 	}
 }
 
-// waitsAre says whether got and want are the same waits, each by its two moments.
 func waitsAre(got, want []Wait) bool {
 	return slices.EqualFunc(got, want, func(a, b Wait) bool { return a.Added.Equal(b.Added) && a.Left.Equal(b.Left) })
 }

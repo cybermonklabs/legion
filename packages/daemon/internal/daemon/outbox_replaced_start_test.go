@@ -68,8 +68,6 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	}
 
 	clock := time.Now()
-	// The start of the phase entry before this one, as the outbox left it: its task reached the
-	// claim, and the row is back unleased for a retry it no longer needs.
 	owed := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: firstTask, Entry: firstEntry, NeedsSlot: true}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, owed, clock))
@@ -78,11 +76,6 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 		t.Fatalf("read the owed start's row: %v", err)
 	}
 
-	// The claim as the daemon holds it then: ready, its earlier task retired with the turn that
-	// worked it, so that entry is both the entry it was queued and the entry its worker took
-	// (supervise.Claim.GivenEntry and ServedEntry), and the row that gave it recorded as the
-	// start it last ran (StartedBy) and as one whose task it has queued, so no retry of that row
-	// prompts it again.
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", LastStartRow: owedRow, DeliveredRows: []int64{owedRow},
@@ -92,10 +85,6 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
 
-	// The phase is entered again: its transition raises the implementer's entry and writes that
-	// entry's task on the run its start opens (workflow.Engine.enter, recordtest.SeedEntry), and
-	// writes the start the one way the engine writes one (workflow.Engine.started), both in its own
-	// transaction.
 	next := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: nextTask, Entry: nextEntry}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

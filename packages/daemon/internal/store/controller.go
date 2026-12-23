@@ -105,7 +105,6 @@ func (s *Store) AdvanceControllerPublication(ctx context.Context, project string
 			where project = $1`, project); err != nil {
 			return fmt.Errorf("advance the controller publication of %s: %w", project, err)
 		}
-		// Use the same hook that passed the check above, even if the configuration changes.
 		return publish.queue(ctx, tx)
 	})
 }

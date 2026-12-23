@@ -11,10 +11,10 @@ import (
 // unasked. The Claude Code bridge names its launch's set model to the shim, which forwards no such
 // frame.
 const (
-	TypeModelTotals       = "model_totals"        // daemon → shim
-	TypeModelTotalsResult = "model_totals_result" // shim → daemon
-	TypeModelTotalsFinal  = "model_totals_final"  // shim → daemon, unasked, when the harness exits
-	TypeLegionSetModel    = "legion_set_model"    // claude-bridge → shim, never forwarded
+	TypeModelTotals       = "model_totals"
+	TypeModelTotalsResult = "model_totals_result"
+	TypeModelTotalsFinal  = "model_totals_final"
+	TypeLegionSetModel    = "legion_set_model"
 )
 
 // MaxTotalsModels is the most models one launch's totals name: four times the models one step
@@ -40,11 +40,11 @@ func ModelName(provider, model string) string {
 
 // Totals is what one launch's shim counted since its harness started.
 type Totals struct {
-	Read        uint64       `json:"read"`               // raised by 1 at each read and at the final frame
-	SetModel    string       `json:"setModel,omitempty"` // "" not known
-	Counts      []ModelCount `json:"counts"`             // sorted by Model, never null
-	OutsideForm uint64       `json:"outsideForm"`        // calls whose model name is outside the form
-	Overflowed  bool         `json:"overflowed"`         // more than MaxTotalsModels distinct models answered
+	Read        uint64       `json:"read"`
+	SetModel    string       `json:"setModel,omitempty"`
+	Counts      []ModelCount `json:"counts"`
+	OutsideForm uint64       `json:"outsideForm"`
+	Overflowed  bool         `json:"overflowed"`
 }
 
 // ModelTotals asks the shim for its launch's totals.
@@ -120,9 +120,6 @@ func (f ModelTotalsFinal) Validate() error {
 	return f.Totals.check(TypeModelTotalsFinal)
 }
 
-// check refuses totals no shim counts: a read numbered 0, more than MaxTotalsModels models, a
-// model counted with no call, or a model listed twice. A refusal quotes a model's name cut
-// (cutForError): the shim names the models, and a pane can run its own shim.
 func (t Totals) check(frameType string) error {
 	if t.Read == 0 {
 		return fmt.Errorf("%w: %s totals are numbered read 0", ErrMalformedFrame, frameType)

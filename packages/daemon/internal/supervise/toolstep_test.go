@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// toolArgs is one call's arguments as Oh My Pi writes them.
 const toolArgs = `{"command":"echo hi"}`
 
-// toolArgsHash is the fingerprint the stream measures a start's arguments by
-// (stream.stepArgsHash): the machine is handed that number and never the text, so a case that
-// stands in for the stream computes it the way the stream does.
 func toolArgsHash(args string) string {
 	if args == "" {
 		return ""
@@ -24,7 +20,6 @@ func toolArgsHash(args string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// stepped posts one tool frame of the claim's live connection, as the stream reads it.
 func (h *harness) stepped(tool, callID string, args string, end bool) {
 	h.t.Helper()
 	step := StreamToolStep{Claim: h.token, Tool: tool, CallID: callID, End: end, ConnSequence: h.conn.Sequence()}
@@ -82,7 +77,6 @@ func TestTwoConcurrentToolStepsOfOneToolWithIdenticalArgumentsAreToldApart(t *te
 	secondStarted := h.clock.Now()
 	h.stepped("bash", "toolu_turn1_1", toolArgs, false)
 
-	// The second call ends first, which is the order the frames can arrive in.
 	h.advance(time.Second)
 	h.stepped("bash", "toolu_turn1_1", "", true)
 	second := h.store.step(h.token)
@@ -115,7 +109,6 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 	h.stepped("bash", "toolu_turn1_0", toolArgs, false)
 	replaced := h.conn.Sequence()
 
-	// The shim redialed: the directory holds a newer connection for the claim.
 	h.conns.Register(h.token, fake.NewConn())
 	h.advance(time.Second)
 	const replayedArgs = `{"path":"README.md"}`
@@ -130,7 +123,6 @@ func TestAFrameOfADeadIncarnationRecordsItsCallAndMovesNoStepTime(t *testing.T) 
 		t.Fatalf("the claim's last step moved to %s, want it left at %s: the frame is of a connection that is gone", replayed.At, live)
 	}
 
-	// A claim with no connection at all is the same: there is no live incarnation to be of.
 	h.conns.Remove(h.token)
 	h.advance(time.Second)
 	h.must(StreamToolStep{Claim: h.token, Tool: "write", CallID: "toolu_turn0_10", End: true, ConnSequence: replaced})

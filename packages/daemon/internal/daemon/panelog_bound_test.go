@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// What the daemon logs of a pane's doing is bounded, since a pane chooses how much of it there
-// is: what a helper of the pane user's writes on its output carries what a process it starts for
-// its act prints, a process that may trace the helper writes there as it likes, and a pane names
-// every entry it leaves where the boot reads. Each row here is a pane that floods one of those,
-// and reads the daemon's log for the bound and for what it says it left out.
-
-// helperLine is one line of a helper's output, as the switch hands it over.
 func helperLine(t *testing.T, line paneuser.ActLine) string {
 	t.Helper()
 	raw, err := json.Marshal(line)
@@ -37,12 +30,8 @@ func helperLine(t *testing.T, line paneuser.ActLine) string {
 	return string(raw)
 }
 
-// floodMark is in the text of every log line floodedAct writes, so a row picks out the records
-// that relay one.
 const floodMark = "flooded-line-"
 
-// floodedAct is what a process of the pane user's writes on the output of an act's helper: count
-// log lines, each long bytes of text, and then the act's done line.
 func floodedAct(t *testing.T, count, long int) []string {
 	t.Helper()
 	lines := make([]string, 0, count+1)
@@ -53,7 +42,6 @@ func floodedAct(t *testing.T, count, long int) []string {
 	return append(lines, helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}))
 }
 
-// cutBy is the bytes a record says were cut from what a pane wrote, 0 where it says none were.
 func cutBy(record map[string]any) int {
 	cut, _ := record[paneuser.CutBytesKey].(float64)
 	return int(cut)
@@ -90,8 +78,6 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 			}
 		}},
 		{"the outbox removes a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			// The removal's own lines are its wait for the shared clone's lock, which a pane may
-			// hold: the outbox hands the act its logger as it does a provision's.
 			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := r.acts.Remove(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
 				t.Fatalf("the removal whose helper flooded its log: %v", err)

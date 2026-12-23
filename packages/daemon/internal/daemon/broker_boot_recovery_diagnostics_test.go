@@ -23,9 +23,6 @@ import (
 	"time"
 )
 
-// bootDiagnostics captures sanitized JSONL in bounded memory. Only finish touches the sink,
-// after the driver has stopped its producers. The phase and timeline zero are read at capture,
-// not persistence, so late dial callbacks keep their original call and connection IDs.
 type bootDiagnostics struct {
 	mu                sync.Mutex
 	writer            io.Writer
@@ -48,9 +45,6 @@ const (
 	bootDiagnosticBudgetBytes = 256 << 20
 )
 
-// Counts describe encoded JSONL bytes, including each terminating newline. Unencodable
-// records count as lost lines but have no encoded byte length. Unwritten counts retained
-// lines whose newline was not persisted; write errors also fail a fully written last line.
 type bootDiagnosticIntegrity struct {
 	KeptLines         int64 `json:"kept_lines"`
 	KeptBytes         int64 `json:"kept_bytes"`
@@ -77,8 +71,6 @@ func (a bootDiagnosticIntegrity) complete() bool {
 		a.Unwritten == 0 && a.FlushedLines == a.KeptLines && a.FlushedBytes == a.KeptBytes
 }
 
-// bootDiagnosticCallKey carries locally generated metadata for every outgoing call. Unlike the
-// proxy's mutable request-ID holder, these values stay with a dial after its request has returned.
 type bootDiagnosticCallKey struct{}
 
 type bootDiagnosticCall struct {
@@ -87,38 +79,25 @@ type bootDiagnosticCall struct {
 	returned        *atomic.Bool
 }
 
-// bootNetOperation is one net.OpError's operation and network, each kept only when it is one of
-// the standard library's own words; a net.OpError's addresses are never read.
 type bootNetOperation struct {
 	Operation string `json:"operation"`
 	Network   string `json:"network"`
 }
 
-// bootErrorFacts is all a record keeps of an error: its class, every errno in its tree, each
-// net.OpError's operation and network and each os.SyscallError's call, in the order unwrapping
-// meets them, whether a deadline, a cancellation, a timeout or TLS is in it, and a process's exit
-// code and signal. It holds no error's text, no address, no URL and no other field of an error.
 type bootErrorFacts struct {
-	Class      string             `json:"class"`
-	Errnos     []int              `json:"errnos,omitempty"`
-	NetOps     []bootNetOperation `json:"net_ops,omitempty"`
-	Syscalls   []string           `json:"syscalls,omitempty"`
-	Deadline   bool               `json:"deadline"`
-	Canceled   bool               `json:"canceled"`
-	Timeout    bool               `json:"timeout"`
-	TLS        bool               `json:"tls"`
-	ExitCode   *int               `json:"exit_code,omitempty"`
-	ExitSignal *int               `json:"exit_signal,omitempty"`
-	// peerTLSAlert marks a TLS alert received over TCP: crypto/tls keeps its unexported alert
-	// inside a net.OpError. Only a received alert identifies the peer; a locally sent alert and
-	// arbitrary remote errors do not. Unexported, so no record encodes it.
+	Class        string             `json:"class"`
+	Errnos       []int              `json:"errnos,omitempty"`
+	NetOps       []bootNetOperation `json:"net_ops,omitempty"`
+	Syscalls     []string           `json:"syscalls,omitempty"`
+	Deadline     bool               `json:"deadline"`
+	Canceled     bool               `json:"canceled"`
+	Timeout      bool               `json:"timeout"`
+	TLS          bool               `json:"tls"`
+	ExitCode     *int               `json:"exit_code,omitempty"`
+	ExitSignal   *int               `json:"exit_signal,omitempty"`
 	peerTLSAlert bool
 }
 
-// bootDiagnostic is one line of transport-errors.jsonl. Side is the end that failed where the
-// observer can tell it, else unknown; Context is the state of the failed request's own context.
-// Intentional marks the run's own close or stop; CleanupRequested, a component end after the run
-// signalled it. Errors are reduced to bootErrorFacts when the event is stamped.
 type bootDiagnostic struct {
 	Time             time.Time       `json:"time"`
 	Arm              string          `json:"arm"`
@@ -156,15 +135,11 @@ func newBootDiagnostics(writer io.Writer, arm, scenario string) *bootDiagnostics
 
 func (d *bootDiagnostics) setPhase(phase string) { d.phase.Store(phase) }
 
-// begin is the case's timeline zero: each later record names its seconds since it, as each
-// sidecar's cpu.stat read does.
 func (d *bootDiagnostics) begin(start time.Time) {
 	d.start.Store(&start)
 	d.setPhase("t+0s")
 }
 
-// event stamps site with the time, arm, case and phase of the moment it is called, so a caller
-// that must first finish its own closes can capture later with the moment of the failure.
 func (d *bootDiagnostics) event(site bootDiagnostic, cause error) bootDiagnostic {
 	site.Time, site.Arm, site.Case, site.Phase = time.Now().UTC(), d.arm, d.name, d.phase.Load().(string)
 	if start := d.start.Load(); start != nil {
@@ -180,8 +155,6 @@ func (d *bootDiagnostics) event(site bootDiagnostic, cause error) bootDiagnostic
 
 func (d *bootDiagnostics) record(site bootDiagnostic, cause error) { d.capture(d.event(site, cause)) }
 
-// capture never touches the sink, including encoding failure and post-seal loss. Its mutex
-// protects bounded memory only; finish releases it before invoking any external writer.
 func (d *bootDiagnostics) capture(event bootDiagnostic) {
 	line, err := json.Marshal(event)
 	d.mu.Lock()
@@ -219,8 +192,6 @@ func (d *bootDiagnostics) capture(event bootDiagnostic) {
 	}
 }
 
-// finish is called once, after all capture producers have joined. Detaching the chunks keeps
-// even a held sink outside capture's lock. Any unexpected late capture remains a counted loss.
 func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity {
 	d.mu.Lock()
 	if d.sealed {
@@ -257,8 +228,6 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 	return d.integrity
 }
 
-// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
-// callback calls endDial once, after its final capture.
 func (d *bootDiagnostics) admitDial() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -290,7 +259,6 @@ func bootDiagnosticLabel(value string, allowed ...string) string {
 	return "unknown"
 }
 
-// bootTCPPort reads only the numeric TCP port; zero or an unavailable port is not a measurement.
 func bootTCPPort(address net.Addr) int {
 	if tcp, ok := address.(*net.TCPAddr); ok && tcp != nil && tcp.Port > 0 && tcp.Port <= 65535 {
 		return tcp.Port
@@ -298,10 +266,6 @@ func bootTCPPort(address net.Addr) int {
 	return 0
 }
 
-// dialSidecar runs only within an admitted bootSidecarDialer.DialContext callback. It preserves
-// Transport's nil-hook fallback: an unconfigured net.Dialer, not http.DefaultTransport's defaults.
-// Its TCP connection stays counted through Close, including TLS handshakes and connections
-// Transport opens after their request has already returned.
 func (d *bootDiagnostics) dialSidecar(ctx context.Context, network, address string, sidecar int, connectionID int64) (net.Conn, error) {
 	call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)
 	start := time.Now()
@@ -365,11 +329,6 @@ func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
 	return facts
 }
 
-// bootDescribeError reads err's tree with errors.Is, errors.As and its Unwrap methods, never its
-// text. Its class is the first of these that holds: deadline (a context's or a socket's), canceled,
-// timeout, refused (ECONNREFUSED), would-block (EAGAIN), reset, aborted, broken-pipe, closed
-// (this process's own closed socket), tls, unexpected-eof, eof, process-exit and errno; an
-// error that matches none stays unknown.
 func bootDescribeError(err error) bootErrorFacts {
 	facts := bootErrorFacts{Class: "unknown", Canceled: errors.Is(err, context.Canceled),
 		Deadline: errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)}
@@ -384,8 +343,6 @@ func bootDescribeError(err error) bootErrorFacts {
 		if current == nil {
 			return
 		}
-		// TLS errors and net/http's handshake timeout include unexported concrete types. Match
-		// only their compiled-in type identity; never serialize a type name or inspect text.
 		kind := reflect.TypeOf(current)
 		if kind.Kind() == reflect.Pointer {
 			kind = kind.Elem()
@@ -398,7 +355,6 @@ func bootDescribeError(err error) bootErrorFacts {
 			if !slices.Contains(facts.Errnos, int(current)) {
 				facts.Errnos = append(facts.Errnos, int(current))
 			}
-			// Errno.Timeout also answers true for EAGAIN: only ETIMEDOUT is a timeout here.
 			facts.Timeout = facts.Timeout || current == syscall.ETIMEDOUT
 		case *net.OpError:
 			facts.NetOps = append(facts.NetOps, bootNetOperation{
@@ -415,7 +371,6 @@ func bootDescribeError(err error) bootErrorFacts {
 				"read", "write", "readv", "writev", "recvfrom", "sendto", "recvmsg", "sendmsg", "splice", "shutdown", "close",
 				"getsockopt", "setsockopt"))
 		case *url.Error, *os.PathError:
-			// Timeout only repeats what the wrapped error reports.
 		default:
 			if timeout, ok := current.(interface{ Timeout() bool }); ok && timeout.Timeout() {
 				facts.Timeout = true

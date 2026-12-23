@@ -50,7 +50,6 @@ func TestBackwardPairsHoldsEveryMoveBack(t *testing.T) {
 			t.Fatalf("BackwardPairs misses %q: %q", want, pairs)
 		}
 	}
-	// The answer is a copy, so a caller that trims it leaves the next caller's answer whole.
 	pairs[0] = "rubbish"
 	if BackwardPairs()[0] == "rubbish" {
 		t.Fatal("BackwardPairs returned the stored slice, which a caller can overwrite")
@@ -67,9 +66,6 @@ func TestParsePairReadsOnlyKnownMovesBack(t *testing.T) {
 	}{
 		{name: "a move back", text: "reviewing-implementing", from: Reviewing, to: Implementing, ok: true},
 		{name: "the phase word holding an underscore", text: "awaiting_person-planning"},
-		// MovePairs holds each pair of two different phases of Order, a forward one as well as a
-		// move back, since a task in another order moves back by its own order; ParsePair answers
-		// against that list.
 		{name: "a forward pair of Order, which MovePairs holds", text: "retro-merging", from: Retro, to: Merging, ok: true},
 		{name: "another forward pair of Order", text: "planning-implementing", from: Planning, to: Implementing, ok: true},
 		{name: "a phase paired with itself", text: "testing-testing"},
@@ -127,7 +123,6 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	if !slices.Equal(pairs[:21], BackwardPairs()) {
 		t.Fatalf("MovePairs begins %q, want BackwardPairs %q in their order", pairs[:21], BackwardPairs())
 	}
-	// Written out here, not built by the loop under test.
 	forward := []string{
 		"planning-implementing", "planning-testing", "planning-reviewing", "planning-accepting", "planning-retro", "planning-merging",
 		"implementing-testing", "implementing-reviewing", "implementing-accepting", "implementing-retro", "implementing-merging",

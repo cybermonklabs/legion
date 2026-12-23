@@ -18,7 +18,7 @@ import (
 // another owner, or with none, is someone else's and never a candidate.
 func TestReadUnknownWindows(t *testing.T) {
 	t.Parallel()
-	stdout := "@0\t\t1790103302\n" + // the bootstrap window: no owner marker
+	stdout := "@0\t\t1790103302\n" +
 		"@1\tlegion-omp\t1790103302\n" +
 		"@2\tlegion-omp\t1790100000\n" +
 		"@3\tlegion-other\t1790103302\n" +
@@ -61,7 +61,6 @@ func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan
 	const socket = "legion-omp"
 	began := time.Date(2026, 11, 16, 6, 35, 30, 980_000_000, time.UTC)
 	windowsSecond, panesSecond := began.Truncate(time.Second).Add(time.Second), began.Truncate(time.Second).Add(2*time.Second)
-	// The runtime's clock, which only the stand-in server below moves.
 	moment := began
 	r := &Runtime{
 		socket:    socket,
@@ -70,8 +69,6 @@ func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan
 		tracked:   map[string]*trackedProcess{},
 		displaced: map[claim.Token]runtime.Locator{},
 	}
-	// The pane the runtime watches keeps window @2 known, so the orphan pane %3 beside it is the
-	// pane pass's alone.
 	r.track(runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: "legion-omp-legion-1-architect", Incarnation: "4242:1",
 		Tmux: &runtime.TmuxLocator{Window: "@2", Pane: "%2"},

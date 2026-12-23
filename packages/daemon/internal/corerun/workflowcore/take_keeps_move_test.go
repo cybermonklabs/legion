@@ -62,12 +62,6 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 	}
 }
 
-// heldAtItsMerge is the rig of an issue whose one task, default, is held for its children at its
-// merge on the line of the retro beside the merge (an attesting run), in a tree the workflow runs,
-// with nothing beneath it and its own pull request #42 merged to main, so a settle releases the task
-// into its merge, which takes that merge (the core's releaseHeldRetro). Where overRun, a run of the
-// reviewer at its step stands open, over since the task stands in no step, so the same settle ends
-// it (endOverRuns).
 func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted, nil)

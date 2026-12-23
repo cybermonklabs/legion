@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// attestNeeds records each of the rig's tasks ids as passed at heads[id] under task attestations,
-// the default of a new run, so a join merges each need at its recorded commit.
 func (rig *taskBranchRig) attestNeeds(t *testing.T, heads map[string]string, ids ...string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -30,7 +28,6 @@ func (rig *taskBranchRig) attestNeeds(t *testing.T, heads map[string]string, ids
 	rig.passAt(t, heads, ids...)
 }
 
-// passAt records each of the rig's tasks ids as passed at heads[id], its passed and joined head.
 func (rig *taskBranchRig) passAt(t *testing.T, heads map[string]string, ids ...string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -51,7 +48,6 @@ func (rig *taskBranchRig) passAt(t *testing.T, heads map[string]string, ids ...s
 	}
 }
 
-// rawPayload is outbox row id's payload as Postgres holds it, every key kept.
 func (rig *taskBranchRig) rawPayload(t *testing.T, id int64) string {
 	t.Helper()
 	var payload string
@@ -61,8 +57,6 @@ func (rig *taskBranchRig) rawPayload(t *testing.T, id int64) string {
 	return payload
 }
 
-// loseFirstMergeInto has the rig's GitHub make the first merge whose base is branch, and lose its
-// answer (githubtest.TookThenLost); every later merge is answered as GitHub answers it.
 func (rig *taskBranchRig) loseFirstMergeInto(t *testing.T, branch string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -117,7 +111,6 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 				if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || pushed != "" || requestFields(t, r)["base"] != d {
 					return false
 				}
-				// The caller's 502 leaves when this handler returns, after the push to the join branch.
 				if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated {
 					t.Errorf("GitHub's merge into %s before the lost answer = %d, want 201", d, made)
 				}

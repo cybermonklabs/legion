@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// unmergedHeadOf is the head of each reason of issue of kind unmerged_head, oldest first, with the
-// generation of the change that carries it (0 for none).
 func unmergedHeadOf(t *testing.T, rig *waitRig, issue string) (heads []string, carried []uint64) {
 	t.Helper()
 	rows, err := rig.pool.Query(t.Context(), `select head, coalesce(carried_by, 0) from defects where issue = $1 and kind = $2 order by id`,

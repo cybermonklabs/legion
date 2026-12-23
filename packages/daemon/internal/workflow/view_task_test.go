@@ -14,16 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// viewTaskSentence is the one sentence every task of a phase worker of LEGION-208 carries while its
-// spec is a view on LEGION-100's requirements (dispatch://INFRA-3320, R4). It tells the worker too
-// that Dispatch's Coverage line for LEGION-208 reads "the spec marks no requirements", which is no
-// gap, since LEGION-208's checks count in LEGION-100's Coverage.
 const viewTaskSentence = "LEGION-208 is a view on LEGION-100: the requirements of LEGION-208 are the parts of the requirements of LEGION-100 " +
 	"that the Delivers: line in the spec of LEGION-208 names, so Dispatch's Coverage line for LEGION-208 reads \"the spec marks no requirements\", " +
 	"which is no gap in its work: LEGION-208's checks count in LEGION-100's Coverage."
 
-// assertViewSentence fails the test unless task carries viewTaskSentence exactly once where view
-// says the issue is a view, and not at all where it is not.
 func assertViewSentence(t *testing.T, what, task string, view bool) {
 	t.Helper()
 	want := 0
@@ -35,9 +29,6 @@ func assertViewSentence(t *testing.T, what, task string, view bool) {
 	}
 }
 
-// phaseStartTask is the task of the one start of role in at the outbox holds for LEGION-208,
-// which the run that start's raise opened stores whole as its entry's work (enter), so a resent
-// entry carries it too.
 func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.Phase) string {
 	t.Helper()
 	var tasks []string
@@ -100,8 +91,6 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			if tc.view {
 				want += " " + viewTaskSentence
 			}
-			// The task opens with the step's working copy line, then the continue line; the view
-			// sentence comes right after the continue line, before the task's place on the walk.
 			if !strings.HasPrefix(planner, want+" Task: ") {
 				t.Fatalf("the planner's task = %q, want it to open with %q and then the step's task", planner, want)
 			}

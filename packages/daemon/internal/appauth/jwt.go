@@ -26,7 +26,6 @@ func GenerateJWT(appID, privateKeyPEM string, now time.Time) (string, error) {
 	return signJWT(key, appID, now)
 }
 
-// signJWT is GenerateJWT's signing half, over a key already parsed.
 func signJWT(key *rsa.PrivateKey, appID string, now time.Time) (string, error) {
 	header, err := json.Marshal(struct {
 		Algorithm string `json:"alg"`
@@ -56,10 +55,6 @@ func signJWT(key *rsa.PrivateKey, appID string, now time.Time) (string, error) {
 	return input + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
-// generateJWT is GenerateJWT with the App's private key parsed once: every mint signs a JWT, and
-// one is minted per role, owner and read flag (leaseScope), so the parse — nearly the whole cost of
-// a JWT — is kept rather than paid again. It is kept by the PEM text, so a key the configuration
-// replaces is parsed anew, and two Apps configured with one key share the one parse.
 func (m *Manager) generateJWT(appID, privateKeyPEM string, now time.Time) (string, error) {
 	m.mu.Lock()
 	key := m.keys[privateKeyPEM]

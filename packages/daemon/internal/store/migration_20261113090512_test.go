@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// phaseEntryMovedBackVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const phaseEntryMovedBackVersion = 20261113090512
 
 // 20261113090512 adds phases.entry_moved_back, whether the start that raised a role's entry was a
@@ -29,11 +27,8 @@ func TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward(
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'in_progress', 'A', 1)`,
-		// The tester on its second testing entry, which the release before raised without saying
-		// which move it was.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_raised_at)
 			values ('LEGION-208', 'tester', 'legion-LEGION-208-tester', '', 0, '', 2, 'Test the change.', now())`,
-		// The reviewer, whose phase the issue has not reached: no entry raised on it at all.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-208', 'reviewer', 'legion-LEGION-208-reviewer', '', 0, '')`,
 	} {
@@ -46,8 +41,6 @@ func TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward(
 		t.Fatalf("writing entry_moved_back before the migration = %v, want the column to be unknown", err)
 	}
 
-	// Through this migration alone: the release before's insert below names the round columns,
-	// which leave the record at 20261217084908.
 	migrateThrough(t, store, phaseEntryMovedBackVersion)
 
 	movedBack := func(role string) bool {
@@ -67,7 +60,6 @@ func TestEveryPhasesRowTheUpgradeFindsReadsMovedBackAndALaterInsertReadsForward(
 		}
 	}
 
-	// An insert that names no such column, as the release before writes its own rows.
 	if _, err := store.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_raised_at)
 		values ('LEGION-208', 'implementer', 'legion-LEGION-208-implementer', '', 0, '', 1, 'Implement the change.', now())`); err != nil {
 		t.Fatalf("insert a phases row that does not name entry_moved_back: %v", err)

@@ -8,17 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// An end a person or the controller asks for is written when they ask, whatever the window after
-// a refused claim write holds back for the daemon's own decisions (withheld, asksAnEnd). The
-// daemon reads the claim's row again after a refusal and paces its own writes at one probe
-// interval, so that a claim whose every write the store refuses starts no process; a request of a
-// person's cannot run hot, and holding it back costs what the window was never for: the asker is
-// told the claim's writes wait, the end is owed in memory alone, and a daemon that stops inside
-// the window loses it, leaving the row the claim as it was, with the session still listed in
-// Dispatch and no process behind it.
-
-// judgedRefusal is a statement the server answered and refused (an exception a trigger raises,
-// SQLSTATE P0001), which writeOwed owes nothing.
 func judgedRefusal() *pgconn.PgError {
 	return &pgconn.PgError{Code: "P0001", Message: "acceptance: the store refuses this row", Severity: "ERROR"}
 }
@@ -31,13 +20,8 @@ func (h *harness) refuseWrites(err error) {
 
 func (h *harness) takeWrites() { h.refuseWrites(nil) }
 
-// refusedEnd asks ask of h's claim while the store refuses every claim write with a judged
-// refusal, and leaves the store taking writes again. The refusal puts memory back to the row the
-// store holds and opens the window in which the daemon's own writes wait (RereadLine), which is
-// the state every row below starts from. It returns the refusal the store answered.
 func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.PgError {
 	t.Helper()
-	// This table tests refusal pacing without a simultaneous loss of background work.
 	h.reportActivity()
 	refusal := judgedRefusal()
 	before := h.store.load(h.token).State
@@ -58,7 +42,6 @@ func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.P
 	return refusal
 }
 
-// wantRow fails the test unless the store holds state for the claim.
 func (h *harness) wantRow(state ClaimState, why string) {
 	h.t.Helper()
 	if stored := h.store.load(h.token); stored.State != state {
@@ -73,8 +56,6 @@ var (
 	controllerSuspend = RequestSuspend{Claim: testToken, By: SuspendedByController, Asked: true}
 )
 
-// newCountedRootHarness is newCountedHarness over the tree's root claim, the one claim an
-// operator's close reaches.
 func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 	t.Helper()
 	h := newBareHarness(t)
@@ -182,9 +163,6 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 		}
 		h.wantRow(StateWorking, "the turn's end whose suspension write the server refused")
 		h.takeWrites()
-		// The refusal put memory back to the row, which holds the claim working with its turn
-		// running, so the suspension is held for that turn again. The turn's end is the daemon's
-		// own decision: the window holds its write back and the row stays working.
 		if err := h.handle(operatorSuspend); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the operator's suspension over the turn the row holds answered %v, want it held again", err)
 		}

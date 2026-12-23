@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// maxAgentName is the longest name of an agent, in bytes: the bound of roleGrammar, which an
-// agent's name takes.
 const maxAgentName = 32
 
 // FirstAgentNumber is the number of the first agent of a role that takes a numbered name
@@ -33,10 +31,6 @@ func NumberedAgentName(role Role, n int) Agent {
 	return Agent(name + suffix)
 }
 
-// agentNumber is the role prefix before name's last dash and the number after it, read from
-// FirstAgentNumber, and ok false where name is no numbered agent name (NumberedAgentName): no
-// dash, a tail that is no number, or a number below FirstAgentNumber. NumberedAgentRole parses a
-// numbered name through it.
 func agentNumber(name string) (prefix string, n int, ok bool) {
 	cut := strings.LastIndexByte(name, '-')
 	if cut < 0 {

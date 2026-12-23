@@ -11,16 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The pod and the volume a start's refusal names where the store could not record that pod with
-// the issue's kept volume: the pod's uid, and when the API server made the pod's Sandbox, which
-// names the volume.
 const keptPodUID = "5f0c2a7e-8d41-4b9a-a3e6-1c7d9b2f4e60"
 
 var keptVolumeMade = time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)
 
-// keptPodRefused is a start the sandbox runtime refused because the store could not record the
-// role's pod with the issue's kept volume (runtime.KeptPodUnrecorded), wrapped as the runtime's
-// relaunch wraps that step's error.
 func keptPodRefused(h *harness) error {
 	return fmt.Errorf("launch %s: record its pod with its kept volume: %w", h.token, runtime.KeptPodUnrecorded{
 		PodUID: keptPodUID, KeptSince: keptVolumeMade,
@@ -51,7 +45,6 @@ func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume
 	if !errors.As(err, &unrecorded) || unrecorded.PodUID != keptPodUID {
 		t.Fatalf("the spawn returned %v, want the runtime's refusal of pod %s", err, keptPodUID)
 	}
-	// The sentence the claim carries below names the pod and the volume that are unrecorded.
 	for _, says := range []string{keptPodUID, keptVolumeMade.Format(time.RFC3339), "could not be recorded for the issue's update round"} {
 		if !strings.Contains(refused.Error(), says) {
 			t.Errorf("the refusal reads %q, which does not say %q", refused, says)

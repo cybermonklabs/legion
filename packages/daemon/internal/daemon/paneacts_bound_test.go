@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// boundRowAccount is the pane user a stand-in helper runs as: this process's own user, which a
-// switch with no sudo runs every helper as.
 func boundRowAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}
 }
 
-// boundRowState is a state directory with the roots a boot prepares (paneuser.PrepareStateDir),
-// under which an act makes the layout of its own repository (ensureLayout).
 func boundRowState(t *testing.T) string {
 	t.Helper()
 	state := t.TempDir()
@@ -102,8 +98,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			state := boundRowState(t)
 			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
 		}},
-		// The act itself, which the fix-up under a pane user logs the failure of and goes on past
-		// (paneUserActs.ConfigureCloneCredential, TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails).
 		{"boot brings each shared clone to the credential helper", paneuser.OpConfigureCredential, func(t *testing.T, pane *paneuser.Deployment) error {
 			return paneUserActs{pane: pane}.credentialFixUp(ctx, boundRowState(t), paneuser.Entries{}, paneuser.Entries{})
 		}},
@@ -127,10 +121,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), cfg: cfg, lookup: func(string) (string, bool) { return "", false }}
 			return probe.keys(ctx)
 		}},
-		// The probe each launch runs again where the boot's ended before it answered or finished,
-		// or could not read its self-test helper's /proc entry, until a run answers with no fault,
-		// finishes and reads that entry (launchProbe): the first of its two acts, the self-test,
-		// which a stopped helper holds.
 		{"a launch runs the boot probe again", paneuser.OpSelfTest, func(t *testing.T, pane *paneuser.Deployment) error {
 			probe := paneUserProbe{host: pane.Switch(), account: pane.Account(), readProc: os.ReadFile, groups: daemonGroups}
 			return newLaunchProbe(probe, errors.New("the boot's own run of the probe ended before it answered")).beforeLaunch(ctx)
@@ -163,9 +153,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// heldStore is a repository's store lock as a row hands it to an act: a mutex, a signal on each
-// Lock once it is held, and a read of whether it is free. It has no TryLock, so every act's wait
-// for it is the one that waits on its context (lockWithin).
 type heldStore struct {
 	mu    sync.Mutex
 	taken chan struct{}
@@ -180,7 +167,6 @@ func (s *heldStore) Lock() {
 
 func (s *heldStore) Unlock() { s.mu.Unlock() }
 
-// free is whether nothing holds the lock, read by taking it and letting it go at once.
 func (s *heldStore) free() bool {
 	if !s.mu.TryLock() {
 		return false
@@ -189,9 +175,6 @@ func (s *heldStore) free() bool {
 	return true
 }
 
-// asksForTheLockAndWaits is a helper that reads its request, asks for the store lock and waits
-// for the answer, then lets the lock go and answers: a provision's own exchange with the daemon,
-// cut to the lock. It ends where its input ends, as the real helper does.
 const asksForTheLockAndWaits = `read request || exit 1
 printf '%s\n' '{"kind":"lock"}'
 read reply || exit 1
@@ -229,16 +212,12 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 		finished <- err
 	}()
 
-	// An act that holds the store lock past its op's bound holds it for ever: its helper is
-	// stopped. testwait.Receive catches that.
 	err := testwait.Receive(t, "the stopped helper's act's answer", first)
 	var bound *paneuser.BoundError
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
 	stopped.Gone(t)
-	// A second provision whose lock the stopped act never let go waits the workspace op's four
-	// hours, past testwait.Receive's bound, which catches it.
 	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
 		t.Fatalf("the second provision of the repository failed: %v", err)
 	}
@@ -258,8 +237,6 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	waiting := paneusertest.StandIn(t, boundRowAccount(t), asksForTheLockAndWaits)
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
-	// An act that waits for the store lock past its context's end waits for ever: the row holds
-	// the lock until the act has answered. paneusertest.Ended catches that, with testwait.Receive.
 	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
 		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
 		return err

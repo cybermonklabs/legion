@@ -15,7 +15,6 @@ import (
 
 const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, opening_mark, told_at`
 
-// scanTold reads a design_news_told row in the shape the writers below keep it.
 func scanTold(row scanner) (DesignTold, error) {
 	var told DesignTold
 	var audience, agent string
@@ -70,8 +69,6 @@ type ToldAgent struct {
 	BeforeOf func() (claim.Agent, error)
 }
 
-// gateApprovals is the approved version of each step whose design_gates row holds an approval, as
-// a JSON object by step, over the rows a statement selects: the versions a baseline starts from.
 const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb)`
 
 // BaselineTold writes the record the architect's entry starts from: the approved version of each
@@ -145,8 +142,6 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		}
 		return nil
 	}
-	// design_news_inherited's rows reference the agent's record and go with it, so an agent with no
-	// record has none to delete.
 	recorded := err == nil
 	var beforeAgent claim.Agent
 	if agent.BeforeOf != nil {
@@ -158,7 +153,6 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 	if beforeAgent != agent.Name {
 		before = string(beforeAgent)
 	}
-	// The first of the record of the agent before it and the issue's own record that is stored.
 	var source *string
 	switch err := tx.QueryRow(ctx, `select agent from design_news_told where issue = $1::text and audience = 'holder'
 			and ((agent = $2::text and $2::text <> '') or (agent = '' and $3::text <> '')) order by agent = '' limit 1`,
@@ -196,8 +190,6 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		issue, string(agent.Name), agent.Session, at, *source); err != nil {
 		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
 	}
-	// Each item and opening of a copy the source record inherited names the source record, so the
-	// copy is among them.
 	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
 		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
@@ -245,8 +237,6 @@ func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audie
 	return nil
 }
 
-// toldCredit is one credit as the SQL functions design_news_known and design_news_folded read it:
-// the step, the version it counts from (null for none), and the version it tells.
 type toldCredit struct {
 	Step DesignStep `json:"step"`
 	From *int       `json:"from"`
@@ -356,8 +346,6 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, Runs: runs}, nil
 }
 
-// designNewsNotBegun is the rule of a reconcile of tree $2's news (kind $1) that has not begun to
-// run at $3: one due, backing off or retrying, under no live lease.
 const designNewsNotBegun = `kind = $1 and issue = $2 and (lease_until is null or lease_until <= $3)`
 
 // DesignNewsPending says whether the outbox holds a reconcile of tree's news (DesignNewsReconcile)

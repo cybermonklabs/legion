@@ -10,14 +10,10 @@ import (
 	"unicode"
 )
 
-// leanProject is the Lake project of the cores' Lean copies, from this package's directory.
 const leanProject = "../../core/lean"
 
 var update = flag.Bool("update", false, "rewrite the Lean copy's Unicode tables (unicodeTablesFile) from Go's unicode package")
 
-// unicodeTablesFile is the Lean module of Go's case and space tables, from this package's
-// directory: the close core's copy of strings.EqualFold, strings.ToLower and strings.TrimSpace
-// reads them (Cores/Close/Strings.lean).
 var unicodeTablesFile = filepath.Join(leanProject, "Cores", "Close", "UnicodeTables.lean")
 
 // TestUnicodeTablesCurrent holds the Lean tables to what Go's unicode package answers today, so a
@@ -40,17 +36,11 @@ func TestUnicodeTablesCurrent(t *testing.T) {
 	}
 }
 
-// caseRun is one run of a rune map: each rune of first..last a whole number of strides past first
-// maps to itself plus delta.
 type caseRun struct {
 	first, last, stride rune
 	delta               int64
 }
 
-// caseRuns is the runs of every rune that m maps to another rune, in rune order. A run takes the
-// next mapped rune while its delta is the run's and it is one stride past the run's last, the first
-// two runes of a run setting its stride to 1 or 2, as Go's own CaseRanges group upper and lower
-// case pairs.
 func caseRuns(m func(rune) rune) []caseRun {
 	var runs []caseRun
 	for r := rune(0); r <= unicode.MaxRune; r++ {
@@ -75,7 +65,6 @@ func caseRuns(m func(rune) rune) []caseRun {
 	return runs
 }
 
-// foldOrbit is the most runes any orbit of unicode.SimpleFold holds.
 func foldOrbit() int {
 	longest := 0
 	for r := rune(0); r <= unicode.MaxRune; r++ {
@@ -100,8 +89,6 @@ func renderRuns(b *strings.Builder, name, doc string, runs []caseRun) {
 	b.WriteString("]\n\n")
 }
 
-// caseFold is unicode.SimpleFold's rule outside its orbits of three runes or more: a rune's lower
-// case where that is another rune, and its upper case otherwise.
 func caseFold(r rune) rune {
 	if l := unicode.ToLower(r); l != r {
 		return l
@@ -109,9 +96,6 @@ func caseFold(r rune) rune {
 	return unicode.ToUpper(r)
 }
 
-// renderUnicodeTables is the Lean module of Go's tables: the runs of unicode.ToLower and of
-// unicode.ToUpper, each rune whose unicode.SimpleFold is not caseFold's answer (the orbits Go's
-// caseOrbit lists), the longest fold orbit, and every rune unicode.IsSpace answers true of.
 func renderUnicodeTables() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `/-!

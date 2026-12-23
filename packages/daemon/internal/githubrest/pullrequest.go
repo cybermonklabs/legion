@@ -44,8 +44,6 @@ type Repo struct {
 	FullName string `json:"full_name"`
 }
 
-// sameRepo says whether a and b name one repository, compared without case. A nil one, which
-// GitHub answers for a deleted fork, is no repository and the same as none.
 func sameRepo(a, b *Repo) bool {
 	return a != nil && b != nil && a.FullName != "" && strings.EqualFold(a.FullName, b.FullName)
 }
@@ -80,7 +78,6 @@ func (p PullRequest) HeadRepository() string {
 	return p.Head.Repo.fullName()
 }
 
-// fullName is the repository's owner/name, "" for none.
 func (r *Repo) fullName() string {
 	if r == nil {
 		return ""

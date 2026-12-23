@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The live tests run on a table shaped as claims is for its reads: its key columns and the indexes
-// of the daemon's claims, with a pad column a test fills to spread the rows over more pages.
 const claimsTable = `create table claims (token text primary key, project text not null, tree text not null,
 	issue text not null, state text not null, session text not null default '', pad text not null default '');
 create index claims_issue on claims (issue, project);
@@ -26,8 +24,6 @@ create index claims_project on claims (project, token collate "C");
 create index claims_session on claims (md5(session)) where session <> '';
 create table declines (issue text primary key)`
 
-// liveTemplate is a database holding claimsTable, seeded by seed, with every connection to it
-// closed, so Copy can copy it.
 func liveTemplate(t *testing.T, seed ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -48,8 +44,6 @@ func liveTemplate(t *testing.T, seed ...string) string {
 	return dsn
 }
 
-// onePool is a pool of one connection on dsn, so a measurement on it finds no other backend of
-// the test's own.
 func onePool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(dsn)
@@ -65,7 +59,6 @@ func onePool(t *testing.T, dsn string) *pgxpool.Pool {
 	return pool
 }
 
-// inTx runs body in a transaction of pool that it rolls back, through meter's Tx.
 func inTx(t *testing.T, pool *pgxpool.Pool, meter *Meter, body func(pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -98,7 +91,6 @@ func query(t *testing.T, tx pgx.Tx, sql string, args ...any) {
 	}
 }
 
-// onlyStatement is the one statement meter measured.
 func onlyStatement(t *testing.T, meter *Meter) *Statement {
 	t.Helper()
 	statements := meter.Statements()
@@ -111,8 +103,6 @@ func onlyStatement(t *testing.T, meter *Meter) *Statement {
 	return statements[0]
 }
 
-// recording is a testing.TB that keeps each failure the Meter reports, so a test can hold a
-// measurement to failing.
 type recording struct {
 	testing.TB
 	mu       sync.Mutex
@@ -214,8 +204,6 @@ func pointTemplate(t *testing.T) string {
 		select 't' || lpad(g::text, 6, '0'), 'p', 'T-' || (g / 20), 'I-' || (g / 5), 'idle' from generate_series(1, 20000) g`)
 }
 
-// writesTemplate is a roomy template the write tests copy, so a write of a column no index reads
-// stays HOT.
 func writesTemplate(t *testing.T) string {
 	t.Helper()
 	dsn := pointTemplate(t)
@@ -287,15 +275,8 @@ func TestAWriteThatIsNotHOTAllowsItsOldVersionAndNoMore(t *testing.T) {
 	}
 }
 
-// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from
-// before its first transaction to its end: those tests take turns. Every client of the server
-// draws its workers from one pool of max_worker_processes, 8 on the test servers, less the slot
-// the logical replication launcher holds: 7, and PostgreSQL launches no worker for a statement
-// that asks while no background worker slot is free, so a parallel measurement beside others can
-// run with no worker though nothing it tests is wrong.
 var workerPool sync.Mutex
 
-// holdTheWorkerPool holds workerPool until t ends.
 func holdTheWorkerPool(t *testing.T) {
 	t.Helper()
 	workerPool.Lock()
@@ -359,9 +340,6 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 		var done sync.WaitGroup
 		calls := 0
 		meter.betweenSamples = func(ctx context.Context) {
-			// The custom form is measured last, and the other backend waits for the lock until that
-			// measurement's savepoint rolls back, so no measurement's check of the connected
-			// backends sees it.
 			if calls++; calls != 2 {
 				return
 			}
@@ -419,7 +397,6 @@ func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
 	})
 }
 
-// plainURL is dsn, a URL Copy answers, without the pool keys pgx.Connect refuses.
 func plainURL(t *testing.T, dsn string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)

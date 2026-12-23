@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// checkerAndCriticDeployment is Legion's own roles of a step and two roles the deployment defines:
-// checker of the type testing and critic of the type review.
 func checkerAndCriticDeployment() plan.Deployment {
 	roles := plan.BuiltinRoles()
 	roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}

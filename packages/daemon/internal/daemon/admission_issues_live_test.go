@@ -53,43 +53,22 @@ import (
 )
 
 const (
-	// admissionIssuesCap is the cap this proof runs under, in issues: the two children of one tree
-	// fill it between them, which is the count that used to be one tree's single slot.
-	admissionIssuesCap = 2
-	// admissionIssuesCheck is the one required check of the second tree's pull request, which goes
-	// red under it.
+	admissionIssuesCap   = 2
 	admissionIssuesCheck = "ci"
-	// admissionIssuesHead is that pull request's head, the commit the red settles on.
-	admissionIssuesHead = "head-accepting"
+	admissionIssuesHead  = "head-accepting"
 )
 
-// admissionIssuesLive is one run of the proof: the booted daemon, the keys of the two trees it
-// drives, the architect session of the tree whose children it releases and moves to backlog, and
-// the stand-ins the steps read the daemon's own writes back from.
 type admissionIssuesLive struct {
 	liveProof
-	rt    *fake.Runtime
-	built *built
-	// root is the parent whose phases wait for its children; childOne and childTwo are the two
-	// children Dispatch shows beneath it, filed and not yet released.
+	rt                       *fake.Runtime
+	built                    *built
 	root, childOne, childTwo string
-	// accepting is the second tree's root, in accepting on an open pull request: an issue in the
-	// workflow that holds no slot, and the one the red head returns to implementing.
-	accepting   string
-	acceptingPR int
-	// architect is the root's architect session, registered once over the daemon's own routes.
-	architect *admissionIssuesArchitect
-	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
-	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
-	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
-	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
-	// below that reading is none of the write's, and leaves its row to hold the issue's later
-	// events (intake's PendingOwnWrite).
-	seq int
+	accepting                string
+	acceptingPR              int
+	architect                *admissionIssuesArchitect
+	seq                      int
 }
 
-// admissionIssuesArchitect is the root's architect session as its agent holds it: the session its
-// registration named and the capability secret that registration returned, which buys its grants.
 type admissionIssuesArchitect struct {
 	session string
 	secret  string
@@ -111,8 +90,6 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	r.step("step4-the-children-in-backlog-free-the-slots-the-return-and-the-parent-take", r.freedSlotsGoToTheReturnAndTheParent)
 }
 
-// newAdmissionIssuesLive boots the daemon over the package's broker with the two trees already
-// recorded, and registers the root's architect.
 func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -122,9 +99,6 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 		t.Fatal(err)
 	}
 	rt := fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself (fake.Runtime's InPod), so a launch
-	// reaches the fake without the daemon cloning acme/widgets from github.com, which the tmux
-	// answer would have it try and which no machine can do: that repository does not exist.
 	rt.InPod = true
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
@@ -140,10 +114,6 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	return r
 }
 
-// admissionIssuesGitHub is GitHub as this proof's daemon reads it: every repository has default
-// branch main at one commit, each issue branch the workflow creates there is taken, and its
-// GraphQL root knows no pull request, so each disarm the workflow queues finishes with nothing
-// armed to take back. Nothing else is answered, and nothing reaches github.com.
 func admissionIssuesGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -166,23 +136,12 @@ func admissionIssuesGitHub(t *testing.T) string {
 	}})
 }
 
-// seedTrees records the two trees as the daemon would hold them at the moment this proof begins,
-// and this fixture writes no admission row for either: the root at admitted with its design
-// gate approved, so its architect's spec is written and its own first phase is the next thing
-// due, and two children filed beneath it in Dispatch that no release has run yet; and the
-// second tree's root in accepting on its reviewed, open pull request, whose base requires one
-// check. Each tree's lifecycle is open under the workflow, and each architect's claim is a
-// launch a previous daemon began and never recorded, which this boot relaunches — which is how
-// the proof reaches a live architect session without the operator's spawn, which would take
-// the tree's lifecycle from the workflow.
 func (r *admissionIssuesLive) seedTrees() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
-	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
-	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
 	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
@@ -196,8 +155,6 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		// EverOpened is what tells a root whose architect is still writing its spec from one
-		// whose gate has opened and whose children now do the work.
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
 			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
@@ -227,9 +184,6 @@ func (r *admissionIssuesLive) seedTrees() {
 			Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: admissionIssuesHead},
 		})
 	})
-	// The mirror of Dispatch's board, as the boot listing of the project leaves it: the daemon
-	// reads a parent's children from the mirror rather than from Dispatch, so the two filed
-	// children have a row each naming the parent whose first phase they hold.
 	r.write("the Dispatch mirror of the board", func(tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
 			{Key: r.root, Project: r.cfg.Project, Seq: 1,
@@ -264,8 +218,6 @@ func (r *admissionIssuesLive) seedTrees() {
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
-// write runs body in one transaction against the daemon's own database, failing the test with what
-// it was seeding on an error.
 func (r *admissionIssuesLive) write(what string, body func(tx pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -275,7 +227,6 @@ func (r *admissionIssuesLive) write(what string, body func(tx pgx.Tx) error) {
 	}
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *admissionIssuesLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -285,16 +236,10 @@ func (r *admissionIssuesLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// registerArchitect brings the root's relaunched architect claim to ready, as its pane's shim and
-// its agent do: it waits for the launch, dials the worker stream with the launch's boot token,
-// registers the session and reports it ready.
 func (r *admissionIssuesLive) registerArchitect() *admissionIssuesArchitect {
 	return r.registerArchitectOf(r.root, "ses_architect")
 }
 
-// registerArchitectOf is registerArchitect for any tree root of the run, under the session name
-// given: the second tree's architect registers the same way, and its grant is what sends its own
-// issue back.
 func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissionIssuesArchitect {
 	t := r.t
 	t.Helper()
@@ -325,8 +270,6 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
 }
 
-// grant is a capability grant minted for the root's architect now, as its `legion` tool mints one
-// per operation.
 func (r *admissionIssuesLive) grant() string {
 	t := r.t
 	t.Helper()
@@ -342,10 +285,6 @@ func (r *admissionIssuesLive) grant() string {
 	return granted.GrantID
 }
 
-// quoted is GET /legion/v1/state now, with its `admission` member printed under the step as the
-// route served it and one line per issue of the run naming the fields the step turns on. Every
-// assertion of this proof reads the value it returns, so what the run prints is the answer the
-// step was judged on.
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
@@ -375,8 +314,6 @@ func (r *admissionIssuesLive) quoted(what string) api.State {
 	return state
 }
 
-// slotOf is an issue's slot as a line of a step's output: its index and the moment it took it, or
-// that it holds none.
 func slotOf(issue api.Issue) string {
 	if issue.Slot == nil {
 		return "none"
@@ -384,9 +321,6 @@ func slotOf(issue api.Issue) string {
 	return fmt.Sprintf("index %d taken %s", issue.Slot.Index, issue.Slot.AdmittedAt.UTC().Format(time.RFC3339))
 }
 
-// waitForState polls GET /legion/v1/state until want holds of it, then prints and returns that
-// answer under the step's heading. A wait that gives up prints the answer it last had, since that
-// is what the step was judged on either way.
 func (r *admissionIssuesLive) waitForState(what string, want func(api.State) bool) api.State {
 	r.t.Helper()
 	held := false
@@ -400,12 +334,10 @@ func (r *admissionIssuesLive) waitForState(what string, want func(api.State) boo
 	return r.quoted(what)
 }
 
-// holders is the issues `admission.active` names, sorted, which is the set the cap counts.
 func holders(state api.State) []string {
 	return slices.Sorted(slices.Values(state.Admission.Active))
 }
 
-// blockedBy is what `admission.blocked` says key waits on, nil when it names key at all.
 func blockedBy(state api.State, key string) []string {
 	for _, row := range state.Admission.Blocked {
 		if row.Issue == key {
@@ -415,12 +347,6 @@ func blockedBy(state api.State, key string) []string {
 	return nil
 }
 
-// Step 1. Two trees are live and neither holds a slot: the root's design gate has opened, so its
-// architect's own turns take none, and the second tree's root is in accepting, where no worker
-// runs. Before this change a slot was one row per root and both of these would hold one; now
-// `admission.trees` is the only member of the state that names them, which is why a reader such as
-// the controller reads the running trees there. The root's own first phase does not start, because
-// Dispatch shows two children filed beneath it, and `admission.blocked` names them.
 func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	t := r.t
 	state := r.waitForState("the two live trees with no slot between them", func(state api.State) bool {
@@ -442,10 +368,6 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 	r.note("read back: one children-first notice on %s's architect topic — %s", r.root, told[0].Payload)
 }
 
-// Step 2. The architect releases the two children. Each takes a slot of its own and starts
-// planning, which fills a cap of 2 from one tree — the count that was one slot before this change
-// — and their parent still holds none and stays at admitted, because its children are now in the
-// workflow it waits for.
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
@@ -481,15 +403,6 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 		len(state.Admission.Active), state.Admission.Cap, r.root, r.root)
 }
 
-// Step 3. The second tree's architect sends its issue back from accepting while the cap is full.
-// The transition applies at once — the issue is back in implementing and Dispatch is told
-// in_progress — and the start its implementer is owed waits: the two children hold both slots, so
-// the issue takes none and stands in the admission line instead. Nothing reports its claim as one
-// nothing will wake.
-//
-// The return is the architect's own, not a red settlement: a CI settlement moves no issue on this
-// release (dispatch://INFRA-714/spec R1), and what the step is about is a return that finds the
-// cap full, whichever move made it.
 func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	t := r.t
 	r.sendBackFromAccepting()
@@ -503,10 +416,6 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	if !slices.Equal(holders(state), []string{r.childOne, r.childTwo}) {
 		t.Fatalf("admission.active = %v, want the two children still holding the cap", holders(state))
 	}
-	// The transition writes the status through the daemon's outbox, which delivers it to Dispatch
-	// after the record the state above is read from. So the write is waited for, under the shared
-	// hang guard, rather than read once: reading it once fails whenever the delivery has not
-	// landed in the moment between the two, which is what made this row red in CI.
 	testwait.Eventually(t, fmt.Sprintf("the Dispatch stand-in's in_progress write for %s, which the transition must apply whatever the cap says", r.accepting),
 		func() bool { return r.board.wrote(r.accepting, "in_progress") })
 	for _, stranded := range state.StrandedClaims {
@@ -518,12 +427,6 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 
-// Step 4. The architect writes backlog on both children in Dispatch, which takes them out of the
-// workflow and frees the two slots they held: the daemon takes the write of the architect that
-// owns a child as it takes a person's move. The line hands the slots to the returning issue first,
-// whose work came back, and to the parent, whose children have now left: the parent's first phase
-// starts, which is the order children-first keeps, and both issues hold slots of the same cap that
-// held the children.
 func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 	t := r.t
 	for _, child := range []string{r.childOne, r.childTwo} {
@@ -555,11 +458,6 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 		len(state.Admission.Active), state.Admission.Cap, r.accepting, r.root)
 }
 
-// publishStatus publishes Dispatch's own event of key's move to status under parent, written by
-// session, which the daemon's consumer reads as it reads any issue event. session is the daemon's
-// own (dispatch.DaemonSession) for the event Dispatch relays for a write the architect's route made,
-// or the architect's registered session for the architect's own write in Dispatch. The board is
-// moved with it, as Dispatch's board moves, and stores the event (publishDispatch).
 func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -576,8 +474,6 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)
 }
 
-// sendBackFromAccepting is the architect's request_backward_move of the accepting issue to
-// implementing, through the daemon's own route, with the grant its architect holds.
 func (r *admissionIssuesLive) sendBackFromAccepting() {
 	r.t.Helper()
 	architect := r.registerArchitectOf(r.accepting, "ses_accepting_architect")

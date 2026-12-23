@@ -31,12 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
-// results at one commit, each commit asked kept in askedAt), its children, and its Verification
-// document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that, and resultsErrFor what the results read of each issue it names answers in
-// place of resultsErr. onResults runs at the start of each results read, the read's first Dispatch
-// call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
 	mu            sync.Mutex
@@ -195,11 +189,6 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			len(page), utf8.RuneCountInString(cut.Failure), storetext.FarSideErrorRunes, cut)
 	}
 
-	// The ancestry table keeps the recorded repository's owner-scoped client, serving-name
-	// routing and directed comparison, selects only the first basis, and deduplicates within
-	// this read. Exact or empty selected merges need no GitHub client. Failed comparisons grant
-	// no authority and retry normally; behind or diverged comparisons succeed without a proof.
-	// Every read still supplements the recorded primary head rather than the repair's head.
 	const recordedMerge = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 	const laterMerge = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 	for index, tc := range []struct {
@@ -576,7 +565,6 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 			since := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 			now := since.Add(time.Minute)
 			clock := func() time.Time { return now }
-			// The merge stamped the entry in the issue's generation, 3: a read counts only after such an entry.
 			issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 3})
 			putOutboxIssue(t, pool, records, issue)
 			merge := record.Merge{Repo: issue.Repo, Number: 42, Base: "main", MergedAt: since,
@@ -632,8 +620,6 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				}
 			}
 
-			// The unknown answer counts for the complete merge, opens the production check,
-			// and queues its next read on the workflow's real backoff while this row is leased.
 			execute(leasedOutboxRow(t, pool, records,
 				mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)))
 			backoff := waiting()
@@ -701,8 +687,6 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 			}
 			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 			if tc.inFlight {
-				// Both the production failure and its recovery assessment commit during
-				// IssueResults. The captured read still belongs to the preceding generation.
 				board.onResults = func() {
 					startChange()
 					now = now.Add(time.Second)
@@ -723,9 +707,6 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("decode the consumer's stored wait: %v", err)
 			}
 			if tc.inFlight {
-				// The change's start stamped its entry in its own generation, so the in-flight
-				// read, of the generation before, counts for nothing: the stored wait is unread on it
-				// (CL-20), and the change stays open.
 				wantCause := "the read is of generation 3, not of generation 4"
 				if current.Generation != issue.Generation+1 || current.NextChange != current.Generation ||
 					current.Phase != phase.Admitted || wait.Ended != nil || wait.Unread == nil || !strings.Contains(wait.Unread.Cause, wantCause) {
@@ -738,7 +719,6 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				t.Fatalf("the current-generation all-pass read did not end the production change without a pull request: issue %+v, wait %+v", current, wait)
 			}
 
-			// Check the stored producer fact only after the real consumer's decision above.
 			var read *record.CheckRead
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

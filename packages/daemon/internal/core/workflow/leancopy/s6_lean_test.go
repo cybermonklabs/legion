@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// These tests check the Lean workflow copy's theorems and planted faults for moves back, retries,
-// and lost workers.
-
 var s6Judge = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Judge",
 	"Workflow.S6Judge.backwardJudge_applied", "Workflow.S6Judge.retryJudge_rehold", "Workflow.S6Judge.retryJudge_owes",
 	"Workflow.S6Judge.workerLostJudge_reowe")

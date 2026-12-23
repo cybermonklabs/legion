@@ -43,10 +43,6 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("StartedParents = %v, want %v", got, want)
 	}
-	// The children-first candidates are a judgement of their own: under every tree's open gate
-	// they are the issues at admitted, LEGION-9 among them, which never started and so is no
-	// started parent, and LEGION-15, whose owed start makes it one; no issue in a started phase is
-	// among them.
 	open := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)}}}
 	gates := make(map[string]TreeGate, len(issues))
 	for _, issue := range issues {
@@ -61,12 +57,12 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 // it and an unreleased child, but omits a done child and a parent with no open children.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 	const (
-		root       = "LEGION-700" // merging: accepted
-		parent     = "LEGION-701" // a member in accepting, its own children open
-		readyChild = "LEGION-702" // admitted and ready to start
-		filed      = "LEGION-703" // filed under the parent, never released
-		finished   = "LEGION-704" // done
-		quiet      = "LEGION-710" // a started root whose only child is done
+		root       = "LEGION-700"
+		parent     = "LEGION-701"
+		readyChild = "LEGION-702"
+		filed      = "LEGION-703"
+		finished   = "LEGION-704"
+		quiet      = "LEGION-710"
 		quietChild = "LEGION-711"
 	)
 	ctx := context.Background()
@@ -88,7 +84,6 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		for _, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		// The root's gate stands open, so the children-first judgement below reads its tree.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, reading := range []DispatchReading{
 			{Key: readyChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},

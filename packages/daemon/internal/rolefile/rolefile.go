@@ -115,13 +115,6 @@ func Mkdirat(dirfd int, name string, perm uint32) error {
 	}
 }
 
-// directoryOpen is the open OpenDirectory makes, Openat outside tests. It is a seam with two uses.
-// The kernel Legion's pods run, gVisor, has releases that follow a link under
-// O_DIRECTORY|O_NOFOLLOW, which Linux never does, so a removal that asked for O_DIRECTORY (as
-// os.RemoveAll does) passes every test on Linux and still deletes what a link names in a pod:
-// TestRemoveTreeFollowsNoLinkOnAKernelThatWould puts such a kernel here, so that removal fails on
-// Linux too. And TestRemoveTreeRemovesNothingAbovePath refuses every open here, so that a lost
-// guard on path's last element cannot have the test walk the machine's root.
 var directoryOpen = Openat
 
 // OpenDirectory is a descriptor of the directory name under dirfd (unix.AT_FDCWD for a path),
@@ -234,12 +227,6 @@ func CloseWalked(fd int) {
 	}
 }
 
-// openDirectory is the open OpenDirectory, OpenAncestor and removeAt share, with no path to
-// print: it answers the descriptor, or the call that failed ("open" or "fstat") and its own
-// error, or, for what it opened and found no directory, no call and ENOTDIR — or ELOOP for a
-// symlink the open gave back itself, which it does under flag's O_PATH. flag is what the caller
-// asks of the directory beside the flags here (OpenAncestor). removeAt opens each directory of
-// its walk through it and makes words of a refusal only for the one error RemoveTree answers.
 func openDirectory(dirfd int, name string, flag int) (int, string, error) {
 	fd, err := directoryOpen(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC|flag, 0)
 	if err != nil {
@@ -261,8 +248,6 @@ func openDirectory(dirfd int, name string, flag int) (int, string, error) {
 	return -1, "", unix.ENOTDIR
 }
 
-// notDirectory is OpenDirectory's refusal of what is no directory: its words name the path, and
-// errors.Is matches it to ENOTDIR, as the kernel's own answer would be.
 type notDirectory string
 
 func (path notDirectory) Error() string { return string(path) + " is no directory" }
@@ -309,7 +294,6 @@ func RemoveTree(path string) error {
 	if name == "." || name == ".." || name == string(filepath.Separator) {
 		return &fs.PathError{Op: "RemoveTree", Path: path, Err: unix.EINVAL}
 	}
-	// The last element is read before the clean, which would fold "." or ".." into a name above.
 	parentPath := filepath.Dir(filepath.Clean(path))
 	parent, err := OpenDirectory(unix.AT_FDCWD, parentPath, parentPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -338,16 +322,11 @@ func RemoveTreeAt(dirfd int, dirPath, name string) error {
 	return nil
 }
 
-// node is the walk's root, path's cleaned parent, or an entry whose unlink failed: a directory the
-// walk opens, or the entry an error names. Each holds its own name and a pointer to its parent's
-// node, so a chain of directories a role nests costs the walk its names and not their whole paths,
-// which grow with the square of the chain's depth.
 type node struct {
 	parent *node
 	name   string
 }
 
-// path is the node's whole path, its ancestors' names joined, built for an error RemoveTree answers.
 func (n *node) path() string {
 	depth := 0
 	for at := n; at != nil; at = at.parent {
@@ -361,40 +340,18 @@ func (n *node) path() string {
 	return filepath.Join(names...)
 }
 
-// walkError is a failure of the walk at the node at: the call that failed and its own error. Its
-// path is built only when RemoveTree answers it as an *fs.PathError.
 type walkError struct {
 	op  string
 	at  *node
 	err error
 }
 
-// direntBuffer is the size of a walk's buffer, os's own for reading a directory (blockSize in
-// os/dir_unix.go), which is more than a block of any file system Go knows of: a smaller buffer
-// fails on some (golang.org/issue/24015).
 const direntBuffer = 8192
 
-// walk is one removal's walk. Every directory it walks reads its names into buf, the one buffer of
-// the whole walk, made at the first directory it walks. On Linux, reading each directory through an
-// os.File, as os.RemoveAll does, takes a buffer per directory from a pool and holds it while the
-// walk goes down from a directory it has not read to its end, and a -race build drops one return to
-// that pool in four: removing a chain 20,000 deep allocated 40 MB of those buffers under -race
-// (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound). That cost is Linux's alone: on darwin os reads a
-// directory through one DIR stream with no pool, while x/sys's ReadDirent, which this walk calls,
-// reopens the directory at each read and skips the entries it returned before (Getdirentries in
-// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
-// the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
-// of a few files. The daemon and the pods' hidden `legion workspace-init` commands (provision, and
-// cache in cmd/legion's workspace_cache.go) remove clones this way, and no documented setup runs any
-// of them on darwin.
 type walk struct {
 	buf []byte
 }
 
-// names reads the next batch of the names of the directory fd: whole reads of its entries into
-// w.buf, until it holds a batch or more, or the directory has no entry left to read (end). It
-// leaves no read part unparsed, since the walk of a directory below overwrites w.buf before this
-// directory's next batch is read.
 func (w *walk) names(fd, batch int) (names []string, end bool, err error) {
 	if w.buf == nil {
 		w.buf = make([]byte, direntBuffer)
@@ -412,7 +369,6 @@ func (w *walk) names(fd, batch int) (names []string, end bool, err error) {
 	return names, false, nil
 }
 
-// readDirent is unix.ReadDirent, asked again when a signal interrupted it, as Openat asks.
 func readDirent(fd int, buf []byte) (int, error) {
 	for {
 		n, err := unix.ReadDirent(fd, buf)
@@ -422,24 +378,12 @@ func readDirent(fd int, buf []byte) (int, error) {
 	}
 }
 
-// removeAt removes name under the directory parent, dir being parent's node, as
-// os/removeall_at.go's removeAllFrom does, with openDirectory in place of its openDirAt: name is
-// unlinked outright when it can be, a link or anything else that is no directory among it, and is
-// opened and walked only when that fails and it is a directory. Each pass over the directory reads
-// a batch of names or more (walk.names), removes them, and opens the directory again, since
-// removing entries can make a read already under way skip some. It answers the first failure it
-// went on past, an entry it could not remove or a directory it could not open, unless the
-// directory's own removal then succeeds (an empty directory it could not open), which answers nil;
-// a failed read of a directory's names ends that walk and is answered at once. The entry's own
-// node is made only once its unlink fails: most entries go at once.
 func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 	unlinkErr := Unlinkat(parent, name, 0)
 	if unlinkErr == nil || errors.Is(unlinkErr, unix.ENOENT) {
 		return nil
 	}
 	at := &node{parent: dir, name: name}
-	// EISDIR: a directory, whose entries go first. EPERM or EACCES: no write to parent, but name
-	// may still be a directory whose entries can go. Anything else is the answer.
 	if !errors.Is(unlinkErr, unix.EISDIR) && !errors.Is(unlinkErr, unix.EPERM) && !errors.Is(unlinkErr, unix.EACCES) {
 		return &walkError{op: "unlinkat", at: at, err: unlinkErr}
 	}
@@ -452,13 +396,8 @@ func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 		}
 		if err != nil {
 			if !isDirectoryAt(parent, at.name) {
-				// No directory, a link among them, or a file it may not read (mode 0000): never
-				// walked, and the unlink's own answer stands.
 				return &walkError{op: "unlinkat", at: at, err: unlinkErr}
 			}
-			// A directory this process cannot open (no read permission on it, no descriptor
-			// left): its entries stay, and as removeAllFrom does, the removal of the directory
-			// itself, which takes an empty one, is still tried, with the open's error kept.
 			if op == "" {
 				op = "open"
 			}
@@ -487,7 +426,6 @@ func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 					}
 				}
 			}
-			// A batch of which any entry went: read afresh. One of which none went: read on past it.
 			if end || failed != len(names) {
 				break
 			}
@@ -551,9 +489,6 @@ func RenameUnlessThere(dirfd int, from, to string) error {
 	return unix.Renameat(dirfd, from, dirfd, to)
 }
 
-// isDirectoryAt is whether name under the directory dirfd is a directory, read without following
-// a link at name. A name it cannot read is taken as no directory. removeAt asks it only once
-// openDirectory failed, to tell a directory it may not open from a file it may not read.
 func isDirectoryAt(dirfd int, name string) bool {
 	mode, err := ModeAt(dirfd, name)
 	return err == nil && mode.IsDir()
@@ -578,10 +513,6 @@ func Kind(mode fs.FileMode) string {
 	return "special file"
 }
 
-// kindAt names what is at name under the directory dirfd as Kind names it, read without following
-// a link at name, for OpenRegular's refusal of an open answered with ENXIO: a socket, a fifo
-// opened write-only while no reader holds it, or a device with nothing behind it. A name it
-// cannot read is called a socket, what open's ENXIO most often means.
 func kindAt(dirfd int, name string) string {
 	mode, err := ModeAt(dirfd, name)
 	if err != nil {

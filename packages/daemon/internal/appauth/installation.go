@@ -118,8 +118,6 @@ func (m *Manager) InstalledUnder(ctx context.Context, role AppRole, repo ghrepo.
 	return m.installedOn(ctx, role, repo, true)
 }
 
-// installedOn is InstalledOn, and with own set InstalledUnder: the read made through the Manager's
-// client that follows no redirect (noRedirect), a 3xx answering not installed.
 func (m *Manager) installedOn(ctx context.Context, role AppRole, repo ghrepo.Repository, own bool) (bool, error) {
 	app, err := m.app(role)
 	if err != nil {

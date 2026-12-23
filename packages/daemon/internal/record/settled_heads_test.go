@@ -11,19 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// settledHeadsAt is the clock the settled heads below were read at.
 var settledHeadsAt = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
 
-// settledEntry is head's fence as one settlement of ci, run id, left it: the run and a status of
-// deploy stamped with head.
 func settledEntry(head string, id int64) Settlement {
 	return Settlement{Head: head, CheckRuns: []AttemptRun{{Name: "ci", ID: id, Head: head, Conclusion: RunSucceeded, GitHubConclusion: "success"}},
 		Failing: []string{}, Generation: id, Snapshot: head + "-snapshot",
 		Statuses: []CommitStatus{{Context: "deploy", State: CommitStatusSuccess, CreatedAt: settledHeadsAt, Head: head}}}
 }
 
-// fencedPullRequest is key's pull request open on main at h3, remembering the fences of h1, h2
-// and h3, with a head run open from h2 whose anchor remembered those of h1 and h2.
 func fencedPullRequest(key string) PullRequest {
 	return PullRequest{Issue: key, Repo: "acme/widgets", Number: 7, Branch: "legion/" + key, Base: "main", HeadSHA: "h3",
 		HeadUpdatedAt: settledHeadsAt, Failing: []string{}, Cancelled: []string{}, State: PullRequestOpen,
@@ -32,8 +27,6 @@ func fencedPullRequest(key string) PullRequest {
 			Settled: []Settlement{settledEntry("h1", 1), settledEntry("h2", 2)}}}
 }
 
-// settledHeadRows is each row pull_request_settled_heads holds for issue's pull requests, as its
-// kind, position, head and fence text, by kind and position.
 func settledHeadRows(t *testing.T, tx pgx.Tx, issue string) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `select h.kind || ' ' || h.position || ' ' || h.head || ' ' || h.fence::text
@@ -51,16 +44,11 @@ func settledHeadRows(t *testing.T, tx pgx.Tx, issue string) []string {
 	return held
 }
 
-// The heads the mixed entries below are of, as long as GitHub's: rowHead is the head each entry
-// is remembered for, otherHead another the fence holds a run and a status of.
 const (
 	rowHead   = "c8fecac2897fa42ffe5f232242508914ec422b0f"
 	otherHead = "4859c45994ab7d1e0c3b2a1f0e9d8c7b6a594837"
 )
 
-// mixedEntry is rowHead's fence holding a run and a status of rowHead, a run and a status of
-// otherHead (classify.HeadRuns reads a run's own head, so a fence can hold one of another head),
-// and a run with no head, as a row written before the runs carried one holds it.
 func mixedEntry() Settlement {
 	return Settlement{Head: rowHead, CheckRuns: []AttemptRun{
 		{Name: "ci", ID: 11, Head: rowHead, Conclusion: RunSucceeded, GitHubConclusion: "success"},
@@ -71,8 +59,6 @@ func mixedEntry() Settlement {
 			{Context: "preview", State: CommitStatusSuccess, CreatedAt: settledHeadsAt.Add(time.Minute), Head: otherHead}}}
 }
 
-// mixedPullRequest is fencedPullRequest remembering mixedEntry among its own heads and among its
-// head run's, beside an entry whose lists are empty and one whose lists are nil but its runs.
 func mixedPullRequest(key string) PullRequest {
 	pr := fencedPullRequest(key)
 	pr.SettledHeads = []Settlement{settledEntry("h1", 1), mixedEntry(), {Head: "h2", CheckRuns: []AttemptRun{}}}
@@ -336,7 +322,6 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	})
 }
 
-// rowOf is the record a read of one row answered as a list of it, none for no row.
 func rowOf(pr *PullRequest) []PullRequest {
 	if pr == nil {
 		return nil

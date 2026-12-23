@@ -28,60 +28,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// livenessProject is the project the liveness rig's daemon runs.
 const livenessProject = "LIVE"
 
-// livenessStart is the first moment of the liveness rig's clock.
 var livenessStart = time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
-// livenessRig runs admission as the daemon runs it, on a clock the test moves. Every fact goes
-// through the project's fact chain (admit.Handlers: the Dispatch mirror, the workflow engine and
-// admission) over a database of the rig's own, as intake.ApplyFact applies it, and the rank
-// reader's loop (readDeliveryRank) and the owed pass's timer (wakeForOwedPasses) run on goroutines
-// of their own. Admission, both loops and the stand-in Dispatch (livenessBoard) read one
-// clocktest.Fake, so a rank read Dispatch answers late is answered when the rig moves the clock
-// past it, and one it never answers holds the reader for the rest of the run. Each Dispatch event
-// the rig makes up is decoded as the Dispatch consumer decodes it (intake.DecodeDispatchEvent).
-//
-// The rig moves the clock only while both loops are quiet (quiet), to the next moment a timer is
-// armed for (runUntil), and at each moment it stops at it checks the rule a run must keep (check):
-// the project never holds more slots than its cap, a root starts only where no waiting root ranks
-// above it, and a slot never stands free while a root waits for longer than bound with no start.
 type livenessRig struct {
-	t     *testing.T
-	clock *clocktest.Fake
-	w     *workflowRuntime
-	board *livenessBoard
-	cap   int
-	// bound is the longest a slot may stand free while a root waits with no root starting; zero
-	// checks no bound.
-	bound time.Duration
-	// facts counts the facts the chain began to apply, the rig's own and both loops'.
+	t       *testing.T
+	clock   *clocktest.Fake
+	w       *workflowRuntime
+	board   *livenessBoard
+	cap     int
+	bound   time.Duration
 	facts   atomic.Int64
 	eventID int64
 	trace   []string
 
-	arrived []string // every root handed to Legion, in the order it arrived
+	arrived []string
 	started map[string]bool
 	closed  map[string]bool
-	// changed is when each root arrived or last moved rank, and ranked and readAt the roots the
-	// decision admission stored at the last check ranks and when Dispatch read it: a start is held
-	// to the board's rank only against roots that decision ranks and neither of which changed
-	// after its read (check).
 	changed map[string]time.Time
 	ranked  map[string]bool
 	readAt  time.Time
-	// stalled is when a slot last came to stand free with a root waiting and none starting, zero
-	// while that is not so.
 	stalled time.Time
 }
 
-// newLivenessRig boots admission with capacity slots over an empty project, with Dispatch's rank
-// reads answered after latency (livenessBoard.latency) on a board each of options sets, and starts
-// both loops. The run's bound is what the longest answer takes twice (one read the line change
-// finds under way, which admission discards, and the read of the changed line), plus 10 s: the owed
-// pass's 2 s rest before the pass that asks, the reader's first retry wait of at most 1 s, and room
-// for the pass the answer runs.
 func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, options ...func(*livenessBoard)) *livenessRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -120,7 +90,6 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	return r
 }
 
-// factCount is the first handler of the rig's chain: it counts each fact the chain begins to apply.
 type factCount struct{ n *atomic.Int64 }
 
 func (c factCount) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -128,15 +97,12 @@ func (c factCount) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, e
 	return intake.Result{}, nil
 }
 
-// livenessKey is the rig's issue n.
 func livenessKey(n int) string { return fmt.Sprintf("%s-%d", livenessProject, n) }
 
-// logf records what the run did at the clock's moment, for a failure to print.
 func (r *livenessRig) logf(format string, args ...any) {
 	r.trace = append(r.trace, fmt.Sprintf("+%s %s", r.clock.Now().Sub(livenessStart), fmt.Sprintf(format, args...)))
 }
 
-// fail ends the run with why, the run's last steps and the rank state admission stored.
 func (r *livenessRig) fail(format string, args ...any) {
 	r.t.Helper()
 	state, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the liveness rig's rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
@@ -152,7 +118,6 @@ func (r *livenessRig) fail(format string, args ...any) {
 		strings.Join(r.trace[max(len(r.trace)-40, 0):], "\n"))
 }
 
-// apply applies fact as the fact's source does, through the whole chain.
 func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(pg.Worker(r.t.Context(), pg.ClassSupervise), r.w.pool, source, id, fact, r.w.handlers...)
@@ -161,8 +126,6 @@ func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 	}
 }
 
-// publish applies key's Dispatch event of type typ, which changed fields, carrying the issue as
-// the board holds it, as the Dispatch consumer applies a delivery of it.
 func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.t.Helper()
 	issue := r.board.issue(key)
@@ -179,8 +142,6 @@ func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.apply("dispatch", fmt.Sprintf("dispatch-%d", r.eventID), fact)
 }
 
-// arrive hands a new root key, at rank, to Legion: Dispatch's event of the issue made in todo with
-// the label.
 func (r *livenessRig) arrive(key, rank string) {
 	r.t.Helper()
 	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1})
@@ -192,8 +153,6 @@ func (r *livenessRig) arrive(key, rank string) {
 	r.check()
 }
 
-// edit is an edit of key that changes no rank input, a title, which advances its sequence and
-// leaves its rank revision.
 func (r *livenessRig) edit(key string) {
 	r.t.Helper()
 	r.board.change(key, func(i *livenessIssue) {
@@ -206,8 +165,6 @@ func (r *livenessRig) edit(key string) {
 	r.check()
 }
 
-// rerank moves key to rank, a change of a rank input, which advances its sequence and its rank
-// revision.
 func (r *livenessRig) rerank(key, rank string) {
 	r.t.Helper()
 	r.changed[key] = r.clock.Now()
@@ -222,8 +179,6 @@ func (r *livenessRig) rerank(key, rank string) {
 	r.check()
 }
 
-// finish closes key, a root holding a slot, as its architect closes it (intake.CloseRoot), and the
-// board shows it done.
 func (r *livenessRig) finish(key string) {
 	r.t.Helper()
 	r.board.change(key, func(i *livenessIssue) {
@@ -238,12 +193,10 @@ func (r *livenessRig) finish(key string) {
 	r.check()
 }
 
-// waiting is every root that arrived and has neither started nor finished, in arrival order.
 func (r *livenessRig) waiting() []string {
 	return slices.DeleteFunc(slices.Clone(r.arrived), func(key string) bool { return r.started[key] || r.closed[key] })
 }
 
-// holders is the roots holding a slot now, in rank order.
 func (r *livenessRig) holders() []string {
 	r.t.Helper()
 	keys, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the liveness rig's slots", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
@@ -261,11 +214,6 @@ func (r *livenessRig) holders() []string {
 	return keys
 }
 
-// check holds the run to its rule at the clock's moment: no more slots held than the cap; no root
-// starts while a root waits that the last decision ranks above it, where neither root arrived or
-// moved rank after Dispatch read that decision (an arrival waits for the next read, and a move
-// reorders the line at it); and a slot stands free while a root waits no longer than bound with no
-// root starting.
 func (r *livenessRig) check() {
 	r.t.Helper()
 	holders := r.holders()
@@ -312,7 +260,6 @@ func (r *livenessRig) check() {
 	}
 }
 
-// rankState is the rank state admission stored.
 func (r *livenessRig) rankState() record.RankState {
 	r.t.Helper()
 	state, err := store.ReadOnly(r.t.Context(), r.w.pool, "read the liveness rig's rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
@@ -324,9 +271,6 @@ func (r *livenessRig) rankState() record.RankState {
 	return state
 }
 
-// quiet waits until neither loop has work left at the clock's moment: each is parked at its wait,
-// or the reader waits on a read Dispatch answers at a later moment or never, and no fact began and
-// Dispatch was neither read nor answered while the rig looked.
 func (r *livenessRig) quiet() {
 	r.t.Helper()
 	for {
@@ -344,10 +288,6 @@ func (r *livenessRig) activity() [3]int64 {
 	return [3]int64{r.facts.Load(), int64(reads), int64(answers)}
 }
 
-// parked wakes a loop twice through wake, its own wake channel, and waits each time until it takes
-// the wake: a loop takes one only at its wait, so its second take says the iteration the first one
-// woke ended at the wait again. held says the loop waits on something the clock has not reached,
-// where it takes no wake.
 func (r *livenessRig) parked(loop string, wake chan struct{}, held func() bool) {
 	r.t.Helper()
 	for range 2 {
@@ -364,8 +304,6 @@ func (r *livenessRig) parked(loop string, wake chan struct{}, held func() bool) 
 	}
 }
 
-// runUntil moves the clock to at, through each moment a timer is armed for on the way, and checks
-// the run at each moment it stops at once both loops are quiet.
 func (r *livenessRig) runUntil(at time.Time) {
 	r.t.Helper()
 	for {
@@ -382,40 +320,25 @@ func (r *livenessRig) runUntil(at time.Time) {
 	}
 }
 
-// runFor is runUntil, d past the clock's moment.
 func (r *livenessRig) runFor(d time.Duration) { r.runUntil(r.clock.Now().Add(d)) }
 
-// livenessIssue is an issue as the stand-in Dispatch holds it: its rank, which the board's decision
-// orders starts by, its status, its sequence, which any change advances, and its rank revision,
-// which only a change of a rank input does.
 type livenessIssue struct {
 	title, rank, status string
 	seq, revision       int64
 }
 
-// livenessBoard is the stand-in Dispatch of the liveness rig. It answers a delivery-rank read from
-// the issues it holds at the moment of the read, as testrank orders them by board rank, with each
-// read issue's sequence and rank revision, latency after the read on the rig's clock; a read made
-// while it is silent it never answers, and while it serves no route it answers as a Dispatch with no
-// delivery-rank route does.
 type livenessBoard struct {
 	dispatch.Client
-	clock   *clocktest.Fake
-	mu      sync.Mutex
-	issues  map[string]*livenessIssue
-	latency func() time.Duration
-	silent  bool
-	noRoute bool
-	// reads and answers count the reads made and answered; answered is the answer of the read
-	// under way, a context the clock ends at the answer's moment, or one that never ends for a
-	// read made while the board is silent.
+	clock          *clocktest.Fake
+	mu             sync.Mutex
+	issues         map[string]*livenessIssue
+	latency        func() time.Duration
+	silent         bool
+	noRoute        bool
 	reads, answers int
 	inRead         bool
 	answered       context.Context
-	// afterStart, where set, runs on the reader's goroutine once the board has taken a read and
-	// let its mutex go, before the reader waits for the answer: a test holds the reader there, as
-	// a loaded machine can.
-	afterStart func(context.Context)
+	afterStart     func(context.Context)
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -436,14 +359,12 @@ func (b *livenessBoard) issue(key string) livenessIssue {
 	return *b.issues[key]
 }
 
-// compare orders two keys as the board's decision orders starts: by rank, then by key.
 func (b *livenessBoard) compare(x, y string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return cmp.Or(cmp.Compare(b.issues[x].rank, b.issues[y].rank), cmp.Compare(x, y))
 }
 
-// silence makes every read from now on one the board never answers.
 func (b *livenessBoard) silence() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -456,8 +377,6 @@ func (b *livenessBoard) counts() (reads, answers int) {
 	return b.reads, b.answers
 }
 
-// holding says the reader waits on a read the board answers at a moment the clock has not
-// reached, or never.
 func (b *livenessBoard) holding() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -475,10 +394,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	latency := b.latency()
 	b.inRead, b.answered = true, context.Background()
 	if !b.silent {
-		// Armed under the mutex holding reads, and asked by holding whether its moment has come:
-		// the rig moves the clock as soon as holding says the reader waits, so an answer armed
-		// later, or a moment read apart from its arm, could fall past a move the rig already made,
-		// and holding would call the reader free while it still waits for an answer no move reaches.
 		answered, stop := b.clock.WithTimeout(context.WithoutCancel(ctx), latency)
 		defer stop()
 		b.answered = answered
@@ -492,7 +407,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	if b.afterStart != nil {
 		b.afterStart(ctx)
 	}
-	// A silent board's answer never ends, and its Done is nil, so only ctx ends the wait.
 	select {
 	case <-b.answered.Done():
 	case <-ctx.Done():
@@ -504,8 +418,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	return answer, err
 }
 
-// decide is the board's decision for the read, as Dispatch's wire carries it: the ask ordered by
-// board rank, each read issue's sequence, and its rank revision. The caller holds the mutex.
 func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *dispatch.RankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	d := testrank.Decision(ask, record.PriorityFirst, b.clock.Now(), func(key string) testrank.Issue {
@@ -612,8 +524,6 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 			if !noRoute {
 				r.board.silence()
 				r.logf("Dispatch stops answering")
-				// The new root waits for a read that never comes, with a slot free once the roots
-				// the decision ranks have started: the rule's bound does not hold here, by design.
 				r.bound = 0
 			}
 			r.arrive(livenessKey(9), "r00")
@@ -684,14 +594,11 @@ func TestAdmissionKeepsItsRuleThroughSeededEvents(t *testing.T) {
 	}
 }
 
-// runSeededAdmission runs steps of seed's events (TestAdmissionKeepsItsRuleThroughSeededEvents).
 func runSeededAdmission(t *testing.T, seed uint64, steps int) {
 	t.Helper()
 	draw := rand.New(rand.NewPCG(seed, 0))
 	longest := []time.Duration{0, 2 * time.Second, 10 * time.Second, 30 * time.Second}[draw.IntN(4)]
 	capacity := 1 + draw.IntN(3)
-	// The board draws each read's latency on the reader's goroutine, under its mutex, from a
-	// source of its own.
 	answers := rand.New(rand.NewPCG(seed, 1))
 	r := newLivenessRig(t, capacity, 0, longest, func(b *livenessBoard) {
 		b.latency = func() time.Duration { return time.Duration(answers.Int64N(int64(longest) + 1)) }

@@ -19,9 +19,7 @@ import (
 func TestAWriteUnderAPaneUserWritesNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant puts the pane user's symlink in the claim's directory and answers the path the
-		// daemon writes and the path under the daemon's own directory the symlink leads to.
+		name  string
 		plant func(t *testing.T, claimDir, daemons string) (path, led string)
 	}{
 		{"a symlink at the file's own name", func(t *testing.T, claimDir, daemons string) (string, string) {
@@ -41,16 +39,12 @@ func TestAWriteUnderAPaneUserWritesNowhereAPaneUsersSymlinkLeadsTo(t *testing.T)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The pane user's group is this process's own: a process may give a path only to a
-			// group it is in, and this pod has one user.
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			claimDir := filepath.Join(root, "claude", "legion-acme-7-implementer")
 			if err := os.MkdirAll(claimDir, 0o770); err != nil {
 				t.Fatal(err)
 			}
-			// A directory of the daemon's own, outside the state directory: the directory its
-			// legion.yaml stands in, which holds its database URL.
 			daemons := filepath.Join(root, "daemons-own")
 			if err := os.Mkdir(daemons, 0o700); err != nil {
 				t.Fatal(err)

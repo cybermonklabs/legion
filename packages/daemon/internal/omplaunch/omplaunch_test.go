@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// writeExecutable makes an executable file for the resolution tests.
 func writeExecutable(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -20,11 +19,6 @@ func writeExecutable(t *testing.T, path string) {
 	}
 }
 
-// writeMise serves the configured tool's install root. Its test keeps an executable named omp
-// earlier on PATH, so ResolveInvocation must not resolve through ordinary command lookup. It runs
-// `x <tool> -- <program> <args…>` as mise runs it under a `_.path` entry of the operator's config:
-// it writes its pid to <path>.pid, puts the directory shims beside it first on PATH, and execs
-// the program.
 func writeMise(t *testing.T, path, tool, install string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -98,8 +92,6 @@ func TestResolveInvocation(t *testing.T) {
 			want:       realOmp,
 		},
 		{
-			// The shipped daemon falls back to its pinned default; the Go daemon has no copy of
-			// the pin, so it names the key instead.
 			name:       "no invocation and no LEGION_OMP_PATH",
 			invocation: "",
 			env:        map[string]string{"PATH": filepath.Dir(mise)},
@@ -290,7 +282,6 @@ func TestPrefixMaskedReadsOnlyAVariableAsANameValueWord(t *testing.T) {
 			}
 		})
 	}
-	// A variable set to a value is still read as one: the line naming the variable is kept.
 	const value = "madeUpEnvValue0123456"
 	if got := PrefixMasked("OMP_TOKEN is set", []string{"env", "OMP_TOKEN=" + value}); got != "OMP_TOKEN is set" {
 		t.Fatalf("PrefixMasked = %q, want the line naming the variable kept", got)
@@ -352,12 +343,8 @@ func TestPrefixShownNamesNoArgument(t *testing.T) {
 		{"a path ending in a token", []string{"/opt/bin/" + token}, []string{ProgramNotShown}},
 		{"a hex key where the program goes", []string{"deadbeefcafe4bad"}, []string{ProgramNotShown}},
 		{"a base64 key and its padding where the program goes", []string{token + "=="}, []string{ProgramNotShown}},
-		// A made-up access key id whose base32 suffix holds no digit, joined so that no scanner of
-		// this file reads one in it: no hex run and no digit, but a run of 20 letters.
 		{"a digit-free access key id where the program goes", []string{"AKIA" + "QWERTYUIOPASDFGH", "--flag"}, []string{ProgramNotShown, "(1 argument, not shown)"}},
 		{"a path ending in a digit-free access key id", []string{"/opt/bin/" + "AKIA" + "QWERTYUIOPASDFGH"}, []string{ProgramNotShown}},
-		// A made-up token written in segments that each hold a digit, with no long run: it has no
-		// command's shape. A compiler's name with a digit in two of its segments keeps one.
 		{"a token in segments where the program goes", []string{"a1b2-c3d4-e5f6-g7h8-i9j0", "--x"}, []string{ProgramNotShown, "(1 argument, not shown)"}},
 		{"a cross compiler", []string{"/usr/bin/aarch64-linux-gnu-gcc-12"}, []string{"aarch64-linux-gnu-gcc-12"}},
 	} {

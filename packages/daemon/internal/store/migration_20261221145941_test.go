@@ -112,7 +112,6 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletionAndItsWayBackRestoresExa
 		t.Fatalf("a second run of the migration left the recorded rows %v, want %v unchanged", got, set)
 	}
 
-	// The reviewer completes again after the migration: its row holds the time of that completion.
 	again := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	exec(`update phases set completed_at = $1, handoff_record = 'rec-2' where issue = 'LEGION-208' and role = 'reviewer'`, again)
 	exec(wayBackOf(t, migrations.PhaseCompletedAtBackfill, "the release before the backfill of completion times"))

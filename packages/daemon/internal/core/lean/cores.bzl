@@ -47,45 +47,13 @@ _LINK_FLAG = "//packages/daemon/internal/core/lean:link"
 _GO_TAGS = "@rules_go//go/config:tags"
 _GC_GOOPTS = "@rules_go//go/config:gc_goopts"
 
-# The compiler flag `go test -fuzz` builds every package with but a few of the runtime's
-# (cmd/go's FuzzInstrumentFlags): the coverage counters and comparison hooks the fuzzing engine
-# reads. rules_go builds no test for -fuzz, so a binary built without it fuzzes blind: Go warns
-# that it "was not built with coverage instrumentation". Set through gc_goopts it reaches every
-# package, the standard library and the runtime included, which go test leaves out; a test binary
-# so built fuzzes with coverage guidance (README.md).
 _FUZZ_GC_GOOPTS = ["-d=libfuzzer"]
 
-# The deadline of a step entry's test and of the harness's, in seconds (deadline_test: the deadline
-# tag the CI legs read, and deadline.sh around the run): entry-test.sh holds each entry's limit
-# equal to it.
 _ENTRY_DEADLINE = 300
 
-# The run targets' time limits, their TEST_TIMEOUT (compare.sh): the fresh-seed comparison's 20
-# minutes under go test's 30, and the fuzz's 30 minutes, each with its setup.
 _SEEDED_TIMEOUT = 1860
 _FUZZ_TIMEOUT = 2100
 
-# Each step entry's fixed-seed test (<id>_fixed_seed_test): `count` seeds from `base`, which follow
-# the seeds its entry test compares (the Go tests' stepSeedBase and wfSeedBase, 6532, and their
-# counts, 1024 and 48), and `test`, the Go test whose seed comparison its control runs with one
-# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test inside its deadline,
-# _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, the slowest machine
-# that runs it, where a seed takes 2.2 times as long as on a 16-CPU arm64 build pod for
-# step-workflow (1024 seeds: 14.2 s there, 6.4 s on the pod) and 4.1 times for step-daemon (48
-# seeds and the fixed cases: 10.3 s there, 2.5 s on the pod). On that pod step-workflow took 68 s at
-# 12000 seeds, about 150 s on CI's runner, and step-daemon 51 s at 900, about 209 s there (1600
-# seeds took 72 s, about 295 s there). close-wait's entry test compares 20000 generated facts from
-# 6532 (record/leancopy's genSeedBase and genSeedCount), and that whole test, its fixed cases
-# included, took 65 s on such a pod, so 10000 more seeds stay well inside the deadline even at
-# step-daemon's 4.1 times there.
-#
-# A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
-# `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
-# goes in the file <fuzz package>/testdata/fuzz/<fuzz target>/seed-<n> (the entry's go.fuzz),
-# holding the two lines `go test fuzz v1` and `uint64(<n>)`. The fuzz target compares that seed as
-# the fresh-seed comparison does, and a Go test binary runs its fuzz targets' corpus whenever it runs
-# without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
-# has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
 _FIXED_SEEDS = {
     "close-wait": struct(base = 26532, count = 10000, test = "^TestCloseWaitAgreesWithLean$/^generated$"),
     "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
@@ -118,9 +86,6 @@ def _lake_settings_reset_impl(_settings, _attr):
         _LINK_FLAG: Label("//packages/daemon/internal/core/lean:no_link"),
     }
 
-# The Lean build reads no Go setting. The test holds the modules in the build's configuration, and
-# the binaries reach an archive through :link in lean_go_tests' configuration; with the settings
-# reset, the two are one configuration, so one action builds each module and each archive.
 _lake_settings_reset = transition(
     implementation = _lake_settings_reset_impl,
     inputs = [],
@@ -160,10 +125,7 @@ def _lean_module_impl(ctx):
         outputs = outputs,
         mnemonic = "LakeModule",
         progress_message = "lake build %s" % ctx.attr.module,
-        # The toolchain is a declared input and the project has no dependency: lake reads nothing
-        # from the network, and this holds it to that.
         execution_requirements = {"block-network": ""},
-        # bash and the coreutils of the machine, as a genrule's shell has them.
         use_default_shell_env = True,
     )
     all_files = depset(outputs, transitive = [files])
@@ -206,8 +168,6 @@ def _lean_object_aspect_impl(target, ctx):
     root = clang.dirname[:-len("/bin")]
     obj = ctx.actions.declare_file(c.basename[:-len(".c")] + ".o", sibling = c)
 
-    # The compile Lake's archive facet runs for each module (its trace of `<module>.c.o.export`):
-    # the toolchain's clang, its headers and sysroot.
     ctx.actions.run(
         executable = clang,
         arguments = [
@@ -282,11 +242,6 @@ def _lean_link_impl(ctx):
     group = [ctx.file.archive] + [_toolchain_file(files, "/lib/lean/" + name) for name in ["libInit.a", "libleanrt.a"]]
     runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libgmp.a", "libuv.a"]]
 
-    # The static C++ runtime by its file: with -lc++ the linker takes the toolchain's libc++.so,
-    # and the binary does not start (README.md). -static-libstdc++ is how rules_go is told to drop
-    # the -lstdc++ of the C toolchain's link flags (rules_go's cgo_configure, #2545), which would
-    # otherwise answer libleanrt's hidden references to the C++ runtime from libstdc++.so, and gold
-    # refuses a hidden symbol a shared library defines.
     flags = ["-static-libstdc++", "-Wl,--start-group"] + [f.path for f in group] + ["-Wl,--end-group"] + [f.path for f in runtime] + ["-lpthread", "-ldl", "-lm", "-lrt"]
     return [CcInfo(
         compilation_context = cc_common.create_compilation_context(
@@ -352,9 +307,6 @@ lean_go_tests = rule(
 def _lean_fuzz_binary_impl(ctx):
     executable = ctx.attr.test[0][DefaultInfo].files_to_run.executable
 
-    # Under a path of this target's own: the binary has the short path of the uninstrumented one
-    # lean_go_tests builds, and a test that holds both would hold two files at one runfiles path.
-    # Its data are that one's too, which the test's runfiles hold.
     binary = ctx.actions.declare_file("%s/%s" % (ctx.label.name, executable.basename))
     ctx.actions.symlink(output = binary, target_file = executable, is_executable = True)
     return [DefaultInfo(files = depset([binary]), runfiles = ctx.runfiles([binary]))]
@@ -400,16 +352,12 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
             test = fuzz_test,
         )
 
-    # The archive the binaries link as well as the modules: the binaries reach it through :link,
-    # which `bazel query` does not follow, so without it a change to a module only the archive
-    # imports would select no test of the entry.
     linked = [":%s_archive" % name] + replay
     go_binary = name + "_go_tests"
     _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, size, _ENTRY_DEADLINE)
     if fuzz_test:
         _runner(
             name + "_fixed_seed_test",
-            # Bazel expands $, so double the regex pattern's anchors.
             ["fixed-seed", str(fixed.base), str(fixed.count), fixed.test.replace("$", "$$")],
             entry,
             linked,

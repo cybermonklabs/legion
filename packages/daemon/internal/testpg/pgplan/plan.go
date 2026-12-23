@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// planNode is what the walks read of one "Plan" node of `EXPLAIN (FORMAT JSON)`. The walk is the
-// one envoy's internal/explaintest descends (its planNode, nodesUnder), written again here because
-// the daemon module cannot import that package (module github.com/sjawhar/envoy), with the fields
-// these walks read that explaintest does not: a bitmap heap scan's lossy blocks, a Gather's
-// workers, an index scan's searches, and an insert's arbiter indexes and conflicting rows.
 type planNode struct {
 	NodeType                  string            `json:"Node Type"`
 	RelationName              string            `json:"Relation Name"`
@@ -180,8 +175,6 @@ func SeqScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return scans
 }
 
-// isIndexScan reports whether a node of this type reads a relation through an index, and so can
-// carry an Index Cond.
 func isIndexScan(nodeType string) bool {
 	switch nodeType {
 	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
@@ -280,10 +273,6 @@ func SharedBlocks(t testing.TB, plan json.RawMessage) Blocks {
 	return Blocks{Hit: int64(nodes[0].SharedHitBlocks), Read: int64(nodes[0].SharedReadBlocks)}
 }
 
-// indexSearchesOf is the Index Searches plan's index scans report for the indexes named in
-// indexes, each a total over the scan's loops (PostgreSQL 18), and the probes an `insert ... on
-// conflict` into relation makes of its arbiter indexes outside any scan node: one of each arbiter
-// for each row the insert handles, the rows it inserted and the rows it found conflicting.
 func indexSearchesOf(nodes []Node, relation string, indexes map[string]bool) int64 {
 	var searches float64
 	for _, node := range nodes {

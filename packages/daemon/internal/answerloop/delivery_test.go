@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// answerHandoff is the loop's own answer handed back to this daemon: the message the answer one
-// stopped agent gave was sent to the asker as, carrying the marker every reply the loop posts
-// ends with, and handed off because the asker is stopped too.
 func answerHandoff(target, sender, eventID, dedupeKey, text string) intake.Handoff {
 	topic := "notifications.agent." + target
 	return intake.Handoff{
@@ -20,10 +17,6 @@ func answerHandoff(target, sender, eventID, dedupeKey, text string) intake.Hando
 	}
 }
 
-// keptSend is the listener send that gives the loop's own answer, text, back to the stopped
-// ses_asker for the listener to keep: from the answering ses_tester, in reply to the envelope the
-// asker asked in, under the hand-off's dedupe key, and with `"handoff": false`, which the listener
-// never hands to a daemon (optedOutOfHandoff).
 func keptSend(text, dedupeKey string) request {
 	return request{"POST", "/v1/messages/send", map[string]any{"target_session": "ses_asker", "source": "agent",
 		"source_session": "ses_tester", "message": text, "in_reply_to": "evt-asked", "idempotency_key": dedupeKey, "handoff": false}}

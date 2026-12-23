@@ -22,13 +22,10 @@ func TestALateReportOfTheCurrentLookIsRecorded(t *testing.T) {
 	}{
 		{name: "a pass after the look ended closes the check as recorded", verdict: "pass", outcome: record.CheckRecorded},
 		{name: "a fail after the look ended closes it as a defect", verdict: "fail", outcome: record.CheckDefect},
-		// A late pending is recorded as the other two are: the look it reports is over, and the
-		// check waits for its next wake, open.
 		{name: "a pending after the look ended leaves the check open", verdict: "pending", open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := childCheckRig(t)
-			// The look ends with nobody reporting it, as its bound does (intake.CheckLookEnded).
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || !check.LookOpen {
 				t.Fatalf("the check before its look ended = %+v, want look 1 open", check)

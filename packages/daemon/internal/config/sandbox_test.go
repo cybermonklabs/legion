@@ -7,14 +7,11 @@ import (
 	"testing"
 )
 
-// The cluster's names as the sandbox tests write them, each a placeholder.
 const (
 	testWorkloadPool     = "example-project.svc.id.goog"
 	testIdentityProvider = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
 
-// metadataLines is a `metadata` block under `runtime.kubernetes.sandbox.microvm`, at that block's
-// indent, with the two members given; an empty one is left out.
 func metadataLines(pool, provider string) string {
 	lines := "        metadata:\n"
 	if pool != "" {
@@ -26,19 +23,13 @@ func metadataLines(pool, provider string) string {
 	return lines
 }
 
-// poolAudienceLines is a `runtime.kubernetes.agent_secrets` block whose member (audience or
-// exchange_audience) is the Workload Identity pool the metadata tests name.
 func poolAudienceLines(member string) string {
 	return "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile + "      " + member + ": " + testWorkloadPool + "\n"
 }
 
-// computeClassRequired is the refusal of a sandbox that runs an issue pod in a microVM and names no
-// ComputeClass for it.
 const computeClassRequired = "runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm" +
 	" or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods"
 
-// runtimeClassNameRefusal is the refusal of a microvm block whose runtime_class is no RuntimeClass's
-// name, named by its key alone, since neither value the rows give has a key's shape (keyShape).
 const runtimeClassNameRefusal = "runtime.kubernetes.sandbox.microvm.runtime_class is no RuntimeClass's name: a RuntimeClass is named with lowercase letters," +
 	" digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters"
 
@@ -60,10 +51,6 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	const poolRefusal = "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog"
 	const providerRefusal = "runtime.kubernetes.sandbox.microvm.metadata.identity_provider must be the cluster's identity provider," +
 		" https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>"
-	// audienceRefusal is the refusal of a broker audience that is the Workload Identity pool,
-	// testWorkloadPool, which it names as written since the pool has an audience's shape
-	// (audienceShape); TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted tries a pool that has
-	// none, whose refusal says "(the two are one value)" in place of the pool.
 	audienceRefusal := func(member string) string {
 		return "runtime.kubernetes.agent_secrets." + member + " must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (both " + testWorkloadPool + ")" +
 			" while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one"
@@ -144,10 +131,6 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 			name: "a runtime class that is no string", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: [legion-microvm-roomy]}}\n",
 			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: "runtime.kubernetes.sandbox.microvm.runtime_class must be a string",
 		},
-		// The API server names a RuntimeClass by a DNS-1123 subdomain and refuses a pod whose
-		// runtimeClassName is any other, so such a value would show only when the first microVM
-		// pod was refused, far from the key that wrote it, as serviceAccountName says of a
-		// ServiceAccount's name.
 		{
 			name: "a runtime class that is no RuntimeClass's name", block: "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, runtime_class: Legion_MicroVM}}\n",
 			key: "runtime.kubernetes.sandbox.microvm.runtime_class", want: runtimeClassNameRefusal,
@@ -372,7 +355,6 @@ func TestTheSandboxBlockSettlesEachAcceptedShape(t *testing.T) {
 	}
 }
 
-// sandboxString is c with its pointers followed, for a failure message.
 func sandboxString(c SandboxConfig) string {
 	text := string(c.Type) + " canary=" + strings.Join(c.CanaryIssues, ",")
 	if c.MicroVM != nil {

@@ -28,33 +28,15 @@ import (
 // through Start or Starter and is released with Done once its own wait has read its exit; until
 // then no pass of the reaper reaps it. Its zero value is not ready: use NewGuard.
 type Guard struct {
-	mu sync.Mutex
-	// pids counts, by pid, the children started here that their own waits have not released yet.
-	// A count rather than a mark: once a child's wait has reaped it and before that wait's Done,
-	// the kernel may give the pid to a new child started here, and the earlier Done must not take
-	// the new child's hold away.
-	pids map[int]int
-	// proc is where a pass lists the processes, "/proc" but in a test of this package that makes a
-	// pass fail.
-	proc string
-	// again asks the reaper for a pass: one slot, so a Done while a pass runs, or while another is
-	// already asked for, adds no pass of its own.
-	again chan struct{}
-	// passed, when a test of this package sets it before Serve, is called after each pass with the
-	// pids that pass reaped and what started it: "start" for the pass Serve makes at once, then
-	// "sigchld", "done" (a Done's request on again) or "retry" (the retry's timer).
+	mu     sync.Mutex
+	pids   map[int]int
+	proc   string
+	again  chan struct{}
 	passed func(reaped []int, woke string)
-	// exits, when a test of this package sets it before Serve, is where the reaper takes its
-	// SIGCHLD events from, in place of the process's own signals, which it then does not take at
-	// all: the test hands it each one, so a child's signal that the kernel delivers late reaches
-	// the reaper only when the test says.
-	exits chan os.Signal
-	// clock, when a test of this package sets it before Serve, arms the retry of a failed pass in
-	// place of the real clock, so the retry fires when the test moves it (a clocktest.Fake).
-	clock retryClock
+	exits  chan os.Signal
+	clock  retryClock
 }
 
-// retryClock is the part of internal/clock's Clock that the reaper's retry waits on.
 type retryClock interface {
 	After(d time.Duration) <-chan time.Time
 }
@@ -78,9 +60,6 @@ func (g *Guard) Start(cmd *exec.Cmd) (int, error) {
 	return pid, nil
 }
 
-// hold records one more hold on pid, with g.mu held: a count, never a mark, since the kernel may
-// give the pid of a child whose wait has reaped it, and whose Done has not come yet, to a new child
-// started here (Guard.pids).
 func (g *Guard) hold(pid int) {
 	g.pids[pid]++
 }

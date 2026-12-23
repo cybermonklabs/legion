@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimsForReap is the runtime's durable claim record for a reaping test. The
-// retiring Sandbox's pod template, not claim metadata, identifies SQL-backed
-// sessions.
 type claimsForReap struct {
 	*fakeStore
 	claims []supervise.Claim
@@ -54,9 +51,6 @@ func (s *claimsForReap) ReadClaim(_ context.Context, token claim.Token) (supervi
 	return c, found, nil
 }
 
-// legacySessionTemplate turns a current controller Sandbox into the
-// pre-cutover volume-store shape: its template has neither durable database
-// marker that a post-cutover runtime writes.
 func legacySessionTemplate(t *testing.T, g *rig, name string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -126,8 +120,6 @@ func TestReplacementReapsAfterALegacySessionIsForgotten(t *testing.T) {
 		t.Fatal("replacement succeeded before the session was forgotten")
 	}
 
-	// This is the persisted claim transition RequestForgetSession makes after
-	// the operator has imported the session and stopped the claim.
 	store.claims[0].Session, store.claims[0].SessionFile = "", ""
 	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err != nil {
 		t.Fatalf("replacement after the session was forgotten: %v", err)

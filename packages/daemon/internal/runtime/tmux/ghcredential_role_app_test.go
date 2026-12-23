@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// appLeaseTokens is leaseTokens with each write lease named for its App as well, so a test reads
-// which App a directory's lease was minted as.
 type appLeaseTokens struct{ leaseTokens }
 
 func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {

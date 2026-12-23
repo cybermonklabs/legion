@@ -9,19 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// newsRoot is the root of the tree every case of OwedNews's table stands on.
 const newsRoot = "LEGION-100"
 
-// newsSpecDoc and newsCriteriaDoc are the root's primary and Verification documents.
 const (
 	newsSpecDoc     = "doc-spec"
 	newsCriteriaDoc = "doc-criteria"
 )
 
-// newsMember is a member of newsRoot's tree standing in at, in the workflow, running the step of
-// today's line that runs as at, where one does (RunningOf of a run with no plan rows): a role is
-// read from a step the issue runs (Issue.RunWorkerAt), never from its phase alone. The step names
-// no agent, as a step whose plan names none, so its news is the issue's own record (ToldRow).
 func newsMember(key string, at phase.Phase) Issue {
 	member := Issue{Key: key, Tree: newsRoot, Phase: at, Status: "in_progress", Generation: 1}
 	for _, step := range RunningOf(PhaseCopy{Phase: at}, false, nil) {
@@ -31,7 +25,6 @@ func newsMember(key string, at phase.Phase) Issue {
 	return member
 }
 
-// newsGate is a row of step at its document's latest version, approved at approved (0 for none).
 func newsGate(step DesignStep, latest, approved int) DesignGate {
 	document := newsSpecDoc
 	if step == DesignStepCriteria {
@@ -44,7 +37,6 @@ func newsGate(step DesignStep, latest, approved int) DesignGate {
 	return gate
 }
 
-// newsRows is gates by step.
 func newsRows(gates ...DesignGate) map[DesignStep]DesignGate {
 	rows := map[DesignStep]DesignGate{}
 	for _, gate := range gates {
@@ -53,7 +45,6 @@ func newsRows(gates ...DesignGate) map[DesignStep]DesignGate {
 	return rows
 }
 
-// holderTook and architectTook are the told rows of issue's holder and of the root's architect.
 func holderTook(issue string, versions map[DesignStep]int) DesignTold {
 	return DesignTold{Issue: issue, Audience: AudienceHolder, Versions: versions}
 }
@@ -62,14 +53,11 @@ func architectTook(versions map[DesignStep]int) DesignTold {
 	return DesignTold{Issue: newsRoot, Audience: AudienceArchitect, Versions: versions}
 }
 
-// owingTheOpening is told owing the gate's opening (DesignTold.OpeningOwed).
 func owingTheOpening(told DesignTold) DesignTold {
 	told.OpeningOwed = true
 	return told
 }
 
-// specNews and criteriaNews are the items of a step's document from a told version to the approved
-// one; a nil from is a version the record does not know.
 func specNews(from *int, to int) NewsItem {
 	return NewsItem{Step: DesignStepSpec, ArtifactID: newsSpecDoc, From: from, To: to}
 }

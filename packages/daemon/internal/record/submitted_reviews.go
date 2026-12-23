@@ -53,11 +53,7 @@ type SubmittedReview struct {
 	ReviewID    int64
 	SubmittedAt time.Time
 	RecordedAt  time.Time
-	// Before is the review IDs listed before this request's latest create attempt. Nil means
-	// no boundary was recorded; an empty non-nil list is a known empty pull request.
-	Before []int64
-	// AttemptedAt is recorded before the last create. It stays set after an unknown outcome
-	// (including a 5xx) and is cleared after a definite 4xx refusal.
+	Before      []int64
 	AttemptedAt *time.Time
 }
 
@@ -95,7 +91,6 @@ func scanSubmittedReview(row pgx.Row) (SubmittedReview, error) {
 	return s, nil
 }
 
-// nullTime is t as a column that holds no time for the zero time.
 func nullTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil

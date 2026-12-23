@@ -97,8 +97,6 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
-	// A wake time that has passed by the declaration keeps the time the worker named, and its
-	// timer is due at the declaration: the time came already, so it ends the wait at once.
 	due := wait.WakeAt
 	if due.Before(fact.At) {
 		due = fact.At
@@ -112,8 +110,6 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	return intake.Result{Wait: &run}, nil
 }
 
-// waitNews reads the wait the news names by the reporting claim and the whole id together, so the
-// news of one claim never reads another claim's wait, whatever either id holds.
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
 	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
 	if err != nil || !found {
@@ -171,17 +167,11 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// The start names the run's branch only where it is a task's own: the issue's own branch is the
-	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
-	// start's branch by the same rule).
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
-	// The time of a wait of the retro of no phase is a task of that retro, fenced on its open
-	// retro as the retro's own start is (the outbox's retroHolds), so it reaches the retro's agent
-	// after the merge and the close too.
 	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
 		return intake.Result{}, err
 	} else if retro {
@@ -274,7 +264,6 @@ func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	return cause == "" && err == nil, err
 }
 
-// endWaitForStart runs only when a start is actually queued, not while its row is composed.
 func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
 	if start.Op != "start" || start.Task == "" || start.Role == claim.RoleArchitect || start.WaitID != "" {
 		return nil

@@ -12,31 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// slotsAdmitted is the moment every slot of the slots reading's fixture was taken.
 var slotsAdmitted = time.Date(2026, 11, 25, 6, 0, 0, 0, time.UTC)
 
-// slotsIssue is one root of the slots reading's fixture under the project ACME.
 func slotsIssue(key, status string, stands phase.Phase) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: "ACME", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// slotsLine is one project's records as the slots reading reads them: the issues, the slots and
-// the facts the line is built from.
 type slotsLine struct {
 	issues []record.Issue
 	slots  []record.Slot
 	facts  record.LineFacts
 }
 
-// add records issue, holding no slot.
 func (f *slotsLine) add(issue record.Issue) {
 	f.issues = append(f.issues, issue)
 }
 
-// hold records issue as a slot holder: its record, its slot, and its tree's lifecycle open under
-// the workflow.
 func (f *slotsLine) hold(issue record.Issue) {
 	f.add(issue)
 	f.slots = append(f.slots, record.Slot{Issue: issue.Key, Index: len(f.slots), AdmittedAt: slotsAdmitted})

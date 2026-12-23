@@ -175,147 +175,65 @@ import (
 // and names nothing, writes each rise of the counter as one unnamed line at once, and goes on with
 // the hour from the cgroup, its processes lines naming no process.
 type Guest struct {
-	// killWriter is the watch's id, its log, its sink of the kills (GuestConfig.Sink) and its
-	// count of kills (writeKill).
 	killWriter
-	proc      string
-	cgroupDir string
-	classify  Classifier
-	clock     Clock
-	self      int
-	pageSize  uint64
-	// writeScore writes a process's oom_score_adj: writeScoreFile, as NewGuest sets it. The tests
-	// set one that fails as a write to a process that is not dumpable does.
-	writeScore func(path string, value []byte) error
-	// watchModified starts the watch of a file's file-modified event that the watch wakes on
-	// (wake): watchModified, as NewGuest sets it. The tests set one that never fires, since they
-	// write memory.events in place between two scans, and a test of the wake sets one it fires
-	// itself, or this one back.
-	watchModified func(path string) (*fileWatch, error)
-	// pause waits between two evidence passes of a wake (wakeRereads): time.Sleep, as NewGuest
-	// sets it. A test of the wake sets one that records each pause.
-	pause func(time.Duration)
-	// processesStatusRead, when set, is called with the pid of each status a read for a processes
-	// line reads (sizeAll), before it reads it. The tests set it to count those reads; production
-	// leaves it nil.
+	proc                string
+	cgroupDir           string
+	classify            Classifier
+	clock               Clock
+	self                int
+	pageSize            uint64
+	writeScore          func(path string, value []byte) error
+	watchModified       func(path string) (*fileWatch, error)
+	pause               func(time.Duration)
 	processesStatusRead func(pid int)
 
-	// The rest is Run's own.
-	cgroup cgroupFiles
-	// watching is a /proc the watch can read: it raises and names only then.
-	watching bool
-	// start is the watch's own process's oom_score_adj at start, and startText the bytes of it
-	// that a write of it writes.
-	start     int64
-	startText []byte
-	// scoreFailures are the processes a score write failed on, by pid with the start time that
-	// tells each from a process that takes its pid later.
+	cgroup        cgroupFiles
+	watching      bool
+	start         int64
+	startText     []byte
 	scoreFailures map[int]uint64
-	// countsKills is a kill counter the watch read at start, and kills its last reading.
-	countsKills bool
-	kills       uint64
-	// wakes is the watch of the file-modified event of the counter's memory.events, which wakes
-	// the watch (wake), nil where the watch has none (stopWake).
-	wakes *fileWatch
-	// rereadsRun is a wake that has run its evidence passes (wakeRereads) since the counter's last
-	// rise (count), so every other wake until the next rise reads the counter alone.
-	rereadsRun bool
-	// known is every process the watch has read and not let go, by pid and start time: each one
-	// the last scan held, each one whose stat that scan could not read, each candidate of the
-	// evidence passes, each session process that has not left /proc, and each counted process
-	// (counted) that has not left it, until its burst ends (endBurst). The evidence pass runs
-	// before this scan's snapshot lets go of what this scan no longer holds, so a process that has
-	// just become a zombie, which the scan leaves out, is still known to it (attribute, snapshot).
-	known map[procKey]*watched
-	// sessionDrain is GuestConfig.SessionDrain, and sessionLeft the time the watch last saw a
-	// session process of each role leave /proc (leftAt), by which a burst names nothing of a role
-	// whose session has ended (sessionEnded).
-	sessionDrain time.Duration
-	sessionLeft  map[string]time.Time
-	// pending is the kills of the counter's rises that no process has been named for yet, a burst
-	// from the rise that found none pending, which wait until deadline, guestKillWait after the
-	// latest rise; riseAt and riseMemory are the time and the pod's memory at the first rise of
-	// the burst, which each of its kill lines carries, named or not.
-	pending    uint64
-	deadline   time.Time
-	riseAt     time.Time
-	riseMemory killMemory
-	window     guestWindow
-	// owed is how many processes lines the kills the watch has written are owed and not yet given,
-	// one for each kill, named (report) or not (unnamed): the scan writes them once its own work is
-	// done, the scan whose pass wrote the kills or the first after the wake that did (writeOwed).
-	owed uint64
-	// usage is the cgroup's usage at this scan, and stat and limit its memory.stat and limit at
-	// their last read, taken at statAt.
-	usage  figure
-	stat   cgroupStat
-	limit  figure
-	statAt time.Time
-	// small is the buffer of the watch's reads of one short file, an oom_score_adj, and status the
-	// one of its reads of a process's status (showsKill, sizeAll).
-	small  []byte
-	status []byte
+	countsKills   bool
+	kills         uint64
+	wakes         *fileWatch
+	rereadsRun    bool
+	known         map[procKey]*watched
+	sessionDrain  time.Duration
+	sessionLeft   map[string]time.Time
+	pending       uint64
+	deadline      time.Time
+	riseAt        time.Time
+	riseMemory    killMemory
+	window        guestWindow
+	owed          uint64
+	usage         figure
+	stat          cgroupStat
+	limit         figure
+	statAt        time.Time
+	small         []byte
+	status        []byte
 }
 
 // GuestConfig is what a guest watch reads, whom it asks, and where it reports.
 type GuestConfig struct {
-	// Proc is the root of the processes the watch reads, "/proc" when empty. Its
-	// self/oom_score_adj is the watch's starting score, and its self/cgroup and self/mountinfo
-	// find the cgroup when Cgroup is empty.
-	Proc string
-	// Cgroup is the container's memory cgroup directory, of either version, which the files it
-	// holds tell apart; empty finds the cgroup of the watch's own process (findCgroup).
-	Cgroup string
-	// Classify says which processes are protected and whose they are; nil protects nothing but
-	// the watch's own process, and gives no process a role, so the watch raises nothing.
-	Classify Classifier
-	// Sink takes each kill, on the watch's loop, so it must not block, as the guard's Sink takes
-	// its own: a kill of a process of no role has an empty Role. An issue pod's launcher's sink
-	// keeps a role's kills alone (serveMemoryGuard's byRole,
-	// packages/daemon/internal/launcher/memoryguard.go), so a process of no role has its line and
-	// no report; the controller pod's classifier gives every process to the controller, whose sink
-	// reports each kill.
-	Sink func(Kill)
-	// Logf writes one line of the watch's; nil discards them.
-	Logf func(format string, args ...any)
-	// Clock is the time the watch reads and waits on; nil is the wall clock.
-	Clock Clock
-	// SessionDrain is how long after the watch sees a session process of a role (Class.Session)
-	// leave /proc a SIGKILL that the role's processes show can still be its role-init's: once the
-	// role's shim has exited, role-init sends SIGTERM over the role's namespace, waits up to its
-	// drain for the role's processes to go, and then sends SIGKILL to each one left. A burst whose
-	// first rise comes no later than SessionDrain after such a departure, or that sees one during
-	// its wait, names no process of that role (Guest). In an issue pod the launcher sets it to
-	// role-init's drain and a margin for its kill to land, and in the controller's pod, which has no
-	// role-init, to its own drain of the exited generation, its stop grace, and the same margin
-	// (controllerSessionDrain); zero takes in a departure during the wait alone.
+	Proc         string
+	Cgroup       string
+	Classify     Classifier
+	Sink         func(Kill)
+	Logf         func(format string, args ...any)
+	Clock        Clock
 	SessionDrain time.Duration
 }
 
-// guestInterval is the time between two scans: the guard's default interval, which bounds how long
-// an external program that does not raise its own score keeps its parent's before the watch
-// raises it.
 const guestInterval = time.Duration(shimwire.MemoryGuardIntervalDefault) * time.Millisecond
 
-// guestStatEvery is how often the watch reads memory.stat and the limit for its hourly line.
 const guestStatEvery = 5 * time.Second
 
-// guestKillWait is how long, after the latest rise of a burst, the watch reads for the processes
-// the burst killed to show the kill before it writes the kills none showed as unnamed: the kernel
-// raises the counter just before it sends the SIGKILL a victim shows, and its own oom_reaper gives
-// a victim two seconds to exit before it frees the victim's memory itself.
 const guestKillWait = 2 * time.Second
 
-// raisedScore is the oom_score_adj the watch raises a process to, the highest, and
-// raisedScoreText the bytes a write of it writes.
 const raisedScore = 1000
 
 var raisedScoreText = []byte(strconv.Itoa(raisedScore))
 
-// watched is one process the watch read: what the classifier said of it (its role, whether it is
-// protected, whether it runs its role's session), its name, and its resident size, at the watch's
-// last read of it (snapshot), by which a kill is named and reported, and what the evidence passes
-// (attribute), and a scan's first read (snapshot), have made of it.
 type watched struct {
 	key        procKey
 	class      Class
@@ -324,54 +242,25 @@ type watched struct {
 	evidence   evidence
 }
 
-// evidence is what the evidence passes (attribute), and a scan's first read (snapshot), have made
-// of a process.
 type evidence uint8
 
 const (
-	// unshown is a process no pass has read SIGKILL pending in: each pass reads its status.
 	unshown evidence = iota
-	// shown is a process a pass read SIGKILL pending in, whose status no pass reads again: a
-	// candidate of every pass until one settles it, which the snapshot keeps with its reads.
 	shown
-	// settled is a shown process a pass named, or set aside because its role's session ended; a
-	// counted one whose burst has ended (endBurst); and one a scan's snapshot first read with
-	// SIGKILL already pending while no kill was pending (snapshot). It is evidence for no later
-	// kill, and counts for none, while the watch holds it, so a victim that is still freeing its
-	// memory when the counter rises again is not named twice, and the snapshot lets it go as any
-	// process once the scan no longer holds it.
 	settled
-	// counted is a process that shows SIGKILL pending and that no pass may name: one a scan's
-	// snapshot first read with SIGKILL already pending while kills were pending (snapshot), and
-	// one a pass set aside because more processes showed the kill than kills were pending
-	// (attribute). Its status no pass reads again, and it is counted with the candidates of every
-	// pass against the kills pending until its burst ends (endBurst), or until the first scan after
-	// it has left /proc, whose snapshot lets it go (a zombie has not left). So while it counts, and
-	// the counter does not rise again in the wait, a held process that another sender SIGKILLs in
-	// that wait meets a recount rather than a name. The burst's end settles it, so it counts at no
-	// later burst.
 	counted
 )
 
-// fileWatch is a watch of a file's file-modified event (watchModified). modified takes a value for
-// each read of the events the kernel queued and closes when the watch ends; err, set before that
-// close and so read once it is seen, says why the watch ended. stop ends it.
 type fileWatch struct {
 	modified <-chan struct{}
 	stop     func()
 	err      error
 }
 
-// errWatchIgnored is why a fileWatch ends once the kernel drops the watch (IN_IGNORED).
 var errWatchIgnored = errors.New("the kernel dropped the watch (IN_IGNORED), as it does once the file goes away")
 
-// killMemory is the pod's memory as a kill line writes it, read at the scan or the wake that saw
-// the rise: memory.stat's anonymous memory (reading), the usage (counter), memory.stat's shared
-// memory and the limit (reportLimit).
 type killMemory struct{ reading, counter, shmem, limit uint64 }
 
-// guestWindow is one hour of the watch's readings and counts, from its start onward: each hour's
-// line gives its own highs and counts and nothing of the hour before.
 type guestWindow struct {
 	start, end           time.Time
 	current, currentHigh figure
@@ -456,12 +345,6 @@ func (g *Guest) Run(ctx context.Context) {
 	}
 }
 
-// step runs one step of the watch, its begin, a wake or a scan, and is false where the step
-// panicked: the watch then logs one off line, with the panic and where it was raised, stops its
-// wake at once (stopWake), and reads nothing more, since the launcher runs it on a goroutine of
-// its own and a panic that left it would end the launcher, PID 1 of the pod, which ends every
-// role's turn. A panic in begin's first scan comes after begin has started the wake (watchKills),
-// whose inotify descriptor and reader would otherwise run until ctx ends.
 func (g *Guest) step(run func()) (on bool) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -474,8 +357,6 @@ func (g *Guest) step(run func()) (on bool) {
 	return true
 }
 
-// begin finds the cgroup and the starting score, logs the start line and what the watch cannot
-// do, starts the wake where it reads a kill counter (watchKills), and takes the first scan.
 func (g *Guest) begin() {
 	now := g.clock.Now()
 	version, dir, cgroupErr := g.findCgroup()
@@ -506,9 +387,6 @@ func (g *Guest) begin() {
 	g.tick(now)
 }
 
-// watchKills starts the watch of the file-modified event of v2's memory.events, which wakes the
-// watch (wake), or logs why there is none: v1's memory.oom_control raises no such event, and a
-// watch that cannot start says why. Without it the scan alone reads the counter.
 func (g *Guest) watchKills() {
 	if g.cgroup.version != cgroupV2 {
 		g.logf(guestWakeOffLine, "cgroup v1's memory.oom_control raises no file-modified event")
@@ -522,7 +400,6 @@ func (g *Guest) watchKills() {
 	g.wakes = wakes
 }
 
-// stopWake ends the watch of the file-modified event, if one runs, and the wakes with it.
 func (g *Guest) stopWake() {
 	if g.wakes != nil {
 		g.wakes.stop()
@@ -530,8 +407,6 @@ func (g *Guest) stopWake() {
 	g.wakes = nil
 }
 
-// findCgroup is the cgroup the config names, its version by the files it holds, or the one the
-// watch's own process is in.
 func (g *Guest) findCgroup() (version, dir string, err error) {
 	if g.cgroupDir == "" {
 		return findCgroup(g.proc)
@@ -542,9 +417,6 @@ func (g *Guest) findCgroup() (version, dir string, err error) {
 	return "", g.cgroupDir, fmt.Errorf("%s holds no memory cgroup file", g.cgroupDir)
 }
 
-// tick is one scan: the hour's readings, the scores, where the watch reads a kill counter the
-// scan's part of the kills (nameKills), and last the processes lines the kills are owed (writeOwed),
-// so no read for them comes before or between the reads of the scan's own work.
 func (g *Guest) tick(now time.Time) {
 	g.hour(now)
 	t, classes := g.look()
@@ -554,11 +426,6 @@ func (g *Guest) tick(now time.Time) {
 	g.writeOwed(now)
 }
 
-// nameKills is a scan's part of the kills, of t and classes, the scan's processes (look): the kill
-// counter, while kills are pending the evidence pass that names the processes the kernel killed
-// (attribute), and then the snapshot of the processes, which comes after that pass and keeps every
-// candidate it leaves, with every read of it, so the next pass judges what this one carried
-// (snapshot). Where the watch reads no /proc, each kill pending is written unnamed at once.
 func (g *Guest) nameKills(now time.Time, t *Table, classes map[int]Class) {
 	g.count(now)
 	if t == nil {
@@ -571,23 +438,10 @@ func (g *Guest) nameKills(now time.Time, t *Table, classes map[int]Class) {
 	g.snapshot(now, t, classes)
 }
 
-// wakeRereads are the pauses of a wake before each of its evidence passes after the first, about
-// 31 ms in all: the kernel raises the counter just before it sends the SIGKILL a victim shows
-// (__oom_kill_process), so the pass at the event's instant can read the victim before the signal.
 var wakeRereads = [...]time.Duration{
 	1 * time.Millisecond, 2 * time.Millisecond, 4 * time.Millisecond, 8 * time.Millisecond, 16 * time.Millisecond,
 }
 
-// wake is the kill pass at a file-modified event of memory.events (Run). It reads the counter
-// alone (count): most such events are another of the file's counters changing, max or high, and
-// they cost that one read. It scans no process and takes no snapshot. Where kills are then
-// pending and no wake has run its passes since the counter's last rise (rereadsRun), it runs the
-// evidence pass at once over the processes the last scan left known (attribute), and again after
-// each pause of wakeRereads while kills stay pending; where the watch reads no /proc, it writes
-// them unnamed at once, as a scan does. So a rise has those passes once, at the wake that reads it
-// or at the first wake after the scan that did, whose event can come just after the scan's read,
-// and the events of a pod under pressure that raise no counter read no status. The pass writes the
-// kills no process showed unnamed only once the wait has passed, so a wake writes none before then.
 func (g *Guest) wake(now time.Time) {
 	g.count(now)
 	if g.pending == 0 || g.rereadsRun {
@@ -608,8 +462,6 @@ func (g *Guest) wake(now time.Time) {
 	}
 }
 
-// look scans the processes and sets their scores, or answers nil where the watch reads no /proc: a
-// scan that fails turns the watch's processes off for good, with one line.
 func (g *Guest) look() (*Table, map[int]Class) {
 	if !g.watching {
 		return nil, nil
@@ -626,9 +478,6 @@ func (g *Guest) look() (*Table, map[int]Class) {
 	return t, classes
 }
 
-// score raises each process of a role the classifier does not protect to raisedScore, and sets
-// each protected process, and the watch's own, back to the starting score, where each reads
-// otherwise (Guest).
 func (g *Guest) score(t *Table, classes map[int]Class) {
 	for pid, start := range g.scoreFailures {
 		if p, held := t.byPID[pid]; !held || p.StartTime != start {
@@ -671,12 +520,6 @@ func (g *Guest) score(t *Table, classes map[int]Class) {
 	}
 }
 
-// count reads the kill counter. A rise that finds no kill pending starts a burst, the wait for the
-// processes it killed to show the kill, as of this read (riseAt, riseMemory); a rise while kills
-// are pending adds its own to the burst, which keeps the first rise's time and memory, and moves
-// the wait's end to guestKillWait after it. Each rise leaves the next wake its evidence passes
-// (rereadsRun). A read that fails sees no rise; a counter below the last reading, a cgroup made
-// anew, is the next rise's base.
 func (g *Guest) count(now time.Time) {
 	n, err := g.cgroup.readKills()
 	if err != nil || n == g.kills {
@@ -697,38 +540,6 @@ func (g *Guest) count(now time.Time) {
 	g.rereadsRun = false
 }
 
-// snapshot takes t into known, after the scan's evidence pass (tick). Each process t holds that the
-// watch had not read is read: its name, its Class and its resident size, and its status (its first
-// read, below). Each it holds that the watch had is read again, its Class and its size, until a
-// pass has read SIGKILL pending in it, so a process is named with its reads from the last scan
-// whose snapshot came before the pass that showed its kill, and one that a pass has settled keeps
-// the reads it was settled by. That is its size before the kernel freed it: the kernel raises the
-// counter before it sends that SIGKILL and frees the memory only after it, and the scan reads t
-// before the counter (count) and the pass reads the statuses after both, so a process the watch
-// already knew that t holds as its memory is freed has shown its kill at this scan's pass, or has
-// been reaped and is named for no kill. The pass reads only the processes the watch knew, so a
-// process that started after the last scan and that the kernel killed before this one is first read
-// here, as its memory is freed. So a process whose first status read shows SIGKILL pending
-// (showsKill) is never named, at that size or for any kill: that SIGKILL is the evidence of a kill
-// counted already, of one whose rise comes after this scan's count, since the kernel can raise the
-// counter and send the SIGKILL between the count and this read, or of none, another sender's. Where
-// kills are pending it is counted: from the pass after this scan on, every pass of the burst counts
-// it with its candidates against the kills pending (attribute), until the first scan after it has
-// left /proc, whose snapshot lets it go, or until the burst ends (endBurst), which settles it, so
-// it counts at no later burst. So where one kill is pending and another process shows SIGKILL
-// beside it, the pass reads the counter again and, where that read did not rise, sets that process
-// aside, and the kill ends on the unnamed line. Where no kill is pending it is settled at once, and
-// counts for no burst. It is counted or settled whatever its role. What this first read costs is in
-// the rule's one limit (Guest). The status is read at every first read, whether or not kills are
-// pending, one read for each new process, so that such a process is never named: one taken in
-// unshown would be a candidate of the next rise's pass. Each process the watch had that t no longer
-// holds (exited, a zombie, or a pid another process took) is let go, but for a pid whose stat the
-// scan could not read, since nothing says it is gone; for a candidate of the evidence passes
-// (shown), which a pass that carried leaves to the next, a zombie among them; and for a session
-// process, or a counted one until its burst ends, that has not left /proc (gone), a zombie among
-// them, since a zombie has not left. A settled process is let go as any other, so a zombie a burst
-// counted is let go once that burst has ended, unless it is a session process. A session process
-// let go has left /proc by now (leftAt).
 func (g *Guest) snapshot(now time.Time, t *Table, classes map[int]Class) {
 	for pid, p := range t.byPID {
 		key := procKey{pid: pid, start: p.StartTime}
@@ -769,30 +580,6 @@ func (g *Guest) snapshot(now time.Time, t *Table, classes map[int]Class) {
 	}
 }
 
-// attribute is the evidence pass, which runs while kills are pending, at a scan and at a wake
-// alike. It reads the status of each process the watch knows that has not shown SIGKILL pending,
-// and marks each that shows it now (showsKill) as shown; then it reads, once, whether each session
-// process it holds, of a role whose session has not ended, has left /proc (departed). That one
-// read after the status reads is enough: a role-init's SIGKILL that a status read saw came after a
-// departure of its role, which that read sees, and since now is no earlier than the burst's first
-// rise, it ends the role's session at this pass (sessionEnded). The candidates are then every
-// shown process no pass has settled, this pass's and those a pass before it carried. The pass sets
-// aside those of a role whose session has ended, since their SIGKILL can be the role-init's, which
-// reaches the role's own processes alone. It counts the rest with each counted process of the
-// burst, of any role, which it never names. Where they are no more than the kills pending, it
-// names each of the rest, in pid order, for one kill. Where they are more, it reads the counter
-// again (count): where it rose, the kernel has killed again since the last read, and the pass
-// names and settles none of them and leaves them to the next pass, which judges them against the
-// larger count, the one case where a pass carries; where it did not, the evidence does not say
-// which of them the kernel killed, so it sets the rest all aside as counted, and their kills stay
-// pending: they go on counting until the burst ends, or each until the first scan after it has left
-// /proc, so while they count, and the counter does not rise again in the wait, a process that
-// another sender SIGKILLs later in the wait meets a recount rather than a name. So every pass that
-// does not carry decides every candidate. A pass that names every kill pending had no counted
-// process, since it names only where its candidates and the counted processes are no more than the
-// kills pending, so there is nothing to settle. Once the wait has passed (deadline), the kills
-// still pending have one unnamed line, which ends the burst and settles each counted process
-// (endBurst).
 func (g *Guest) attribute(now time.Time) {
 	for _, w := range g.known {
 		if w.evidence == unshown && g.showsKill(w) {
@@ -801,8 +588,6 @@ func (g *Guest) attribute(now time.Time) {
 	}
 	g.departed(now)
 	var candidates []*watched
-	// neverNamed is the number of counted processes, the burst's own, which count against the
-	// kills pending and which no pass names.
 	var neverNamed uint64
 	for _, w := range g.known {
 		if w.evidence == counted {
@@ -840,9 +625,6 @@ func (g *Guest) attribute(now time.Time) {
 	}
 }
 
-// departed reads whether each session process the watch holds, of a role whose session has not
-// ended for the burst (sessionEnded), has left /proc (gone), and records each one that has
-// (leftAt).
 func (g *Guest) departed(now time.Time) {
 	for _, w := range g.known {
 		if w.session() && !g.sessionEnded(w.class.Role) && g.gone(w) {
@@ -851,25 +633,15 @@ func (g *Guest) departed(now time.Time) {
 	}
 }
 
-// session is whether w runs its role's session (Class.Session): no process of no role does.
 func (w *watched) session() bool { return w.class.Session && w.class.Role != "" }
 
-// leftAt records that w, which the watch held, had left /proc by at (sessionLeft): the latest such
-// time of each role is the one kept. Its caller has checked that w is a session process (session).
 func (g *Guest) leftAt(w *watched, at time.Time) { g.sessionLeft[w.class.Role] = at }
 
-// sessionEnded is whether role's session has ended for the burst: the watch saw a session process
-// of it leave /proc no earlier than sessionDrain before the burst's first rise (riseAt), which
-// takes in each departure during its wait, so a SIGKILL its processes show can be its role-init's
-// (GuestConfig.SessionDrain). No process of no role is a session process.
 func (g *Guest) sessionEnded(role string) bool {
 	left, ok := g.sessionLeft[role]
 	return ok && !left.Before(g.riseAt.Add(-g.sessionDrain))
 }
 
-// gone is whether w has left /proc: its stat is gone, or it names a process of another start time,
-// which took w's pid. A zombie has not left: its stat stays, with its start time, until its parent
-// reaps it. A read that fails otherwise does not say that w left.
 func (g *Guest) gone(w *watched) bool {
 	start, err := ReadStartTime(g.proc, w.key.pid)
 	if err != nil {
@@ -878,10 +650,6 @@ func (g *Guest) gone(w *watched) bool {
 	return start != w.key.start
 }
 
-// showsKill is whether w shows the kernel's kill: its status has SIGKILL pending (sigkillPending),
-// and its stat, read after that status, has the start time the watch holds. A pid is not reused
-// while its process is in /proc, a zombie too, so that start time makes the status w's and not that
-// of a process that took its pid. A read that fails shows nothing.
 func (g *Guest) showsKill(w *watched) bool {
 	status, err := g.readStatus(w.key.pid)
 	if err != nil || !sigkillPending(status) {
@@ -891,17 +659,8 @@ func (g *Guest) showsKill(w *watched) bool {
 	return err == nil && start == w.key.start
 }
 
-// sigkillBit is SIGKILL's bit in a status's signal masks, which hold signal n at bit n-1.
 const sigkillBit = 1 << (syscall.SIGKILL - 1)
 
-// sigkillPending is whether a /proc/<pid>/status has SIGKILL pending for its whole thread group:
-// its bit set in ShdPnd, a mask in hex. The kernel's out-of-memory kill sends SIGKILL to the
-// thread group, so ShdPnd shows it while the process frees its memory, exits and is a zombie,
-// until its parent reaps it. SigPnd, the signals pending for one thread, is no evidence: the
-// kernel adds SIGKILL to it in each thread of a process that any fatal signal is ending
-// (complete_signal in kernel/signal.c), a SIGTERM, SIGINT or SIGPIPE the process does not handle
-// among them, such as the SIGTERM role-init's drain sends every process of a role whose agent has
-// ended. A mask that does not parse shows nothing.
 func sigkillPending(status []byte) bool {
 	mask, ok := keyValue(status, "ShdPnd")
 	if !ok {
@@ -911,11 +670,6 @@ func sigkillPending(status []byte) bool {
 	return err == nil && n&sigkillBit != 0
 }
 
-// report writes the guard's own line for w, which the kernel killed, and gives its kill to the
-// sink, as the guard writes and reports its own (writeKill): with w's role, "" for a process of no
-// role, the kernel as its rule and its sizes, and the kernel's cause, or, for a process the
-// classifier protected, one of those that run the role's session, the kernel's protected cause.
-// Every kill counts in the sequence, as the guard's do, and is owed its processes line (writeOwed).
 func (g *Guest) report(w *watched) {
 	m := g.riseMemory
 	cause := shimwire.MemoryKillCauseKernel
@@ -932,9 +686,6 @@ func (g *Guest) report(w *watched) {
 	g.owed++
 }
 
-// unnamed writes n kills no process was named for, if any, as one line with the pod's memory at
-// the burst's first rise, and lets them go, which ends the burst (endBurst). Each of the n is owed
-// its processes line (writeOwed).
 func (g *Guest) unnamed(n uint64) {
 	g.endBurst()
 	if n == 0 {
@@ -946,10 +697,6 @@ func (g *Guest) unnamed(n uint64) {
 	g.owed += n
 }
 
-// endBurst ends the burst: no kill is pending, and each counted process, which counted for this
-// burst alone, is settled, so a later burst neither names nor counts it, and the snapshot lets it
-// go once the scan no longer holds it, a zombie too, unless it is a session process, which it
-// keeps until it leaves /proc (snapshot).
 func (g *Guest) endBurst() {
 	g.pending = 0
 	for _, w := range g.known {
@@ -959,16 +706,11 @@ func (g *Guest) endBurst() {
 	}
 }
 
-// memoryNow is the pod's memory for the kill lines of a rise: memory.stat, the limit and the usage
-// read again, so a wake, which reads no usage of its own, writes the usage at the rise.
 func (g *Guest) memoryNow() killMemory {
 	g.stat, g.limit = g.cgroup.readStat(), g.cgroup.readLimit()
 	return killMemory{reading: g.stat.anon.n, counter: g.cgroup.readUsage().n, shmem: g.stat.shmem.n, limit: g.reportLimit()}
 }
 
-// reportLimit is the limit a kill line and its report carry: the cgroup's, or where it sets none,
-// the MemTotal of the guest's meminfo, the microVM's own memory, which then bounds the pod. A
-// report needs one (shimwire.LauncherMemoryKill.Validate).
 func (g *Guest) reportLimit() uint64 {
 	if g.limit.ok {
 		return g.limit.n
@@ -981,9 +723,6 @@ func (g *Guest) reportLimit() uint64 {
 	return total
 }
 
-// hour closes the hourly window whose hour has passed with its line and its processes line
-// (closeWindow), reads memory.stat and the limit every guestStatEvery, and takes this scan's usage
-// and working set into the window.
 func (g *Guest) hour(now time.Time) {
 	if !now.Before(g.window.end) {
 		g.closeWindow(now)
@@ -1012,10 +751,6 @@ func (g *Guest) hour(now time.Time) {
 	}
 }
 
-// closeWindow logs the hourly line of the window that has passed: its last usage and working set
-// and their highs, the last memory.stat and limit read, and its counts, each `-` where the watch
-// cannot read it; and right after it that hour's processes line, from a read made now
-// (writeProcesses).
 func (g *Guest) closeWindow(now time.Time) {
 	w := &g.window
 	g.logf(guestHourLine, stamp(w.start), stamp(w.end),
@@ -1027,25 +762,12 @@ func (g *Guest) closeWindow(now time.Time) {
 	g.writeProcesses(triggerHour, w.start, now)
 }
 
-// writeOwed writes the processes lines the kills the watch has written are owed (owed), one read
-// of every process for each, in the order of the kills, once the scan's own work is done (tick).
-// So a kill the scan's own pass named, or wrote unnamed, has its line at this scan, after the
-// kill's own line, and a kill a wake named or wrote unnamed has it at the first scan after that
-// wake: the wake's evidence passes, which run while the kernel reaps its victim, read nothing for
-// it and do not wait.
 func (g *Guest) writeOwed(now time.Time) {
 	for ; g.owed > 0; g.owed-- {
 		g.writeProcesses(triggerKill, g.window.start, now)
 	}
 }
 
-// writeProcesses writes one processes line (guestProcessesLine) of trigger, for the hour that
-// starts at window, from a read made now: the cgroup's usage and limit first, then every process
-// the pod shows, each by its status (sizeAll), which the line names and sums as the
-// guard's processes line does (processesLineOf). Each read is made as its line is written, so no
-// read is left out and left_out is 0. A watch that reads no /proc (watching) reads no process, and
-// a list of /proc that fails here gives none, as the guard's scan does; the watch's next look of
-// /proc turns its processes off where that list fails too.
 func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 	reading, limit := g.cgroup.readUsage(), g.cgroup.readLimit()
 	var ps []scannedProcess
@@ -1059,13 +781,6 @@ func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 	g.logf("%s", processesLineOf(head, ps, unread, 0))
 }
 
-// sizeAll is every process of t as the watch's processes line counts it, with the classifier's
-// class of it and its name (processName), in the line's order (rankScanned): its size is its
-// status's (statusSize), read into the watch's status buffer. unread counts each process whose
-// status did not read, one that left /proc since t listed it among them, or gives no size, a
-// zombie's and that of a live process whose main thread has exited among them, none of which the
-// line names or adds to a sum; and each pid whose stat t could not read (Table.unread), which no
-// status read reaches, as the guard's scan counts them (sizeEvery).
 func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 	classes := g.classify.classes(t)
 	ps = make([]scannedProcess, 0, len(t.byPID))
@@ -1091,22 +806,12 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 	return ps, unread
 }
 
-// readStatus reads pid's /proc/<pid>/status into the watch's buffer, keeps the buffer and returns
-// the bytes read.
 func (g *Guest) readStatus(pid int) ([]byte, error) {
 	status, err := readAll(filepath.Join(g.proc, strconv.Itoa(pid), "status"), g.status)
 	g.status = status
 	return status, err
 }
 
-// statusSize is a process's size by its /proc/<pid>/status, as the watch's processes line counts
-// it: its RssAnon plus its RssShmem, its resident anonymous memory and its resident shared memory
-// (a memfd's, a shared anonymous map's, tmpfs's), and not its VmRSS, which adds the resident pages
-// of the files it maps, its RssFile (task_mem, fs/proc/task_mmu.c). It is false
-// where status lacks either line: Linux writes neither where the thread whose status it is has no
-// memory map, a zombie's main thread and the exited main thread of a live process whose other
-// threads hold the process's memory (proc_pid_status, fs/proc/array.c; exited tells the two
-// apart), so a status with no such line is no proof that its process holds no memory.
 func statusSize(status []byte) (uint64, bool) {
 	anon, ok := meminfoBytes(status, "RssAnon")
 	if !ok {
@@ -1119,7 +824,6 @@ func statusSize(status []byte) (uint64, bool) {
 	return anon + shmem, true
 }
 
-// stampOrDash is t as a line writes it, `-` for no time.
 func stampOrDash(t time.Time) string {
 	if t.IsZero() {
 		return "-"
@@ -1127,7 +831,6 @@ func stampOrDash(t time.Time) string {
 	return stamp(t)
 }
 
-// readScore reads an oom_score_adj, a signed number on one line, through buf.
 func readScore(path string, buf []byte) (int64, error) {
 	data, err := readHead(path, buf)
 	if err != nil {
@@ -1140,8 +843,6 @@ func readScore(path string, buf []byte) (int64, error) {
 	return n, nil
 }
 
-// writeScoreFile writes value to the oom_score_adj at path, as a shell's redirection does. A
-// process that has ended has no file, which the open refuses rather than create one.
 func writeScoreFile(path string, value []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {

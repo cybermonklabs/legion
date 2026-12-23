@@ -19,13 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// resultsFixtureDir is where Dispatch's captured answers live, from this package.
 var resultsFixtureDir = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
-// resultsFixture is one of Dispatch's captured answers in packages/contracts/fixtures/dispatch-results
-// (its results read, or the issue read of issue-with-a-backlog-child), as Dispatch's own
-// TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState and
-// TestTheResultsReadOfAPartMergedFirst wrote it.
 func resultsFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(resultsFixtureDir, name+".json"))
@@ -47,28 +42,20 @@ func resultsFixture(t *testing.T, name string) []byte {
 // another issue than the one read is refused.
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
-		// document is the fixtures' placeholder of the Verification document's id, and first and
-		// second those of the results' ids, by order of first appearance.
-		document = "00000000-0000-4000-8000-000000000001"
-		first    = "00000000-0000-4000-8000-000000000002"
-		second   = "00000000-0000-4000-8000-000000000003"
-		merge    = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
-		c0       = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
-		c1       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-		c2       = "2222222222222222222222222222222222222222"
-		// mergedHead is the final head of #101, which merged, and openHead the head of #102, open.
-		mergedHead = "1111111111111111111111111111111111111111"
-		openHead   = "2222222222222222222222222222222222222222"
-		// partHead is the final head of #1, a part on legion/ACME-1-p1, the branch its check names,
-		// which merged before the issue's own pull request.
-		partHead = "0123456789abcdef0123456789abcdef01234567"
-		// linkedMerge is the merge of #9 of acme/tools, a repository the issue links.
+		document    = "00000000-0000-4000-8000-000000000001"
+		first       = "00000000-0000-4000-8000-000000000002"
+		second      = "00000000-0000-4000-8000-000000000003"
+		merge       = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+		c0          = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+		c1          = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+		c2          = "2222222222222222222222222222222222222222"
+		mergedHead  = "1111111111111111111111111111111111111111"
+		openHead    = "2222222222222222222222222222222222222222"
+		partHead    = "0123456789abcdef0123456789abcdef01234567"
 		linkedMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-		// m1 is #70's merge into the integration branch legion/ACME-0, m2 the merge of #5 that
-		// lands that branch on main, and onMain a commit of main after it.
-		m1     = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-		m2     = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
-		onMain = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+		m1          = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		m2          = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
 	)
 	mainAtMerge := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: merge}}
 	linkedBranches := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main"}, {Kind: CheckBasisBranch, Repo: "acme/tools", Branch: "main", MergeCommit: linkedMerge}}
@@ -80,13 +67,11 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	openSubjectNoResult := []PassStandsSubject{{Basis: heads[0], Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}
 	atMergedHead := []CheckBasis{{Kind: CheckBasisNamed, Commit: mergedHead}}
 	partMerged := CheckBasis{Kind: CheckBasisPullRequest, Commit: partHead, PullRequest: pullRequest(1), Merged: true}
-	// The fixture's placeholder of the deploy's time: the second time of its answer, after the result.
 	deployed := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	cases := []struct {
 		fixture string
-		// at is the commit the read names, "" for the read with no query.
-		at     string
-		checks []CheckBlock
+		at      string
+		checks  []CheckBlock
 	}{
 		{fixture: "code-pass", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: c1}}}},
@@ -139,9 +124,6 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		{fixture: "live-deploy-not-merged", checks: []CheckBlock{{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonDeployNotMerged, Deploy: &CheckDeploy{Program: "renderer", Commit: c0, DeployedAt: deployed}}}}},
 	}
-	// read serves body, one of Dispatch's answers, to one read of ACME-1's checks through
-	// IssueResults or, where at names a commit, IssueResultsAt, and answers what the client
-	// decoded and the one request it sent.
 	read := func(t *testing.T, body []byte, key, at string) (IssueResults, string, error) {
 		t.Helper()
 		var asked []string
@@ -177,7 +159,6 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			if asked != request {
 				t.Fatalf("asked %q, want %q", asked, request)
 			}
-			// Every check of every fixture is of the issue's one Verification document.
 			checks := slices.Clone(tc.checks)
 			for index := range checks {
 				checks[index].ArtifactID = document
@@ -194,8 +175,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		}
 		read := map[string]bool{
 			"issue-with-a-backlog-child":                      true,
-			"before-merge-fail-second-pull-request-open":      true, // record/close_wait_test.go
-			"before-merge-no-result-second-pull-request-open": true, // record/close_wait_test.go
+			"before-merge-fail-second-pull-request-open":      true,
+			"before-merge-no-result-second-pull-request-open": true,
 		}
 		for _, tc := range cases {
 			read[tc.fixture] = true
@@ -256,10 +237,9 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 		answers  []issueRowAnswer
 		requests []madeRead
 		want     []IssueChild
-		// fails is the error text of a row that reads no children; "" where the read answers want.
-		fails   string
-		missing bool
-		warns   []loggedLine
+		fails    string
+		missing  bool
+		warns    []loggedLine
 	}{
 		{name: "a. a Dispatch with the read", answers: []issueRowAnswer{rowWithAChild}, requests: []madeRead{withChildren}, want: backlogChild},
 		{name: "b. a Dispatch with neither /api/v2 read",

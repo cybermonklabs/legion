@@ -12,10 +12,6 @@ import (
 
 const joinTextKey = "LEGION-208"
 
-// textTask is a task of the plans the text of a first step is read from: its id, the tasks it needs,
-// the role of each of its steps (an implementer's step is of the type implementation, a reviewer's
-// of the type review), the needs whose join GitHub refused as a conflict and whether its join
-// branch did not merge into its branch.
 type textTask struct {
 	id        string
 	needs     []string
@@ -24,8 +20,6 @@ type textTask struct {
 	unmerged  bool
 }
 
-// textPlan is the plan of joinTextKey that holds tasks: the first holds the issue's own branch and
-// each other legion/<joinTextKey>.<id>.
 func textPlan(tasks ...textTask) *record.StoredPlan {
 	stored := &record.StoredPlan{Version: record.PlanVersion{Issue: joinTextKey, Generation: 1, Version: 1}, Steps: map[string][]record.PlanStep{}}
 	for i, task := range tasks {
@@ -47,18 +41,11 @@ func textPlan(tasks ...textTask) *record.StoredPlan {
 	return stored
 }
 
-// stepText is the daemon's lines of the task of the worker of step place of task id of stored
-// (placeText).
 func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) string {
 	t.Helper()
 	return placeText(t, stored, id, stepPlace(place))
 }
 
-// placeText is the daemon's lines of the task of the worker of place of task id of stored, as the
-// engine composes them (standingText, over what the plan tells the task, planToldOf), with the
-// task's working copy under /work: the walk of the task as the engine reads it from the plan
-// (walkOfTask, with the task that merges, record.StoredPlan.MergingTask), at place, in the phase
-// place derives (record.PhaseAt).
 func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.TaskPlace) string {
 	t.Helper()
 	issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing}
@@ -82,7 +69,6 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 	return at.lines
 }
 
-// holds fails the test unless text holds want.
 func holds(t *testing.T, who, text, want string) {
 	t.Helper()
 	if !strings.Contains(text, want) {

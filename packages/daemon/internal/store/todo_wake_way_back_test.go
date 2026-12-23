@@ -56,8 +56,6 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		}
 		return got
 	}
-	// Capture jsonb's stored representation before the SQL, rather than compare its key order
-	// with the encoder's input bytes.
 	for i, row := range unchanged {
 		unchanged[i] = read(row)
 	}

@@ -36,14 +36,9 @@ func TestProjectShowsEveryIssueItsTreeRootsMemoryDraw(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "A"),
-			// A child of that tree, and a done child of it: both run with what their root was
-			// drawn into, and neither holds a row of its own.
 			issue("LEGION-209", "LEGION-208", phase.Admitted, "in_progress", "B"),
 			issue("LEGION-210", "LEGION-208", phase.Done, "done", "C"),
-			// A tree first opened before the setting existed: no row, so no group.
 			issue("LEGION-211", "LEGION-211", phase.Implementing, "in_progress", "D"),
-			// A tree the mode drew the other way, one an experiment at mode off drew no arm
-			// for, and one a hand-over settled at no arm at all.
 			issue("LEGION-212", "LEGION-212", phase.Implementing, "in_progress", "E"),
 			issue("LEGION-213", "LEGION-213", phase.Implementing, "in_progress", "F"),
 			issue("LEGION-214", "LEGION-214", phase.Implementing, "in_progress", "G"),
@@ -77,15 +72,11 @@ func TestProjectShowsEveryIssueItsTreeRootsMemoryDraw(t *testing.T) {
 		t.Errorf("the tree drawn into the control arm = group %q drawn as %q at %v, want none, random, %s",
 			view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt, drawnAt)
 	}
-	// A deployment at mode off draws every tree the empty arm, which the memory draw wrote as
-	// the word `none`: such a tree answers the group `none` with its own mode and instant.
 	if view := got.Issues["LEGION-213"]; view.MemoryGroup != "none" || view.MemoryDrawMode != "off" ||
 		view.MemoryDrawnAt == nil || !view.MemoryDrawnAt.Equal(drawnAt) {
 		t.Errorf("the tree drawn under mode off = group %q drawn as %q at %v, want none, off, %s",
 			view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt, drawnAt)
 	}
-	// The tree a hand-over settled at no arm answered none of the three before the assignments
-	// and answers none of them now, while its assignment still carries the settled row.
 	settled := got.Issues["LEGION-214"]
 	if settled.MemoryGroup != "" || settled.MemoryDrawMode != "" || settled.MemoryDrawnAt != nil {
 		t.Errorf("the tree a hand-over settled at no arm = group %q drawn as %q at %v, want none of the three",
@@ -116,8 +107,6 @@ func TestProjectAnswersTheMemoryFieldsOfAProjectThatDeclaresNothing(t *testing.T
 			issue("LEGION-208", "LEGION-208", "A"),
 			issue("LEGION-209", "LEGION-208", "B"),
 		},
-		// The row admission writes for such a tree: the experiment named memory, for the unit
-		// tree, at no variant, under the word off, at the instant of the draw.
 		assignments: map[string][]record.Assignment{
 			"LEGION-208": {{Experiment: config.MemoryExperimentName, Unit: "tree", Mode: string(config.ExperimentOff), DrawnAt: &drawnAt}},
 		},
@@ -157,9 +146,6 @@ func TestProjectShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
 			issue("LEGION-210", "LEGION-208", "C"),
 			issue("LEGION-211", "LEGION-211", "D"),
 		},
-		// The root's key holds the tree experiment its whole tree runs under and the issue
-		// experiment drawn for the root itself; each child holds its own issue row, and
-		// LEGION-210 holds none, so it runs under the tree row alone.
 		assignments: map[string][]record.Assignment{
 			"LEGION-208": {
 				{Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random", DrawnAt: &drawnAt},
@@ -207,7 +193,6 @@ func TestProjectOrdersEveryIssuesAssignmentsAsTheProjectDeclaresThem(t *testing.
 	row := func(experiment, unit, variant string) record.Assignment {
 		return record.Assignment{Experiment: experiment, Unit: unit, Variant: variant, Mode: "random", DrawnAt: &drawnAt}
 	}
-	// As record.Store.Assignments answers them: by the experiments' names.
 	store := projectionStore{
 		issues: []record.Issue{root, child},
 		assignments: map[string][]record.Assignment{
@@ -228,8 +213,6 @@ func TestProjectOrdersEveryIssuesAssignmentsAsTheProjectDeclaresThem(t *testing.
 		return names
 	}
 
-	// A deployment that writes the `memory` block and no `experiments` key: one declared
-	// experiment, and a row of an experiment the file no longer names beside it.
 	block, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Experiments: []config.Experiment{memory}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -238,7 +221,6 @@ func TestProjectOrdersEveryIssuesAssignmentsAsTheProjectDeclaresThem(t *testing.
 		t.Errorf("the block-only deployment serves %v, want %v: the one declared experiment first, then the undeclared rows in their names", got, want)
 	}
 
-	// The same rows under a file that declares three experiments, the block's among them.
 	declared := []config.Experiment{
 		memory,
 		{Name: "review-depth", Mode: config.ExperimentOn, Unit: config.ExperimentTree, OnVariant: "deep",

@@ -13,30 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// inventoryRow is one pair of a Dispatch event type and the fact variant it decodes to, read back
-// from its captured pair (testdata/dispatch-readback), or from the pair its pair builds.
 type inventoryRow struct {
-	name      string
-	eventType string
-	// want is the fact variant the delivered envelope decodes to (factVariant).
-	want string
-	// variant names the captured pair of a row whose pair is nil.
-	variant string
-	// pair builds the row's pair where no capture holds one: the digest's (digestPair) and the
-	// check state's (checkStatePair), each from its contract fixture.
-	pair func(t *testing.T) capturedPair
-	// fields are the fact's fields the divergent stored event changes, its sequence among them.
-	fields []string
-	// diverge is the divergent case's stored event and delivered envelope of pair: the stored event
-	// with its seq and one key changed (the README's key each divergent row changes), the envelope
-	// as captured, but for the release, whose delivered copy is the one changed.
-	diverge func(t *testing.T, pair capturedPair) (stored, delivered []byte)
-	// both is checked on the fact of both the stored and the delivered copy of the divergent case.
-	both func(t *testing.T, fact Fact)
-	// storedOnly is a second stored row of its type, with no not-stored or divergent case.
+	name       string
+	eventType  string
+	want       string
+	variant    string
+	pair       func(t *testing.T) capturedPair
+	fields     []string
+	diverge    func(t *testing.T, pair capturedPair) (stored, delivered []byte)
+	both       func(t *testing.T, fact Fact)
 	storedOnly bool
-	// failures is the row that also takes the not-stored deliveries that may have an open failure.
-	failures bool
+	failures   bool
 }
 
 // Every Dispatch fact is read back from Dispatch before it is prepared or applied: one read of the
@@ -79,8 +66,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			t.Errorf("the hand-back decodes to %+v, want it waiting on the human whatever its payload holds", fact)
 		}
 	}
-	// seqAlone is the divergent case of a fact that reads nothing of its event but the issue and
-	// the sequence: the stored event is the captured one at another sequence.
 	seqAlone := storedWith(func(*testing.T, map[string]any) {})
 	rows := []inventoryRow{
 		{name: "issue.created", eventType: "issue.created", want: "DispatchIssue", variant: "issue-created",
@@ -318,9 +303,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		})
 	}
 
-	// The decoder takes the key from the message's subject and checks only that the envelope's
-	// topic is not empty, so the read is by the subject's key: a topic that names another issue
-	// is never read, and the outcome is the subject's issue's stored event.
 	t.Run("a subject of ACME-1 under a topic of ACME-2", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -337,9 +319,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		requireAsked(t, d, 1, 0, 0)
 	})
 
-	// The consumer takes an issue event on the project's form of its subject too
-	// (notifications.dispatch.issue.<PROJECT>.<KEY>.<type>), and reads it back by the key that form
-	// names, as it reads back the key-alone form Dispatch's publisher writes.
 	t.Run("an issue.updated on the project's form of the subject", func(t *testing.T) {
 		t.Parallel()
 		const subject = "notifications.dispatch.issue.ACME.ACME-1.issue.updated"
@@ -358,7 +337,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		requireAsked(t, d, 1, 0, 0)
 	})
 
-	// A variant that decodes to no fact is acknowledged before the read-back, as today: no read.
 	for _, noFact := range []struct {
 		name, variant string
 		edit          func(t *testing.T, event map[string]any)
@@ -391,7 +369,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 	}
 }
 
-// inventoryPair is the pair a row reads back: the one its pair builds, or else its capture.
 func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 	t.Helper()
 	if row.pair != nil {
@@ -400,8 +377,6 @@ func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 	return readBackPair(t, row.variant)
 }
 
-// storedWith is a divergent case whose stored event is the pair's feed event with its seq 100
-// above the captured one and edit made on it, delivered as captured.
 func storedWith(edit func(t *testing.T, event map[string]any)) func(*testing.T, capturedPair) ([]byte, []byte) {
 	return func(t *testing.T, pair capturedPair) ([]byte, []byte) {
 		t.Helper()
@@ -413,18 +388,12 @@ func storedWith(edit func(t *testing.T, event map[string]any)) func(*testing.T, 
 	}
 }
 
-// storedBacklog is another event Dispatch could store under pair's id: its feed event, an issue
-// event's, with status backlog at a sequence 100 above the captured one.
 func storedBacklog(t *testing.T, pair capturedPair) []byte {
 	t.Helper()
 	stored, _ := storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["status"] = "backlog" })(t, pair)
 	return stored
 }
 
-// requireStoredApplies delivers pair's envelope with its feed event stored under its id, and
-// fails t unless the one read is of the subject's key and the envelope's id and the fact the
-// envelope decodes to, which the feed's event decodes to as well, is prepared, applied and
-// recorded under the envelope's id.
 func requireStoredApplies(t *testing.T, pair capturedPair) {
 	t.Helper()
 	delivered := decodedEnvelope(t, pair.subject, pair.envelope)
@@ -443,9 +412,6 @@ func requireStoredApplies(t *testing.T, pair capturedPair) {
 	requireAsked(t, d, 1, 0, 0)
 }
 
-// requireMaskedReply fails t unless pair is a deleted reply as Dispatch serves it: its envelope as
-// published holds the reply's body and no deletion, and its feed answer, read after the delete,
-// holds no body and its deleted_at.
 func requireMaskedReply(t *testing.T, pair capturedPair) {
 	t.Helper()
 	var envelope struct {
@@ -464,7 +430,6 @@ func requireMaskedReply(t *testing.T, pair capturedPair) {
 	}
 }
 
-// payloadKeys is the payload of event, a Dispatch event, by key.
 func payloadKeys(t *testing.T, event []byte) map[string]json.RawMessage {
 	t.Helper()
 	var fields struct {
@@ -476,7 +441,6 @@ func payloadKeys(t *testing.T, event []byte) map[string]json.RawMessage {
 	return fields.Payload
 }
 
-// eventTypeOf is the type of event, a Dispatch event.
 func eventTypeOf(t *testing.T, event []byte) string {
 	t.Helper()
 	var head struct {
@@ -488,8 +452,6 @@ func eventTypeOf(t *testing.T, event []byte) string {
 	return head.Type
 }
 
-// factVariant names the variant of a Dispatch fact: its type, a review's or version's kind beside
-// DispatchArtifact, and a decline beside DispatchAskClosed.
 func factVariant(fact Fact) string {
 	switch fact := fact.(type) {
 	case nil:

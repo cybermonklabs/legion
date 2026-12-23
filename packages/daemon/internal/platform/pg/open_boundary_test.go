@@ -63,14 +63,11 @@ func TestNoFileOutsidePlatformPgOpensAConnection(t *testing.T) {
 	}
 }
 
-// pooledHandOuts are the methods of *pgxpool.Pool that take a connection out of the pool.
 var pooledHandOuts = map[string]bool{
 	"Acquire": true, "AcquireFunc": true, "AcquireAllIdle": true, "Begin": true, "BeginTx": true,
 	"Exec": true, "Query": true, "QueryRow": true, "SendBatch": true, "CopyFrom": true, "Ping": true,
 }
 
-// opensConnection reports whether fn opens a connection to the server or takes one out of a pgx
-// pool: a Connect function of pgx or pgconn, a constructor of pgxpool.Pool, or a hand-out of it.
 func opensConnection(fn *types.Func) bool {
 	if fn.Pkg() == nil {
 		return false

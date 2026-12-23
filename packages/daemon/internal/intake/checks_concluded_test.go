@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// concludedPayload is a settlement of statusesHead whose daemon-go and lint runs GitHub concluded
-// skipped, each with its word, beside build's run, which passed; the listener's record kept an
-// older run of daemon-go that failed and one of lint that was neutral, which concluded holds as
-// the listener writes concluded_runs, or leaves out where it is nil.
 func concludedPayload(concluded any) map[string]any {
 	payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 11}, {Name: "daemon-go", ID: 20}, {Name: "lint", ID: 21}}, nil, nil)
 	for _, entry := range payload["check_runs"].([]map[string]any) {

@@ -23,32 +23,13 @@ import (
 // The unit the row belongs to is the issue it is keyed by, read as that issue's tree where Unit is
 // `tree` — the key is then the tree's root — and as that issue alone where Unit is `issue`.
 type Assignment struct {
-	// Experiment is the name the project declares the experiment under (config.Experiment.Name).
-	Experiment string
-	// Unit is what the draw covered, a config.ExperimentUnit word: `tree` or `issue`. It is taken
-	// as a string because internal/config imports this package itself (the design gate's steps are
-	// record.DesignStep), so an import of config here would close a cycle.
-	Unit string
-	// Variant is the arm drawn (config.Variant.Name), "" for no variant: an experiment at mode
-	// off, which gives every new unit no arm, and the answer a hand-over settles a child at for
-	// an experiment the tree it left held no row for.
-	Variant string
-	// Mode is the experiment's mode when the draw was made (a config.ExperimentMode word), "" where
-	// a hand-over settled the row and the old tree held none, so no draw was ever made under any
-	// mode.
-	Mode string
-	// DrawnAt is when the draw was made, nil where a hand-over settled the row with no draw.
-	DrawnAt *time.Time
-	// Carried marks a row a hand-over wrote rather than a draw: the answer this unit took from the
-	// tree it left, whether that answer was an arm or no arm at all (Store.CarryAssignments).
-	Carried bool
-	// Plan is the group of the arm drawn (`owner` or `default`). The issue keeps this draw
-	// for its whole life, regardless of the settings or plan it later runs. It is empty where
-	// the arm names none, the draw was off, or the row predates the column or settles a hand-over.
-	Plan string
-	// OwnerPlanSelected is read alongside the draw for state and record. It marks a default
-	// draw for which a first step selected an owner plan, including before a worker starts.
-	// Once recorded, it applies to the whole life of the issue, not just that generation.
+	Experiment        string
+	Unit              string
+	Variant           string
+	Mode              string
+	DrawnAt           *time.Time
+	Carried           bool
+	Plan              string
 	OwnerPlanSelected bool
 }
 
@@ -63,8 +44,6 @@ type DeclaredExperiment struct {
 
 const assignmentColumns = `experiment_assignments.issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
 
-// scanAssignment reads an assignment row with the issue it is keyed by, since the readers of many
-// issues' rows group by that key and the reader of one issue's rows already knows it.
 func scanAssignment(row scanner) (string, Assignment, error) {
 	var issue string
 	var assignment Assignment
@@ -234,10 +213,6 @@ func (s *Postgres) Assignments(ctx context.Context, tx pgx.Tx, project string) (
 	return assignmentsByIssue(rows, err, "every issue of "+project, 0)
 }
 
-// assignmentsByIssue groups the rows of an assignment query under the issue each is keyed by,
-// keeping the query's order within each issue. err is the query's own failure, read here so each
-// reader above is one statement; what names the rows a failure is about, and size is the number
-// of issues the caller expects.
 func assignmentsByIssue(rows pgx.Rows, err error, what string, size int) (map[string][]Assignment, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the experiment assignments of %s: %w", what, err)

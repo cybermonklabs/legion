@@ -170,23 +170,19 @@ func TransactCommitReply(err error) CommitReply {
 	}
 }
 
-// severity uses the server's unlocalized value when it has one.
 func severity(answer *pgconn.PgError) string {
 	return cmp.Or(answer.SeverityUnlocalized, answer.Severity)
 }
 
-// sessionConnectionEnded reports whether the server ended the connection.
 func sessionConnectionEnded(answer *pgconn.PgError) bool {
 	s := severity(answer)
 	return s == "FATAL" || s == "PANIC"
 }
 
-// sqlClass matches a two-character class without assuming that code is well formed.
 func sqlClass(code string, classes ...string) bool {
 	return len(code) >= 2 && slices.Contains(classes, code[:2])
 }
 
-// serverStartingOrStopping is the shutdown subset shared by StoreOpen and Transact.
 func serverStartingOrStopping(code string) bool {
 	return code == "57P01" || code == "57P02" || code == "57P03"
 }
@@ -226,24 +222,16 @@ func postgresTLSFailure(in postgresInput) bool {
 
 var postgresRows = [...]ruleRow[postgresInput]{
 	{StoreOpen, Log, []rule[postgresInput]{
-		// A *pgconn.PgError anywhere in the chain is the server's answer, even in
-		// *pgconn.ConnectError or pgdsn.ConnectError. A connection exception,
-		// exhausted connection slots, or a server starting or stopping can clear.
 		{
 			input: "08xxx, 53300, 57P01–57P03", class: Transient, codeFrom: postgresSQLState,
 			matches: func(in postgresInput) bool {
 				return sqlClass(in.sqlstate, "08") || in.sqlstate == "53300" || serverStartingOrStopping(in.sqlstate)
 			},
 		},
-		// The next open gets the same answer for a refused password (28P01),
-		// an entry pg_hba.conf does not admit (28000), or a database that does
-		// not exist (3D000). ClaimWrite can owe a write when the connection
-		// didn't open; that doesn't make retrying StoreOpen useful.
 		{
 			input: "other server answers", class: Permanent, matches: hasPostgresAnswer,
 			codeFrom: func(in postgresInput) string { return cmp.Or(in.sqlstate, "server_refused") },
 		},
-		// No attempt can change a DSN that pgx cannot parse.
 		{
 			input: "configuration parse failure", class: Permanent, code: "parse_config",
 			matches: func(in postgresInput) bool {
@@ -251,17 +239,7 @@ var postgresRows = [...]ruleRow[postgresInput]{
 				return errors.As(in.err, &parse)
 			},
 		},
-		// TLS failures stop attempts: an unverifiable certificate, a peer that does
-		// not answer in TLS, or an alert sent by either peer during the handshake
-		// or a later record. tlsalert.In reads a *net.OpError's "remote error" or
-		// "local error" operation, such as a server demanding a client certificate
-		// or a client refusing an invalid handshake. This must come before network
-		// errors: the alert itself can be a *net.OpError, and pgx can join failures
-		// at multiple addresses (e.g. a certificate refusal at 127.0.0.1 and a
-		// refused dial to ::1 with sslmode=verify-full at localhost).
 		{input: "certificate failure, TLS record failure or alert", class: Permanent, matches: postgresTLSFailure, code: "tls_refused"},
-		// pgxpool's Acquire can return the attempt's plain deadline when the
-		// connection doesn't answer; pgconn.Timeout doesn't recognize it.
 		{
 			input: "caller deadline or pgx timeout", class: Transient, code: "deadline_exceeded",
 			matches: func(in postgresInput) bool {
@@ -292,16 +270,12 @@ var postgresRows = [...]ruleRow[postgresInput]{
 		{input: "any other open refusal", class: Permanent, code: "open_refused"},
 	}},
 	{Transact, Controller, []rule[postgresInput]{
-		// Retry a lost COMMIT reply only after the store proves it did not commit.
 		{input: NotCommitted, class: Transient, matches: func(in postgresInput) bool { return in.code == NotCommitted }},
 		{
 			input: "pgx knows nothing reached the server", class: Transient,
 			matches:  func(in postgresInput) bool { return pgconn.SafeToRetry(in.err) },
 			codeFrom: func(in postgresInput) string { return cmp.Or(in.sqlstate, "safe_to_retry") },
 		},
-		// The server refused the write because of its own state: connection
-		// failure, serialization failure or deadlock, insufficient resources,
-		// or a server starting or stopping.
 		{
 			input: "08xxx, 40xxx, 53xxx, 57P01–57P03", class: Transient, codeFrom: postgresSQLState,
 			matches: func(in postgresInput) bool {
@@ -317,14 +291,6 @@ var postgresRows = [...]ruleRow[postgresInput]{
 		{input: "no PostgreSQL evidence to rerun the write", class: CallerFault, code: NotPostgres},
 	}},
 	{ClaimWrite, Architect, []rule[postgresInput]{
-		// No connection opened and no statement reached the server. That is
-		// true for a refused dial with no SQLSTATE, a restart's 57P03, and a
-		// rotated password's 28P01. Reading the SQLSTATE first would refuse the
-		// last and drop a claim fact only memory holds. Envoy's refusedStatement
-		// also reads the wrapper first, but asks whether running a statement
-		// over fewer IDs could succeed, so differs on the statement codes below.
-		// SafeToRetry reports whether pgx knows nothing reached the server,
-		// not whether the server judged the row; it can be false even here.
 		{
 			input: "connection failure (*pgconn.ConnectError)", class: Transient,
 			matches: func(in postgresInput) bool {
@@ -333,28 +299,11 @@ var postgresRows = [...]ruleRow[postgresInput]{
 			},
 			codeFrom: func(in postgresInput) string { return cmp.Or(in.sqlstate, "connect_error") },
 		},
-		// The machine held back the write itself. Nothing judged the row.
 		{input: WritesWait, class: Transient, matches: func(in postgresInput) bool { return in.code == WritesWait }},
-		// The store judged the row in Go without sending a statement. A check
-		// of the SQLSTATE alone would owe it.
 		{
 			input: "caller-supplied row refusal", class: CallerFault, codeFrom: postgresCallerCode,
 			matches: func(in postgresInput) bool { return in.code != "" },
 		},
-		// These classes do not judge the row:
-		//   - 08: the connection exception took the statement down with it.
-		//   - 40: the server rolled back its transaction after a serialization
-		//     failure or deadlock, abandoning rather than judging the statement.
-		//   - 53: the server can regain the memory, disk or connection slots it lacked.
-		//   - 55: a session holds an object the statement needs, such as a lock.
-		//   - 57: the platform or an operator terminated a backend, canceled a
-		//     query, or shut down or started the database.
-		//   - 58: the server's own file or I/O error says nothing about the statement.
-		//
-		// Three codes also describe a failure that can clear for the same row.
-		// 25006 means a read-only server, such as a replica reached after failover,
-		// refuses every write until a writable primary answers. With 42703 or
-		// 42P01, the binary is ahead of the migration for a column or table.
 		{
 			input: "08xxx, 40xxx, 53xxx, 55xxx, 57xxx, 58xxx, 25006, 42703, 42P01", class: Transient, codeFrom: postgresSQLState,
 			matches: func(in postgresInput) bool {
@@ -362,27 +311,16 @@ var postgresRows = [...]ruleRow[postgresInput]{
 					slices.Contains([]string{"25006", "42703", "42P01"}, in.sqlstate)
 			},
 		},
-		// Every other answer with a SQLSTATE class judges the row: e.g. a
-		// CHECK it breaks (23514), a unique index another row holds (23505),
-		// or a foreign key (23503). A shorter code has no class to read.
 		{
 			input: "other server answers with a SQLSTATE of at least two characters", class: Permanent, codeFrom: postgresSQLState,
 			matches: func(in postgresInput) bool { return len(in.sqlstate) >= 2 },
 		},
-		// A deadline that cuts the write short before any server answer is
-		// owed; a deadline joined to a server answer does not outweigh it.
-		// This decides what is owed after Machine.write stops trying, not
-		// whether it first tries again. A cut during dial, a pool wait or
-		// BEGIN is owed at once; a cut after handing the database the write
-		// can get another attempt in the same decision.
 		{input: "deadline without a classified server answer", class: Transient, matches: postgresErrorIs(context.DeadlineExceeded), code: "deadline_exceeded"},
 	}},
 	{SchemaProbe, Controller, []rule[postgresInput]{
 		{input: "42P01", class: Gone, matches: func(in postgresInput) bool { return in.sqlstate == "42P01" }},
 	}},
 	{SessionStoreRepair, Controller, []rule[postgresInput]{
-		// An unusable connection must be discarded even if its SQLSTATE
-		// would otherwise mean the session table is absent.
 		{
 			input: "25006, 42501, FATAL or PANIC", class: Permanent,
 			matches:  func(in postgresInput) bool { return sessionConnectionUnusable(in.answer) },

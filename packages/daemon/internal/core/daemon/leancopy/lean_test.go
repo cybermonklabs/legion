@@ -64,8 +64,6 @@ func TestLean_wrapped_ask_outside_bound(t *testing.T) {
 	witnesses.Check(t, "Daemon.Witness.wrapped_ask_outside_bound")
 }
 
-// faultChecks are the planted faults: each module holds a faulted step and the theorem that refutes
-// one of the copy's theorems for it by a concrete sequence.
 var faultChecks = map[string]*leanlink.Theorems{}
 
 func fault(module, theorem string) *leanlink.Theorems {

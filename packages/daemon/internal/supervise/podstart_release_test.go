@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// podRoleSuspendedBy is podRole of a claim stored suspended by by rather than by the daemon: the
-// project release's suspension, for one, which the daemon's next boot resumes by rule.
 func (h *harness) podRoleSuspendedBy(role claim.Role, by SuspendSource) *podRole {
 	h.t.Helper()
 	return h.podRoleOf(h.ctx, role, StateSuspended, by)
@@ -18,9 +16,6 @@ func (h *harness) podRoleSuspendedBy(role claim.Role, by SuspendSource) *podRole
 // pod's holder, the role working the issue's phase goes first, then the others in the order of
 // claim.Roles.
 func TestTheBootsStartsOfTheClaimsAProjectReleaseStoppedGoAsNoRequestRaisedThem(t *testing.T) {
-	// The implementer works the phase. The daemon's next boot resumes by rule each claim the
-	// project release stopped (workflow's startReleaseStopped), here in an order that puts the
-	// phase worker last, while an operator's resume of the planner holds the pod.
 	h := podHarness(t, claim.RoleImplementer)
 	holder := h.podRole(claim.RolePlanner, StateSuspended)
 	reviewer := h.podRoleSuspendedBy(claim.RoleReviewer, SuspendedByProjectRelease)

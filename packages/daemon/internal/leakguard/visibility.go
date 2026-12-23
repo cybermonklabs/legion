@@ -39,8 +39,6 @@ const rateLimitWaitBound = 2 * time.Minute
 // exposure if a repository turns public in that time.
 const PrivateVisibilityBound = 2 * time.Minute
 
-// roleStateBase is the role state volume's base directory when Options.RoleState is empty:
-// RoleStateBase in the binary, and a temporary directory in this package's tests (main_test.go).
 var roleStateBase = RoleStateBase
 
 // Clock supplies the time and waits visibility reads use. Tests replace it so retrying a near
@@ -131,7 +129,6 @@ func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, e
 	return g.visibility(ctx, slug, false)
 }
 
-// visibility is Visibility, trusting and keeping answers where kept says so.
 func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
 	if kept {
 		if visibility, ok := g.keptVisibility(slug); ok {
@@ -177,20 +174,6 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 	return visibility, nil
 }
 
-// waitFits is how long the guard waits before it makes the REST read again after GitHub refused
-// it for limited, and whether it waits at all. For a spent core limit the wait is until its reset.
-// For a secondary limit the guard waits only for a Retry-After: without one it reads the visibility
-// with ls-remote at once, which makes no API request, so it does not wait for the reset GitHub's
-// documentation asks a caller with no requests left to wait for before its next API request. A
-// wait is made only where it is no more than rateLimitWaitBound, and where it and then
-// lsRemoteBound end before ctx's deadline, where ctx has one: a wait that leaves the reads after
-// it no room only makes the call refuse later. lsRemoteBound is the cap of the longest one read
-// that can follow the wait, and it is more than the caps of the retried REST read (ghReadBound)
-// and the curl read (curlBound) together, so each read after the wait has room to start. The
-// reads after the wait can still take longer than lsRemoteBound in turn: the retried REST read,
-// then GraphQL and ls-remote after a rate limit, or curl and ls-remote after a failure on gh's
-// connection. Each stops at ctx's deadline, and the call is then refused. A core limit with no
-// reset, or one already past, and a secondary limit with no Retry-After are not waited for.
 func (g *Guard) waitFits(ctx context.Context, limited *rateLimitError) (time.Duration, bool) {
 	var wait time.Duration
 	switch {
@@ -204,25 +187,12 @@ func (g *Guard) waitFits(ctx context.Context, limited *rateLimitError) (time.Dur
 	if wait < 0 || wait > rateLimitWaitBound {
 		return 0, false
 	}
-	// The wait must leave the ls-remote's own bound before the caller's deadline. It reads the
-	// package's value as it stands, not through programbound (ownBound): in a test binary with a
-	// deadline, programbound answers that deadline less its margin, and nearly every wait would
-	// be refused.
 	if deadline, ok := ctx.Deadline(); ok && wait+cmp.Or(g.lsRemoteBound, lsRemoteBound) >= time.Until(deadline) {
 		return 0, false
 	}
 	return wait, true
 }
 
-// readWithoutREST reads slug's visibility after GitHub refused the REST read for limited, where
-// the guard did not wait or was refused again after its wait. A core limit is read from GitHub's
-// GraphQL API (Guard.graphQLVisibility) with the REST read's token, whose GraphQL budget is
-// separate from the core one, and its public, private or internal is taken as gh's is. A
-// secondary limit is not, because GraphQL requests count against the same secondary limit. For a
-// secondary limit, and where GraphQL refuses the read for a rate limit of its own, the visibility
-// is read with git's ls-remote and no credential (Guard.lsRemote), which answers public and
-// nothing else. Every other failure, an unauthenticated refusal of ls-remote included, refuses
-// the call, naming the spent limit and what the read said.
 func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateLimitError) (Visibility, VisibilitySource, error) {
 	also := ""
 	if !limited.secondary {
@@ -243,18 +213,6 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 	return visibility, VisibilityFromLsRemote, nil
 }
 
-// readUnservedOwner reads slug's visibility after `legion gh` refused the REST read because the
-// project's gh bundle holds no directory for slug's owner (unserved): `legion gh` refuses every
-// call naming that owner, so no read through gh can answer, GraphQL's no more than REST's. The
-// pod's git credential helper can hold a token for such a repository, the token of the served
-// repository a fork was made from (cmd/legion's forkUpstreamDir), but it answers git alone and
-// never this read. An unauthenticated REST read is no way round that either: GitHub allows 60 of
-// those an hour to an address, shared by everything that reads GitHub from it. The read is git's
-// ls-remote with no credential (Guard.lsRemote), which makes no API request and answers public
-// and nothing else: its exit 0 is the evidence that anyone can read the repository (an empty
-// repository lists no ref and exits 0 all the same). Every other outcome, the 401 GitHub answers
-// an anonymous read of a private repository and of a name no repository has with included,
-// refuses the call, naming the refusal of `legion gh` and what git said.
 func (g *Guard) readUnservedOwner(ctx context.Context, slug string, unserved *unservedOwnerError) (Visibility, VisibilitySource, error) {
 	visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 	if err != nil {
@@ -333,8 +291,6 @@ func readKeptVisibilityFile(path string) ([]byte, bool) {
 	if pInfo, err := os.Lstat(parentPath); err != nil || !pInfo.IsDir() || !privateToUser(pInfo) {
 		return nil, false
 	}
-	// The open is rolefile.OpenDirectory's, which follows no link under gVisor either and waits on
-	// no FIFO.
 	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
 	if err != nil {
 		return nil, false
@@ -360,10 +316,6 @@ func readKeptVisibilityFile(path string) ([]byte, bool) {
 	return content, true
 }
 
-// openedPrivateAs says whether file, just opened from path, is of type kind (fs.ModeDir for a
-// directory, 0 for a regular file), owned by this user with no permission for group or others,
-// and matches Lstat of path: under gVisor, O_DIRECTORY|O_NOFOLLOW can follow a link to a
-// directory, so checking Lstat and os.SameFile catches a link there too.
 func openedPrivateAs(file *os.File, path string, kind fs.FileMode) bool {
 	opened, err := file.Stat()
 	if err != nil || opened.Mode().Type() != kind || !privateToUser(opened) {
@@ -378,7 +330,6 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 	return ok && stat.Uid == uint32(os.Getuid())
 }
 
-// privateToUser says whether info is owned by this user with no permission for group or others.
 func privateToUser(info os.FileInfo) bool {
 	return ownedByCurrentUser(info) && info.Mode().Perm()&0o077 == 0
 }
@@ -414,12 +365,8 @@ func (g *Guard) keepVisibility(slug string, visibility Visibility) {
 	}
 }
 
-// keptVisibilityDirs are the directories, under a keep's base, that hold one file for each kept
-// answer (keptVisibilityPath): the state home for a public answer, the role's own state volume
-// for a private or internal one.
 var keptVisibilityDirs = []string{"legion-gh", "visibility"}
 
-// keptVisibilityPath is the file under base that keeps slug's answer.
 func keptVisibilityPath(base, slug string) string {
 	return filepath.Join(base, filepath.Join(keptVisibilityDirs...), visibilityCacheFile(slug))
 }
@@ -456,9 +403,6 @@ func writeKeptVisibility(base, slug string, encoded []byte) {
 	_ = os.Rename(tmp.Name(), path)
 }
 
-// ensurePrivateDir creates each element under base with mode 0700 where missing and verifies that
-// every existing element is a real directory owned by this user with no permission for group or
-// others. It never follows a link and never changes the mode of a pre-existing directory.
 func ensurePrivateDir(base string, elems ...string) (string, bool) {
 	cur := base
 	for _, elem := range elems {
@@ -493,16 +437,11 @@ func visibilityCacheFile(slug string) string {
 	return fmt.Sprintf("%x.json", sum)
 }
 
-// stateHome is the state home of the environment the guard runs in (xdgstate.StateHome), which
-// keeps GitHub's public answers; "" where that environment names none, and the guard then keeps no
-// public answer and reads none kept.
 func (g *Guard) stateHome() string {
 	base := g.base()
 	return xdgstate.StateHome(func(name string) string { return value(base, name) })
 }
 
-// visibilityCachePath is the file the guard keeps GitHub's public answer for slug in, under its
-// state home (stateHome); "" where it has none.
 func (g *Guard) visibilityCachePath(slug string) string {
 	state := g.stateHome()
 	if state == "" {
@@ -552,9 +491,6 @@ func VisibilityReadArgs(slug string) []string {
 	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--jq", ".visibility"}
 }
 
-// parentLookupJq is the jq program of the shared public leak check's fork-parent lookup
-// (ParentLookupArgs): the repository's full name, whether it is a fork, and its parent's full name
-// and visibility, as one line of four tab-separated fields.
 const parentLookupJq = "[.full_name, .fork, .parent.full_name, .parent.visibility] | @tsv"
 
 // ParentLookupArgs is the shared public leak check's exact argv for its lookup of slug's fork
@@ -572,9 +508,6 @@ func VisibilityReadWithHeadersArgs(slug string) []string {
 	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--include", "--jq", ".visibility"}
 }
 
-// visibilityQuery is the GraphQL query of the guard's GraphQL read (VisibilityGraphQLArgs): the
-// name and the visibility of the repository its two variables name. The name is what the answer is
-// checked against (Guard.graphQLVisibility).
 const visibilityQuery = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner visibility } }"
 
 // VisibilityGraphQLArgs is the guard's GraphQL read of slug's visibility, gh's own name aside: the
@@ -590,20 +523,6 @@ func VisibilityGraphQLArgs(slug string) []string {
 		"-f", "query=" + visibilityQuery, "-f", "owner=" + owner, "-f", "name=" + name}
 }
 
-// ghReadEnv is what each of the guard's gh reads of slug carries beyond the guard's own names:
-// VisibilityReadVar, which `legion gh` lets exactly these reads through by; GH_HOST, which names
-// the host for a gh that has no configuration of its own to read it from, beside the --hostname
-// the argv already carries; NO_COLOR=1 with CLICOLOR_FORCE=0, which keep gh's output plain; and an
-// empty GH_DEBUG, which turns gh's debug output off. A caller's CLICOLOR_FORCE=1 makes gh 2.98.0
-// colour the --include headers and the JSON body, and neither read could then be read. A caller's
-// GH_DEBUG=api, or DEBUG=api, made gh 2.98.0 write 192 lines of its request and of GitHub's answer
-// on standard error, and an empty GH_DEBUG in gh's own environment turned that off under either
-// (measured on 2026-11-27). Each read takes its answer from standard output alone, so those lines
-// would change no answer, but the REST read takes a failure on gh's connection from standard
-// error, where it must be the one line there (ghTransportFailure): under a caller's GH_DEBUG that
-// failure would be refused, where without it the read goes on to curl. Where the caller answers
-// the read's gh (Options.GhRead), these are in the environment it is handed, and what of them
-// reaches its program is its answer's.
 func ghReadEnv(slug string) []string {
 	return []string{VisibilityReadVar + "=" + slug, "GH_HOST=github.com", "NO_COLOR=1", "CLICOLOR_FORCE=0", "GH_DEBUG="}
 }
@@ -627,11 +546,6 @@ type GhReadChild struct {
 	Output  func(stderr io.Writer) (io.Writer, func(status int))
 }
 
-// ghReadChild is the child of the guard's gh read of slug whose arguments, gh's own name aside,
-// are args: `gh` from the base environment's PATH with ghReadEnv on top of the guard's own names,
-// and where the caller fills Options.GhRead, the program, the whole environment and the reader of
-// gh's output (GhReadChild.Output) it answers for slug, handed the environment that `gh` would
-// have started from. An error is that answer's refusal, and no gh runs.
 func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
 	if g.opts.GhRead == nil {
 		return child{argv: append([]string{"gh"}, args...), env: ghReadEnv(slug)}, nil
@@ -643,14 +557,6 @@ func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
 	return child{argv: append([]string{read.Program}, args...), environ: read.Env, output: read.Output}, nil
 }
 
-// ghReadRefused is the guard's REST read of slug that Options.GhRead refused with err before any
-// gh ran, read as the same refusal is read where `legion gh` prints it (Guard.unservedOwner): an
-// *OwnerNotServedError alone, for slug's owner as `legion gh` names it and for the bundle the
-// guard's environment names, is the *unservedOwnerError the guard then reads with no credential
-// (readUnservedOwner). An OwnerNotServedError wrapped in a longer refusal, a configured rename's
-// whose new owner the bundle holds no directory for (ghroute.DirFor), is no such refusal, which is
-// why this asserts the type rather than unwraps it, and neither is any other error: each refuses
-// the read, naming it.
 func (g *Guard) ghReadRefused(slug string, err error) error {
 	if notServed, ok := err.(*OwnerNotServedError); ok {
 		if unserved := g.unservedOwner(2, "", ownerNotServedLine(notServed.Owner, notServed.OwnersDir)+"\n", slug); unserved != nil {
@@ -660,31 +566,6 @@ func (g *Guard) ghReadRefused(slug string, err error) error {
 	return fmt.Errorf("gh api repos/%s was refused before gh ran: %w", shownText(slug), err)
 }
 
-// ghVisibility is the gh read itself, the guard's answer where a caller named no reader of its
-// own: `gh` from PATH, or the gh the caller answers for the read (Options.GhRead, ghReadChild),
-// whose refusal is read as `legion gh`'s is (ghReadRefused). gh runs under a bound of the guard's
-// own (ghReadContext), which leaves part of the caller's bound to the read through curl. Its
-// standard error is read apart from its standard output, as the GraphQL read's is: the answer, its
-// status line, its headers and its body, is read from standard output alone, where --include
-// writes them, so the diagnostics a caller's setting makes gh write on standard error change no
-// answer; a failure gh or `legion gh` reports on standard error is read from there; and every
-// error that quotes what gh printed quotes its standard error. A rate limit is a *rateLimitError.
-// The read through curl follows two errors. A *transportError is a failure on gh's connection to
-// GitHub with no answer from GitHub that gh reports (ghTransportFailure), or a stop by the guard's
-// own bound, ghReadBound itself or one the caller's deadline shortened, before gh printed GitHub's
-// status line. A *stoppedAfterAnswerError is a stop by a bound the caller's deadline shortened
-// after gh printed that line (ghStoppedByItsBound, given wholeBound). Two of these outcomes are
-// told to the caller as they are met, each as its event (tellTLSTimeout): a reported failure that
-// is a TLS handshake timeout, with the host of gh's line (tlstimeout.HostInLine), and the stop by
-// ghReadBound itself, with gitHubAPIHost, the host gh asked. That stop is the same fault met
-// sooner: the real gh prints its TLS handshake timeout only once net/http's 10 s have run out,
-// after ghReadBound. A stop by a shortened bound, either error, is told to nobody: it can come
-// after a few seconds, which a gh slowed by a busy CPU alone can take after GitHub's status line
-// reached it as well as before (ghReadContext). A gh that exited non-zero after GitHub's status
-// line 404, and was no rate limit, is a *notFoundError. A gh that heard GitHub's status line and
-// then ran until ghReadBound itself stopped it, since GitHub answered, and a gh that the caller's
-// bound stopped, since no bound is left for another read, are the *stoppedError run answers, and
-// are told to nobody.
 func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, error) {
 	read, err := g.ghReadChild(slug, VisibilityReadWithHeadersArgs(slug))
 	if err != nil {
@@ -731,8 +612,6 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	}
 }
 
-// tellTLSTimeout tells the caller event at host, which gh's REST read met, in one call
-// (Options.OnTLSTimeout), where the caller set one.
 func (g *Guard) tellTLSTimeout(host string, event tlstimeout.Event) {
 	if g.opts.OnTLSTimeout != nil {
 		g.opts.OnTLSTimeout(host, event)
@@ -757,26 +636,10 @@ func (e *OwnerNotServedError) Error() string {
 	return fmt.Sprintf("the role's GitHub App is not installed on %q: %s holds no gh directory for it", e.Owner, e.OwnersDir)
 }
 
-// ownerNotServedLine is the one line `legion gh` prints for its refusal of a repository of owner
-// (OwnerNotServedError), without its newline: the line the guard matches (Guard.unservedOwner)
-// and its refusal quotes (unservedOwnerError).
 func ownerNotServedLine(owner, ownersDir string) string {
 	return "legion gh: " + (&OwnerNotServedError{Owner: owner, OwnersDir: ownersDir}).Error()
 }
 
-// unservedOwner is gh's answer to the guard's REST read of slug, its exit status and what it
-// printed on its standard output and on its standard error, read as the refusal `legion gh` makes
-// of a repository whose owner the project's gh bundle holds no directory for
-// (OwnerNotServedError), and nil for any other answer. That refusal is exit 2, runGh's status for
-// a call it refuses before gh runs, nothing on standard output, and one line on standard error
-// with nothing before or after it (ownerNotServedLine): `legion gh: ` and OwnerNotServedError's
-// words for slug's owner, lowercased as `legion gh` names it, and for the bundle
-// LEGION_GH_OWNERS_DIR names in the guard's environment, which is the environment gh ran with.
-// Anything else says nothing of the owner and stays the failure it was: another refusal of
-// `legion gh`, these words for another owner or another bundle, these words beside other words in
-// one line (the refusal of a configured rename whose new owner the bundle holds no directory for,
-// ghroute.DirFor), these words beside other output on either stream, and these words under another
-// exit status.
 func (g *Guard) unservedOwner(status int, stdout, stderr, slug string) *unservedOwnerError {
 	if status != 2 || stdout != "" {
 		return nil
@@ -793,11 +656,6 @@ func (g *Guard) unservedOwner(status int, stdout, stderr, slug string) *unserved
 	return &unservedOwnerError{slug: slug, owner: owner, ownersDir: ownersDir}
 }
 
-// unservedOwnerError is the guard's REST read of slug that `legion gh` refused because the gh
-// bundle under ownersDir holds no directory for slug's owner, owner as `legion gh` names it
-// (Guard.unservedOwner). The refusal says nothing of the repository's visibility, which the guard
-// reads with no credential instead (Guard.readUnservedOwner). It says what `legion gh` printed,
-// the repository and its owner as written.
 type unservedOwnerError struct {
 	slug, owner, ownersDir string
 }
@@ -806,11 +664,6 @@ func (e *unservedOwnerError) Error() string {
 	return fmt.Sprintf("gh api repos/%s exited 2: %s", shownText(e.slug), ownerNotServedLine(e.owner, e.ownersDir))
 }
 
-// notFoundError is the guard's REST read of slug that GitHub answered 404, through gh
-// (Guard.ghVisibility) or through curl (curlAnswer): no repository of that name exists, or the
-// read's credential cannot see it. GitHub answered, so no other read follows it, and a write it
-// refuses is a *NotFound (Guard.scanThrough). It says what GitHub answered, the repository as
-// shownText shows it.
 type notFoundError struct {
 	slug string
 }
@@ -819,17 +672,6 @@ func (e *notFoundError) Error() string {
 	return notFoundText(shownText(e.slug))
 }
 
-// graphQLVisibility reads slug's visibility from GitHub's GraphQL API through gh, as the same
-// installation as the REST read and with the same variables (ghReadEnv), with the same gh
-// (ghReadChild), under the caller's bound, and answers what graphQLAnswer reads of it. `legion
-// gh` runs it with the token of the repository VisibilityReadVar names, or with the caller's
-// GH_TOKEN or GITHUB_TOKEN where one is set, unless VisibilityTokenOf answers DirectoryToken, as
-// it runs the REST read (its ghVisibilityRead and ghVisibilityReadChild). A refusal of the
-// caller's GhRead refuses the call: the REST read before it was answered, so no refusal of an
-// owner (ghReadRefused) is read here. GraphQL's budget is separate from the core REST one: `gh api
-// rate_limit` once showed installation 171972716 with 12,221 of its 12,500 GraphQL points left,
-// and GraphQL reads have answered while core reads were refused. A gh that the caller's bound
-// stops refuses the call: no bound is left for another read.
 func (g *Guard) graphQLVisibility(ctx context.Context, slug string) (Visibility, error) {
 	read, err := g.ghReadChild(slug, VisibilityGraphQLArgs(slug))
 	if err != nil {
@@ -844,27 +686,6 @@ func (g *Guard) graphQLVisibility(ctx context.Context, slug string) (Visibility,
 	return graphQLAnswer(status, printed, stderr.String(), slug)
 }
 
-// graphQLAnswer is what the guard's GraphQL read of slug answered: status is gh's exit status,
-// printed its standard output (the status line, the headers and the body, as --include prints
-// them) and stderr its standard error, which only a refusal quotes.
-//
-// A wrong answer can leak either way: a wrong private or internal skips the rule pass for a public
-// repository, and a wrong public widens what the shared check's fresh read of another remote
-// counts as held (FreshVisibility). So every way this read can be wrong refuses the call instead:
-//
-//   - the body must be one whole JSON document, with nothing after it but space;
-//   - errors refuse, unless every one of them is a rate limit (type RATE_LIMITED, which GitHub can
-//     send with the status 200, or a message naming the secondary limit,
-//     githubrest.NamesSecondaryLimit), which is a *rateLimitError that sends the read on to
-//     ls-remote; any other error refuses, beside rate-limit errors or beside data, NOT_FOUND among
-//     them (which is also what an installation that cannot see a private repository is told);
-//   - an error response that githubrest.Limit reads as a rate limit is a *rateLimitError too;
-//   - gh must have printed a status line, as --include always does, and it must say 200; and gh
-//     must have exited 0;
-//   - the repository must be there, and its nameWithOwner must be slug, case aside: GitHub can
-//     resolve a renamed or moved repository's old name to the repository under its new one,
-//     which is not the repository the push names;
-//   - and its visibility must be exactly PUBLIC, PRIVATE or INTERNAL.
 func graphQLAnswer(status int, printed, stderr, slug string) (Visibility, error) {
 	body := visibilityBody(printed)
 	var answer struct {
@@ -935,17 +756,10 @@ func graphQLAnswer(status int, printed, stderr, slug string) (Visibility, error)
 	}
 }
 
-// said is what a read printed, as a refusal quotes it: the body of its answer and its standard
-// error, each trimmed and joined by a space. The GraphQL read (graphQLAnswer), the curl read
-// (curlAnswer), the token read for curl (Guard.ghToken) and a fork read curl got no answer to
-// (CurlResponse.Unreached) quote it.
 func said(body, stderr string) string {
 	return strings.TrimSpace(strings.TrimSpace(body) + " " + strings.TrimSpace(stderr))
 }
 
-// gitHubResponse is the status line and the headers gh's --include output printed, as an answer
-// internal/githubrest reads (githubrest.Limit): the model the daemon's own REST client reads
-// GitHub's rate limits with, which the guard's two reads through gh share.
 func gitHubResponse(status int, headers map[string]string) *http.Response {
 	response := &http.Response{StatusCode: status, Header: make(http.Header, len(headers))}
 	for name, value := range headers {
@@ -954,13 +768,8 @@ func gitHubResponse(status int, headers map[string]string) *http.Response {
 	return response
 }
 
-// githubOrigin is the scheme and host of the reads without a credential: the repository's URL
-// begins with it.
 const githubOrigin = "https://github.com"
 
-// lsRemoteOrigin is the origin the guard's reads with no credential ask, the visibility read
-// (lsRemote) and the fork parent's (publicParentURL): Options.LsRemoteOrigin where a test set one,
-// else githubOrigin.
 func (g *Guard) lsRemoteOrigin() string {
 	if g.opts.LsRemoteOrigin != "" {
 		return g.opts.LsRemoteOrigin
@@ -968,81 +777,6 @@ func (g *Guard) lsRemoteOrigin() string {
 	return githubOrigin
 }
 
-// lsRemote is what `git ls-remote <origin>/<slug>.git HEAD`, read with no credential, says of the
-// repository's visibility: public where git exits 0, listing the repository's HEAD (an empty
-// repository lists nothing and exits 0 all the same), and an error for anything else. origin is a
-// parameter so that a test can point the read at a server of its own; the guard's three callers
-// (readWithoutREST, readWithoutGh, readUnservedOwner) pass lsRemoteOrigin, which is githubOrigin
-// outside a test. That read goes through git's smart HTTP protocol, which GitHub does not count
-// against the REST rate limit: pushes refused for that limit have met `git ls-remote origin`
-// answering at the same moments. It uses no Go TLS either: git's HTTPS is libcurl's.
-//
-// Public is the one answer because a refusal says nothing of the repository. GitHub answers an
-// anonymous read of a private repository, and of a name no repository has, with a 401; it also
-// answers one of a public repository with a 401 while it limits unusual traffic (GitHub's
-// changelog of 2026-10-19, "Some Git over HTTPS may temporarily require authentication"); and git
-// prints the same `could not read Username` line for each, as it does for a server's ERR packet
-// that carries that line. So every exit but 0 refuses the call, and this read never answers
-// private or internal, which would skip the rule pass for a public repository.
-//
-// Its public must be true too. For the guard's own read a wrong public only scans a private
-// repository's push, but for the shared check's fresh read of another remote (FreshVisibility) a
-// wrong public is the leak: the check counts that remote's commits as held and does not scan them.
-// An anonymous read exits 0 only for a repository anyone can read, so no credential may reach this
-// read: a credential that reads a private repository would exit 0 for it. This git reads no
-// configuration but the command line's, and no credential file:
-//
-//   - of the caller's environment it keeps no GIT_ variable but three that carry no credential,
-//     and none of the names libcurl finds a netrc file by (lsRemoteInherits), so no
-//     GIT_CONFIG_COUNT block, GIT_CONFIG_PARAMETERS, GIT_DIR or NETRC reaches it;
-//   - HOME is an empty directory made for this read and removed after it. git turns libcurl's
-//     netrc lookup on, and libcurl reads the .netrc under HOME and sends its credential to a
-//     server that asks for one: measured with git 2.47.3, a server a ~/.netrc named answered
-//     git's request 401, and git sent the request again carrying that netrc credential;
-//   - GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL=/dev/null take away the system file and the
-//     user's, the second also the one under XDG_CONFIG_HOME, which the read keeps;
-//   - it runs in /, a directory only root can write, so it finds no repository and no
-//     repository's configuration;
-//   - `-c credential.helper=` empties the helper list again on the command line, after anything
-//     a wrapper of the pod's git puts in front of it;
-//   - `-c http.extraHeader=`, `-c http.<origin>/<slug>.git.extraHeader=` and
-//     `-c http.<origin>/<slug>.git//.extraHeader=` empty the extra headers again after one that a
-//     wrapper's own `-c` added; outside the image, `legion git --after` runs the host's next git
-//     on PATH, a wrapper of its own included. git keeps the setting whose URL matches the request
-//     most closely and passes over a later one that matches less closely, so a generic reset
-//     alone leaves a header set for the host. git matches http settings against the repository's
-//     URL with a slash appended, and strips one trailing slash from a setting's URL, so a setting
-//     for `<origin>/<slug>.git//` matches more closely than one for the URL itself. The `//`
-//     reset matches as closely as any setting can, and it comes after the wrapper's, which wins a
-//     tie. Measured with git 2.47.3 against a public repository on github.com, with a wrapper's
-//     header carrying an invented token, after `-c credential.helper=`: a generic header made
-//     ls-remote exit 128, and it exited 0 after the generic reset; a header for
-//     https://github.com/ exited 128 after the generic reset too, and 0 after the reset for the
-//     repository's URL; a header for that URL with `//` appended, also with the URL in capitals,
-//     with :443, or with a letter %-escaped, exited 128 after both of those resets, and 0 after
-//     the `//` reset;
-//   - `-c http.proactiveAuth=none` and, last, `-c http.<origin>/<slug>.git//.proactiveAuth=none`
-//     undo a wrapper's http.proactiveAuth, by the same rule of the closest URL. `basic` or `auto`
-//     makes git ask for a credential before its first request, and with none to give it exits
-//     128. Measured with git 2.47.3 against a local server serving a public repository: a
-//     wrapper's setting for no URL, for the host, for the repository's URL or for that URL with
-//     `//` appended exited 128; the generic reset cleared the first alone, and the `//` reset
-//     after it cleared all four;
-//   - the guard's prompt settings (promptsNothing) leave git's askpass and its terminal prompt
-//     nothing to answer with, and the URL holds no user and no token.
-//
-// The resets name the settings measured to put a credential or a header on this read, one key at
-// a time. A setting they do not name can still make it refuse the call. A wrapper that rewrites
-// the URL with its own url.<base>.insteadOf points the read at another repository, whose public
-// would answer for this one; the image's git adds no such setting, and the rewrite needs a git
-// wrapper of a host's own, the case `legion git --after` runs.
-//
-// LC_ALL=C keeps git's messages in the refusal in English.
-//
-// The read runs at most lsRemoteBound, and never past the caller's own bound. That cap is this
-// read's own, not the call's: a call that waited out a near reset and was refused again has spent
-// up to rateLimitWaitBound waiting before this read starts, so the two together can take about
-// twice rateLimitWaitBound where the caller's bound allows that long.
 func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, error) {
 	url := origin + "/" + slug + ".git"
 	c, removeHome, err := anonymousGit(url, "ls-remote", url, "HEAD")
@@ -1062,9 +796,6 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 	return Public, nil
 }
 
-// anonymousGit prepares a Git command with no caller or clone configuration and an empty home.
-// Guard.lsRemote's doc comment explains each setting, including why the credential resets name
-// the exact URL. The caller removes the home after the command finishes.
 func anonymousGit(url string, args ...string) (child, func(), error) {
 	home, err := os.MkdirTemp("", "legion-anonymous-git-")
 	if err != nil {
@@ -1083,26 +814,12 @@ func anonymousGit(url string, args ...string) (child, func(), error) {
 	}, func() { _ = os.RemoveAll(home) }, nil
 }
 
-// lsRemoteBound is the longest the read with no credential runs (Guard.lsRemote): as long as the
-// guard waits for a near reset, so a server that never answers costs no more than that wait would
-// have. A test of this package sets a shorter one for its own guard (Guard.lsRemoteBound). It is
-// a variable so that cmd/legion's tests, whose `legion gh` runs this read on a stand-in git, can
-// give it their own deadline (programbound): a stand-in slower than 2 min is stopped here and the
-// read refused.
 var lsRemoteBound = rateLimitWaitBound
 
 func init() {
 	programbound.Register(&lsRemoteBound)
 }
 
-// lsRemoteInherits selects entries of the caller's environment by name for the anonymous Git
-// reads for visibility and the fork parent (anonymousGit). It keeps every name that is not Git's
-// own, and of Git's own the three that say which transports Git may use and which certificates it
-// trusts. None of the three can carry a credential. It drops the names libcurl finds a netrc file
-// by: HOME, which the read sets to an empty directory of its own, NETRC, which names the file
-// outright from curl 8.16, and USERPROFILE, libcurl's second home on Windows. The proxy variables
-// libcurl reads (HTTPS_PROXY and the rest) stay, the airlock's among them. A pod that reaches
-// GitHub through a proxy still does so, but the read carries no credential for the proxy to read.
 func lsRemoteInherits(name, _ string) bool {
 	switch name {
 	case "GIT_ALLOW_PROTOCOL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
@@ -1113,14 +830,6 @@ func lsRemoteInherits(name, _ string) bool {
 	return !strings.HasPrefix(name, "GIT_")
 }
 
-// rateLimitError is a read GitHub refused for a rate limit: whether it is GitHub's secondary
-// limit (githubrest.BudgetSecondary); for the core limit, when it resets (X-RateLimit-Reset),
-// zero where GitHub gave no reset; and for the secondary limit, the wait its Retry-After asks
-// for, zero where it gave none. It keeps no reset for a secondary limit, since the guard waits
-// only for a Retry-After there and otherwise reads with ls-remote, which makes no API request
-// (Guard.waitFits). Each of its Error strings holds `rate limit`, which the shared check, from
-// leak-check-v54, looks for, case aside, in what `legion gh` says on standard error when it
-// cannot answer the check's own visibility read, and its refusal then names a rate limit.
 type rateLimitError struct {
 	secondary bool
 	reset     time.Time
@@ -1140,14 +849,6 @@ func (e *rateLimitError) Error() string {
 	}
 }
 
-// rateLimitFrom is the rate limit the REST read's --include output, printed, reports, and nil
-// where it reports none, read from the error response alone with internal/githubrest's model
-// (githubrest.Limit): its status line, its headers and its body's message. printed is the read's
-// standard output, where gh and curl write those three; gh's own line goes to standard error,
-// which this never reads. A 429 is a limit, and so is a 403 with X-RateLimit-Remaining: 0, a
-// Retry-After, or a message naming the secondary limit or GitHub's abuse detection mechanism. The
-// limit is the secondary one where the message names it, whatever X-RateLimit-Remaining says, or
-// where the response has a Retry-After or leaves requests, and the core limit otherwise.
 func rateLimitFrom(printed string) *rateLimitError {
 	status, headers := responseHeaders(printed)
 	var body struct {
@@ -1168,10 +869,6 @@ func rateLimitFrom(printed string) *rateLimitError {
 	return &rateLimitError{}
 }
 
-// statusLine is GitHub's status line in printed, what a read with --include printed on standard
-// output, and the lines after it, each CRLF read as one line break: the first line that begins
-// `HTTP/`, with the space around it trimmed, a carriage return included, wherever it comes in
-// printed. ok is false where no line begins so.
 func statusLine(printed string) (line string, rest []string, ok bool) {
 	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
 	for i := range lines {
@@ -1182,10 +879,6 @@ func statusLine(printed string) (line string, rest []string, ok bool) {
 	return "", nil, false
 }
 
-// responseHeaders is the HTTP status and the headers, each name lowercased, of the first status
-// line printed holds and the lines after it up to the first blank one: the answer a read's
-// --include output prints on standard output. A status line it cannot read is 0 with no headers,
-// and so is output that holds none.
 func responseHeaders(printed string) (int, map[string]string) {
 	line, rest, ok := statusLine(printed)
 	if !ok {
@@ -1212,9 +905,6 @@ func responseHeaders(printed string) (int, map[string]string) {
 	return status, headers
 }
 
-// visibilityBody is the body of the answer printed holds, what follows the blank line after its
-// status line and its headers on a read's standard output, and printed whole where no status line
-// with a blank line after it is there.
 func visibilityBody(printed string) string {
 	if _, rest, ok := statusLine(printed); ok {
 		for i, line := range rest {
@@ -1250,12 +940,6 @@ func RepoFromURL(url string) string {
 	return repo.String()
 }
 
-// afterHost is what a remote URL holds after github.com, in the three shapes a remote is written
-// in: a URL with a scheme (https://github.com/owner/name), scp syntax (git@github.com:owner/name)
-// and the same two with a user in front, each as SplitRemoteURL cuts it. The host is read from the
-// URL's authority alone, and only for one of git's network schemes (gitSchemes). So a path, a
-// query or a fragment that holds "@github.com", on another host or on this machine, names no host
-// here.
 func afterHost(url string) (string, bool) {
 	scheme, host, path, ok := SplitRemoteURL(url)
 	if !ok || (scheme != "" && !gitSchemes[strings.ToLower(scheme)]) {
@@ -1291,8 +975,6 @@ func SplitRemoteURL(url string) (scheme, host, path string, ok bool) {
 	return scheme, host, path, true
 }
 
-// gitSchemes are the schemes of the URLs git reaches a host over the network with (git's
-// urls.adoc, "GIT URLS"): a file URL, whatever host it names, is a path on this machine.
 var gitSchemes = map[string]bool{"https": true, "http": true, "ssh": true, "git": true, "git+ssh": true, "ssh+git": true}
 
 // IsGitHub is whether host, a URL's host as SplitRemoteURL cuts it, is github.com, port and case

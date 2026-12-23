@@ -11,20 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// queuedNews is what a reviewer's phase start carries of news of the approved design, as the start
-// read it from the record (record.DeliveryNews, encoded JSON): the start's own text, two items, and
-// the gate's opening. The machine carries it as the bytes the start wrote (Delivery.News).
 const queuedNews = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}],` +
 	`"openings":[{"issue":"LEGION-209","audience":"holder"}]}`
 
-// queuedTask is the text the start queued with it, rendered when the start ran.
 const queuedTask = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\n" +
 	"The design gate of LEGION-208 opened: a person approved version 5 of its spec document (artifact-spec)."
 
-// designNewsAnswer is a Deps.DesignNews that answers task and news, and records each delivery it
-// was asked about, in order.
 type designNewsAnswer struct {
 	task  string
 	news  []byte
@@ -36,7 +30,6 @@ func (a *designNewsAnswer) answer(_ context.Context, _ Claim, d Delivery) (strin
 	return a.task, a.news, nil
 }
 
-// newsHarness is a machine over the queued implementer claim whose Deps.DesignNews is answer.
 func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -49,7 +42,6 @@ func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	return h
 }
 
-// newsStart is the reviewer's phase start carrying queuedNews, from outbox row id.
 func newsStart(id string, row int64) RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: queuedTask, ID: id, Row: row, Phase: phase.Reviewing, Generation: 7,
 		News: []byte(queuedNews)}
@@ -180,13 +172,6 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 	h.wantState(StateWorking)
 }
 
-// restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
-// the approved design that no acknowledged prompt carried (Delivery.Carried empty): a task queued
-// while the agent's turn ran, with the daemon stopped before that turn ended, or, where prompted
-// says so, one an earlier daemon's send marked Prompted whose prompt the agent refused, so no
-// prompt of it was acknowledged. The restart arms its question over the task (askFirst), as over
-// every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
-// turn of its own, an Envoy message's, so it answers a prompt busy.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -223,12 +208,9 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// first is what reaches the restored claim first, and refused the prompts it leads to.
-		first   Event
-		refused int
-		// prompted is whether an earlier daemon's send marked the task Prompted and its prompt was
-		// refused.
+		name     string
+		first    Event
+		refused  int
 		prompted bool
 	}{
 		{name: "the ready's send finds the agent in a turn of its own",
@@ -316,15 +298,10 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	}
 }
 
-// newsOnlyNews is what a start queued for the news alone carries (record.DeliveryNews, encoded
-// JSON): no text of the start's own, and two items. That it was queued for its news is the
-// request's own mark (RequestDeliver.NewsOnly), never the news's.
 const newsOnlyNews = `{"task":"",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}]}`
 
-// newsCarryingStart is one start that carries news of the approved design, and what DesignNews
-// answers of its task once the record has moved under it: its criteria item stopped standing.
 type newsCarryingStart struct {
 	name      string
 	start     RequestDeliver
@@ -332,8 +309,6 @@ type newsCarryingStart struct {
 	movedNews string
 }
 
-// newsCarryingStarts is the two starts that carry news: a phase start, whose news follows its own
-// task, and a start queued for the news alone (the daemon's news-only start).
 func newsCarryingStarts() []newsCarryingStart {
 	return []newsCarryingStart{
 		{
@@ -426,7 +401,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
 			h.conn.SetStreaming(true)
-			h.observe(runtime.Alive) // the next sweep sends the task again, as a silent prompt's bound has it
+			h.observe(runtime.Alive)
 			h.wantPrompts(2)
 			if len(answer.asked) != 2 {
 				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
@@ -434,7 +409,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			h.wantState(StateWorking)
 			task := h.pending().ID
 
-			h.must(StreamTurnStart{Claim: testToken}) // the first prompt's turn, late
+			h.must(StreamTurnStart{Claim: testToken})
 			stored, ok := h.store.delivery(testToken)
 			if !ok || stored.ID != task || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.News, tc.start.News) {
 				t.Fatalf("stored delivery after the late start = %+v (held %t), want %s confirmed carrying %s", stored, ok, task, tc.start.News)
@@ -527,9 +502,6 @@ func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 //     (relaunchAfterDrop), which is sent at once, the sentence alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
-	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
-	// delivery of what that death ended, which its agent, in a turn of its own, answered busy at
-	// the send, so no prompt of it waits on a result.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {
 		t.Helper()
 		h := newsHarness(t, answer)

@@ -8,8 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// defaultSignal is the pidfd kill: a process held by a pidfd stays that process however its pid
-// is reused, so the signal reaches the process the scan read or none at all.
 func defaultSignal() Signaler { return pidfdSignal{} }
 
 type pidfdSignal struct{}
@@ -24,7 +22,6 @@ func (pidfdSignal) Open(pid int) (Handle, error) {
 	return pidfd(fd), nil
 }
 
-// pidfd is one process held by its pidfd.
 type pidfd int
 
 func (fd pidfd) Kill() error {

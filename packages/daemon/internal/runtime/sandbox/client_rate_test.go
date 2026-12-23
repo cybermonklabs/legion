@@ -35,40 +35,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeLimiter is a client-side rate limiter (flowcontrol.RateLimiter) with x/time/rate's Wait rule,
-// which client-go's token bucket follows: a Wait takes the next free slot, qps of them a second
-// with no burst, and is refused at once, taking none, when that slot lies past its context's
-// deadline. Its clock runs speedup times faster than the wall clock, so a queue a deployment waits
-// 30 s on costs the test 30 s / speedup; a deadline is compared with the wait the limiter models.
 type fakeLimiter struct {
 	qps, speedup float64
 	epoch        time.Time
 	mu           sync.Mutex
-	// next is the next free slot, in modeled time since epoch.
-	next time.Duration
-	// held is how long, in wall-clock time, the limiter held the last Wait it did not refuse: the
-	// timer it set that caller, which is what a test asserting a request outlasted its queue reads
-	// rather than the span of the call itself.
-	held time.Duration
+	next         time.Duration
+	held         time.Duration
 }
 
 func newFakeLimiter(qps, speedup float64) *fakeLimiter {
 	return &fakeLimiter{qps: qps, speedup: speedup, epoch: time.Now()}
 }
 
-// now is the modeled time since epoch.
 func (l *fakeLimiter) now() time.Duration {
 	return time.Duration(float64(time.Since(l.epoch)) * l.speedup)
 }
 
-// backlog is how long, in modeled time, a Wait made now would wait.
 func (l *fakeLimiter) backlog() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return max(l.next-l.now(), 0)
 }
 
-// heldLast is the wall-clock hold the limiter imposed on the last Wait it did not refuse.
 func (l *fakeLimiter) heldLast() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,16 +91,10 @@ func (l *fakeLimiter) TryAccept() bool { return false }
 func (l *fakeLimiter) Stop()           {}
 func (l *fakeLimiter) QPS() float32    { return float32(l.qps) }
 
-// withClientLimiter puts limit in front of the requests a launch and a launcher's hello make
-// through the runtime's requests' clients, as client-go's REST client puts its configured limiter
-// in front of each request it sends (limited).
 func withClientLimiter(limit flowcontrol.RateLimiter) rigOption {
 	return func(g *rig, _ *Options) { g.limit = limit }
 }
 
-// limited is client-go's wait on a client's rate limiter before a request (rest/request.go,
-// Request.tryThrottleWithInfo): on the request's own context, and before the client's own
-// timeout starts; a refusal is wrapped as client-go wraps it, a context error is not.
 func limited(ctx context.Context, limit flowcontrol.RateLimiter) error {
 	err := limit.Wait(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -121,8 +103,6 @@ func limited(ctx context.Context, limit flowcontrol.RateLimiter) error {
 	return err
 }
 
-// limitedKube is a typed client behind limit. Each Secret get is told to asked before limit sees
-// it: what the runtime asked for, whether or not the limiter let it through.
 type limitedKube struct {
 	kubernetes.Interface
 	limit flowcontrol.RateLimiter
@@ -201,7 +181,6 @@ func (p limitedPods) List(ctx context.Context, opts metav1.ListOptions) (*corev1
 	return p.PodInterface.List(ctx, opts)
 }
 
-// limitedDynamic is a dynamic client behind limit, for the Sandboxes the runtime reads and writes.
 type limitedDynamic struct {
 	dynamic.Interface
 	limit flowcontrol.RateLimiter
@@ -263,9 +242,6 @@ func (s limitedSandboxes) Delete(ctx context.Context, name string, opts metav1.D
 	return s.ResourceInterface.Delete(ctx, name, opts, subresources...)
 }
 
-// reconnectingPods are what a daemon restart finds of pods live issues, LEGION-300 on: each issue's
-// Running Sandbox, its running pod and every role's launcher Secret bound to that pod; and the
-// hello of each role's launcher, with its own token.
 func reconnectingPods(t *testing.T, pods int) ([]k8sruntime.Object, []shimwire.LauncherHello) {
 	t.Helper()
 	var objects []k8sruntime.Object
@@ -665,8 +641,6 @@ func TestARequestsTimeoutStartsOnceTheClientsLimiterLetsItGo(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	requests := requestConfig(&rest.Config{Host: server.URL})
-	// One slot every two seconds: the Wait below takes the free one, and the request waits out the
-	// next.
 	limit := newFakeLimiter(0.5, 1)
 	if err := limit.Wait(context.Background()); err != nil {
 		t.Fatal(err)
@@ -684,11 +658,8 @@ func TestARequestsTimeoutStartsOnceTheClientsLimiterLetsItGo(t *testing.T) {
 	}
 }
 
-// sameClients is c as both of a runtime's client sets, for a test whose fakes need not tell the
-// informers' requests from the others.
 func sameClients(c kubeClients) runtimeClients { return runtimeClients{informers: c, requests: c} }
 
-// askedSecret counts a Secret get the runtime asked for (secretGetsAsked).
 func (g *rig) askedSecret(name string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

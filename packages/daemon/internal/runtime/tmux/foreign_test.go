@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A tmux daemon that takes over a project's store from a daemon that ran it under runtime
-// kubernetes finds claims whose recorded process is a Sandbox role container: a locator another
-// runtime recorded. Under `runtime.tmux.take_over: kubernetes` (foreign) their pods are gone before
-// the tmux daemon boots (docs/deployment.md, "Moving a project onto tmux"); this runtime can neither
-// see nor stop them, so each is reported Gone and Displaced — relaunched here on its session,
-// charged nothing — and asks tmux nothing. Without the key, every such locator is refused, naming
-// the claim and the key.
-
-// sandboxLocator is a valid locator of the sandbox runtime for the claim of role on issue: every
-// role of an issue pod runs in its one container (runtime.IssuePodContainer).
 func sandboxLocator(t *testing.T, project, issue string, role claim.Role) runtime.Locator {
 	t.Helper()
 	token, err := claim.NewToken(project, issue, role)
@@ -44,9 +34,6 @@ func sandboxLocator(t *testing.T, project, issue string, role claim.Role) runtim
 	return loc
 }
 
-// takingOver is a fake server runtime under `runtime.tmux.take_over: kubernetes`, its panes' HOME
-// under its state directory, so the pane's Oh My Pi sessions directory is
-// `<state_dir>/home/.omp/agent/sessions`.
 func takingOver(t *testing.T) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
@@ -55,17 +42,14 @@ func takingOver(t *testing.T) *fakeServerRuntime {
 	})
 }
 
-// paneSessions is the Oh My Pi sessions directory of a takingOver runtime's panes.
 func paneSessions(f *fakeServerRuntime) string {
 	return filepath.Join(f.stateDir, "home", ".omp", "agent", "sessions")
 }
 
-// opened is whether any recorded argv opened a pane.
 func opened(argvs [][]string) bool {
 	return slices.ContainsFunc(argvs, func(argv []string) bool { v := verb(argv); return v == "new-window" || v == "split-window" })
 }
 
-// takeOverRefusal is the refusal of a Sandbox locator by a runtime without runtime.tmux.take_over.
 func takeOverRefusal(loc runtime.Locator) string {
 	return fmt.Sprintf(`tmux runtime cannot act on a "sandbox" locator (%s): a daemon that ran the project under runtime kubernetes recorded it; once every pod of that daemon is stopped, runtime.tmux.take_over: kubernetes lets this daemon take the claim over`, loc.Claim)
 }
@@ -227,8 +211,6 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	f := takingOver(t)
-	// A hundred years, past any test binary's deadline, -timeout 0 included: a resume that waited
-	// for the previous incarnation could never return, and the wait below fails it by name.
 	f.stopGrace = 100 * 365 * 24 * time.Hour
 	spec := f.spec(t, claim.RoleTester)
 	prev := sandboxLocator(t, spec.Project, spec.Issue, claim.RoleTester)
@@ -241,7 +223,6 @@ func TestAResumeOverAForeignIncarnationOpensThePaneOnTheCarriedSession(t *testin
 		_, err := f.Resume(ctx, &prev, spec)
 		done <- err
 	}()
-	// A resume that waited for the previous incarnation would wait out the hundred-year grace.
 	if err := testwait.Receive(t, "the resume over a foreign incarnation, which waits for no process this runtime cannot see", done); err != nil {
 		t.Fatalf("Resume over a foreign incarnation: %v", err)
 	}

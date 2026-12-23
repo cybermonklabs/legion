@@ -50,8 +50,6 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 		}
 	})
 
-	// A parent that returned from the wait keeps the outliving mark and carries no held start: the
-	// return clears the held-start columns, the children among them.
 	returned := waiting
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
@@ -162,7 +160,6 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
 		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
 	}
-	// A copy of the waiting parent read for another of its tasks, which stands at testing.
 	issue.Phase = phase.Testing
 
 	kept := wait

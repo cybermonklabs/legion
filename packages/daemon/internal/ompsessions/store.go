@@ -31,13 +31,9 @@ const (
 // reader can reach a database without what opens it. The zero value is StoreVolume's: sessions are
 // files.
 type Store struct {
-	Kind StoreKind
-	// DSNSecret is the providers Secret's key that holds the session database's whole postgres://
-	// URL, under StorePostgres alone.
+	Kind      StoreKind
 	DSNSecret string
-	// Database is the Cloud SQL database every pod signs in to, as itself or as the service account
-	// it impersonates, under StoreCloudSQLIAM alone.
-	Database Database
+	Database  Database
 }
 
 // Database is a Cloud SQL session database: the instance's connection name (ValidInstance), the
@@ -46,19 +42,9 @@ type Store struct {
 // the pod impersonates that account with in place of its own credentials. It is a struct of
 // strings, so a reader compares two databases, or one with the zero value, with ==.
 type Database struct {
-	Instance, Name, User string
-	// ImpersonateServiceAccount is the email of the Google service account the pod's session proxy
-	// impersonates and signs in as, so User is that account's IAM login (ServiceAccountLogin). The
-	// pod's own credentials impersonate it, or the launcher's writer token does where
-	// WriterAudience is set. Empty signs in as the pod's own identity.
+	Instance, Name, User      string
 	ImpersonateServiceAccount string
-	// WriterAudience is the audience of the projected ServiceAccount token that only the pod's
-	// launcher reads. It is also the audience the session proxy names to Google's security token
-	// service when it exchanges that token: a workload identity provider's full resource name
-	// (ValidWriterAudience). The proxy then impersonates ImpersonateServiceAccount with the
-	// federated token, never with the pod's own credentials, so the audience is set only with an
-	// account. Empty leaves the proxy to sign in with the pod's own credentials.
-	WriterAudience string
+	WriterAudience            string
 }
 
 // ValidInstance reports whether name is a Cloud SQL instance's connection name the connector
@@ -79,10 +65,6 @@ func ValidInstance(name string) bool {
 	return err == nil && c.Project()+":"+c.Region()+":"+c.Name() == name
 }
 
-// serviceAccountEmail is a Google service account's email: a user-managed account's
-// (<name>@<project>.iam.gserviceaccount.com) and the forms Google makes itself, such as
-// <number>-compute@developer.gserviceaccount.com, <project>@appspot.gserviceaccount.com and
-// service-<number>@gcp-sa-<service>.iam.gserviceaccount.com, all in lower case.
 var serviceAccountEmail = regexp.MustCompile(`^[a-z0-9-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.gserviceaccount\.com$`)
 
 // ServiceAccountLogin answers whether email is a Google service account's email and, when it is,
@@ -100,8 +82,6 @@ func ServiceAccountLogin(email string) (login string, ok bool) {
 	return strings.TrimSuffix(email, ".gserviceaccount.com"), true
 }
 
-// writerAudience is a workload identity provider's full resource name, with its pool id and its
-// provider id captured.
 var writerAudience = regexp.MustCompile(`^//iam\.googleapis\.com/projects/[0-9]+/locations/global/workloadIdentityPools/([a-z0-9-]{4,32})/providers/([a-z0-9-]{4,32})$`)
 
 // WriterAudienceForm is ValidWriterAudience's rule in words: the form of a workload identity

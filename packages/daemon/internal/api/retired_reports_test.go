@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retire closes the claim's issue through its machine, which retires the claim.
 func (h *harness) retire(token claim.Token) {
 	h.t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -26,8 +25,6 @@ func (h *harness) retire(token claim.Token) {
 	}
 }
 
-// evict removes the claim's machine from the supervisor's memory and leaves the stored claim, as
-// a daemon that evicts claims from memory will.
 func (h *harness) evict(token claim.Token) {
 	h.supervisor.mu.Lock()
 	defer h.supervisor.mu.Unlock()
@@ -94,8 +91,6 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	// A report for another generation is not the current launch's, so the retirement is not named:
-	// it is refused as a stale generation, as it is while the machine is held.
 	other := request
 	other.Generation = 2
 	recorder, _ = h.turnOutcome(other)

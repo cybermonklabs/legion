@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// putKeyedPlan puts version of LEGION-208's plan at generation, one task a of steps, each step
-// already named as NameAgents names it.
 func putKeyedPlan(t *testing.T, tx pgx.Tx, generation uint64, version int, steps ...PlanStep) {
 	t.Helper()
 	v := PlanVersion{Issue: planIssue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}

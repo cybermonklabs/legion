@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// roleRun is one run of a roleRecorder's command: what the daemon told it in the LEGION_GITHUB_
-// namespace, the role "unset" where the command's environment held no TokenCommandRole at all.
 type roleRun struct{ owner, readOnly, role string }
 
-// roleRecorder is one App, in one-App mode, configured with a token_command that releases acme's
-// one installation whatever it is asked and records each run (runs).
 type roleRecorder struct {
 	tokens *Manager
 	calls  string
@@ -63,7 +59,6 @@ func (r roleRecorder) runs(t *testing.T) []roleRun {
 	return runs
 }
 
-// ownersRoles is the role each run that named owner acme was told, in the order they ran.
 func ownersRoles(runs []roleRun) []string {
 	var roles []string
 	for _, run := range runs {
@@ -131,7 +126,6 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 		{"checker", "architect"},
 		{"builder", "implementer"},
 		{"designer", "architect"},
-		// LEGION-43's plan defines coder of the type implementation and prober of the type testing.
 		{"coder", "implementer"},
 		{"prober", "architect"},
 	} {

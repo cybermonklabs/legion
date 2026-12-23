@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// secretRequests are the requests of g's runtime on Secrets, reads included, in order.
 func secretRequests(g *rig) []action {
 	var secrets []action
 	for _, request := range g.requests() {
@@ -34,8 +33,6 @@ func secretRequests(g *rig) []action {
 	return secrets
 }
 
-// wantBound fails the test unless the launcher Secret of each of roles in the Sandbox name binds
-// the pod with uid pod.
 func wantBound(t *testing.T, g *rig, name, pod string, roles ...claim.Role) {
 	t.Helper()
 	for _, role := range roles {
@@ -249,10 +246,6 @@ func TestABindingAtAHelloThatCannotReadItsPodIsLogged(t *testing.T) {
 	}
 }
 
-// blockingLimiter is a client-side rate limiter that lets every request go until it is blocked.
-// Then it holds each request until the test has read what the request is held for (pass), and
-// after that until the request's context ends or the limiter is released, as a limiter whose queue
-// outlasts any caller's deadline does. waiting is told of the first request it holds.
 type blockingLimiter struct {
 	blocked  atomic.Bool
 	waiting  chan struct{}
@@ -262,15 +255,12 @@ type blockingLimiter struct {
 	letting  sync.Once
 }
 
-// newBlockingLimiter is a blockingLimiter that t releases at its end, so no request it holds
-// outlives the test.
 func newBlockingLimiter(t *testing.T) *blockingLimiter {
 	l := &blockingLimiter{waiting: make(chan struct{}, 1), checked: make(chan struct{}), released: make(chan struct{})}
 	t.Cleanup(l.release)
 	return l
 }
 
-// awaitHeld waits until the limiter holds a request, failing the test after guard.
 func (l *blockingLimiter) awaitHeld(t *testing.T, guard time.Duration) {
 	t.Helper()
 	select {
@@ -280,10 +270,8 @@ func (l *blockingLimiter) awaitHeld(t *testing.T, guard time.Duration) {
 	}
 }
 
-// pass lets each request it holds go on to wait for its context or the limiter's release.
 func (l *blockingLimiter) pass() { l.passing.Do(func() { close(l.checked) }) }
 
-// release lets every request it holds go, and every later one.
 func (l *blockingLimiter) release() {
 	l.blocked.Store(false)
 	l.pass()
@@ -312,8 +300,6 @@ func (l *blockingLimiter) TryAccept() bool { return !l.blocked.Load() }
 func (l *blockingLimiter) Stop()           {}
 func (l *blockingLimiter) QPS() float32    { return 50 }
 
-// helloAsync says hello through g's resolver in a goroutine and answers the channel its refusal's
-// reason arrives on, "" for a hello accepted.
 func helloAsync(g *rig, hello shimwire.LauncherHello) <-chan string {
 	refused := make(chan string, 1)
 	go func() {

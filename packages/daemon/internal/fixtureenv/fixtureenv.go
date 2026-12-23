@@ -29,11 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// reaches is whether a variable can lead git or jj to a workspace, repository, remote or
-// credential other than the test's own (Isolated's doc says how each does), or can hand the leak
-// guard a shared check of the machine's rather than the test's own stand-in (PUBLIC_LEAK_CHECK
-// and the rest of the check's own prefix, which internal/leakguard reads), HOME, XDG_CONFIG_HOME
-// and XDG_STATE_HOME aside.
 func reaches(key string) bool {
 	for _, prefix := range []string{"LEGION_", "GIT_", "JJ_", "GH_", "GITHUB_", "PUBLIC_LEAK_CHECK"} {
 		if strings.HasPrefix(key, prefix) {
@@ -43,37 +38,17 @@ func reaches(key string) bool {
 	return key == "SSH_AUTH_SOCK" || key == "SSH_ASKPASS"
 }
 
-// placesSession is whether a variable places an Oh My Pi session. OMP_SESSION_SQL_DSN_FILE and
-// OMP_SESSION_STORAGE are the two Oh My Pi reads to do that; in a Legion pod they name the
-// deployment's live session database, which holds every agent's conversation, so a test that
-// inherited them would read and write that store. OMP_SESSION_SQL_DSN carries the same URL by
-// value, where a deployment exports the file's contents rather than its name. The three are named
-// rather than an OMP_ or PI_ prefix taken because a test may set a variable of either prefix for
-// the code under test to read: OMP_PROFILE (cmd/legion's probe-image, worker-shim and controller
-// tests) and PI_CONFIG_DIR and PI_CODING_AGENT_DIR (cmd/legion's controller test).
 func placesSession(key string) bool {
 	return key == "OMP_SESSION_SQL_DSN_FILE" || key == "OMP_SESSION_STORAGE" ||
 		key == "OMP_SESSION_SQL_DSN"
 }
 
-// guarded is every variable the guard takes out: the ones git and jj reach through, and the ones
-// that place the session store.
 func guarded(key string) bool {
 	return reaches(key) || placesSession(key)
 }
 
-// imageGit is the image's git wrapper (workerbin.ImageGit), or the stand-in a test points it at.
 var imageGit = workerbin.ImageGit
 
-// withoutImageWrappers is path without each entry whose git is the image's git wrapper
-// (imageGit), by the rule workerbin reads that wrapper by: the same file (os.SameFile), so an entry
-// holding a link to it goes too. A pod's PATH leads with one such entry, /opt/legion/bin. Its
-// git's pre-push hook clears with no check a push that can only write to a path on this machine
-// and runs Legion's leak guard over every other push, its jj refuses a push whose git is any
-// other, and its gh runs `legion gh`, so a test in a pod would meet that jj and that gh, and a
-// test on CI, whose PATH holds no such entry, would meet neither. Every other entry stays, as
-// written and in order, a test's own copy of a wrapper included, since a copy is not the same
-// file.
 func withoutImageWrappers(path string) string {
 	image, err := os.Stat(imageGit)
 	if err != nil {
@@ -89,20 +64,13 @@ func withoutImageWrappers(path string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// testInput is whether a variable is one a person or CI sets for the tests themselves, which Guard
-// keeps: the LEGION_TEST_* and LEGION_E2E* services and binaries (LEGION_TEST_PG_DSN,
-// LEGION_TEST_OMP), and GITHUB_ACTIONS, which turns a missing prerequisite's skip into a failure.
-// LEGION_GO_JOB_ARTIFACTS is the output directory supplied by scripts/e2e/daemon-go-job.sh.
 func testInput(key string, keep []string) bool {
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E") ||
 		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
 }
 
-// guardedKeep is what the last Guard kept beyond the test inputs; nil until a Guard ran.
 var guardedKeep []string
 
-// unguarded is the process's own KEY=value entry, before the first Guard, of every variable that
-// Guard took out or set, for Live.
 var unguarded []string
 
 // Guard takes every variable that reaches (LEGION_*, GIT_*, JJ_*, GH_*, GITHUB_*, SSH_AUTH_SOCK,
@@ -174,36 +142,13 @@ func MustGuard(keep ...string) {
 	}
 }
 
-// guardFailed ends the test process MustGuard could not guard. Guard can fail while changing its
-// environment or while realTools cannot identify a git or jj from the PATH it was given. This
-// function is separate because it is the half of MustGuard a test can run.
 func guardFailed(err error) {
 	fmt.Fprintln(os.Stderr, "TestMain:", err)
 	os.Exit(1)
 }
 
-// parentExe is the shell command that prints the executable of the process it runs under, from
-// Linux's /proc: the parent of the shell that runs it is that process.
 const parentExe = `readlink "/proc/$PPID/exe"`
 
-// realTools is a directory holding git and jj: links to the programs path's own git and jj run,
-// for Guard to put first on the process's PATH. The first git or jj of a machine's PATH can be a
-// wrapper that finds its tool by, or changes what that tool does by, the home of whoever runs it: a
-// mise shim finds its version under the caller's HOME and none under a fixture's (`mise ERROR No
-// version is set for shim: jj`), and a person's own git or jj shim can check every commit against
-// a list it decrypts with that HOME's keys and refuse the commit where it cannot. A fixture runs
-// git and jj under a home of the test's (Isolated), and so does the code under test, so a test's
-// result depended on what the machine put first on PATH.
-//
-// Each program is read from itself while it runs: the executable /proc names for the parent of a
-// shell it starts (a git shell alias; `jj util exec`), started as path's first git or jj, in a
-// directory of its own, under the process's environment, where a wrapper finds its tool, and with
-// no configuration of the machine's (GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM and an empty
-// JJ_CONFIG). A tool path does not hold is left out, so a test that needs it skips or fails as it
-// did; one path holds that cannot be read that way, a wrapper that runs no tool, is an error
-// naming it. "" is a path with neither, and every system but Linux, which alone has that /proc.
-// The directory is the user's cache's, named for the programs it links (linkDir), so every test
-// binary that reads the same two programs shares it and none has one to remove.
 func realTools(path string) (string, error) {
 	if runtime.GOOS != "linux" {
 		return "", nil
@@ -231,8 +176,6 @@ func realTools(path string) (string, error) {
 			continue
 		}
 		if tool.name == "git" {
-			// The declared launcher invokes the musl loader. Probing /proc would return the
-			// loader, not a Git command. Match the file as Guard can run again through its link.
 			if declared := os.Getenv("LEGION_TEST_GIT"); filepath.IsAbs(declared) {
 				selected, selectedErr := os.Stat(onPath)
 				pinned, pinnedErr := os.Stat(declared)
@@ -254,24 +197,14 @@ func realTools(path string) (string, error) {
 	return linkDir(targets)
 }
 
-// runningBinaryTimeout bounds each tool read Guard makes. Guard runs from TestMain, before go test
-// arms the test binary's timeout alarm, so a tool that never answers would otherwise hold the
-// binary with nothing to name it.
 const runningBinaryTimeout = 30 * time.Second
 
-// runningBinary runs onPath with args, which make it run parentExe in a shell under itself, in dir,
-// under the process's environment with path as its PATH and env over it, and answers the absolute
-// path that prints: the program onPath ran. It gives the tool runningBinaryTimeout. A run that
-// prints no such path, or does not answer in time, is an error naming the command, its status,
-// what it printed and its stderr.
 func runningBinary(dir, path, onPath string, args, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runningBinaryTimeout)
 	defer cancel()
 	return runningBinaryContext(ctx, dir, path, onPath, args, env)
 }
 
-// runningBinaryContext is runningBinary under ctx, so the test of a blocking wrapper can give it a
-// short deadline without changing Guard's production bound.
 func runningBinaryContext(ctx context.Context, dir, path, onPath string, args, env []string) (string, error) {
 	cmd := exec.CommandContext(ctx, onPath, args...)
 	cmd.Dir = dir
@@ -295,10 +228,6 @@ func runningBinaryContext(ctx context.Context, dir, path, onPath string, args, e
 		onPath, onPath, strings.Join(args, " "), binary, err, stderr.String())
 }
 
-// linkDir is the directory, in the user's cache, holding one link per name of targets to its
-// program, named for those links' targets: a second test binary that reads the same programs finds
-// it made, and two that make it at once each make a directory of their own and rename it into
-// place, the one that loses taking the winner's.
 func linkDir(targets map[string]string) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -336,7 +265,6 @@ func linkDir(targets map[string]string) (string, error) {
 	return dir, nil
 }
 
-// holds is whether dir holds exactly one link per name of targets, each to its program.
 func holds(dir string, targets map[string]string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != len(targets) {

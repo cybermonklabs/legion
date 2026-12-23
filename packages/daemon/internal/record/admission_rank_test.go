@@ -9,7 +9,6 @@ import (
 )
 
 func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
-	// The line as RankLine orders it: A-3 in the decision's first band, A-1 in a later one.
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},

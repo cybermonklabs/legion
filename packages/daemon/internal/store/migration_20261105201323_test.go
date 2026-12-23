@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// designGateStepVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const designGateStepVersion = 20261105201323
 
 // 20261105201323 keys the design gate by the step it holds. A deployment's design gate becomes a
@@ -36,8 +34,6 @@ func TestTheStoredDesignGateBecomesTheSpecStepsRowWith20261105201323(t *testing.
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// Two roots as the release before this one left them: one with a design gate and a READY its
-	// gate refused at version 4, one with neither.
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, ready_pending_version)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'a gated root', 'merging', 1, 'retro', 'A', 1, 4)`)
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -78,7 +74,6 @@ func TestTheStoredDesignGateBecomesTheSpecStepsRowWith20261105201323(t *testing.
 		t.Fatalf("a root with no refused READY waits on step %q, want none", *pendingStep)
 	}
 
-	// The key is the issue and the step: another step of the same issue is a row of its own.
 	exec(`insert into design_gates (issue, step, artifact_id, latest_version)
 		values ('LEGION-208', 'criteria', 'artifact-criteria', 2)`)
 	var rows int
@@ -102,7 +97,6 @@ func TestTheStoredDesignGateBecomesTheSpecStepsRowWith20261105201323(t *testing.
 		}
 	}
 
-	// The rollback hazard: an earlier release's write names a key no index answers now.
 	_, err := store.Pool().Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version)
 		values ('LEGION-300', 'artifact-300', 1) on conflict (issue) do update set latest_version = excluded.latest_version`)
 	if err == nil || !strings.Contains(err.Error(), "ON CONFLICT") {

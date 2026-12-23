@@ -16,34 +16,16 @@ import (
 // suspended as released. It is the row every resume of that pod hangs from, so a reader can pair
 // a release with what woke it and how long the agent waited.
 type PodRelease struct {
-	// ID is the row's own id, which the store fills.
-	ID int64
-	// Project and Issue name the pod.
-	Project string
-	Issue   string
-	// Generation is the issue's generation at the release.
-	Generation uint64
-	// Roles are the roles of the claims the release suspended, each once, sorted.
-	Roles []string
-	// Claims lists the suspended tokens; Roles alone cannot distinguish two agents of one role.
-	Claims []string
-	// At is when the release completed.
-	At time.Time
-	// BundleBytes is the size of the git bundle of unpushed work an earlier release saved, which
-	// pod_releases.bundle_bytes keeps for the rows those releases wrote. No release saves one
-	// now, so every release this daemon records writes zero; the column stays because the release
-	// before still writes it, and a rollback runs that release over this table.
+	ID          int64
+	Project     string
+	Issue       string
+	Generation  uint64
+	Roles       []string
+	Claims      []string
+	At          time.Time
 	BundleBytes int
-	// WakeTask is the workflow's rule for the task of a wake taken under the release's mark
-	// (workflow.ReleasedWakeTask), which RecordPodRelease uses and no read fills: it answers, from
-	// the wake kind, the detail and the task the wake's start carries, the task that start carries
-	// from now on. The store does not restate the wake's words. nil rewrites no task.
-	WakeTask func(kind, detail, task string) string
-	// Release is the id of the release's mark (issue_releases.id) the record stands for,
-	// pod_releases.issue_release_id; zero for a record that names no mark. Where it is zero,
-	// RecordPodRelease names the issue's mark it locks, if one stands. A release is recorded once
-	// per mark (RecordPodRelease), and a record read back names the mark it was written with.
-	Release int64
+	WakeTask    func(kind, detail, task string) string
+	Release     int64
 }
 
 // PodResume is one wake of a released pod and what it cost: which wake brought it back, when the
@@ -51,36 +33,19 @@ type PodRelease struct {
 // Stuck is a resume with no first turn ten minutes after its wake, which also writes a warning to
 // the daemon's log.
 type PodResume struct {
-	ID int64
-	// Release is the PodRelease this wake ended; zero when no release row is recorded for it.
-	Release int64
-	Project string
-	Issue   string
-	// Role is the role the wake was for.
-	Role string
-	// Claim is the token of the claim the wake brought back (pod_resumes.claim). Every resume
-	// names one: 20261203182604 named the role's own claim on each resume the release before wrote.
-	Claim string
-	// Kind names the wake: a daemon delivery, a CI settlement, a role message, an agent message
-	// or the backstop.
-	Kind string
-	// At is when the daemon took the wake, by the daemon's clock. A listener's report can wait
-	// for a release before it is taken, and At is the take, not the report's own time.
-	At time.Time
-	// ClockAt is when the resume's stuck clock started (pod_resumes.clock_at): the wake's own
-	// moment, moved later to the moment the wake pacing let its launch out and to the moment a
-	// project's resume ended the pause that held it (decision 14 of dispatch://INFRA-3759). The
-	// stuck warning and the stranded report measure from it.
-	ClockAt time.Time
-	// Pause is the project pause that held the wake (pod_resumes.pause_id), 0 for a wake no pause
-	// held. A held wake pairs with no release (Release is 0), and the release measurements leave
-	// its wait out (decision 15).
-	Pause int64
-	// PodReadyAt and FirstTurnAt are zero until each is observed.
+	ID          int64
+	Release     int64
+	Project     string
+	Issue       string
+	Role        string
+	Claim       string
+	Kind        string
+	At          time.Time
+	ClockAt     time.Time
+	Pause       int64
 	PodReadyAt  time.Time
 	FirstTurnAt time.Time
-	// Stuck is whether the resume had no first turn ten minutes after its stuck clock started.
-	Stuck bool
+	Stuck       bool
 }
 
 // PodHold is one streak of the idle rule keeping a pod past the idle period for one reason:
@@ -100,16 +65,8 @@ type PodHold struct {
 	ID      int64
 	Project string
 	Issue   string
-	// Reason is the idle rule's own name for what held the pod (workflow.IdleHold's String).
-	// Detail is what that one word leaves out, empty for a reason that has nothing to add: a
-	// background-work hold carries the kinds the session reported, which is what separates a pod
-	// kept by a subagent from one kept by a background job. The reason itself stays the rule's
-	// own word, so a reader can group holds by it.
-	Reason string
-	Detail string
-	// FirstAt is the first pass of the streak and At the newest; Passes counts them. A streak
-	// still running reads in every window whose end is at or after At, FirstAt and Passes
-	// included, so a reader sees how long a pod has been held rather than only that it is.
+	Reason  string
+	Detail  string
 	FirstAt time.Time
 	At      time.Time
 	Passes  int64
@@ -354,21 +311,9 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 	return recorded, nil
 }
 
-// wakeTakenUnderMark is the rule of which resumes are the wakes taken while a release stood, over
-// the outer tables pod_resumes `r` and issue_releases `m`, the release's mark: a resume of the
-// mark's issue above its wake_row, of a claim whose token is in its suspended set, or of any claim
-// where the mark took an unowned pod, with no first turn and not closed. The record
-// and the teardown that gives up on that record settle the same set of wakes.
 const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
 	and r.id > m.wake_row and (m.kind = 'unowned' or r.claim = any(m.suspended)) and r.first_turn_at is null and r.closed_at is null`
 
-// lockMarkForRecord takes, through tx, the first steps of a release's record (RecordPodRelease)
-// and of the teardown that gives up on that record (SettleUnrecordedRelease), in their lock order.
-// It locks issue's release mark `for update` and answers its last_row as last (0 with no mark). It
-// answers as named the mark a record names: release, or, where that is zero, the issue's mark (0
-// where neither stands). Where a record of named stands, it answers that record's id as recorded
-// and locks nothing more. Otherwise, before the caller writes anything, it locks the project's open
-// pause row `for share` (LockOpenPauseByTokenTx), and recorded is 0, which no record's id is.
 func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, release int64) (named, last, recorded int64, err error) {
 	var mark int64
 	err = tx.QueryRow(ctx, `select id, last_row from issue_releases where project = $1 and issue = $2 for update`,
@@ -395,13 +340,6 @@ func lockMarkForRecord(ctx context.Context, tx pgx.Tx, project, issue string, re
 	return named, last, 0, nil
 }
 
-// recordReleaseGiveUp records, through tx, that the teardown of issue's release gave up on its
-// record at at (pod_release_give_ups): one row for the mark that stands, which the caller holds
-// `for update` and deletes after this in the same transaction (SettleUnrecordedRelease), and none
-// where no mark stands. at is the moment that release ended. The two reads of a pause's stop
-// compare the stop's end against it as against a recorded release's time (podReleaseEnded), the
-// close of a resume whose pod went away closes a resume written before it (ClosePodGoneResume),
-// and no other read counts the row as a release.
 func recordReleaseGiveUp(ctx context.Context, tx pgx.Tx, project, issue string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into pod_release_give_ups (project, issue, issue_release_id, at)
 		select project, issue, id, $3 from issue_releases where project = $1 and issue = $2`, project, issue, at); err != nil {
@@ -410,24 +348,6 @@ func recordReleaseGiveUp(ctx context.Context, tx pgx.Tx, project, issue string, 
 	return nil
 }
 
-// retellWakesUnderRelease rewrites the task of each start that a wake taken under the release's
-// mark queued, for the release's record (RecordPodRelease) and for the teardown that gives up on
-// that record (SettleUnrecordedRelease). claims are the tokens of the claims whose wakes the record
-// points at itself, or that the give-up settles, as the update returns them: each claim that has a
-// resume above the mark's wake_row with no first turn and not closed, of the mark's suspended set
-// of tokens or, under an unowned mark, any claim of the issue (wakeTakenUnderMark). The update
-// changes none of the columns that choose those resumes, so this reads the starts of the same
-// claims and does not choose them again. The starts are the starts for those claims above last,
-// the mark's last_row, that have a wake's own shape (wakeStartRow), each read by the claim it
-// names, or by its role's own claim where it names none (startNamesClaimIn). A root architect's
-// entry start and a production check's look are no wake's start, and keep their task. retell
-// answers the task a start carries from now on, from the wake kind and the detail the start
-// carries (record.SuperviseRequest.WakeKind and WakeDetail), which its task was rendered with, and
-// from the task it carries now (PodRelease.WakeTask). The claim's resume shows only that such a
-// wake was taken: its kind can be another wake's. A start for a claim with no such resume is no
-// such wake's, and keeps its task, and so does a start an earlier daemon queued with no detail
-// (retellStarts). With no claim or a nil retell, it writes nothing. A record with no mark points
-// at no resume, so it has no claim.
 func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claims []string, last int64, retell func(kind, detail, task string) string) error {
 	if retell == nil || len(claims) == 0 {
 		return nil
@@ -436,30 +356,7 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 		and `+startNamesClaimIn("$3::text[]"), issue, last, claims)
 }
 
-// retellStarts rewrites, through tx, the task of each start of issue's wakes that it reads, for
-// its three callers: a cancel (retellWakesOf), the release's record (retellWakesUnderRelease), and
-// the finish of a replacement that took a pod a pause held (FinishPodReplacement). choose is the
-// rest of the statement after `from outbox`, the joins and the where clause that choose those
-// starts, over args. The statement reads, for each start in the order of its outbox id, its outbox
-// id, its role, its task ("" for none), the wake kind it carries (record.SuperviseRequest.WakeKind),
-// and the wake's detail
-// (record.SuperviseRequest.WakeDetail), NULL where the payload carries none. That kind and that
-// detail are what WakeTask rendered the start's task with. retell answers the task the start
-// carries from now on: WakeTask of that kind and detail in other words, rendered again
-// (workflow's retellWakeTask). Only the task changes: the start keeps its role, generation, wake
-// kind, detail, pause and the rest of its payload. A start whose task retell answers unchanged is
-// not written.
-//
-// A start that carries no detail and a task is a start an earlier daemon queued, before the start
-// carried the detail. Its task cannot be rendered again, and no words are cut out of it either. So
-// it keeps its task as it is, and the transaction logs why, once it commits (logStartWithoutDetail).
-// Its words are the words the earlier daemon chose for the state it saw. A start with no task, such
-// as a pause's owed launch, has nothing to retell. Each caller chooses only a wake's own start
-// (wakeStartRow), which carries a wake kind. A start with a detail and no wake kind is no wake's
-// start: record's validateOutboxPayload refuses one when it is written and when it is read, and
-// no caller chooses one, so its task is not rendered again either.
 func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind, detail, task string) string, choose string, args ...any) error {
-	// startsToRetell is what the Scan below reads of each start, in the Scan's order.
 	const startsToRetell = `select outbox.id, outbox.payload->>'role', coalesce(outbox.payload->>'task', ''),
 		outbox.payload->>'wakeKind', outbox.payload->>'wakeDetail' from outbox `
 	rows, err := tx.Query(ctx, startsToRetell+choose+` order by outbox.id`, args...)
@@ -503,17 +400,6 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 	return nil
 }
 
-// logStartWithoutDetail logs, once the caller's transaction commits, that outbox row id, the start
-// of issue's role for a wake of kind, carries no detail (record.SuperviseRequest.WakeDetail), and
-// what the transaction did with it instead of rendering its task again: what. Only a start an
-// earlier daemon queued is such a start, so the line is rare. The line carries task, the task of
-// that start, as one value, which slog writes on the same line. A retell keeps the start in the
-// outbox (retellStarts), and the line's task is the task the role reads. A cancel deletes the
-// start in the same transaction (dropWakesUnderRelease), and the line is then the one record of
-// that task, such as the text of a CI settlement that the cancel's resume does not carry.
-//
-// The line goes to the logger of the caller's transaction (pg.LoggerOf), as the store's other lines
-// about a transaction do.
 func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, kind, task, what string) {
 	log := pg.LoggerOf(ctx)
 	pg.OnCommit(ctx, func() {
@@ -606,14 +492,6 @@ func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project s
 	return podResumesWithoutAFirstTurn(ctx, tx, project, before, false)
 }
 
-// podResumesWithoutAFirstTurn is the transaction read of the resumes an unowned pass or a
-// stranded report needs. A resume a release closed (closed_at) is left out of each: it is a wake
-// of a pod that is gone, which no warning and no stranded report has anything to say about.
-//
-// Each reads the resume's stuck clock (clock_at), never the wake's own moment (at), and passes
-// over every resume of a project paused now: the pause holds the launch the resume waits for, and
-// its resume starts the clock again.
-// A queued launch has not been let out, so its clock is not running either.
 func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -712,9 +590,6 @@ func (s *Store) OpenPodHold(ctx context.Context, project, issue string) (bool, e
 	})
 }
 
-// openPodHold is the question that both OpenPodHold and readIdleView ask, through the transaction
-// they each own. One predicate for both keeps a view's Holding and this answer from reading two
-// different questions.
 func openPodHold(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
 	var holding bool
 	if err := tx.QueryRow(ctx, `select exists (
@@ -782,9 +657,6 @@ func (s *Store) StandingPodHoldTx(ctx context.Context, tx pgx.Tx, project, issue
 	return hold, true, nil
 }
 
-// endPodHoldStreaks marks the running streaks of the pod ended through the caller's transaction.
-// A streak already ended is left as it is, so its first_at, at and passes stay what the passes
-// of that streak made them.
 func endPodHoldStreaks(ctx context.Context, tx pgx.Tx, project, issue, except string) error {
 	_, err := tx.Exec(ctx, `update pod_holds set ended = true
 		where project = $1 and issue = $2 and reason <> $3 and not ended`, project, issue, except)
@@ -831,8 +703,6 @@ func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since tim
 		return out, fmt.Errorf("read the release records of %s: %w", project, err)
 	}
 
-	// Each resume carries the pause that held it (decision 15 of dispatch://INFRA-3759), so a
-	// reader of the window tells a held wake's wait from a released pod's.
 	resumes, err := tx.Query(ctx, `select id, release_id, project, issue, role, claim, kind, at, clock_at, coalesce(pause_id, 0),
 		pod_ready_at, first_turn_at, stuck
 		from pod_resumes where project = $1 and at >= $2 order by id`, project, since)

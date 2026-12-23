@@ -31,13 +31,6 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 	t.Logf("%d refusal paths, %d rows", paths, count)
 }
 
-// formattedValues are the places in this package's non-test files that quote or format a value
-// themselves, without Shown, each keyed as ghroutetest.FormatSites keys it and given the reason
-// it is no value a person typed in a slot a refusal names: a name gh's own help or this package's
-// tables gave, a position, a kind built from literals, a configured path, a value of GitHub's
-// answer. A new such place fails TestNoRefusalFormatsAPersonsValueItself until it joins this
-// table, which is where a reviewer reads it; a function renamed fails it too, under its new name.
-// cmd/legion's gh*.go files are held to its own table (its ghFormattedValues).
 var formattedValues = map[string]string{
 	"DirFor: %s owner+\"/\"+name":                                         "the repository the call named, which ghconfig.RouteDir matched without case to the configured pair's `from` repository, so it is that repository of the bundle's pairs file the daemon writes, in the case the call spells it",
 	"DirFor: %w err (2 places)":                                           "a read error of the bundle's configured renames file, a configured path, or ownerDir's leakguard.OwnerNotServedError of the configured pair's `to` owner and the bundle's path",

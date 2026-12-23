@@ -20,37 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// idleRigWorkspaces is the remote the rig's issue pods are provisioned from and the workspace of
-// each pod while it runs: a local bare repository standing for GitHub, holding `main` and each
-// issue's branch `legion/<KEY>`, and on each pod's disk a workspace where a pod's provisioning
-// puts one (workspace.Location): one clone of the remote, and the issue's jj workspace of that
-// clone on the issue's branch. The rig makes it with git and jj run on the remote directly
-// (provision), not with workspace.Provision: Provision reaches the repository at
-// https://github.com/<repo> alone (workspace.GitHubURL), and every process it starts may use no
-// transport but https, so it can reach no local remote. So a pod's workspace holds what the
-// remote holds when the pod starts, and nothing the test wrote by hand anywhere else; a pod the
-// controller makes again on the same disk finds the workspace that disk kept and fetches the
-// remote again, as a restarted pod's provisioning does over the workspace its disk kept.
-//
-// Every git and jj it runs, and every one the pods' role processes run, is under one home of its
-// own (env) with an identity of the test's. The rig sets that home and identity on the test
-// process too (fixtureenv.Home), so nothing it starts with the process's own environment reads
-// the machine's. A push runs the git first on PATH, which in an issue pod is Legion's wrapper
-// running the leak guard before it writes, so the environment names a stand-in of the shared
-// check that clears every write, as the shim's own workspace tests name one (leakguardtest).
 type idleRigWorkspaces struct {
-	root string
-	// remote is the bare repository standing for GitHub: the origin of each disk's clone, which
-	// the pods' role processes push to. repo is the repository the rig's issues are on
-	// (liveRepo), which places each disk's clone and workspace (workspace.Location).
-	remote string
-	repo   ghrepo.Repository
-	home   string
-	// leakCheck is the stand-in of the shared public leak check every push of the rig runs.
+	root      string
+	remote    string
+	repo      ghrepo.Repository
+	home      string
 	leakCheck string
 
-	mu sync.Mutex
-	// live is each running pod's workspace, by pod name: where its role processes read and push.
+	mu   sync.Mutex
 	live map[string]idleRigWorkspace
 }
 
@@ -94,8 +71,6 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	git.Run(seed, "git", "commit", "--quiet", "-m", "The project's main")
 	git.Run(seed, "git", "remote", "add", "origin", w.remote)
 	git.Run(seed, "git", "push", "--quiet", "origin", "main")
-	// Each issue's branch holds a commit of its own, so a workspace provisioned on it is told
-	// from one on main or on another issue's branch.
 	for _, key := range keys {
 		git.Run(seed, "git", "checkout", "--quiet", "-b", "legion/"+key, "main")
 		writeIdleRigFile(t, filepath.Join(seed, idleRigBranchFile(key)), "The branch of "+key+".\n")
@@ -112,8 +87,6 @@ func (w *idleRigWorkspaces) env() []string {
 	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"), "PUBLIC_LEAK_CHECK="+w.leakCheck)
 }
 
-// writeIdleRigFile writes content to path, failing t when it cannot: the caller's own test, so a step
-// that fails here fails as that step.
 func writeIdleRigFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -121,9 +94,6 @@ func writeIdleRigFile(t *testing.T, path, content string) {
 	}
 }
 
-// provision readies the pod's disk for the issue's workspace (readyDisk) and records that
-// workspace as the pod's. It runs on the pod's own goroutine (idleRigPods.podReady), so it answers
-// its failure rather than failing the test.
 func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, key string) error {
 	if disk == "" {
 		return fmt.Errorf("the pod %s has no disk", pod)
@@ -142,16 +112,6 @@ func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, k
 	return nil
 }
 
-// readyDisk readies ws on the disk at diskRoot with git and jj run on the remote, as a pod's
-// provisioning readies it from GitHub. On a disk that kept the workspace, the workspace stays as
-// it is, with its commits, bookmarks and working-copy change, and is brought up to date as
-// workspace.Provision brings a kept one: `jj workspace update-stale`, then a fetch of the remote.
-// On a disk with none, the disk's clone of the remote is made, colocated as a pod's is, or
-// fetched where a provision cut short left one; the issue's branch is tracked from origin, which
-// makes the bookmark `legion/<KEY>` at origin's commit; and the issue's jj workspace is added on
-// that bookmark with a working copy of its own on top, where createWorkspace starts the workspace
-// of a branch GitHub has. The remote holds every issue's branch (newIdleRigWorkspaces), so no
-// workspace starts on `main`, as createWorkspace starts one whose branch GitHub does not have.
 func (w *idleRigWorkspaces) readyDisk(ctx context.Context, diskRoot string, ws workspace.Workspace) error {
 	kept, err := idleRigPathExists(ws.Dir)
 	if err != nil {
@@ -163,8 +123,6 @@ func (w *idleRigWorkspaces) readyDisk(ctx context.Context, diskRoot string, ws w
 		}
 		return w.run(ctx, ws.Dir, "jj", "git", "fetch")
 	}
-	// This makes diskRoot too, where `jj git clone` runs below: the clone makes the directories
-	// above itself, and `jj workspace add` does not make those above the workspace.
 	if err := os.MkdirAll(filepath.Dir(ws.Dir), 0o755); err != nil {
 		return err
 	}
@@ -205,8 +163,6 @@ func (w *idleRigWorkspaces) run(ctx context.Context, dir string, argv ...string)
 	return nil
 }
 
-// podGone is the pod of cluster gone: its workspace is no running pod's any more. The workspace
-// stays on the disk, which only the Sandbox's own delete takes.
 func (w *idleRigWorkspaces) podGone(cluster, pod string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -252,8 +208,6 @@ func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
 	}
 }
 
-// work leaves work in the pod's workspace as its role would: each of commits a commit of its own
-// file, described by its name, and then a change of the working copy when change names a file.
 func (w *idleRigWorkspaces) work(t *testing.T, pod string, commits []string, change string) {
 	t.Helper()
 	dir := w.dir(t, pod)

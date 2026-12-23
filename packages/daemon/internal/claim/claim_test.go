@@ -275,11 +275,6 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	}
 }
 
-// roleNames is every name the tests of a role read, each with the answer of each test written out:
-// the role grammar (IsRoleName), a role a claim of an issue can be on (IsRole), one of Legion's six
-// (IsBuiltin), and a role of the deployment's shape (IsDeploymentRole). `acceptance`, the name of
-// Legion's own step of acceptance, which the architect works, is of the grammar, so each test but
-// IsBuiltin takes it: which names a deployment defines is its settings' to say.
 var roleNames = []struct {
 	role                                        Role
 	isRoleName, isRole, isBuiltin, isDeployment bool

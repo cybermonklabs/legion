@@ -29,15 +29,10 @@ const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 // end, the process's exit or a Stop's withdrawal. An error does not prove the delivery was never
 // taken.
 type InboxDelivery struct {
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	Message string `json:"message,omitempty"` // Dispatch id of a person's message
-	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
-	// delivery is more than its text: a person's own message and the pictures it embeds
-	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
-	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
-	// field is the line it always was and a bridge of any age delivers the text.
-	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	ID      string            `json:"id"`
+	Content string            `json:"content"`
+	Message string            `json:"message,omitempty"`
+	Blocks  []json.RawMessage `json:"blocks,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -46,12 +41,9 @@ type InboxAnswer struct {
 	Error     string    `json:"error,omitempty"`
 	Code      string    `json:"code,omitempty"`
 	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
+	Withdrawn *[]string `json:"withdrawn,omitempty"`
 }
 
-// inbox is the bridge's listener: a unix socket in a directory of its own, 0700, so only this user
-// reaches it, made under the system's temporary directory because a socket's path is bounded (108
-// bytes on Linux) and a claim's directory under a state directory need not fit.
 type inbox struct {
 	dir      string
 	path     string
@@ -59,8 +51,6 @@ type inbox struct {
 	wg       sync.WaitGroup
 }
 
-// inboxDirPrefix names the inbox's directory, which os.MkdirTemp makes under the process TMPDIR,
-// and inboxSocketName the socket the bridge binds in it.
 const (
 	inboxDirPrefix  = "legion-claude-"
 	inboxSocketName = "inbox.sock"
@@ -73,8 +63,6 @@ const (
 // inside the 107 bytes Linux holds.
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
-// listenInbox opens the inbox and serves it until close, handing each request to the loop; clock
-// is the bridge's (Config.Clock), which the flush of what a client is owed runs on.
 func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
 	dir, err := os.MkdirTemp("", inboxDirPrefix)
 	if err != nil {
@@ -109,25 +97,17 @@ func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger 
 }
 
 const (
-	// inboxPending bounds the deliveries one client has sent and the bridge has not yet answered;
-	// past it the inbox reads that client's next line once the oldest is answered.
-	inboxPending = 64
-	// inboxFlushTimeout bounds writing what a client is owed once the inbox closes: the answers
-	// the loop gave before closing it, each one short line a reading client takes at once.
+	inboxPending      = 64
 	inboxFlushTimeout = 100 * time.Millisecond
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// A released binary keeps inboxFlushTimeout. A test running stand-ins gives the flush its deadline
-// through programbound.
 var inboxFlushTimeoutBound = inboxFlushTimeout
 
 func init() {
 	programbound.Register(&inboxFlushTimeoutBound)
 }
 
-// owed is one response in the order the client wrote its inbox lines. A turns watch takes
-// over that connection after all earlier replies, if any.
 type owed struct {
 	id     string
 	answer <-chan InboxAnswer
@@ -136,7 +116,7 @@ type owed struct {
 
 type turnWatch struct {
 	id       string
-	updates  chan string // the bridge's turn id, or "" when no turn runs
+	updates  chan string
 	dropped  chan struct{}
 	peerGone chan struct{}
 }
@@ -149,9 +129,6 @@ func (d delivery) respond(err error) {
 	d.answer <- answer
 }
 
-// serveInbox reads a client's lines as they arrive and writes each response in input order.
-// On shutdown the loop has already answered every request it accepted; those answers may
-// flush within inboxFlushTimeout on clock even after the reader is unblocked.
 func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) {
 	served, readerDone := make(chan struct{}), make(chan struct{})
 	defer func() {
@@ -200,7 +177,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			var request event
 			var watch *turnWatch
 			var refusal string
-			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
 			case err != nil:
 				refusal = malformedDelivery
@@ -225,8 +201,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			if watch != nil {
 				next = owed{id: d.ID, watch: watch}
 			}
-			// Reserve the response slot before handing the loop the request; it can
-			// then settle the response even if it closes the inbox immediately.
 			select {
 			case pending <- next:
 			case <-served:
@@ -235,8 +209,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				return
 			}
 			if watch != nil {
-				// No more requests are read on a watch connection. A byte or EOF
-				// closes it, including a write already blocked on an unread update.
 				_, _ = reader.ReadByte()
 				close(watch.peerGone)
 				_ = conn.Close()
@@ -274,8 +246,6 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	}
 }
 
-// serveTurns writes only on the connection's handler. A slow reader is dropped when its
-// update queue fills; closing the socket releases both the writer and disconnect reader.
 func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(event) bool, stop <-chan struct{}) {
 	if !hand(event{watch: w}) {
 		return
@@ -313,8 +283,6 @@ func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(ev
 	}
 }
 
-// close stops accepting, waits for every client, which closing stop ends, and removes the socket's
-// directory.
 func (in *inbox) close() {
 	_ = in.listener.Close()
 	in.wg.Wait()

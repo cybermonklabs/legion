@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The size walk's cases. They build a volume of their own, as the trimmer's cases do
-// (volumetrim_test.go), because what the walk must get right is which directories it measures
-// and in which order, and that is a question about a tree.
-
-// walkTree builds a volume laid out as the pod's is and answers its root: the two children the
-// walk measures first, the rest of the volume after them, one immediate child that holds no
-// directory of its own and one child that is not a directory at all.
 func walkTree(t *testing.T, at time.Time) string {
 	t.Helper()
 	root := t.TempDir()
@@ -39,19 +32,12 @@ func walkTree(t *testing.T, at time.Time) string {
 		mkdirFixture(t, filepath.Join(root, dir))
 		writeAged(t, filepath.Join(root, dir, "one"), at)
 	}
-	// An auxiliary directory with a file has no child directory of its own, so the walk measures
-	// that child itself and no byte of the volume goes unaccounted.
 	mkdirFixture(t, filepath.Join(root, "archive"))
 	writeAged(t, filepath.Join(root, "archive", "issue.json"), at)
-	// A file directly under the volume root, which is a child that holds no directory either.
 	writeAged(t, filepath.Join(root, "lost+found.txt"), at)
 	return root
 }
 
-// walkOf is one walk of root on a clock and a budget the case holds. A measurement is given the
-// handle the walk holds on the directory that holds the target and the target's own name in it,
-// as the trimmer's own seam is (trimmer.measure), and the path a size carries is the walk's to
-// fill (sizeWalk.run).
 func walkOf(root string, clock *fakeClock, ticks *fakeTicks, measure func(context.Context, *dirHandle, string, time.Time) measured) sizeWalk {
 	return sizeWalk{root: root, now: clock.now, after: ticks.make, budget: volumeWalkBudget, measure: measure}
 }
@@ -67,11 +53,8 @@ func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
 	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
 
 	want := []string{
-		// scratch first, its children as they sort
 		"scratch/bun", "scratch/cache", "scratch/tmp",
-		// then go
 		"go/build", "go/mod",
-		// then the rest, in the order the root's own children sort
 		"archive", "lost+found.txt", "uv/cache", "uv/python", "workspaces/cybermonklabs",
 	}
 	var got []string
@@ -87,8 +70,6 @@ func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
 	if !result.At.Equal(clock.at) {
 		t.Errorf("the walk was made at %s, want the clock's %s", result.At, clock.at)
 	}
-	// Nothing on the volume is left unaccounted: every file of the tree is under exactly one of
-	// the directories the walk measured.
 	files := 0
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -237,8 +218,6 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	}
 
 	results := make(chan walkResult, 1)
-	// The walk runs under a context of its own, which the case's end cancels before it waits for
-	// the walk, so a case that fails at the offer or at the result wait leaves no walk behind.
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); results <- walkOf(root, clock, ticks, measure).run(ctx) }()
@@ -315,8 +294,6 @@ func TestARefusedReadUnderATargetIsNamedOnItsSizeAndIsNoEarlyEnd(t *testing.T) {
 	first, second := filepath.Join(auxiliary, "a-locked"), filepath.Join(auxiliary, "b-locked")
 	locked := filepath.Join(root, "workspaces", "locked")
 	sealed := filepath.Join(root, "sealed")
-	// The chain a role can make under any target: thirty levels of 100-byte names, which the
-	// walk descends by handle, and a refused directory at its foot.
 	deep := filepath.Join(root, "uv", "deep")
 	foot := deep
 	for level := range 30 {
@@ -367,7 +344,6 @@ func TestARefusedReadUnderATargetIsNamedOnItsSizeAndIsNoEarlyEnd(t *testing.T) {
 			t.Errorf("the walk marks %s, which it read whole, as read in part: %+v", size.Path, size)
 		}
 	}
-	// Everything after the refusals was still measured: the walk went on.
 	last := filepath.Join(root, "workspaces", "cybermonklabs")
 	if !slices.ContainsFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool { return size.Path == last }) {
 		t.Errorf("the walk stopped at the refusal: it never measured %s", last)
@@ -452,9 +428,6 @@ func TestTheWalksBudgetCutsTheListingOfItsTargets(t *testing.T) {
 	measurements := 0
 	walk := sizeWalk{root: root, now: clock.now, budget: volumeWalkBudget,
 		after: func(time.Duration) (<-chan time.Time, func()) {
-			// One child more, made as the walk arms its budget: a walk that lists its targets
-			// after arming the budget lists this child too, and one that armed it after its
-			// listing does not.
 			mkdirFixture(t, filepath.Join(root, fmt.Sprintf("child-%04d", children), "inner"))
 			spent := make(chan time.Time)
 			close(spent)
@@ -615,10 +588,6 @@ func TestTheWalkListsEveryBatchOfAChildItIsNotCutIn(t *testing.T) {
 	}
 }
 
-// liveFor is a context whose Err answers nil to its first asks and context.Canceled to every ask
-// after them: the walk's budget running out at a point of the listing a case chooses, since the
-// listing asks Err between the batches of the root's own names, before each child of the root
-// and between the batches of one child's names (sizeWalk.targets, readBatched).
 type liveFor struct {
 	context.Context
 	asks, asked int
@@ -672,17 +641,10 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 	t.Parallel()
 	clock := &fakeClock{at: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
 	root := walkTree(t, clock.at.Add(-2*time.Hour))
-	// The absolute link the relative one crosses, left in the volume root as a role can leave
-	// one: the root's own listing reads it as the link it is and opens it never, so it is the
-	// relative link's crossing of it that has to be refused.
 	bait := t.TempDir()
 	if err := os.Symlink(bait, filepath.Join(root, "zz")); err != nil {
 		t.Fatal(err)
 	}
-	// The tree under the name the relative link crosses into, whose directories carry the names
-	// the walk has just listed under scratch, so that every target the walk is holding resolves
-	// into it the moment the link is in place. A role names both trees, so matching them costs
-	// it nothing.
 	const baitFileBytes = 64 * 1024
 	baitBytes := int64(0)
 	for _, name := range []string{"bun", "cache", "tmp"} {
@@ -697,9 +659,6 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 		t.Fatal("the bait tree holds no bytes at all, so a walk that read it whole would look like one that read none of it")
 	}
 
-	// The swap is made at the first measurement: the walk has read the root and
-	// the root's scratch by then and holds the names it will measure, and nothing it does
-	// afterwards may resolve one of them through the link.
 	swapped := filepath.Join(root, volumeScratchDir)
 	swaps := 0
 	measure := func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
@@ -720,8 +679,6 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 	if swaps != 1 {
 		t.Fatalf("the swap was made %d times, want the one the walk's first measurement makes: the case staged nothing", swaps)
 	}
-	// Every target of the swapped child is accounted for, and no byte and no name of the tree
-	// the two links lead to is in the report.
 	accounted, inside := 0, swapped+string(filepath.Separator)
 	var measured int64
 	for _, size := range result.Sizes {
@@ -783,7 +740,6 @@ func TestNoSecondWalkIsMadeInsideTheHour(t *testing.T) {
 		t.Errorf("the second answer is %+v at %s, want the first walk's %+v at %s", second.Sizes, second.At, first.Sizes, first.At)
 	}
 
-	// A report made between walks carries those same numbers with the time they were read.
 	report := tr.report(context.Background(), sweepOutcome{reason: "a sweep that ran between walks"})
 	if !report.SizesAt.Equal(first.At) {
 		t.Errorf("the report carries sizes read at %s, want the %s of the last walk", report.SizesAt, first.At)
@@ -857,7 +813,6 @@ func TestTheTrimmersWalkIsGivenABudgetOfAMinute(t *testing.T) {
 	}
 }
 
-// walkLines is every line the trimmer wrote of a size walk.
 func walkLines(f *trimFixture) []string {
 	var lines []string
 	for _, line := range f.linesWritten() {
@@ -868,8 +823,6 @@ func walkLines(f *trimFixture) []string {
 	return lines
 }
 
-// lockedUnder makes a directory of the case's tree mode 0000, with one file in it, and gives it
-// back its mode when the case ends, so the tree can be removed.
 func lockedUnder(t *testing.T, dir string, at time.Time) {
 	t.Helper()
 	mkdirFixture(t, dir)
@@ -1055,9 +1008,6 @@ func TestTheWalksFirstTwoChildrenAreTheOnesTheReclaimableRootsLieUnder(t *testin
 	}
 }
 
-// sizedFile makes a file of size bytes at path, sparse, aged at, with every directory above it:
-// the walk counts a file's apparent size (countFile), so a case can stand megabytes on the
-// volume without writing them.
 func sizedFile(t *testing.T, path string, size int64, at time.Time) {
 	t.Helper()
 	mkdirFixture(t, filepath.Dir(path))
@@ -1167,8 +1117,6 @@ func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 	}
 }
 
-// askedContext is a context that calls asked whenever its Done is asked for, which the size walk
-// does before each entry it reads (measureUnder): a case's one hook inside a walk.
 type askedContext struct {
 	context.Context
 	asked func()

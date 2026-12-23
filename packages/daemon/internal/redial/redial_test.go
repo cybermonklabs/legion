@@ -11,7 +11,6 @@ import (
 
 var start = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)
 
-// step is one failure a case counts: when, with what, and the line and count Failed must answer.
 type step struct {
 	at       time.Duration
 	err      error
@@ -19,7 +18,6 @@ type step struct {
 	failures int
 }
 
-// run counts each step's failure on l and fails t on the first answer that is not the step's.
 func run(t *testing.T, l *Log, steps []step) {
 	t.Helper()
 	for _, s := range steps {

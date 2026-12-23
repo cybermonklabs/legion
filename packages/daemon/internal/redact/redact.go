@@ -103,8 +103,6 @@ func HostShown(host, port string, err error) string {
 	return text
 }
 
-// portShown is text with each ":"+port that no further digit follows written as
-// ":"+URLWithCredentials, so a port of `1` leaves `:12345` as it is.
 func portShown(text, port string) string {
 	var out strings.Builder
 	needle := ":" + port
@@ -154,7 +152,6 @@ func RequestError(server, route string, err error) error {
 	return &requestError{URL(route) + ": " + HostShown(host, port, shown), err}
 }
 
-// requestError is RequestError's error: its text, and the error it stands for.
 type requestError struct {
 	text string
 	err  error
@@ -236,8 +233,6 @@ func URLCredentials(text string) string {
 		return text
 	}
 	var out strings.Builder
-	// text[:kept] is written to out or replaced. Every replacement starts after a "://", so kept
-	// is 0 until the first one.
 	kept := 0
 	replace := func(from, to int, with string) {
 		if kept == 0 {
@@ -248,30 +243,7 @@ func URLCredentials(text string) string {
 		kept = to
 	}
 	remove := func(from, to int) { replace(from, to, "") }
-	// A URL's query is removed once the search for the next "://" passes its start: a URL in the
-	// path before it has the same query, and a userinfo of that URL comes first in the text.
 	query, fragment := -1, -1
-	// The searches that read on to a URL's end are kept, so that a run of text holding many "://"
-	// is read once rather than once for each of them: end is the first endsURL rune at or after
-	// the position it was last looked for from, and slash, question and hash are the next "/",
-	// "?" and "#" (nextByte). Each is looked for again only when it is behind the position now
-	// asked about: one found from a position p is the answer for any later position it is not
-	// behind, since none lies between p and it. So a kept answer is right only while no position
-	// asked is before one asked earlier, and none is: in one URL at ≤ host; host is at or before
-	// the "/" of the next "://", so before the next URL's at; and a removed query moves at to
-	// fragment, after the query's "?", at or before which lie the at and the host of the URL whose
-	// query it is and of each URL after it, whose "://" comes before the "?". The runes decoded
-	// from at and from an earlier position agree from at on, since the ":" of the "://" before at
-	// starts a rune either way. The search for the next "://" reads a stretch twice at most: once,
-	// and again from fragment after a removed query. lastAt is the last "@" before end, found when
-	// end is: every URL that ends at end starts at or after the at it was found from, so a URL has
-	// an "@" past its host exactly when lastAt is at or after that host, and the stretches it is
-	// looked for in lie apart from one another. prevAt is the last "@" before lastAt, found with it
-	// from the same at, so a URL has one "@" past its host, the one at lastAt, exactly when lastAt
-	// is at or after that host and prevAt is before it; its search reads the stretch before
-	// lastAt, which the search for lastAt did not. pinned is whether what follows lastAt up to end
-	// is a version's pin (versionPin), read once with lastAt rather than once for each Dispatch
-	// reference that ends at end, so that a stretch is read at most twice.
 	end, lastAt, prevAt, pinned := -1, -1, -1, false
 	slash, question, hash := nextByte{c: '/', at: -1}, nextByte{c: '?', at: -1}, nextByte{c: '#', at: -1}
 	for at := 0; ; {
@@ -286,8 +258,6 @@ func URLCredentials(text string) string {
 		}
 		sep := at + i
 		at = sep + len("://")
-		// schemeEndsAt reads back from sep over scheme characters alone, so no further than the
-		// ":" of the "://" before: its reads of the whole text add up to the text's length.
 		if !schemeEndsAt(text, sep) {
 			continue
 		}
@@ -303,12 +273,6 @@ func URLCredentials(text string) string {
 			}
 		}
 		host := min(slash.from(text, at), question.from(text, at), hash.from(text, at), end)
-		// An "@" past the host writes the whole URL as the mark, and the search goes on from the
-		// URL's end, so every "://" in [host, end) is this URL's own. A query pending from a URL
-		// before this one lies in it only when that URL is a local file URL, which an "@" in its
-		// path leaves whole, or a Dispatch reference, which the "@" of its pin leaves whole
-		// (dispatchPin), and which ends where this one does: the mark covers that query, so it is
-		// no longer pending.
 		if lastAt >= host && !localFilePath(text, sep, at, host, min(question.from(text, host), hash.from(text, host), end), lastAt) &&
 			!dispatchPin(text, sep, host, min(question.from(text, host), end), min(hash.from(text, host), end), end, prevAt, lastAt, pinned) {
 			replace(at, end, URLWithCredentials)
@@ -316,12 +280,9 @@ func URLCredentials(text string) string {
 			query = -1
 			continue
 		}
-		// [at, host) ends at or before the "/" of the next "://", so the userinfo's searches read
-		// spans apart from one another, the whole text once at most.
 		if strings.IndexByte(text[at:host], '@') >= 0 {
 			replace(at, host, URLWithCredentials)
 		}
-		// A `file:` URL keeps its query; a URL in it is a URL of its own, as one in its path is.
 		if fileSchemeEndsAt(text, sep) {
 			continue
 		}
@@ -337,10 +298,6 @@ func URLCredentials(text string) string {
 	return out.String()
 }
 
-// localFilePath reports whether the URL whose "://" is at sep, whose authority is text[at:host],
-// whose path ends at pathEnd (its first "?" or "#", or its end) and whose last "@" is at lastAt,
-// is a file URL of this machine whose every "@" past its host is in its path: its scheme is "file"
-// in any case, its authority is empty or `localhost`, and no "@" stands in its query or fragment.
 func localFilePath(text string, sep, at, host, pathEnd, lastAt int) bool {
 	if !fileSchemeEndsAt(text, sep) {
 		return false
@@ -351,15 +308,6 @@ func localFilePath(text string, sep, at, host, pathEnd, lastAt int) bool {
 	return lastAt < pathEnd
 }
 
-// dispatchPin reports whether the URL whose "://" is at sep, whose authority ends at host, whose
-// query starts at query and fragment at fragment (each end where it has none) and which ends at
-// end, is a Dispatch reference whose one "@" past its host, at lastAt (prevAt is the "@" before
-// it), pins a version: its scheme is `dispatch`, in lower case as Dispatch reads one; prevAt is
-// before host; the "@" stands in the path (a document's version) or the fragment (a block's), and
-// never in the query, which no reference carries; and what follows it is a pin, which pinned
-// reports (versionPin of text[lastAt+1:end]).
-// Dispatch writes every other "@" of a reference encoded (EncodeBlockID in
-// packages/envoy/internal/dispatch/text), and reads a raw one as a pin and nothing else.
 func dispatchPin(text string, sep, host, query, fragment, end, prevAt, lastAt int, pinned bool) bool {
 	if !dispatchSchemeEndsAt(text, sep) || prevAt >= host {
 		return false
@@ -370,18 +318,10 @@ func dispatchPin(text string, sep, host, query, fragment, end, prevAt, lastAt in
 	return pinned
 }
 
-// dispatchSchemeEndsAt reports whether the scheme that ends at sep, the index of a "://" in text,
-// is `dispatch`, in lower case: Dispatch reads `dispatch://` and no other case of it.
 func dispatchSchemeEndsAt(text string, sep int) bool {
 	return namedSchemeEndsAt(text, sep, "dispatch", false)
 }
 
-// versionPin reports whether tail, what follows a Dispatch reference's "@" up to the end of the
-// URL, is a pin of a version as Dispatch reads one, "v" and a number from 1 with no leading zero
-// (versionPattern in packages/envoy/internal/dispatch/text), followed by nothing but the
-// punctuation Dispatch drops from the end of a reference written in prose (trimReference): ".",
-// ",", ";", ":", "!", "?", "*", "_", "~" and ")". So a reference a sentence quotes keeps its pin
-// with the comma after it, as a refusal of a plan writes one.
 func versionPin(tail string) bool {
 	if len(tail) < 2 || tail[0] != 'v' || tail[1] < '1' || tail[1] > '9' {
 		return false
@@ -398,15 +338,11 @@ func versionPin(tail string) bool {
 	return true
 }
 
-// nextByte is the index of the next c in a text at or after the position it was last looked for
-// from, or the text's length when there is none.
 type nextByte struct {
 	c  byte
 	at int
 }
 
-// from is the index of the next c in text at or after i, looked for again only when the one kept
-// is behind i. It is right only when i is no smaller than every position asked before it.
 func (n *nextByte) from(text string, i int) int {
 	if n.at < i {
 		n.at = i + orLen(strings.IndexByte(text[i:], n.c), len(text)-i)
@@ -414,8 +350,6 @@ func (n *nextByte) from(text string, i int) int {
 	return n.at
 }
 
-// schemeEndsAt reports whether a scheme ends at sep, the index of a "://" in text: the run of
-// letters, digits, "+", "-" and "." before it holds a letter, where a scheme can start.
 func schemeEndsAt(text string, sep int) bool {
 	letter := false
 	for i := sep - 1; i >= 0; i-- {
@@ -430,14 +364,10 @@ func schemeEndsAt(text string, sep int) bool {
 	return letter
 }
 
-// fileSchemeEndsAt reports whether the scheme that ends at sep, the index of a "://" in text, is
-// "file", in any case.
 func fileSchemeEndsAt(text string, sep int) bool {
 	return namedSchemeEndsAt(text, sep, "file", true)
 }
 
-// namedSchemeEndsAt reports whether the scheme that ends at sep, the index of a "://" in text, is
-// scheme: in any case when fold holds, else as written.
 func namedSchemeEndsAt(text string, sep int, scheme string, fold bool) bool {
 	start := sep - len(scheme)
 	if start < 0 || start > 0 && schemeByte(text[start-1]) {
@@ -449,14 +379,10 @@ func namedSchemeEndsAt(text string, sep int, scheme string, fold bool) bool {
 	return text[start:sep] == scheme
 }
 
-// schemeByte reports whether c can stand in a scheme: a letter, a digit, "+", "-" or ".".
 func schemeByte(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'
 }
 
-// endsURL reports whether r ends a URL: a white-space character, `"`, `'`, "`", "<" or ">". A rune
-// below utf8.RuneSelf is the byte EndsURLByte reads: of those runes, unicode.IsSpace holds for the
-// ASCII white space EndsURLByte names and for no other.
 func endsURL(r rune) bool {
 	if r < utf8.RuneSelf {
 		return EndsURLByte(byte(r))
@@ -475,7 +401,6 @@ func EndsURLByte(c byte) bool {
 	return false
 }
 
-// orLen is i, or n when i is -1 (not found).
 func orLen(i, n int) int {
 	if i < 0 {
 		return n
@@ -499,8 +424,6 @@ func HandlerOptions(opts *slog.HandlerOptions) *slog.HandlerOptions {
 	o.ReplaceAttr = func(groups []string, a slog.Attr) slog.Attr {
 		if own != nil {
 			a = own(groups, a)
-			// The caller's function may return an unresolved value, which the handler resolves
-			// after this function: the rule reads the value the handler writes.
 			a.Value = a.Value.Resolve()
 		}
 		switch a.Value.Kind() {
@@ -516,10 +439,6 @@ func HandlerOptions(opts *slog.HandlerOptions) *slog.HandlerOptions {
 	return &o
 }
 
-// textOf is the text of an error or a fmt.Stringer. A method that panics (a nil pointer's,
-// mostly) gives none, and the value is left to the handler, which writes such a value under its
-// own recovery, as it does with no ReplaceAttr: ReplaceAttr runs outside that recovery, and a
-// panic there would end the caller's log call.
 func textOf(v any) (text string, ok bool) {
 	defer func() {
 		if recover() != nil {

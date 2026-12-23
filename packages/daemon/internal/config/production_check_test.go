@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// productionCheckFile is minimalFile with value as DEMO's `production_check`, and minimalFile
-// itself for the empty value, which is the project that names the key at all.
 func productionCheckFile(value string) string {
 	if value == "" {
 		return minimalFile

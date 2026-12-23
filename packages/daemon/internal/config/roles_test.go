@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// rolesFile writes body after minimalFile as a legion.yaml and answers its path: a role's
-// prompt_file resolves against that directory, and the loader reads no file it names.
 func rolesFile(t *testing.T, body string) string {
 	t.Helper()
 	return writeConfigFile(t, minimalFile+body)
@@ -101,8 +99,6 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		})
 	}
 
-	// The two words above written as one are a run of 17 letters, which holds no digit: the role
-	// grammar refuses it for its run of 16 alone. It is joined at run time, so no line here holds it.
 	letterRun := "security" + "reviewers"
 	refusals := []struct{ name, body, want string }{
 		{"not a mapping", "roles: [checker]\n",
@@ -164,8 +160,6 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		})
 	}
 
-	// The loader reads no role's prompt file, as it reads no hook's: boot does (ReadRolePrompt), so
-	// a role whose file is missing loads, with the path resolved beside the file.
 	t.Run("a prompt_file no one wrote", func(t *testing.T) {
 		path := rolesFile(t, "roles: {checker: {type: testing, prompt_file: missing.md}}\n")
 		cfg, err := Load(path, noEnv)

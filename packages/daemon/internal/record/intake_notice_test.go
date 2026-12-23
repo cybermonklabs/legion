@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// registerIntakeController records project's controller as the daemon does when
-// `legion controller start` mints a capability and its session registers with it, under the
-// project token (ControllerSession reads that row).
 func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -33,13 +30,10 @@ func registerIntakeController(t *testing.T, st *store.Store, project string) {
 	}
 }
 
-// intakeConsumers are a project's three durable consumers, named as intake names them.
 func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
 }
 
-// failingMessage is a decoded message of project's Dispatch consumer at stream sequence seq, with
-// a header, as the intake hands it to the record.
 func failingMessage(project string, seq uint64) IntakeMessage {
 	return IntakeMessage{
 		Project:     project,
@@ -54,10 +48,6 @@ func failingMessage(project string, seq uint64) IntakeMessage {
 	}
 }
 
-// giveUpAt fails message once at now and gives it up at the bound in the same transaction, as the
-// intake does at the delivery that reaches the count and the hour: NoteFailure, then
-// GiveUpIntakeMessage. It answers the record as the table holds it after, read whole, and fails
-// the test unless the give-up answered that record without the message's bytes.
 func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Time) IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -80,14 +70,11 @@ func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Tim
 	return whole
 }
 
-// intakeNotice is one intake-gave-up controller notice row and its payload.
 type intakeNotice struct {
 	row    OutboxRow
 	notice ControllerNotice
 }
 
-// intakeNotices is every intake-gave-up controller notice row of the outbox, oldest first, each
-// decoded by the outbox's own strict decode, so a row that would fail at its publish fails here.
 func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	t.Helper()
 	ctx := context.Background()
@@ -111,7 +98,6 @@ func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	return notices
 }
 
-// noticeGiveUps is n give-ups as a notice names them, with ids 1 to n.
 func noticeGiveUps(n int) []NoticeGiveUp {
 	giveUps := make([]NoticeGiveUp, n)
 	for i := range giveUps {
@@ -120,7 +106,6 @@ func noticeGiveUps(n int) []NoticeGiveUp {
 	return giveUps
 }
 
-// noticeIDOf is the notice id the record of give-up id keeps, 0 for none.
 func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
 	t.Helper()
 	var notice int64
@@ -130,13 +115,10 @@ func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
 	return notice
 }
 
-// named is the name a notice gives the give-up of failure: its subject as the store keeps text.
 func named(failure IntakeFailure) NoticeGiveUp {
 	return NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
 }
 
-// leaseNotice leases the notice row id as the outbox's lane does when it comes due at now, and
-// answers the lease's token.
 func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string {
 	t.Helper()
 	ctx := context.Background()
@@ -337,7 +319,6 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 	}
 	leaseNotice(t, st, given[0].NoticeID, now.Add(giveUpNoticeDelay))
 
-	// Two give-ups at once: the first's transaction holds the lock while the second's waits on it.
 	later := now.Add(2 * giveUpNoticeDelay)
 	first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	must(t, err)

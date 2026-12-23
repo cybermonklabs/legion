@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// testLeakCheckTag is the pin a fake launcher's hello names when a test gives it one.
 const testLeakCheckTag = "leak-check-v3"
 
-// fakeLeakCheck stands in for the daemon's reader of the shared public leak check
-// (leakguard.Source): it answers body at any tag, sliced as the reader slices it, or refuses every
-// read with err, and records the tag of each read.
 type fakeLeakCheck struct {
 	body     []byte
 	manifest string
@@ -58,14 +54,11 @@ func (f *fakeLeakCheck) reads() []string {
 	return slices.Clone(f.tags)
 }
 
-// servedLeakCheck is a reader whose packed check is more than one
-// shimwire.LauncherSlicePayloadBytes, so the push is a sequence of slices and not one frame.
 func servedLeakCheck() *fakeLeakCheck {
 	return &fakeLeakCheck{body: bytes.Repeat([]byte("leak-check\x00"), shimwire.LauncherSlicePayloadBytes/11+4096),
 		manifest: testLeakCheck.ManifestSHA256}
 }
 
-// countOf is how many of frames are of the frame type of want.
 func countOf(frames []shimwire.Frame, want string) int {
 	n := 0
 	for _, frame := range frames {
@@ -76,7 +69,6 @@ func countOf(frames []shimwire.Frame, want string) int {
 	return n
 }
 
-// frameTypes names what a launcher was sent, for a failure an operator reads.
 func frameTypes(frames []shimwire.Frame) []string {
 	types := make([]string, 0, len(frames))
 	for _, frame := range frames {
@@ -264,7 +256,6 @@ func TestARoleStartedInAKeptPodIsToldTheCheckerItsPodWasBuiltUnder(t *testing.T)
 	}
 }
 
-// leakCheckTold is what start tells its role of the leak check: the two variables of it it sets.
 func leakCheckTold(start shimwire.LauncherStart) map[string]string {
 	told := map[string]string{}
 	for name, value := range startEnv(start) {
@@ -290,12 +281,9 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
 	movedReason := "leak check manifest " + testLeakCheck.ManifestSHA256 + ", now " + moved.ManifestSHA256
 	for _, tc := range []struct {
-		name string
-		// edit changes the Sandbox's own annotations after the push and before the reconnect; nil
-		// keeps the record as the push wrote it.
-		edit func(annotations map[string]string)
-		told map[string]string
-		// drifts is whether the daemon restarted under the moved digest reads the record as drift.
+		name   string
+		edit   func(annotations map[string]string)
+		told   map[string]string
 		drifts bool
 	}{
 		{name: "the record the push wrote", drifts: true,
@@ -319,7 +307,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				t.Fatalf("the daemon running no setting pushed %d slices of a check", pushed)
 			}
 
-			// The setting is turned on, and a launch that keeps the pod pushes the setting's check.
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), testLeakCheck })
 			kept := resumeTester(t, g, r2, loc)
 			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
@@ -358,9 +345,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				}
 			}
 
-			// The launcher reconnects, holding the install this daemon pushed. connectRunning has
-			// the runtime accept that hello before it returns, so the session state reads once it is
-			// ready is the reconnected launcher's.
 			g.leakCheckInstalled = true
 			g.connectRunning(workerToken, kept.Sandbox.Generation)
 			g.eventually("the tester's reconnected launcher to report its running generation", func() bool {
@@ -384,7 +368,6 @@ func TestADigestPushedIntoAPodThatRecordsNoneIsToldToItsLaterRoles(t *testing.T)
 				t.Fatalf("the role started after the reconnect was told %v of the leak check, want %v", told, tc.told)
 			}
 
-			// A daemon restarted under another digest reads the record as the digest the pod holds.
 			r3 := restartedOver(t, g, later, func(o *Options) { o.LeakCheck, o.LeakCheckSetting = servedLeakCheck(), moved })
 			if drifted := slices.Contains(driftOf(t, g, r3, later), movedReason); drifted != tc.drifts {
 				t.Fatalf("PodDrift under the moved digest names %q: %t, want %t", movedReason, drifted, tc.drifts)
@@ -584,9 +567,7 @@ func TestALeakCheckHopThatRunsPastItsBoundRefusesTheStart(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		launcher rigOption
-		// check is what else holds after the refusal, of what the launcher read and whether the
-		// daemon still holds its connection.
-		check func(t *testing.T, g *rig, token claim.Token)
+		check    func(t *testing.T, g *rig, token claim.Token)
 	}{
 		"a launcher that answers nothing": {withSilentLeakCheck(), func(t *testing.T, g *rig, token claim.Token) {
 			frames := g.sent(token)

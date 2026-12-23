@@ -29,7 +29,6 @@ const (
 	Approvals = "approvals"
 )
 
-// order is every signal a limit can name, in the order Names gives them.
 var order = []string{Idle, Queue, Provider, Kills, Approvals}
 
 // Names is every signal a limit can name, in the order the spec lists them: the idle share, the
@@ -69,7 +68,6 @@ type Coverage struct {
 	Edges []time.Time
 }
 
-// held says whether the record holds the signal at at.
 func (c Coverage) held(at time.Time) bool { return c.Held == nil || c.Held(at) }
 
 // FirstChange is the first of moments after at at which binds answers otherwise than at at, and
@@ -85,12 +83,10 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 	return time.Time{}, false
 }
 
-// upTo is how many of the moments ts, in order, are at or before at.
 func upTo(ts []time.Time, at time.Time) int {
 	return sort.Search(len(ts), func(i int) bool { return ts[i].After(at) })
 }
 
-// earlier is the earlier of a and b.
 func earlier(a, b time.Time) time.Time {
 	if b.Before(a) {
 		return b

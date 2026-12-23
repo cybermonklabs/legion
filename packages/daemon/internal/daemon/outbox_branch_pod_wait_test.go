@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// earlierImagePodRuntime is the fake runtime whose issue pod, pod-1, a daemon below the
-// task-branch-adoption entry (api.DaemonAPITaskBranchAdoption) made, so its shim adopts no task's
-// branch (PodLacksTaskBranch). It has every role and every slot.
 type earlierImagePodRuntime struct {
 	*fake.Runtime
 }

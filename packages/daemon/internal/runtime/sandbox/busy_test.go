@@ -27,11 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// etcdThrottle is the message etcd's throttle reaches a Kubernetes client with.
 const etcdThrottle = "rpc error: code = ResourceExhausted desc = etcdserver: throttle: too many requests"
 
-// etcdThrottled is the answer etcd's throttle reaches a Kubernetes client as: a 500 naming no
-// reason, carrying etcdThrottle.
 func etcdThrottled() error {
 	return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: etcdThrottle}}
 }
@@ -121,7 +118,7 @@ func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const bootTimeout = 400 * time.Millisecond
 	for name, tc := range map[string]struct {
-		deadline time.Duration // Zero leaves the request's context without a deadline.
+		deadline time.Duration
 		least    time.Duration
 	}{
 		"a deadline on its context":  {deadline: 50 * time.Millisecond},
@@ -129,8 +126,6 @@ func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = bootTimeout }))
-			// Only the request runs in the bubble: its context deadline, backoff timers
-			// and elapsed-time checks all use the same virtual clock.
 			synctest.Test(t, func(t *testing.T) {
 				ctx := launching(context.Background())
 				start := time.Now()
@@ -187,7 +182,6 @@ func TestABurstOfRelaunchesThroughAThrottlingAPIServerConvergesUncharged(t *test
 	}
 }
 
-// burstOfRelaunches is the burst, the informers' lists and watches refused with feedRefusal.
 func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	const issues = 8
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
@@ -326,11 +320,6 @@ func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing
 	}
 }
 
-// relabelSandbox is a Sandbox an issue's old tree left, Suspended and labelled with that tree, which
-// a launch of the issue in testTree relabels (ensureSandbox); answer answers each relabel patch sent,
-// counted from 1. It already carries the controller's Suspended condition, so the controller
-// stand-in writes no status that moves its resourceVersion during the relabel (reportSuspended),
-// and still makes its pod once the launch sets it Running.
 func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (bool, k8sruntime.Object, error)) (*rig, *atomic.Int32) {
 	t.Helper()
 	name := SandboxName(workerToken)
@@ -351,7 +340,6 @@ func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (
 	return g, &sent
 }
 
-// fenceRefused is the API server's answer to a JSON patch whose test operation failed.
 func fenceRefused(name string) error {
 	return apierrors.NewInvalid(sandboxGVR.GroupVersion().WithKind("Sandbox").GroupKind(), name, nil)
 }

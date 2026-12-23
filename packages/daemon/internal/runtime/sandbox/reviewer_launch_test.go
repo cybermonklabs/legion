@@ -310,8 +310,6 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 	}
 }
 
-// planRolesOf is the reading of the plan in force of testTree that defines roles, and of no other
-// issue's (plan.Deployment.CommitsOf's read, internal/daemon's planRoleReader).
 func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
 	return func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
 		for _, defined := range roles {
@@ -323,7 +321,6 @@ func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 	}
 }
 
-// plannedApps is planRolesOf as the reader of a role's App reads the plan (appauth.RoleApps.Plan).
 func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (appauth.Planned, error) {
 	read := planRolesOf(roles...)
 	return func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
@@ -443,7 +440,6 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
 	}
-	// The reasons the rule gives the critic and the prober in this pod, which the drift must not give.
 	_, proberGap, proberLacks := r.PodLacksReviewCommits(testTree, "prober")
 	if !proberLacks || proberGap.Text == "" {
 		t.Fatalf("the targeted read for the prober = %+v, %t, want the rule's reason, so the drift's check can fail", proberGap, proberLacks)
@@ -524,7 +520,6 @@ func TestALaunchWhoseSpecCarriesNoCommitAnswerIsRefused(t *testing.T) {
 	unanswered := tester
 	unanswered.PhaseCommits = runtime.PhaseCommits{}
 	g.clearActions()
-	// Bounded, so a runtime that takes the spec fails here rather than waits out its launch.
 	bounded, cancel := context.WithTimeout(g.ctx, 5*time.Second)
 	_, err := g.r.Spawn(bounded, unanswered)
 	cancel()

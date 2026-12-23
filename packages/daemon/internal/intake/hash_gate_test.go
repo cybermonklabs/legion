@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// hashGateEvent is the whole Dispatch event one event file of packages/contracts/fixtures/hash-gate,
-// the wire contract of Dispatch's hash gate (R1 of dispatch://INFRA-6065), stands for. The file
-// holds the event's type and payload alone; the event wraps them in the envelope the issue's event
-// log serves and the Envoy envelope carries (id, issue_key, artifact_id, project, seq, type, actor,
-// notify, created_at, payload), on ACME-7 at sequence seq and time at, made by actor.
 func hashGateEvent(t *testing.T, name string, seq int64, at string, actor dispatch.Actor) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -47,10 +42,7 @@ func hashGateEvent(t *testing.T, name string, seq int64, at string, actor dispat
 func TestHashGateDecodesDigestEvents(t *testing.T) {
 	t.Parallel()
 	const (
-		artifact = "00000000-0000-4000-8000-000000000001"
-		// recordDigest is artifact-digest.json's content_sha256, the digest of version 2's record,
-		// and its approved_sha256, the approved version's, which matches it; markdownDigest is the
-		// content_sha256 of both artifact.version files, the digest of version 2's text.
+		artifact       = "00000000-0000-4000-8000-000000000001"
 		recordDigest   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		markdownDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		subjectPrefix  = "notifications.dispatch.issue.ACME.ACME-7."
@@ -132,8 +124,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 	t.Run("a digest Dispatch could not have sent is refused", func(t *testing.T) {
 		for _, refused := range []struct {
 			name, want string
-			// set is written on the digest's payload, a nil value leaving the key out (withPayloadFields).
-			set map[string]json.RawMessage
+			set        map[string]json.RawMessage
 		}{
 			{"no artifact_id", "artifact_id", map[string]json.RawMessage{"artifact_id": nil}},
 			{"version 0", "version", map[string]json.RawMessage{"version": json.RawMessage("0")}},
@@ -217,9 +208,6 @@ func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 		}
 	})
 
-	// shown is the part of a read the rows of the rule of who approved hold: the review the read
-	// shows and its verdict, the kind and the carry of the review Dispatch recorded, and whether the
-	// read refused an approval, whatever else the read records of the approval; described says it.
 	shown := func(read ApprovalRead) ApprovalRead {
 		return ApprovalRead{Kind: read.Kind, Version: read.Version, Mark: read.Mark, Actor: read.Actor, Reason: read.Reason,
 			DigestOwed: read.DigestOwed, CurrentSHA256: read.CurrentSHA256, Verdict: read.Verdict, VerdictMark: read.VerdictMark,
@@ -273,8 +261,6 @@ func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 					want.DigestOwed, want.CurrentSHA256 = new(false), digest
 					want.Verdict, want.VerdictMark = new(who.opens), record.EventMark{Seq: 7, At: readAt}
 				}
-				// The read names the kind and the carry Dispatch recorded, and says it refused an
-				// approval that is no person's.
 				want.ReviewKind, want.CarryKnown, want.Refused = who.kind, true, !who.opens
 				if who.carry {
 					want.CarriesVersion = new(1)

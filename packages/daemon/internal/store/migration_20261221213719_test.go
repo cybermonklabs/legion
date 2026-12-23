@@ -196,8 +196,6 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 				seedCloseRoundTripIssue(t, store, "LEGION-2", nil)
 			}
 			if m.version == unmergedHeadVersion {
-				// The old kind constraint does not admit unmerged_head. An ordinary defect must
-				// survive the added columns; the downgrade of a new reason has its own test.
 				if _, err := store.Pool().Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at)
 					values ('LEGION-1', 2, 'defect', 'Fix the stored check', '1111111111111111111111111111111111111111', now())`); err != nil {
 					t.Fatal(err)
@@ -259,8 +257,6 @@ func seedCloseRoundTripIssue(t *testing.T, store *Store, key string, wait any) {
 	}
 }
 
-// closeEntryTimeDiff compares the changed rows with just the two seeded issue entry times erased.
-// The composite row text doubles the quotes of its JSON field.
 func closeEntryTimeDiff(extra, missing []string) ([]string, []string) {
 	for _, rows := range [][]string{extra, missing} {
 		for i, row := range rows {

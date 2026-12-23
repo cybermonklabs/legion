@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldMarks counts the marks the engine takes of a retro-held notice (workflow's tellRetroHeld),
-// which every read of the release of a parent a Dispatch child holds before its retro takes: every
-// read and write is the real store's.
 type toldMarks struct {
 	record.Store
 	marks int

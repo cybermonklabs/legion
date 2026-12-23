@@ -23,8 +23,6 @@ func TestAChildInBacklogInAnotherTreeHoldsNothing(t *testing.T) {
 		{Key: parkedElsewhere, Project: "LEGION", Status: "backlog", Parent: parent},
 		{Key: unrecorded, Project: "LEGION", Status: "backlog", Parent: parent},
 	}}
-	// The parked child's own record is another tree's: a person moved it under this parent on
-	// Dispatch after that tree parked it, and workflow's leave recorded it at phase done there.
 	records := map[string]Issue{parkedElsewhere: {Key: parkedElsewhere, Tree: otherTree, Parent: &parentKey,
 		Project: "LEGION", Phase: phase.Done, Status: "backlog"}}
 

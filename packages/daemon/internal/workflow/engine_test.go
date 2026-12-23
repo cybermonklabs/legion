@@ -62,8 +62,6 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
-	// The registration opens the gate and releases the root; the waiting line starts its first
-	// phase, at the slot that phase needs.
 	startUnblockedChildren(t, pool, engine)
 
 	var gotPhase string
@@ -83,15 +81,6 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
 	}
 
-	// Every row the registration left, with no start passed over. In this package a phase worker's
-	// start carries its task (every phase start through StartOrOwe), as do the architect's
-	// (awaiting_reconcile.go) and the wake's (wake.go); a child's own architect's plain start carries
-	// none (gateOpened, reviveArchitect), and the task-less starts admission brings back beside a
-	// phase worker are written in internal/admit, never here. The registration binds the spec step
-	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
-	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
-	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
-	// own rows.
 	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
@@ -122,11 +111,6 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	if tree != "LEGION-208" || gotPhase != string(phase.Planning) {
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
-	// The first supervise row is the child's own architect's start, before its planner's
-	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
-	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
-	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
-	// workflow core, which decides it at the fact's settle.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	var branchIssue string
 	var generation int
@@ -289,10 +273,7 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	// The base requires no check, so the head's settlement gives no verdict, and an approval waits on none.
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
-	// The reviewer completed at the head the captured review approves, so a person's approval of it
-	// ends the round (reviewRound).
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
 	var mu sync.Mutex
 	var asked []string
@@ -313,7 +294,6 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
@@ -414,14 +394,11 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 			everyClaim[issue+"/"+string(role)]++
 		}
 	}
-	// The close suspends every claim once, the merger whose READY the merge ended among them: no
-	// transition suspends a worker of its own.
 	suspended := superviseRequests(t, pool, "suspend")
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
-	// Each issue wrote testing at its merge and done at its close.
 	assertOutboxCount(t, pool, "dispatch_status", 4)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "timer", "linger-current", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact current linger expiry: %v", err)
@@ -445,9 +422,6 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 }
 
-// superviseRequests counts the enqueued supervise requests of one operation by issue/role. A
-// phase worker's start is one row, which carries the worker's task (StartOrOwe); a child's own
-// architect's plain start (childArchitectStart) carries none.
 func superviseRequests(t *testing.T, pool *pgxpool.Pool, op string) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select issue, payload->>'role' from outbox
@@ -484,7 +458,6 @@ func sameCounts(got, want map[string]int) bool {
 	return true
 }
 
-// assertOutboxCount counts the rows of one kind.
 func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) {
 	t.Helper()
 	var got int
@@ -503,11 +476,10 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name    string
-		current phase.Phase
-		role    claim.Role
-		setup   func(t *testing.T, pool *pgxpool.Pool)
-		// fact is the fact of the row, as its route builds it over the record pool holds.
+		name       string
+		current    phase.Phase
+		role       claim.Role
+		setup      func(t *testing.T, pool *pgxpool.Pool)
 		fact       func(t *testing.T, pool *pgxpool.Pool) intake.Fact
 		wantPhase  phase.Phase
 		wantStatus string
@@ -537,8 +509,6 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		{
 			name: "approved review", current: phase.Reviewing, role: claim.RoleReviewer,
 			setup: func(t *testing.T, pool *pgxpool.Pool) {
-				// The reviewer has completed its round, so GitHub's approval on a green head is the
-				// review's second half and ends it.
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "claim", HandoffRecord: "review-1", HandoffVersion: 1})
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
@@ -546,7 +516,6 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
-			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
 			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
@@ -558,8 +527,6 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "sign-off", current: phase.Accepting,
-			// The root's architect signs off the run of accepting the seed opened (seedAt), which
-			// its route reads (rootsSignOff).
 			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
 				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
 			},
@@ -596,9 +563,6 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	}
 }
 
-// assertStartTasksNamePhase requires every worker start a fact enqueued to name the phase it starts:
-// the implementer runs implementing and retro under one role, and the task is all that tells a
-// resumed implementer which one it is in.
 func assertStartTasksNamePhase(t *testing.T, pool *pgxpool.Pool, want phase.Phase) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''")
@@ -747,10 +711,6 @@ func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutGate(t.Context(), tx, gate) })
 }
 
-// seedSlot grants the slot and opens the tree lifecycle of the issue holding it under the
-// workflow's authority, as promotion's own admission does in one transaction. The lifecycle, not
-// the slot row, is what says a tree runs (record.TreeLive), so a fixture that granted a slot and
-// nothing else would describe a tree the daemon reads as never opened.
 func seedSlot(t *testing.T, pool *pgxpool.Pool, slot record.Slot) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutSlot(t.Context(), tx, slot) })
@@ -762,11 +722,6 @@ func seedPhase(t *testing.T, pool *pgxpool.Pool, row record.PhaseRow) {
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPhase(t.Context(), tx, row) })
 }
 
-// seedPR records pr. A seeded settlement names the head it is of (CheckedHead), as the engine
-// records one. A pull request seeded with no merge state at all takes GitHub's clean, the state
-// of a head with nothing against it: the merge state is what an approval waits on (reviewRound),
-// so a test about that wait names the state it means, and every other test is left saying what it
-// is about.
 func seedPR(t *testing.T, pool *pgxpool.Pool, pr record.PullRequest) {
 	t.Helper()
 	if pr.MergeState == record.MergeStateUnread {
@@ -790,12 +745,8 @@ func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {
 	}
 }
 
-// testReviewApp is the review App's bot login the test engines configure: a review it submits
-// decides a round.
 const testReviewApp = "legion-reviewer[bot]"
 
-// testEngine is the engine the workflow tests drive, under the design gate policy given and
-// logging to log (the default logger when nil).
 func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: policy.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
@@ -803,14 +754,6 @@ func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
 	}, log, testCore)
 }
 
-// assertOutboxKinds is every row the transition left, by kind and in the order it wrote them. A
-// phase worker's start is one of them: one row, which carries the task (StartOrOwe). A step record
-// is left out: each start and end of a step writes one beside the move's own rows, and the tests
-// of the step sites (step_sites_test.go, step_sites_linger_test.go) read those rows exactly
-// (stepWrites). So is a core point: each obligation the workflow core opens queues its three
-// points (work, controller, outage) on the runner's own lane, which the point lane's tests read
-// exactly (corerun's TestRunnerKeepsObligations, daemon's obligation_sweep_test.go). Every row of
-// any other kind is still compared here.
 func assertOutboxKinds(t *testing.T, pool *pgxpool.Pool, want []string) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind from outbox where kind <> all($1) order by id`,
@@ -856,9 +799,6 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 	return js
 }
 
-// startConsume runs the consumers on js, applying through engine, with permission as the
-// consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
-// events (capturedDispatchEvent).
 func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{
@@ -891,10 +831,6 @@ func publishCaptured(t *testing.T, js jetstream.JetStream, subject, path string)
 	}
 }
 
-// capturedDispatchEvent is startConsume's reader of Dispatch's events
-// (intake.ConsumerSpec.ReadDispatchEvent): the event that the captured envelope of
-// ../intake/testdata/dispatch whose event_id names it (dispatch-<id>) carries, as Dispatch stores
-// it, where that event is key's, and false where none is.
 func capturedDispatchEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	files, err := filepath.Glob(filepath.Join("..", "intake", "testdata", "dispatch", "*.json"))
 	if err != nil {
@@ -933,15 +869,6 @@ func sameStrings(got, want []string) bool {
 	return true
 }
 
-// migratedPool is a pool on a database carrying every migration, cloned from the package's
-// template (testpg.ClonePool), on which each run starts a legacy-mode run: its row of run_retros
-// takes task_attestations false (record.RunRetro.TaskAttestations). This package's engine tests
-// drive phases by raw transitions and facts that bypass the completion route, the join executor
-// and the outbox's ancestry read, so the runs they walk are legacy-mode runs, which production
-// still runs for every run that started before this release: migration 20261206214137 writes
-// false on each row it finds, record.Postgres.MarkRunStarted writes false for a run whose retro
-// step starts with no row (the workflow's markRunStartedAtRetro) and keeps a row's mode, and
-// CarryRunRetro carries it. A test of task attestation takes attestationPool.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflow_test")
@@ -951,9 +878,6 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// attestationPool is migratedPool's clone with the production default left as the migration set
-// it: each run's start writes task_attestations true (record.Postgres.MarkRunStarted), so the run
-// selects task attestation. Its tests check that their run did (assertAttestationRun).
 func attestationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_workflow_test")
@@ -1036,8 +960,6 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the spec changed"}
 			if role == claim.RoleArchitect {
-				// An architect's request names the claim, the generation and the run of accepting
-				// its route read, which the workflow judges again (rootsMoveBack).
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the spec changed")
 			}
 			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "backward", move, engine, admissionStub{})

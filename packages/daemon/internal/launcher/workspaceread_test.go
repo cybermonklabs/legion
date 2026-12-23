@@ -26,19 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// workspaceReadEnv carries TestWorkspaceReadHelper's plan, and marks the helper child TestMain runs
-// with no guard of its own (helperChildVariables, main_test.go).
 const workspaceReadEnv = "LEGION_LAUNCHER_WORKSPACE_READ"
 
 func init() {
 	helperChildVariables = append(helperChildVariables, workspaceReadEnv)
 }
 
-// workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
-// cover, whether the launcher told it the pod runs in a microVM (MicroVMFlag), the workspace, the
-// budget, the scope the read is made in and the merged heads it leaves out, and the root the
-// image's own paths are taken from and the virtual-mode pod's paths (virtualRoot,
-// virtualStateDir), which the child must be told since it is a process of its own.
 type workspaceReadHelperPlan struct {
 	Cover           RoleCover `json:"cover"`
 	MicroVM         bool      `json:"microVM,omitempty"`
@@ -52,11 +45,6 @@ type workspaceReadHelperPlan struct {
 	VirtualStateDir string    `json:"virtualStateDir"`
 }
 
-// useContainedWorkspaceRead has the launcher's workspace reads of a case run as the pod runs them,
-// in the read's own namespace (workspaceReadInNamespace), with the test binary re-entered as the
-// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it. It answers the
-// TMPDIR each read is given, a scratch directory outside /tmp that the read's namespace leaves as it
-// is, so a case can see what a read leaves there.
 func useContainedWorkspaceRead(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -100,11 +88,6 @@ func TestWorkspaceReadHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// readFixture is an issue's workspace and its shared clone where provisioning lays them out
-// (layIssueDisk, in workspace_all_heads_test.go, which the all-head rows build on every platform
-// the module is vetted for), under a scratch directory a read's namespace leaves as it is (it
-// covers the temporary directories), with one commit pushed to its origin: the shape the read's
-// guards hold a workspace to.
 type readFixture struct {
 	root, clone, ws string
 	run             fixturegit.Runner
@@ -159,7 +142,6 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
 		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
 	}
-	// Each of the three reads made a home of its own under its TMPDIR, and removed it as it ended.
 	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
 		t.Errorf("the reads left their homes %v (%v) in their TMPDIR", left, err)
 	}
@@ -261,8 +243,6 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// marker is a program that leaves the file it names and refuses, as a program a configuration
-	// names that must never run.
 	marker := func(name string) (program, left string) {
 		left = filepath.Join(root, name+"-ran")
 		program = filepath.Join(root, name+".sh")
@@ -276,14 +256,10 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	if err := os.Rename(watchmanScript, filepath.Join(bin, "watchman")); err != nil {
 		t.Fatal(err)
 	}
-	// okSigner signs: it answers an armored block, so the fixture can sign the working copy.
 	okSigner := filepath.Join(root, "ok-sign.sh")
 	if err := testexec.WriteFile(okSigner, []byte("#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nfixture\\n-----END PGP SIGNATURE-----\\n'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The launcher's own environment reaches the configuration the fixture writes: the home whose
-	// config directory jj keeps each repository's and workspace's configuration in, and a PATH that
-	// holds the Watchman.
 	for _, entry := range fixtureenv.Home(home) {
 		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)
@@ -292,13 +268,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 
 	fixture := newReadFixture(t, root, home)
 	run, clone, ws := fixture.run, fixture.clone, fixture.ws
-	// The working copy is signed, empty and undescribed, so it is no work and a snapshot that
-	// rewrites it would sign the rewrite where the configuration says so.
 	run.Run(ws, "jj", "--config=signing.backend=gpg", "--config=signing.backends.gpg.program="+okSigner, "sign", "-r", "@", "-R", ws)
 
-	// A configuration a role could write: sign every commit and verify signatures with the marker
-	// program, an `empty` that verifies the working copy's signature, no working copies in any
-	// revset, and a Watchman file monitor, set last so the fixture's own commands start no Watchman.
 	for _, setting := range [][2]string{
 		{"signing.behavior", "force"}, {"signing.backend", "gpg"}, {"signing.backends.gpg.program", signer},
 		{"template-aliases.empty", `if(self.signature(), self.signature().status() == "good", self.empty())`},
@@ -316,8 +287,6 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		}
 	}
 
-	// An issue pod's launcher, the one launcher that reads an issue's workspace (it runs a roles
-	// directory, whose cover the read's namespace is built over).
 	conn := newFleetOf(t, Config{Workspace: ws}, "tester").role("tester")
 	if !conn.hello.ReadsWorkspace {
 		t.Fatalf("hello = %#v, want it to say the launcher reads a workspace", conn.hello)
@@ -351,14 +320,8 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		t.Fatalf("the read of a workspace with a change = %+v, want the changed working copy counted as the one work commit", changed)
 	}
 
-	// The legacy configuration files a role can write inside the repository's own directories,
-	// with the id file beside each deleted, which jj would migrate and load: the signing program
-	// again. The read runs the guards first, so jj loads neither, the snapshot of a new change
-	// signs nothing, and both files are gone.
 	legacy := []string{filepath.Join(clone, ".jj", "repo", "config.toml"), filepath.Join(ws, ".jj", "workspace-config.toml")}
 	for _, id := range []string{filepath.Join(clone, ".jj", "repo", "config-id"), filepath.Join(ws, ".jj", "workspace-config-id")} {
-		// jj writes a workspace's id file only once something sets that workspace's
-		// configuration, so the workspace's may be absent already, which is the shape a role wants.
 		if err := os.Remove(id); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("delete the id file %s, as a role could: %v", id, err)
 		}
@@ -380,8 +343,6 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		}
 	}
 
-	// A workspace the guards refuse: its .jj/repo names another repository than the shared clone
-	// that the layout puts beside it.
 	if err := os.WriteFile(filepath.Join(ws, ".jj", "repo"), []byte(filepath.Join(root, "another-repository")), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +362,6 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 // pod.
 func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
 	// Not parallel: it writes the package variables workspaceReadLaunch, virtualRoot and
-	// virtualStateDir.
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
@@ -412,10 +372,6 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	f := newReadFixture(t, root, home)
 	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
 	link := linkFallback(t, f.ws, f.ws)
-	// ReadWork asks Git about the work in the clone the told workspace's place in the layout
-	// derives, which in a pod is /legion's clone of a workspace under /vws/workspaces. This test's
-	// virtual root is its own directory, from which the layout derives a clone beside it, so that
-	// path is made to name the fixture's clone.
 	rel, err := filepath.Rel(virtualStateDir, f.clone)
 	if err != nil || !filepath.IsLocal(rel) {
 		t.Fatalf("the fixture's clone %s is not under %s: %v", f.clone, virtualStateDir, err)
@@ -638,7 +594,6 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 // answers, as the PID namespace's end does in a gVisor pod.
 func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	// Not parallel: it writes the package variable workspaceReadLaunch and sets PATH for the whole
-	// process.
 	if !inMicroVMStage(t) {
 		return
 	}
@@ -703,8 +658,6 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the stand-in jj wrote %q, want a pid: %v", body, err)
 	}
-	// The stage is PID 1 of the PID namespace the process was orphaned into and reaps nothing, so
-	// an ended process stays as a zombie.
 	if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
 		t.Errorf("the process %d the read's jj started is still %s after the read answered (%v), want it ended by the launcher's sweep of the read's user namespace", pid, state, refused)
 	}
@@ -739,7 +692,6 @@ func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) 
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// signed is the file the signing program leaves, which must never run.
 	signed, signer := filepath.Join(root, "sign-ran"), filepath.Join(root, "sign.sh")
 	if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+signed+"'\ncat >/dev/null\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -765,8 +717,6 @@ func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) 
 	if clean := answer("clean"); !clean.OK || clean.Count != 0 || clean.Changed {
 		t.Fatalf("the read with a clean task working copy = %+v, want no work", clean)
 	}
-	// The task's agent edits a file and runs no jj after it, and a role leaves a legacy workspace
-	// configuration in the task's working copy that signs every commit with the signing program.
 	if err := os.WriteFile(filepath.Join(task, "task-edit.txt"), []byte("the task's edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -786,8 +736,6 @@ func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) 
 		t.Fatalf("the legacy configuration file %s is still there after the read, want it removed before jj ran in the task's working copy", legacy)
 	}
 
-	// A task's working copy the guards refuse: its .jj/repo names another repository than the
-	// shared clone that the layout puts beside it.
 	if err := os.WriteFile(filepath.Join(task, ".jj", "repo"), []byte(filepath.Join(root, "another-repository")), 0o644); err != nil {
 		t.Fatal(err)
 	}

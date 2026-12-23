@@ -88,7 +88,6 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		if !alive(t, connectFor(t, server.admin), raw(conn).PgConn().PID()) {
 			t.Fatal("the selected backend is not alive on its actual server")
 		}
-		// Another operation reuses the cached capability and the exact same physical backend.
 		pid, physical := raw(conn).PgConn().PID(), raw(conn)
 		trace.take()
 		if at, ok, err := Written(ctx, conn, podSessionFile); err != nil || !ok || at.UnixMilli() != podSessionWritten {
@@ -235,7 +234,6 @@ func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 			if work < 0 {
 				t.Fatal("the operation sent no work")
 			}
-			// The last matching completed work record correlates this operation on the reused backend.
 			mark := "pooled-opening-complete-" + operation
 			if _, err := raw(conn).Exec(ctx, "SELECT '"+mark+"'"); err != nil {
 				t.Fatal(err)
@@ -293,8 +291,6 @@ func mustConnectOwned(t *testing.T, address string) *Conn {
 	return conn
 }
 
-// psqlOnOwned runs the psql of the server's own tree on its socket, as postgres on names.database,
-// with PGAPPNAME=psql, and answers what psql wrote.
 func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 	psql := exec.Command(server.psql, append([]string{"-h", server.socketDir, "-p", strconv.Itoa(leftServerPort), "-U", "postgres",
 		"-d", server.names.database, "-X", "-q", "-A", "-t"}, args...)...)

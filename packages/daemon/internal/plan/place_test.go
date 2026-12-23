@@ -8,16 +8,11 @@ import (
 	"testing"
 )
 
-// top, partPlace and elementPlace are the three places a task block stands at (Places).
 var top = Place{Kind: PlaceTop}
 
 func partPlace(task string) Place    { return Place{Kind: PlacePart, Task: task} }
 func elementPlace(task string) Place { return Place{Kind: PlaceElement, Task: task} }
 
-// under is a task block id that stands directly under the block parent, "" for none, with the
-// sub-owner owner, "" for none. Its `parent` names parent in the plan's document, which FromBlocks
-// reads (ParentOf). A block with no sub-owner names an implementer and a reviewer that attests its
-// work, so Validate refuses it for nothing but its place.
 func under(id, parent, owner string) Block {
 	attributes := map[string]string{"steps": "implementer reviewer"}
 	if owner != "" {
@@ -26,8 +21,6 @@ func under(id, parent, owner string) Block {
 	return withParent(Block{ID: id, Type: TaskBlockType, Attributes: attributes, Text: "What block " + id + " says."}, parent)
 }
 
-// withParent is block whose `parent` names the block parent of the plan's document, as a writer of
-// the document writes it, its other attributes kept. parent "" leaves block as it is.
 func withParent(block Block, parent string) Block {
 	if parent == "" {
 		return block
@@ -42,12 +35,8 @@ func withParent(block Block, parent string) Block {
 	return block
 }
 
-// node is one task block of a test of Places alone: its id, the block it stands directly under,
-// "" for none, and its sub-owner, "" for none.
 type node struct{ id, parent, owner string }
 
-// placesInput is the blocks others and then nodes, in that order, each node as under writes it,
-// and the parent of each node by its id: the two Places takes, as FromBlocks hands them over.
 func placesInput(others []Block, nodes ...node) ([]Block, map[string]string) {
 	blocks, parents := slices.Clone(others), map[string]string{}
 	for _, n := range nodes {
@@ -197,25 +186,19 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		attributes := map[string]string{"owner": "architect", "merges": "false", "parent": block.Attributes["parent"]}
 		return Block{ID: block.ID, Type: block.Type, Attributes: attributes, Text: block.Text}
 	}
-	// outside is a task block id whose `parent` writes reference, which FromBlocks reads against
-	// the plan's document (ParentOf).
 	outside := func(id, reference string) Block {
 		block := under(id, "", "")
 		block.Attributes["parent"] = reference
 		return block
 	}
-	// elementReason is Validate's reason for id, an element directly under a, which names names.
 	elementReason := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
 			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
-	// missingReason is Validate's reason for id, whose Parent no block of version holds.
 	missingReason := func(id, parent string, version int) string {
 		return fmt.Sprintf("task block %s names %s as its parent, which no typed block of version %d of the plan holds. "+
 			"Name a typed block of this version in parent, or leave parent out.", id, parent, version)
 	}
-	// element is t1, an element of a with `serves` and `needs` alone, and withElement the plan of
-	// the two.
 	element := withParent(Block{ID: "t1", Type: TaskBlockType, Text: "Wire the parser to the tokens.",
 		Attributes: map[string]string{"serves": "dispatch://ACME-1/spec#b-r1", "needs": needWord("a")}}, "a")
 	withElement := []Block{under("a", "", ""), element}
@@ -224,19 +207,15 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	gone := Block{ID: "gone", Type: "requirement", Text: "A requirement the plan dropped."}
 	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer", "needs": needWord("t1")}, Text: "What block b says."}
 	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		// version is the version FromBlocks reads, 1 where the row names none.
-		version int
-		// placed is the PartOf of each task of the plan by its id, elements its elements,
-		// missing the MissingParent of each task that has one, and refused Validate's answer.
+		name     string
+		blocks   []Block
+		version  int
 		placed   map[string]string
 		elements []Element
 		missing  map[string]string
 		refused  []Refusal
-		// check holds what else the row says of the plan FromBlocks read.
-		check func(t *testing.T, p Plan)
-		err   string
+		check    func(t *testing.T, p Plan)
+		err      string
 	}{
 		{name: "no parent", blocks: []Block{under("a", "", "")}, placed: map[string]string{"a": ""}},
 		{name: "a part", blocks: []Block{owned, under("f1", "f", "")}, placed: map[string]string{"f": "", "f1": "f"}},
@@ -284,11 +263,6 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{{Task: "b", Reason: "task b needs " + needWord("t1") + ", which is an element of task a. " +
 				"Legion does not carry out an element, so a task cannot need one."}}},
-		// Each need holds the id of the element t1, one into another issue and one into another
-		// document of the plan's issue: neither names a block of the plan's document, so neither
-		// names the element. Neither names a task of the plan either: the one into another issue is
-		// kept in OutsideIssue and refused as a need into that issue, the other is kept unresolved
-		// and refused as such (#4948), and neither as a need of an element.
 		{name: "a need of another issue's block and of another document's with an element's id",
 			blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), {ID: "b", Type: TaskBlockType,
 				Attributes: map[string]string{"steps": "implementer reviewer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
@@ -306,8 +280,6 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 				}
 			}},
 		{name: "a requirement of the version", blocks: []Block{{ID: "r1", Type: "requirement"}, under("a", "r1", "")}, placed: map[string]string{"a": ""}},
-		// Each reference holds the id of the task a, so a reader that took the id of any
-		// reference would put each block under a.
 		{name: "a requirement of the spec, and a task block of another document and of another issue",
 			blocks: []Block{under("a", "", ""), outside("r", "dispatch://ACME-1/spec#b-a"),
 				outside("d", "dispatch://ACME-1/artifact/notes-md#b-a"), outside("i", "dispatch://ACME-2/artifact/plan-md#b-a")},

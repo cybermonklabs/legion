@@ -45,8 +45,6 @@ import (
 func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Parallel()
 	const taken = "ses-taken"
-	// shared is a supervisor whose session taken another claim, legion-943's implementer,
-	// recorded first, and whose listener answers every role lookup with lookup.
 	shared := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) *supervisor {
 		t.Helper()
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -61,9 +59,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	unauthorized := func(context.Context, string) (string, string, error) {
 		return "", "", fmt.Errorf("look up the holder: %w", &notify.RoleLookupRefused{Status: 401, Reason: `listener returned 401 Unauthorized: {"error":"unauthorized"}`})
 	}
-	// keeper runs a failed daemon controller that records taken, a session legion-943's
-	// implementer recorded first, through the keeper's first look and three retries, an hour apart:
-	// each retry's resume is refused, and the keeper asks for a new session, which the hold refuses.
 	keeper := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) string {
 		t.Helper()
 		sup := shared(t, lookup)
@@ -154,12 +149,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		})
 	}
 
-	// The episode ends at its way out, not only once the claim is seen running (leaveHeld, review
-	// round 19 of #4220): the role is freed, the next retry is admitted, and the launch fails, so
-	// the claim fails again before the keeper ever sees it running. The retry after that is no
-	// longer held, and its Warn names no reason, so it sends the operator to suspend no claim.
-	// The control (the pull request records the run): the reason cleared only where the claim is
-	// seen running; the later retry's Warn still names the freed role's holder.
 	t.Run("the controller keeper, a retry admitted and then a launch that fails", func(t *testing.T) {
 		var mu sync.Mutex
 		freed := false
@@ -198,7 +187,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		freed = true
 		mu.Unlock()
 		runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pull the controller's image: not found")})
-		// The admitted retry's failed launch is an error of the request, not a held retry.
 		if err := k.keep(); err == nil || errors.Is(err, supervise.ErrForgetWaitsForRole) {
 			t.Logf("the admitted retry answered %v", err)
 		}
@@ -269,8 +257,6 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 	t.Parallel()
 	const recorded = "ses-controller"
 	token := claim.ControllerToken("legion")
-	// retried is a failed daemon controller recording recorded and file, after the keeper's first
-	// look and its first retry, an hour later: the supervisor, its runtime, and that retry's answer.
 	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())

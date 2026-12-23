@@ -19,21 +19,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stand-ins of the session peer test call prctl, which only Linux has, so this file sets the
-// preload's stand-in they run (actAsPreload, sessionpeer_test.go).
 func init() {
 	actAsPreload = preloadStandIn
 }
 
-// preloadStandIn is actAsPreload under Linux: pi-legion's preload module as the session peer
-// test's agent stand-in and its child run it. Where BUN_OPTIONS names the module this launcher
-// names (`--preload=<AgentPreloadModule>`) and shimwire.NotDumpableParentVariable names this
-// process's parent, which only the agent's is, it makes this process not dumpable, as the module
-// does. The stand-in alone, which the module does not, then lets any process trace it as far as
-// Yama goes (traceableByAny), so that the runner's Yama decides nothing, as in a microVM guest,
-// which has none. It leaves both variables as they are, so the agent's child carries them, as a
-// Bun child that Oh My Pi starts with no environment of its own gets Bun's startup copy of them,
-// and that child, whose parent is the agent, stays dumpable.
 func preloadStandIn() error {
 	if !slices.Contains(strings.Fields(os.Getenv(shimwire.BunOptionsVariable)), "--preload="+AgentPreloadModule) ||
 		os.Getenv(shimwire.NotDumpableParentVariable) != strconv.Itoa(os.Getppid()) {
@@ -45,8 +34,6 @@ func preloadStandIn() error {
 	return traceableByAny()
 }
 
-// makeNotDumpable makes this process not dumpable, as pi-legion's preload makes the agent
-// (prctl(PR_SET_DUMPABLE, 0)), and reads PR_GET_DUMPABLE back.
 func makeNotDumpable() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", err)
@@ -57,13 +44,6 @@ func makeNotDumpable() error {
 	return nil
 }
 
-// traceableByAny lets any process trace this one as far as Yama decides
-// (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)): where Yama is on, as on the CI runner (ptrace_scope
-// 1), it refuses a process's ptrace attach access to a process that is not its descendant, and a
-// microVM guest has no Yama, so a case that stands in for a guest's agent leaves the verdict to
-// the other checks. A kernel without Yama answers the prctl EINVAL, since no module takes it, and
-// there Yama decides nothing already: that EINVAL, where /proc/sys/kernel/yama is absent, is no
-// failure, and every other error is.
 func traceableByAny() error {
 	err := unix.Prctl(unix.PR_SET_PTRACER, unix.PR_SET_PTRACER_ANY, 0, 0, 0)
 	if errors.Is(err, unix.EINVAL) {
@@ -109,9 +89,6 @@ func TestAMicroVMRolesNonDumpableAgentRefusesItsOwnCommands(t *testing.T) {
 	}
 }
 
-// dumpable is the stage of TestAMicroVMRolesNonDumpableAgentRefusesItsOwnCommands: one generation of
-// role a, whose agent makes itself not dumpable, and then one of role b, whose agent stays
-// dumpable, each agent's command acting as it, and each role's status.
 func (s *microVMStage) dumpable() error {
 	for _, role := range []struct {
 		name        string
@@ -128,10 +105,6 @@ func (s *microVMStage) dumpable() error {
 	return nil
 }
 
-// standAsAgentOfItsCommand is the agent of the dumpable case: it makes itself not dumpable where
-// its plan says so (makeNotDumpable), lets any process trace it as far as Yama goes either way
-// (traceableByAny), says what PR_GET_DUMPABLE then reads, and runs the probe as a command of its
-// own, in its own user namespace, which tries to act as it (actAs).
 func standAsAgentOfItsCommand(t *testing.T, plan microVMAgentPlan, say func(key, value string)) error {
 	if plan.NotDumpable {
 		if err := makeNotDumpable(); err != nil {
@@ -149,10 +122,6 @@ func standAsAgentOfItsCommand(t *testing.T, plan microVMAgentPlan, say func(key,
 	return runProbeOf(t, microVMProbe{Label: plan.Label + "-command", Act: os.Getpid()})
 }
 
-// actAs prints, under label, this process's uid and what it reads where it tries to act as the
-// process pid, as a command that would take the agent's admitted connection to the session database
-// would: a PTRACE_SEIZE of it (seized), an open of its /proc/<pid>/mem (opened), and a
-// pidfd_getfd of its descriptor 1 (tookDescriptor).
 func actAs(label string, pid int) {
 	fmt.Printf("%s uid=%d\n", label, os.Getuid())
 	fmt.Printf("%s seize=%s\n", label, seized(pid))
@@ -160,9 +129,6 @@ func actAs(label string, pid int) {
 	fmt.Printf("%s getfd=%s\n", label, tookDescriptor(pid, 1))
 }
 
-// tookDescriptor is what a pidfd_getfd of the process pid's descriptor fd answers: `taken`, once
-// the copy it made is closed again, or the name of the errno it was refused with, that of the
-// pidfd_open before it where that is refused.
 func tookDescriptor(pid, fd int) string {
 	pidfd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
@@ -205,9 +171,6 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
 		t.Fatalf("the launcher was refused: %v", err)
 	}
-	// The control: a file of another owner stands for the status of an agent that is not dumpable,
-	// which root owns: the root directory, or, for a test run by the root directory's own owner,
-	// which may give a file of its own away, such a file given to uid 65534.
 	notOwn := "/"
 	other, err := ownerOf(notOwn)
 	if err != nil {
@@ -281,8 +244,6 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 // the agent gets the pod's BUN_OPTIONS as they are and stays dumpable.
 func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags), and the process's
-	// environment (t.Setenv).
 	for _, tc := range []struct {
 		name    string
 		microVM bool

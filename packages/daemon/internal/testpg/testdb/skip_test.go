@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// verdictTB is a testing.TB that records the verdict a helper reaches, a failure or a skip, and
-// ends the helper's goroutine there, as testing.T ends a test's. Any other method of testing.TB
-// panics on the nil TB it embeds, so a helper that goes on past a missing server fails the test.
 type verdictTB struct {
 	testing.TB
 	verdict string
@@ -36,9 +33,6 @@ func (v *verdictTB) end(verdict string) {
 	runtime.Goexit()
 }
 
-// verdictOf runs helper on a verdictTB, in a goroutine of its own since the verdict ends it, and
-// answers the verdict helper reached, "" where it reached none. t's test waits for that goroutine
-// within testwait's span.
 func verdictOf(t *testing.T, helper func(testing.TB)) string {
 	var tb verdictTB
 	testwait.Returns(t, "the helper's verdict", func() { helper(&tb) })

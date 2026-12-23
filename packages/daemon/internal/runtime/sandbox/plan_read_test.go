@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// errPlanUnread is a store that cannot read an issue's plan, as during a short database outage.
 var errPlanUnread = errors.New("the database is not answering")
 
 // A launch whose issue's plan cannot be read builds its pod as the stored claims' failed read

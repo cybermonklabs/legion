@@ -17,17 +17,10 @@ import (
 	"log/slog"
 )
 
-// queuedLine is the message of the line each outbox row of kind notice writes once its
-// transaction commits.
 const queuedLine = "outbox notice queued"
 
-// noticeKind is the outbox kind of a notice, record.OutboxKindNotice, which this package cannot
-// import, since internal/record imports it.
-// TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits holds the two to one spelling.
 const noticeKind = "notice"
 
-// wait is internal/store's wait for a commit, which Install sets at that package's init: it hands
-// write the logger of ctx's transaction once that transaction commits.
 var wait func(ctx context.Context, write func(log *slog.Logger))
 
 // Install sets the wait Queued hands its line to. internal/store calls it once, from its init, so

@@ -17,18 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,
-// so the give-ups after it join it rather than wake the controller one by one. Give-ups come in
-// bursts of one cause: on 2026-11-18 one project's daemon terminated 2,293 messages that did not
-// decode. A minute folds such a burst into a few notices and puts off the controller's first word
-// of a give-up by no more than that minute.
 const giveUpNoticeDelay = time.Minute
 
-// giveUpNoticeNames bounds the give-ups one notice names; its count goes on past the bound. A name
-// is a record id, a consumer and a subject, a few hundred bytes at most, so a hundred keep the
-// notice to tens of kilobytes, far below the 1 MiB NATS takes in one message (max_payload), and
-// small in the controller's context. The state lists the open records, and a bulk replay or
-// discard takes them by consumer and stream sequence rather than by name.
 const giveUpNoticeNames = 100
 
 // ConsumerMovedPastError is the error a sweep's give-up keeps (SweepPassedFailures): the message
@@ -174,8 +164,6 @@ func (s IntakeSelector) Validate() error {
 	return nil
 }
 
-// throughSeqArg is a stream sequence as the bigint column compares it: one above the column's
-// range compares as its highest.
 func throughSeqArg(seq uint64) int64 {
 	return int64(min(seq, math.MaxInt64))
 }
@@ -237,11 +225,6 @@ func IntakeHeaders(headers map[string][]string) []byte {
 	return append(block, end...)
 }
 
-// The columns of a record as scanIntakeFailure reads them, and the same with its headers and
-// payload read as null. Only the replay's claim reads the message bytes (ClaimIntakeReplay),
-// since a replay decodes the payload; every other statement reads neither, the failure path's
-// among them, which runs at each failed delivery and would otherwise read back a payload of up to
-// the megabyte NATS takes in one message each time for a caller that never looks at it.
 const (
 	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
@@ -251,15 +234,11 @@ const (
 	intakeGiveUpColumns  = intakeFailureKey + `null::bytea, null::bytea` + intakeFailureRest
 )
 
-// The states of a record the statements below select by: an open give-up, and a give-up a replay
-// may still close, open or discarded.
 const (
 	openGiveUp     = `given_up_at is not null and closed_at is null`
 	replayClosable = `given_up_at is not null and (closed_at is null or closed_how = '` + string(IntakeDiscarded) + `')`
 )
 
-// scanIntakeFailure reads one row of intakeFailureColumns, each time in UTC and each null time
-// as the zero time.
 func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var f IntakeFailure
 	var subject []byte
@@ -278,12 +257,10 @@ func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	return f, nil
 }
 
-// intakeFailureRow is scanIntakeFailure as pgx.CollectRows takes it.
 func intakeFailureRow(row pgx.CollectableRow) (IntakeFailure, error) {
 	return scanIntakeFailure(row)
 }
 
-// utcOrZero is *at in UTC, or the zero time for a null column.
 func utcOrZero(at *time.Time) time.Time {
 	if at == nil {
 		return time.Time{}
@@ -291,12 +268,6 @@ func utcOrZero(at *time.Time) time.Time {
 	return at.UTC()
 }
 
-// messageArgs is message's key and contents as the statements below take them, $1 to $7: the
-// project, the consumer, the subject as bytes, which the bytea column keeps as they came, the
-// stream sequence, the stored time truncated to the microseconds PostgreSQL keeps (never rounded
-// up), the header block and the payload. An empty
-// payload is written as no bytes rather than as null, which the column refuses: a NATS message may
-// carry none.
 func messageArgs(message IntakeMessage) []any {
 	payload := message.Payload
 	if payload == nil {
@@ -306,8 +277,6 @@ func messageArgs(message IntakeMessage) []any {
 		message.StoredAt.Truncate(time.Microsecond), message.Headers, payload}
 }
 
-// streamCreatedArg is message's StreamCreated as an insert below takes it, after its other
-// arguments: truncated to the microseconds PostgreSQL keeps, and null for the zero time.
 func streamCreatedArg(message IntakeMessage) any {
 	if message.StreamCreated.IsZero() {
 		return nil
@@ -315,10 +284,6 @@ func streamCreatedArg(message IntakeMessage) any {
 	return message.StreamCreated.Truncate(time.Microsecond)
 }
 
-// noteIntakeFailure runs statement, an insert of message's record that updates an open failure
-// of the same message on conflict and leaves one given up as it is, and answers the row it
-// returns; where it returns none, the record is given up, and it answers that record as it stands.
-// Either is read without the message's bytes (intakeGiveUpColumns), which no caller reads.
 func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, statement string, args ...any) (IntakeFailure, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, statement, args...))
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -516,7 +481,6 @@ func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64
 	return given, true, nil
 }
 
-// countGiveUp is countGiveUps of the one record failure, which it answers as it left it.
 func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, failure IntakeFailure, now time.Time) (IntakeFailure, error) {
 	given := []IntakeFailure{failure}
 	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
@@ -525,11 +489,6 @@ func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, f
 	return given[0], nil
 }
 
-// countGiveUps counts each of failures, project's records given up in this transaction, in the
-// project's notice where a controller is registered, and keeps that notice's id on each record and
-// in failures. The statement that gave each up wrote its updated_at, at now, already. With no
-// controller registered it writes nothing, and the records keep no notice for good: a controller
-// that registers later reads them in the state.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
 	if len(failures) == 0 {
 		return nil
@@ -540,8 +499,6 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 	}
 	for i := range failures {
 		failure := &failures[i]
-		// The notice is a jsonb row, which refuses the \u0000 escape a NUL in the subject encodes
-		// to, so it names the subject as the store keeps text, as the state shows it.
 		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
 		notice, err := s.countIntakeGiveUp(ctx, tx, project, named, now)
 		if err != nil {
@@ -555,16 +512,6 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 	return nil
 }
 
-// countIntakeGiveUp counts giveUp in project's intake-gave-up notice and answers that notice's
-// outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
-// consumers, each in a transaction of its own, join one row rather than each opening one. The
-// notice it joins is the oldest of the project's that no publish has taken: no lease holds it and
-// no attempt has run it. Its count rises by one, and it names giveUp while it names fewer than
-// giveUpNoticeNames. A count raised in a row a publish took may never reach the controller: a
-// leased row is being published, and a row the outbox gave back to retry may have reached the
-// controller in the attempt that failed, while its retry publishes under the same key
-// (OutboxPublishKey), which Envoy does not deliver twice. So with no row left to join it opens one
-// on the project key, due giveUpNoticeDelay after now, counting and naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
@@ -682,7 +629,6 @@ func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project s
 	return given, nil
 }
 
-// inStreamOrder orders records by consumer, stream sequence and stored time, then id.
 func inStreamOrder(a, b IntakeFailure) int {
 	return cmp.Or(cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.StreamSeq, b.StreamSeq), a.StoredAt.Compare(b.StoredAt), cmp.Compare(a.ID, b.ID))
 }
@@ -736,9 +682,6 @@ func (s *Postgres) IntakeRecords(ctx context.Context, tx pgx.Tx) ([]IntakeFailur
 	return records, nil
 }
 
-// giveUpForUpdate is project's give-up id, locked for the rest of the transaction, and
-// ErrIntakeGiveUpNotFound where project has none of that id: no record, or an open failure. It
-// reads the record without its headers and payload, which neither caller reads.
 func giveUpForUpdate(ctx context.Context, tx pgx.Tx, project string, id int64) (IntakeFailure, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `select `+intakeGiveUpColumns+` from intake_failures
 		where id = $1 and project = $2 for update`, id, project))
@@ -751,13 +694,10 @@ func giveUpForUpdate(ctx context.Context, tx pgx.Tx, project string, id int64) (
 	return failure, nil
 }
 
-// closedError is the refusal of failure, which is closed.
 func closedError(failure IntakeFailure) error {
 	return &IntakeGiveUpClosedError{ID: failure.ID, How: failure.ClosedHow, At: failure.ClosedAt}
 }
 
-// claimHolds says whether a replay's claim of failure holds at the moment live: one made at or
-// after it.
 func claimHolds(failure IntakeFailure, live time.Time) bool {
 	return !failure.ReplayClaimedAt.IsZero() && !failure.ReplayClaimedAt.Before(live)
 }
@@ -796,8 +736,6 @@ func (s *Postgres) ClaimIntakeReplay(ctx context.Context, tx pgx.Tx, project str
 		}
 		return IntakeReplayClaim{Records: []IntakeFailure{claimed}}, nil
 	}
-	// The rows another transaction is claiming are skipped rather than waited on: that claim holds
-	// them once it commits, and this one counts them among the records it did not take.
 	rows, err := tx.Query(ctx, `update intake_failures set replay_claimed_at = $6, updated_at = $6
 		where id in (select id from intake_failures
 			where project = $1 and consumer = $2 and stream_seq <= $3 and `+openGiveUp+`

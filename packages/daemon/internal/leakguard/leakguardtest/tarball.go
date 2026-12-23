@@ -14,8 +14,6 @@ import (
 // that directory's name (leakguard's memberPath).
 const TarballPrefix = "example-org-deployment-84d835ba5d00f97212253ffa221898f1f234a772/"
 
-// checkDirectory is the directory of the check's repository the check's files are under. The
-// guard spells it for itself (leakguard.checkDirectory, unexported).
 const checkDirectory = "leak-check"
 
 // Member is one member of a test tarball: a regular file holding Body, or a symbolic link to Link
@@ -55,7 +53,6 @@ func Tarball(t testing.TB, members map[string]Member) []byte {
 	})
 }
 
-// gzipTar writes a gzipped tarball whose members write adds, and answers its bytes.
 func gzipTar(t testing.TB, write func(*tar.Writer)) []byte {
 	t.Helper()
 	var raw bytes.Buffer
@@ -70,7 +67,6 @@ func gzipTar(t testing.TB, write func(*tar.Writer)) []byte {
 	return raw.Bytes()
 }
 
-// writeMember adds m to archive under name.
 func writeMember(t testing.TB, archive *tar.Writer, name string, m Member) {
 	t.Helper()
 	header := &tar.Header{Name: name, Mode: m.Mode, Size: int64(len(m.Body))}

@@ -81,8 +81,6 @@ import (
 	"time"
 )
 
-// The scenario's repository, issue, default branch and role, and the refs the harness reads in the
-// review clone after each launch.
 const (
 	repository    = "acme/widgets"
 	issue         = "ACME-4"
@@ -93,36 +91,19 @@ const (
 )
 
 const (
-	// v26FetchDeadline bounds legion-v26.106.2's refresh fetch at the review clone's making; its
-	// whole process group is killed at it, so no process of it outlives the step.
 	v26FetchDeadline = time.Minute
-	// launchDeadline bounds one launch; role-init is killed at it, and its PID namespace with it.
-	launchDeadline = 5 * time.Minute
-	// plantWait bounds the planted launch's wait for its provision's first fetch.
-	plantWait = 2 * time.Minute
-	// joinWait bounds the wait for the planted process to stand in role-init's user namespace.
-	joinWait = 10 * time.Second
-	// holdWait bounds how long the forced failure's git holds the first fetch for the planted
-	// process before it fails the fetch anyway.
-	holdWait = time.Minute
-	// childWait bounds the forced failure's wait for its child's pid.
-	childWait = 30 * time.Second
-	// settleWait bounds the wait for the processes the harness killed to be gone.
-	settleWait = 5 * time.Second
-	// versionWait bounds `legion version`.
-	versionWait = 30 * time.Second
-	// sampleEvery is how often the harness counts the processes while a step runs.
-	sampleEvery = 50 * time.Millisecond
-	// outputKept is how much of each end of a long output a record keeps; the log keeps it whole.
-	outputKept = 3000
-	// statusFD is role-init's --status-fd: the harness hands it the status pipe as its one extra
-	// file, so the first descriptor after the standard three, as the launcher does.
-	statusFD = 3
+	launchDeadline   = 5 * time.Minute
+	plantWait        = 2 * time.Minute
+	joinWait         = 10 * time.Second
+	holdWait         = time.Minute
+	childWait        = 30 * time.Second
+	settleWait       = 5 * time.Second
+	versionWait      = 30 * time.Second
+	sampleEvery      = 50 * time.Millisecond
+	outputKept       = 3000
+	statusFD         = 3
 )
 
-// The work directory's layout: the live scenario every launch reads; the scenario as the state step
-// left it, copied back before each binary; each binary's own role-init layout, TMPDIR and launches;
-// and the records.
 const (
 	scenarioDir = "scenario"
 	pristineDir = "pristine"
@@ -165,8 +146,6 @@ func usage() {
 
 func logf(format string, args ...any) { fmt.Printf("reviewclonereplay: "+format+"\n", args...) }
 
-// writeRecord writes record as indented JSON to path, and answers the process's exit status: 0
-// once the record is written, whatever it holds, and 1 where it could not be.
 func writeRecord(path string, record any) int {
 	body, err := json.MarshalIndent(record, "", "  ")
 	if err == nil {
@@ -183,7 +162,6 @@ func writeRecord(path string, record any) int {
 	return 0
 }
 
-// stringList is a flag given once for each value.
 type stringList []string
 
 func (l *stringList) String() string     { return strings.Join(*l, ",") }

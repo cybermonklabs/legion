@@ -24,15 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// gateProbeBound is how long the carrier's probe waits for a shared request of the pool's fact gate
-// to show as waiting, a bound on the scheduler, not a wait the test needs to pass.
 const gateProbeBound = 10 * time.Second
 
-// gateCheckingEngine checks, while the real carrier runs, what the apply holds, from outside it: a
-// connection of its own is refused the project barrier shared and legion.apply_fact, the key every
-// exclusive holder takes after the barrier, which tells a lock the apply holds from a reentrant
-// take on the apply's own connection; and a shared request of the pool's fact gate waits. The real
-// engine still writes the outbox row afterward.
 type gateCheckingEngine struct {
 	workflowcore.Engine
 	pool  *pgxpool.Pool
@@ -136,7 +129,6 @@ func TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten(t *testing
 	}
 }
 
-// outboxCount is how many rows the outbox holds.
 func outboxCount(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var n int

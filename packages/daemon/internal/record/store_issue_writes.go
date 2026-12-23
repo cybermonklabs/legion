@@ -46,10 +46,6 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
-	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
-	// release before it left the hold, and never the empty text, which names no phase the table
-	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
-	// held (store migration 20261207052831_step_runs).
 	var heldFrom any
 	var holdReason HoldReason
 	if standing.Hold != nil {
@@ -83,11 +79,6 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	var childrenWaitReadmission []byte
 	var childrenWaitPull PullRequestSnapshot
 	if wait := issue.ChildrenWait; wait != nil {
-		// The wait holds the start of one task of this row's run: its owner is a task of this issue
-		// at this generation, which the row's own key and generation name again when it is read
-		// (scanIssue). A write that opens another generation clears the wait with its owner
-		// (Issue.SetChildrenWait), so a wait carried over to it, which would name a task of the
-		// same name at the new generation on its read, is refused here, before anything is written.
 		if owner := wait.Owner; owner.zero() || owner.issue != issue.Key || owner.generation != issue.Generation {
 			return "", fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
 				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
@@ -103,10 +94,6 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		childrenWaitOwner = wait.Owner.id
 		childrenWaitPull = wait.TaskPull
 	}
-	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
-	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
-	// with resolved_known and priority_from: its level is null wherever Dispatch sent none, as the
-	// column's check holds it.
 	var resolvedLevel *int
 	if issue.Resolved.Known {
 		resolvedLevel = issue.Resolved.Priority.Level()
@@ -126,16 +113,6 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
 		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
 		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
-	// Before the upsert, read the existing row with `for update` so concurrent writers serialize on
-	// it: always the priority columns, which say whether the write moves the gateway class, so
-	// whether the upsert raises gateway_class_seq and a gateway_class row is queued, and with the
-	// state events on (PublishState), the observed columns in that same read
-	// (lockedIssueBeforeWrite). The read and the upsert are two statements on purpose: in one
-	// statement the old row is read only while a CTE that locks it runs ahead of the upsert, and
-	// Postgres keeps no such order on its own — read after the upsert, the CTE skips the row the
-	// upsert replaced and answers no row, so the write would read as a first write with no error.
-	// The upsert returns the observed columns as Postgres stores them — its times at microseconds —
-	// and the transaction's own time, now(), read with the write since the store has no clock.
 	state := s.state.Load()
 	before, err := lockedIssueBeforeWrite(ctx, tx, issue.Key, state != nil)
 	if err != nil {
@@ -174,18 +151,12 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	return gatewayKey, nil
 }
 
-// issueBeforeWrite is what PutStanding reads from the locked existing issues row before its upsert:
-// whether a row existed, its gateway class (Issue.StartsNow), and, when state events are on, what
-// Dispatch observes of it (IssueObservation).
 type issueBeforeWrite struct {
 	existed  bool
 	high     bool
 	observed *IssueObservation
 }
 
-// lockedIssueBeforeWrite locks the issues row of key (`for update`) until tx ends and reads its
-// priority columns; when withObserved is true it reads observedIssueColumns in the same statement
-// so PutStanding never issues a second lock read.
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
 	var priority, resolvedPriority *int
 	var resolvedKnown bool

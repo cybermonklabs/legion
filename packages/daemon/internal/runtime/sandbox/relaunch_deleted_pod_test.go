@@ -37,8 +37,6 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	openFirst := func() { firstOnce.Do(func() { close(first) }) }
 	openRest := func() { restOnce.Do(func() { close(rest) }) }
 	t.Cleanup(func() { openFirst(); openRest() })
-	// gate holds the pod watch, once armed, at the first creation of the issue's pod until first
-	// opens, and every event of that pod after it until rest opens.
 	gate := func(event watch.Event) bool {
 		pod, ok := event.Object.(*corev1.Pod)
 		switch {

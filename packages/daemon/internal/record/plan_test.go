@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// storedOf is what Plan reads for the rows ownersPlan writes, which define no role.
 func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
 	plan := &StoredPlan{Version: v, Tasks: tasks, Steps: map[string][]PlanStep{}, Roles: []PlanRole{}}
 	for _, step := range steps {
@@ -26,7 +25,6 @@ func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
 	return plan
 }
 
-// removedTask supplies the store-read identity of a task removed after its read.
 func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
 	t.Helper()
 	_, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
@@ -182,8 +180,6 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	row := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
-	// entry is the reviewer's entry now: the run of a's step 2, the reviewer's, whose start
-	// raised it.
 	entry := func(tx pgx.Tx) RunEntry {
 		t.Helper()
 		runs, err := NewStore().EntryRuns(ctx, tx, []string{planIssue})
@@ -208,8 +204,6 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
 			t.Fatalf("the reviewer's entry before the new generation = %+v, want entry 2 carrying its task as it was raised", got)
 		}
-		// The clear is required to be handed a forget (KeptForget), which runs here over no
-		// decision and no queued request: the issue keeps and queues none.
 		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
 		must(t, err)
 	})
@@ -453,8 +447,6 @@ func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
 	})
 }
 
-// planRole is the role name of the plan of issue at generation, as version defines it: a type, a
-// model and a prompt, every field written, so a round trip that drops a column can fail.
 func planRole(issue string, generation uint64, version int, name string) PlanRole {
 	return PlanRole{
 		Issue: issue, Generation: generation, Role: name, PlanVersion: version,
@@ -519,7 +511,6 @@ func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
 		})
 	}
 
-	// A fresh issue whose plan at generation 1 defines critic: the copy to generation 2 holds it.
 	const fresh = "LEGION-209"
 	fv, ftasks, fsteps := ownersPlan(fresh, 1, 1, planOwner, planGivenAt)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -813,8 +804,6 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 	}
 }
 
-// queryCountingTx counts each statement its caller sends, so a test can hold a read to the one
-// query it promises.
 type queryCountingTx struct {
 	pgx.Tx
 	statements int
@@ -917,8 +906,6 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture(noPlan)))
 		must(t, records.PutPhase(ctx, tx, implementer))
-		// The entry a release before this one raised on the implementer's row, which no write of
-		// this release changes (PutPhase writes a phase worker's row none).
 		_, err := tx.Exec(ctx, `update phases set entry = $3 where issue = $1 and role = $2`, noPlan, string(claim.RoleImplementer), implementer.Entry)
 		must(t, err)
 		must(t, records.PutReturnCounts(ctx, tx, planIssue, 1, "a", counts))
@@ -990,7 +977,6 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 		where issue = $1 or issue = $2 and generation = 2 or issue = $3`
 	for treeReturn := 1; treeReturn <= 2; treeReturn++ {
 		inTx(t, st, func(tx pgx.Tx) {
-			// The root opens another generation. Members stay at generation 3 and accrue again.
 			root.Generation++
 			seedAt(t, tx, root, root.Phase)
 			must(t, records.PutReturnCounts(ctx, tx, root.Key, root.Generation, "default", counts))

@@ -28,139 +28,53 @@ const Name = "workflow"
 // the engine reads. The adapter declares it rather than importing the engine, whose own tests
 // build the runner over their engine; *workflow.Engine satisfies it.
 type Engine interface {
-	// Now is the engine's clock: the source time of each event the engine raises in its fact's
-	// transaction (Events: settle, agent_available, settle_start, await_agent), which the runner
-	// stores beside its runner time.
 	Now() time.Time
-	// StartStep starts role's step of task as a move's start does, its task composed by the engine
-	// from where the work stands, handoff, the row of the report the step follows, and reason; the
-	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
-	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). It
-	// answers false where it started nothing: the deployment no longer defines the step's role or
-	// model, the refusal is recorded and told, and the obligation stays open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		fresh bool) (bool, error)
-	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
-	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
-	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
-	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
-	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
-	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
-	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
-	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
-	// CarryReturn carries each open defect of the issue's generation that no change carries yet for
-	// task, which a move back out of its retro or its merge returns (the core's carry_defects): the
-	// start of the place it reaches names them.
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// HoldForSinks holds the issue for its plan's unrecorded needs, where its plan of two or more
-	// tasks records no needs, no one task merges and its change has not merged (record.SinksHold),
-	// and answers the hold's words and whether it is so held, telling its architect once and
-	// logging the hold's beginning once (record.HoldPlanSinks).
 	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
-	// RefusedForSinks logs the one line of a completion of the issue refused for that hold, naming
-	// the issue and the version of its plan.
 	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
-	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
-	// new pass of a task's last step, before any subsequent attestation.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
-	// StartReady starts, as the engine's move of a task past its last step does after it, each
-	// task of the issue's plan that waits and whose needs are done, task having passed its last
-	// step, a step of role.
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
-	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
-	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
-	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
 	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
-	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
-	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
-	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
-	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
-	// which no reader of the issue's work takes as the issue's.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
-	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
-	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
-	// ProvenReview is the head a run proves a review read, "" for none.
 	ProvenReview(run record.Run) string
-	// TaskWorker is the claim of the worker on role's step of task.
 	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
-	// ChildrenOpen is each open Dispatch child under issue that holds a phase's start.
 	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
-	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
-	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
-	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
-	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
-	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
-	// finds the stored row of an event's pull request (storedPullRequest).
 	RepositoryRenames() ghrepo.Renames
-	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
-	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
-	// open pull request at head to, whether only merges of main lead from from to it, unless the
-	// pull request already holds that observation (record.ForwardMergeRead.Carry).
 	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
-	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
-	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason, cause string) error
-	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
-	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
-	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait); fresh, the held start's
-	// Fresh, starts the claim in a session of its own.
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64, fresh bool) error
-	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
-	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
-	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
-	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
-	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
-	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
-	// agentWaitSince as StartStep does.
 	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
 		agentWaitSince time.Time) error
-	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
-	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
-	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
 	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
-	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
-	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
-	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error
 }
@@ -287,8 +201,6 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		}
 	case workflow.EffectRefuse:
 	case workflow.EffectRound:
-		// Main's engine tells nobody of a review round that moved nothing, and no obligation
-		// is opened on one, so the round sends nothing.
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
 	default:
@@ -306,11 +218,8 @@ func (Core) Names(e workflow.Event) core.EffectID {
 
 // Answer is what the completion route answers for one apply of a report.
 type Answer struct {
-	// Recorded: the report's key was spent by an earlier apply (corerun.Result.Repeat),
-	// HANDOFF_ALREADY_RECORDED.
 	Recorded bool
-	// Refusal is the refusal the step answered, nil for none.
-	Refusal *workflow.Refusal
+	Refusal  *workflow.Refusal
 }
 
 // AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered;

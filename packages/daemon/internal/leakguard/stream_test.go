@@ -24,18 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// aPush is a push of a repository's one commit to a ref its destination does not hold.
 type aPush struct {
 	t   *testing.T
 	req PushRequest
 }
 
-// through is the guard's answer to the push, under the test's bound.
 func (p aPush) through(guard *Guard) error {
 	return guard.Push(bound(p.t), p.req)
 }
 
-// aPushOf makes one commit with the given files and a push to an empty bare repository.
 func aPushOf(t *testing.T, files map[string]string) aPush {
 	t.Helper()
 	dir := t.TempDir()
@@ -51,8 +48,6 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	}}
 }
 
-// gitFirst is a guard whose git, first on its PATH, is script: a stand-in that may run the real
-// git, as fixturegit.CompiledGit names it, by the path script holds.
 func gitFirst(t *testing.T, script string) *Guard {
 	t.Helper()
 	dir := t.TempDir()
@@ -98,8 +93,6 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(repo, fixturegit.InitWorkTree("", "main")...)
 	noAutoMaintenance(fixture, "git", repo)
-	// entry is the stand-in's printf of the listing's entry of a file added at path, content its
-	// blob's, which the repository holds.
 	entry := func(path, content string) string {
 		t.Helper()
 		file := filepath.Join(files, path)
@@ -153,18 +146,10 @@ func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
 	long := strings.Repeat("a long line of nothing ", 192<<10/23) + leakguardtest.RulesHost
 	push := aPushOf(t, map[string]string{"many.md": many.String(), "long.md": "before\n" + long + "\nafter\n"})
 	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
-	// A line is read by its record and class (reports): the long line's own is a window of it.
 	want := append([]string{"long.md: " + leakguardtest.RulesHostClass}, slices.Repeat([]string{"many.md: " + leakguardtest.RulesHostClass}, 4)...)
 	reports(t, refusal(t, err).Lines, want...)
 }
 
-// holdUntilEnd is a shell loop that runs while a file the test made is there and the test binary
-// is alive, and the test removes that file when it ends: a process that outlives the git that
-// started it, for as long as the test runs, and goes once it ends. The loop waits on the file's
-// presence, not on a file's arrival, so either removal ends it: the cleanup's, or the RemoveAll of
-// the test's temporary directory, which a cleanup registered earlier runs after it. A run that
-// ends with no cleanups at all, a timeout or an interrupt, ends it through the test binary's
-// exit, which `kill -0` of the binary's process id sees.
 func holdUntilEnd(t *testing.T) string {
 	t.Helper()
 	held := filepath.Join(t.TempDir(), "held")
@@ -175,13 +160,10 @@ func holdUntilEnd(t *testing.T) string {
 	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
 }
 
-// awaitFile is a shell loop that waits for path to exist while the owning test binary is alive.
 func awaitFile(path string) string {
 	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
 }
 
-// waits records, through a guard's onWait seam (record), what Wait answered for the git of the
-// listing of a commit's files (`--raw`): listing is that answer, and saw is whether that git ran.
 type waits struct {
 	listing error
 	saw     bool
@@ -257,8 +239,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
 	for _, tc := range []struct {
-		name string
-		// then is what the listing's stand-in does once the real listing ran.
+		name  string
 		then  string
 		check func(t *testing.T, push aPush, err error, waitErr error)
 	}{
@@ -566,7 +547,6 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		// Release even a read that regressed into waiting for the escaped writer's pipe end.
 		stopHolder()
 		testwait.Receive(t, "the push whose listing an escaped process holds to end during cleanup", done)
 	})
@@ -660,7 +640,6 @@ func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
 		"a named\tand tab.md": "the runner answers at " + leakguardtest.RulesHost + "\n",
 	})
 	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
-	// git lists the paths in byte order, and a tab sorts before a space.
 	reports(t, refusal(t, err).Lines, `a named\tand tab.md: `+leakguardtest.RulesHostClass, "a named file.md: "+leakguardtest.RulesHostClass)
 }
 
@@ -673,13 +652,9 @@ func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
 	t.Parallel()
 	path := "docs/" + leakguardtest.Word + "-notes.md"
 	for _, tc := range []struct {
-		name string
-		// lines is how many lines the file adds, each naming the host: the report of each is one
-		// line, and the path's own record is two more, one of the path rule and one of the word
-		// rule.
+		name  string
 		lines int
-		// left is how many matches the report leaves out.
-		left int
+		left  int
 	}{
 		{name: "fewer lines than the bound", lines: 3},
 		{name: "the bound's own number of lines", lines: maxLinesShown - 2},
@@ -724,7 +699,6 @@ func TestARefusalCountsEachMatchPastItsBoundAndKeepsNothingOfIt(t *testing.T) {
 		return Record{Label: "notes.md", Text: fmt.Sprintf("line %d names %s", i, leakguardtest.RulesHost), Path: "notes.md", FirstLine: i + 1}
 	}
 	pass := fixtureRules(t).newPass(bound(t))
-	// counted is how many adds the report should count: every add of a line past the bound.
 	counted := 0
 	add := func(i int) {
 		t.Helper()
@@ -753,9 +727,6 @@ func TestARefusalCountsEachMatchPastItsBoundAndKeepsNothingOfIt(t *testing.T) {
 	if pass.report.left != counted {
 		t.Errorf("the report counts %d matches past its bound, want %d, each add past the bound that is not a line it shows", pass.report.left, counted)
 	}
-	// Every map or slice the report keeps holds at most maxLinesShown entries, so a field that
-	// keeps something of each line past the bound fails here whatever it is named; the shown lines
-	// and the count are pinned exactly above.
 	report := reflect.ValueOf(pass.report)
 	for i := range report.NumField() {
 		name, field := report.Type().Field(i).Name, report.Field(i)

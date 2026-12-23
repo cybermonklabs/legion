@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The tree the tests of a merged issue's close drive: the root LEGION-208, its child LEGION-209,
-// their pull requests #42 and #43 on sjawhar/legion, and the merge commits GitHub names for them.
 const (
 	waitRoot        = "LEGION-208"
 	waitChild       = "LEGION-209"
@@ -34,12 +32,8 @@ const (
 	waitChildNumber = 43
 )
 
-// waitMergedAt is GitHub's merged_at of the merges the tests make.
 var waitMergedAt = time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 
-// waitRig is the workflow's store rig for a merged issue's close: a pool carrying every migration,
-// an engine whose clock the test moves, and apply, which applies a fact as the daemon does and
-// fails the test on an error. role is the project's production check, "" for none.
 type waitRig struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
@@ -54,8 +48,6 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	return newWaitRigOn(t, migratedPool(t), role)
 }
 
-// newWaitRigOn is newWaitRig whose store is pool, for a test whose run takes the pool's default of
-// task attestations (attestationPool).
 func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
@@ -65,7 +57,6 @@ func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	return rig
 }
 
-// fact applies fact under an id of its own, after the clock moved a second.
 func (r *waitRig) fact(fact intake.Fact) intake.Result {
 	r.t.Helper()
 	r.facts++
@@ -73,8 +64,6 @@ func (r *waitRig) fact(fact intake.Fact) intake.Result {
 	return r.apply(fmt.Sprintf("wait-fact-%d", r.facts), fact)
 }
 
-// seedRoot records the root standing at at with status, in a tree that runs, with its merger's row
-// and its open pull request #42 from legion/LEGION-208 into main at headOne.
 func (r *waitRig) seedRoot(at phase.Phase, status string) {
 	r.t.Helper()
 	seedAt(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
@@ -85,8 +74,6 @@ func (r *waitRig) seedRoot(at phase.Phase, status string) {
 		Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne, Failing: []string{}})
 }
 
-// seedChild records key, a child of the root standing at at with status. A child in merging gets
-// its merger's row and its open pull request #43 at headTwo.
 func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	parent := waitRoot
@@ -99,31 +86,22 @@ func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 	}
 }
 
-// mergeRoot is GitHub's merge of the root's pull request at waitRootMerge.
 func (r *waitRig) mergeRoot() {
 	r.t.Helper()
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt})
 }
 
-// mergeChild is GitHub's merge of the child's pull request at waitChildMerge.
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
 }
 
-// read is the outbox's read of issue's checks coming back (intake.CloseChecksRead), begun a minute
-// after the clock stood.
 func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Answer: &answer})
 }
 
-// runQueuedRead runs issue's queued read of its checks as the close_read executor does (the
-// daemon's closeRead): the row finishes, and the read's generation is the issue's when the read
-// begins, not the row's, and its time the clock's. This package cannot run the executor, whose
-// package imports it, so the daemon's TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued runs
-// the executor itself on a held change's recovery read.
 func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) intake.Result {
 	r.t.Helper()
 	generation := r.issue(issue).Generation
@@ -131,7 +109,6 @@ func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) int
 	return r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
 }
 
-// ranOut deletes the issue's rows of kind, as their executor finishing them does.
 func (r *waitRig) ranOut(issue, kind string) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), "delete from outbox where issue = $1 and kind = $2", issue, kind); err != nil {
@@ -139,7 +116,6 @@ func (r *waitRig) ranOut(issue, kind string) {
 	}
 }
 
-// issue is key's record as the store holds it.
 func (r *waitRig) issue(key string) record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -154,7 +130,6 @@ func (r *waitRig) issue(key string) record.Issue {
 	return *issue
 }
 
-// stored is key's stored wait (issues.close_wait).
 func (r *waitRig) stored(key string) record.StoredWait {
 	r.t.Helper()
 	stored, err := storedWaitOf(r.issue(key))
@@ -164,9 +139,6 @@ func (r *waitRig) stored(key string) record.StoredWait {
 	return stored
 }
 
-// withdrew writes withdrawn into key's stored wait, as a withdrawal applied before this moment
-// left it (defectWithdrawal, waitNamesDefects): a withdrawal the row that writes close-wait.md has
-// not rendered yet.
 func (r *waitRig) withdrew(key string, withdrawn record.WaitWithdrawal) {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -181,7 +153,6 @@ func (r *waitRig) withdrew(key string, withdrawn record.WaitWithdrawal) {
 	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
 }
 
-// stands fails the test unless key stands at want with the record's status status.
 func (r *waitRig) stands(key string, want phase.Phase, status string) {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -190,13 +161,11 @@ func (r *waitRig) stands(key string, want phase.Phase, status string) {
 	}
 }
 
-// rows is the number of issue's outbox rows of kind.
 func (r *waitRig) rows(issue, kind string) int {
 	r.t.Helper()
 	return len(issueOutboxOf(r.t, r.pool, issue, kind))
 }
 
-// statusWrites is the number of issue's dispatch_status rows that write status.
 func (r *waitRig) statusWrites(issue, status string) int {
 	r.t.Helper()
 	var count int
@@ -207,8 +176,6 @@ func (r *waitRig) statusWrites(issue, status string) int {
 	return count
 }
 
-// firstID is the id of issue's oldest outbox row of kind whose payload holds field at value ("" for
-// any), 0 for none.
 func (r *waitRig) firstID(issue, kind, field, value string) int64 {
 	r.t.Helper()
 	var id *int64
@@ -222,9 +189,6 @@ func (r *waitRig) firstID(issue, kind, field, value string) int64 {
 	return *id
 }
 
-// seedCheck records issue's production check of generation at merge with outcome, closed now, or
-// open where outcome is "", on issue's own pull request, its generation written as this release's
-// openCheck writes it: as Generation and as OpenedGeneration.
 func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outcome record.CheckOutcome) {
 	r.t.Helper()
 	opened := r.now.Truncate(time.Microsecond)
@@ -243,8 +207,6 @@ func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outco
 	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(r.t.Context(), tx, check) })
 }
 
-// seedDefect records an open defect of issue, reported in retro at the root's head, and answers its
-// id.
 func (r *waitRig) seedDefect(issue, text string) int64 {
 	r.t.Helper()
 	var id int64
@@ -257,9 +219,6 @@ func (r *waitRig) seedDefect(issue, text string) int64 {
 	return id
 }
 
-// check is one check block of the root's Verification document as the results read answers it:
-// an after_merge check of id compared with main of the issue's own repository, whose merge Dispatch
-// holds at merge, with Dispatch's answer and reason. A fail names its deciding result at merge.
 func check(id, merge, answer, reason string) dispatch.CheckBlock {
 	block := dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckAfterMerge,
 		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge}},
@@ -270,23 +229,18 @@ func check(id, merge, answer, reason string) dispatch.CheckBlock {
 	return block
 }
 
-// passing is check id passing at merge.
 func passing(id, merge string) dispatch.CheckBlock {
 	return check(id, merge, dispatch.PassStandsYes, "")
 }
 
-// noResult is check id with no result at merge yet.
 func noResult(id, merge string) dispatch.CheckBlock {
 	return check(id, merge, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
 }
 
-// answerOf is a read of issue's checks that answers checks and lists children.
 func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.CheckBlock) record.CheckReadAnswer {
 	return record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue, VerificationArtifactID: waitDocument, Checks: checks}, Children: children}
 }
 
-// enteredVerifying fails the test unless issue's merge stood it in verifying as an entry does: the
-// status testing written once, and the rest of the entry (entryStands).
 func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
 	r.t.Helper()
 	if got := r.statusWrites(issue, "testing"); got != 1 {
@@ -295,10 +249,6 @@ func (r *waitRig) enteredVerifying(issue string, number int, merge, head string)
 	r.entryStands(issue, number, merge, head)
 }
 
-// entryStands fails the test unless issue stands in verifying as an entry into it leaves it,
-// whatever testing writes it queued: the status testing on the record, no done written, the merge
-// snapshot on its row, the stored wait with the moment of the entry, one row for close-wait.md, one
-// read of its checks, and no close-waits notice or Dispatch message.
 func (r *waitRig) entryStands(issue string, number int, merge, head string) {
 	r.t.Helper()
 	r.stands(issue, phase.Verifying, "testing")
@@ -325,7 +275,6 @@ func (r *waitRig) entryStands(issue string, number int, merge, head string) {
 	}
 }
 
-// recordMerge is a merge snapshot's fields a test compares, all but its time.
 type recordMerge struct {
 	number                int
 	head, sha, base, repo string
@@ -406,9 +355,6 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	}
 }
 
-// closedOnChecks fails the test unless issue closed on its checks: done on the record and in one
-// status write, closed_on_checks_at set, and close-wait.md's last version saying it closed, queued
-// before the status write of done.
 func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	t.Helper()
 	rig.stands(issue, phase.Done, "done")
@@ -428,7 +374,6 @@ func closedOnChecks(t *testing.T, rig *waitRig, issue string) {
 	}
 }
 
-// lastID is the id of issue's newest outbox row of kind, 0 for none.
 func lastID(t *testing.T, rig *waitRig, issue, kind string) int64 {
 	t.Helper()
 	rows := issueOutboxOf(t, rig.pool, issue, kind)
@@ -834,8 +779,6 @@ func TestNoRoleStatementClosesTheIssue(t *testing.T) {
 	}
 }
 
-// laterMerge records a second merge of the root, a next change's at waitLaterMerge, as the newest on
-// its row, while it stands in verifying.
 func (r *waitRig) laterMerge() {
 	r.t.Helper()
 	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {

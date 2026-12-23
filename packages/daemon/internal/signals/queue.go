@@ -22,7 +22,6 @@ type QueueEvent struct {
 	Enters      bool
 }
 
-// pullKey is a pull request of the merge queue.
 type pullKey struct {
 	repo   string
 	number int
@@ -55,7 +54,6 @@ func (q *MergeQueue) Apply(e QueueEvent) bool {
 	return q.fold(e)
 }
 
-// fold is the effect of an event on the waits, with no look at its id.
 func (q *MergeQueue) fold(e QueueEvent) bool {
 	pull := pullKey{repo: e.Repo, number: e.PullRequest}
 	open, standing := q.open[pull]

@@ -19,9 +19,8 @@ func TestPrivateNameRulesFileIsReadFromTheFileOrTheEnvironment(t *testing.T) {
 		fromVar = "/var/run/legion/private-names.toml"
 	)
 	for _, tc := range []struct {
-		name, line string
-		env        map[string]string
-		// want is the path, where the configuration file's directory stands for {dir}.
+		name, line        string
+		env               map[string]string
 		want, wantNamedBy string
 	}{
 		{name: "neither"},

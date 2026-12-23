@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// attestationRecordWayBackSQL is the procedure's executable artifact, shared with operators.
 const attestationRecordWayBackSQL = "attestation_record_way_back.sql"
 
-// planRecordBeforeTheAttesters is record.PlanRecord as the release before this one declares it:
-// every field of this release's shape but each task's Attesters. It is a copy because that
-// release's type is not in the tree. That release decodes a plan_record row strictly
-// (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a row it
-// fails at every attempt. It holds the attestation_record kind in no lane and leaves such a row
-// alone, but it writes task_attestations and queues no record of them, so a row left in place
-// would send Dispatch a stale fact at the roll forward: the way back deletes those rows.
 type planRecordBeforeTheAttesters struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
@@ -39,7 +31,6 @@ type planRecordTaskBeforeTheAttesters struct {
 	Needs *[]string `json:"needs,omitempty"`
 }
 
-// decodedBeforeTheAttesters is the release before's strict decode of a plan_record payload.
 func decodedBeforeTheAttesters(payload []byte) (planRecordBeforeTheAttesters, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -130,8 +121,6 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 		}
 	}
 
-	// psql sends each completed statement on one connection and closes it on error. Sending the
-	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, attestationRecordWayBackSQL, "LEGION")
 	runWayBack := func() error {
 		conn := otherSession(t, store, "attestation way back")

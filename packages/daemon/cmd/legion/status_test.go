@@ -31,8 +31,6 @@ func TestStatusIssueRequiresTheOperatorTokenFile(t *testing.T) {
 	}
 }
 
-// issueStatus runs `legion issue status <args>` and holds it to the rule every run keeps: the
-// operator token is in neither stream.
 func issueStatus(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errb bytes.Buffer

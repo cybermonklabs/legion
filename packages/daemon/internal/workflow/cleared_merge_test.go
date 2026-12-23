@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clearsRead is read, the daemon's read of a pull request that read.Issue links, as the daemon's
-// outbox applies it for the read that the clear of that issue's generation queued (rereadLinks):
-// marked as that row marks it (record.PullRequestLinkRead.Cleared), as the outbox's executor copies
-// the row's mark onto the fact it applies. The row is the newest pull_request_link_read row of the
-// issue that names read's repository and number; a test that finds none fails.
 func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkReadDone) intake.PullRequestLinkReadDone {
 	t.Helper()
 	rows := issueOutboxOf(t, pool, read.Issue, string(record.OutboxKindPullRequestLinkRead))
@@ -73,8 +68,6 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 	ownMerged := func(at time.Time) intake.PullRequestMerged {
 		return intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: at}
 	}
-	// running is the rig with the member in merging, at 10 minutes, and its links, each read open
-	// on a branch of its own but the member's own #43, which the record holds already.
 	running := func(t *testing.T, links ...intake.PullRequestLink) *retroRig {
 		t.Helper()
 		r := newRetroRig(t)
@@ -93,8 +86,6 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		}
 		return r
 	}
-	// readmitted is the root set done at 40 minutes, so its tree lingers, and re-admitted inside
-	// the linger at 50 minutes: the root's next generation, then the clear of its tree's.
 	readmitted := func(t *testing.T, r *retroRig) {
 		t.Helper()
 		r.at(40 * time.Minute)
@@ -109,8 +100,6 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 			t.Fatalf("premise: after the re-admission %s = %+v, want it in merging at generation 3: a re-admission begins no new run for its members", child, issue)
 		}
 	}
-	// cleared applies each of reads as the read the clear queued (clearsRead), at 55 minutes, and
-	// fails the test where the record holds a row of its pull request before it, or after it.
 	cleared := func(t *testing.T, r *retroRig, reads ...intake.PullRequestLinkReadDone) {
 		t.Helper()
 		r.at(55 * time.Minute)
@@ -140,9 +129,6 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		stillOpen(t, r.pool, child, phase.Merging, "the merges of #43 and "+linkedPR+" while acme/deploy#7000 holds the close")
 
 		readmitted(t, r)
-		// The member still stands at its merge, so the clear keeps its own #43, merged in this run,
-		// as the merge it waits for (record.Postgres.keptAtMerge), and the clear's read of its link,
-		// which finds it merged, records nothing more of it.
 		kept := storedPullRequest(t, r.pool, own.Repo, own.Number)
 		t.Logf("after the re-admission: %s = %+v; #43 = %+v", child, issueRecord(t, r.pool, child), kept)
 		if kept == nil || kept.State != record.PullRequestMerged || kept.MergeSHA != "merge-43" {

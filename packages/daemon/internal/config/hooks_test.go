@@ -86,8 +86,6 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	}
 }
 
-// aHook is minimalFile carrying the hooks the row writes, as a flow sequence so one row of
-// TestLoadRefuses is one line: every refusal of a single hook names it `hooks[0]`.
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
 // A task in another order than today's moves back by its own order, so a hook's `moves` names a

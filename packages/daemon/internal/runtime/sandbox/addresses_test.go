@@ -21,13 +21,10 @@ const (
 	testBrokerURL   = "https://secrets.internal.example"
 )
 
-// recordFor builds a current launch record, whose controller catalog is rebuilt.
 func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
 	return r.launchRecord(role, generation, enrolled, dispatchToken, runtime.RebuiltRoleProfile)
 }
 
-// addressRuntime is a runtime with testOptions, Dispatch and the secrets broker configured, then
-// edited by edit (nil for none).
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
@@ -43,10 +40,6 @@ func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	return r
 }
 
-// movedSince is what a runtime named now reads of a tester launched under launched: the stream its
-// issue pod's launcher dials, then its generation-1 record, written with that pod's own
-// enrollment decision (Runtime.enrollsIn) and compared against what a generation started in that
-// same pod would be handed now.
 func movedSince(t *testing.T, launched, now *Runtime) []movedAddress {
 	t.Helper()
 	pod := &corev1.Pod{Spec: podOf(t, launched, workerSpec(t))}
@@ -109,9 +102,6 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			want:     &movedAddress{"DISPATCH_URL", "(unset)", testDispatchURL},
 		},
-		// Dispatch needs the broker, which needs the agent-secrets block: a daemon without the
-		// block configures no Dispatch, so both sides leave it out and the broker's address is the
-		// one compared.
 		"the secrets broker no longer configured": {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			now:      func(o *Options) { o.AgentSecrets, o.DispatchURL, o.Dispatch = nil, "", DispatchCredential{} },

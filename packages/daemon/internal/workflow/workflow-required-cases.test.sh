@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise workflow_test's check against its declaration, including a missing regression result.
 set -euo pipefail
 
 checker=./${1:?expected the required-cases check rootpath}

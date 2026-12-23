@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// joinedPlan is an explicitly stored joined default plan of issue at generation, with no planner:
-// one task default whose steps are `implementer tester+reviewer acceptance:owner`, running at its
-// tester's step 2, the first step of the join. This release's new default plans are serial.
 func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",

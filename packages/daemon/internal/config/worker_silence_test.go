@@ -32,9 +32,7 @@ func TestWorkerSilenceDefaultsToHalfAnHour(t *testing.T) {
 // value past that bound is TestWorkerSilenceRefusesAValueThatIsNoPositiveBoundedNumber's.
 func TestWorkerSilenceTakesEveryValueFromTheFloorUp(t *testing.T) {
 	for _, tc := range []struct {
-		value string
-		// beside is the rest of the file the case needs, empty for a case that names this key
-		// alone.
+		value  string
 		beside string
 		want   time.Duration
 	}{

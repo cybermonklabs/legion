@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock"
 )
 
-// echoesTheToken answers a command whose argv holds word as a git does that echoed its credentialed
-// URL and then failed: stderr naming the token, with exit 128, or with exit -1 and end, the error
-// of a signal's death. Every other command succeeds, `jj config get` with `false`.
 type echoesTheToken struct {
 	word, token string
 	end         error

@@ -12,17 +12,12 @@ import (
 	"unicode/utf8"
 )
 
-// plantedUser and plantedQuery are what the cut tests write into a URL as its user name and its
-// query (plantedURL): a user name with no password, which the push's leak check reads as no
-// credential, and a query value of no real token's shape.
 const (
 	plantedUser  = "legion-reader"
 	plantedQuery = "token=planted-query-token-1"
 	plantedURL   = "https://" + plantedUser + "@h.example/p?" + plantedQuery
 )
 
-// partOf is the first four bytes in a row of planted that text holds, and "" where it holds none.
-// No text a cut test writes around a URL holds four bytes in a row of either planted value.
 func partOf(text, planted string) string {
 	for i := 0; i+4 <= len(planted); i++ {
 		if strings.Contains(text, planted[i:i+4]) {
@@ -32,9 +27,6 @@ func partOf(text, planted string) string {
 	return ""
 }
 
-// fallsInside fails the test unless cut, the text as the bound alone would cut it, holds a part of
-// planted but not the whole of it: the bound falls inside planted, so the case reads what the
-// order of the rule and the cut does there.
 func fallsInside(t *testing.T, cut, planted string) {
 	t.Helper()
 	if planted != "" && (partOf(cut, planted) == "" || strings.Contains(cut, planted)) {
@@ -47,9 +39,8 @@ func fallsInside(t *testing.T, cut, planted string) {
 // before the rule: its first n-1 runes and "…", or kept whole at n runes.
 func TestRunesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 	for _, tc := range []struct {
-		name, text string
-		n          int
-		// planted is what the bound falls inside, which no part of may be left.
+		name, text    string
+		n             int
 		planted, want string
 	}{
 		{
@@ -130,7 +121,6 @@ func TestBytesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 			wantCut: true,
 		},
 		{
-			// The bound falls two bytes into a three-byte character, the start two bytes back.
 			name:    "a bound inside a three-byte character",
 			text:    strings.Repeat("€", 20),
 			n:       41,
@@ -138,8 +128,6 @@ func TestBytesCutsWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 			wantCut: true,
 		},
 		{
-			// The bound falls three bytes into a four-byte character, the start as far back as
-			// Bytes looks, utf8.UTFMax-1 bytes.
 			name:    "a bound inside a four-byte character",
 			text:    strings.Repeat("𝄞", 15),
 			n:       43,
@@ -356,14 +344,10 @@ func TestEndsKeepsBothEndsWithTheCountOfWhatItCut(t *testing.T) {
 		{name: "a text within the bound", text: "fatal: the remote end hung up", n: 64, want: "fatal: the remote end hung up"},
 		{name: "a text of exactly the bound", text: strings.Repeat("x", 64), n: 64, want: strings.Repeat("x", 64)},
 		{
-			// The mark of a 100-byte text, " [100 bytes cut] ", takes 17 bytes of the 64; the
-			// start takes 23 of the 47 left and the end 24, and the mark names the other 53.
 			name: "a text past the bound", text: strings.Repeat("a", 50) + strings.Repeat("z", 50), n: 64,
 			want: strings.Repeat("a", 23) + " [53 bytes cut] " + strings.Repeat("z", 24),
 		},
 		{
-			// The start's half, 23, ends inside é, which starts at 22; the end's 25 bytes start
-			// inside é too, which ends at 75, so it keeps 24.
 			name: "two-byte characters across both cuts", text: strings.Repeat("é", 50), n: 64,
 			want: strings.Repeat("é", 11) + " [54 bytes cut] " + strings.Repeat("é", 12),
 		},

@@ -96,10 +96,6 @@ func TestTheBridgeWaitsOnlyOnItsClock(t *testing.T) {
 	}
 }
 
-// bridgeSources is the text of each non-test Go file the package builds on this platform (its
-// build constraints, build.Default.MatchFile), by its name, read from the directory the test runs
-// in, which is the package's own. It globs *.go, the only files it reads: a Go test's data holds no
-// BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func bridgeSources(t *testing.T) map[string]string {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
@@ -131,16 +127,10 @@ func bridgeSources(t *testing.T) map[string]string {
 var (
 	timeWaits    = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
 	contextWaits = []string{"WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause"}
-	// syscallWaits are the sleeps and the waits with a timeout of their own in syscall and
-	// golang.org/x/sys/unix.
 	syscallWaits = []string{"Nanosleep", "ClockNanosleep", "Select", "Pselect", "Poll", "Ppoll", "EpollWait", "Pause"}
 	deadlineSets = []string{"SetDeadline", "SetReadDeadline", "SetWriteDeadline"}
 )
 
-// wallClockWaits type-checks sources as this package and answers each wall-clock wait in them,
-// "<file>:<line>:<column>: <what>", in order: every place TestTheBridgeWaitsOnlyOnItsClock names.
-// The types of what the package imports are read from where the compiler left them
-// (testtypes.CompiledDependencies).
 func wallClockWaits(t *testing.T, sources map[string]string) []string {
 	t.Helper()
 	compiled, err := testtypes.CompiledDependencies("github.com/sjawhar/legion/daemon/internal/claudebridge")
@@ -166,8 +156,6 @@ func wallClockWaits(t *testing.T, sources map[string]string) []string {
 	if _, err := config.Check("github.com/sjawhar/legion/daemon/internal/claudebridge", fset, files, info); err != nil {
 		t.Fatalf("type-check the package's source: %v", err)
 	}
-	// The wall clock's After is where the bridge reads the wall clock (wallClock); no other method
-	// of the wall clock's is.
 	var wall [][2]token.Pos
 	for _, file := range files {
 		for _, decl := range file.Decls {
@@ -220,11 +208,6 @@ func wallClockWaits(t *testing.T, sources map[string]string) []string {
 			}
 		}
 	}
-	// A deadline method is allowed only where it is called at once with exactly time.Now(): a
-	// deadline already passed, which ends a blocked read or write at once. Any other argument sets
-	// a span on the wall clock, the zero time.Time{} included, which clears the deadline so the
-	// read or write waits without bound; and a method value or method expression of one can be
-	// called with anything.
 	allowed := map[*ast.SelectorExpr]bool{}
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -262,9 +245,6 @@ func wallClockWaits(t *testing.T, sources map[string]string) []string {
 	return texts
 }
 
-// netTimeoutField is the type that owns field, "<package>.<type>", where field is one of net's or
-// net/http's timeout fields: one named Timeout or Deadline, or ending in Timeout (http.Client's
-// Timeout, http.Transport's ResponseHeaderTimeout and its kin, http.Server's, net.Dialer's).
 func netTimeoutField(field *types.Var) (string, bool) {
 	if !field.IsField() || field.Pkg() == nil {
 		return "", false
@@ -292,8 +272,6 @@ func netTimeoutField(field *types.Var) (string, bool) {
 	return "", false
 }
 
-// unblocksAtOnce is whether expr is exactly time.Now(): a deadline that has already passed, which
-// ends a blocked read or write at once rather than after a span.
 func unblocksAtOnce(info *types.Info, expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || len(call.Args) != 0 {
