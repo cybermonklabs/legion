@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -48,12 +49,13 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (poolguard.ErrNestedAcquire).
-	pool      *store.Pool
-	records   record.Store
-	engine    *workflow.Engine
-	admission *admit.Admission
-	handlers  []intake.Handler
-	dispatch  dispatch.Client
+	pool               *store.Pool
+	records            record.Store
+	engine             *workflow.Engine
+	virtualWorkspaceOf func(runtime.Locator) (bool, error)
+	admission          *admit.Admission
+	handlers           []intake.Handler
+	dispatch           dispatch.Client
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]

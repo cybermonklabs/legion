@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -122,8 +123,10 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 					ArtifactID: "retry-plan", GivenBy: "legion-l-l-7-architect", GivenAt: now}
 				rows := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1,
 					BlockText: "Test the work.", State: record.TaskRunning, Place: contractStep(1)}}
+				// A retained agent name reserved for another role runs on the tester's claim: only
+				// a built-in role's name is reserved (pods.ClaimNameReserved).
 				steps := []record.PlanStep{
-					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "x"},
+					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "implementer"},
 					{Issue: key, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, AgentKey: "y", Agent: "y"},
 				}
 				if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
@@ -157,11 +160,8 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 			var before, after workflow.State
 			var effects []workflow.Effect
 			var event workflow.Event
-			roles := plan.BuiltinRoles()
-			// A retained agent name reserved for another role runs on the tester's claim.
-			roles["x"] = plan.RoleDef{Name: "x", Type: plan.TypeReview}
 			flow := engine.New(records, engine.Config{Project: project, Clock: func() time.Time { return now },
-				Deployment: plan.Deployment{Roles: roles}}, nil, func(_ record.Store, flow *engine.Engine) engine.CoreEvents {
+				Deployment: plan.Deployment{Roles: plan.BuiltinRoles()}}, nil, func(_ record.Store, flow *engine.Engine) engine.CoreEvents {
 				adapter := workflowcore.New(records, flow)
 				probe := &changedCore{ComposedCore: workflowcore.Composed(adapter)}
 				probe.step = func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
@@ -182,12 +182,12 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("operator retry = %+v, %v; want taken", result, err)
 			}
-			wantOccupant := workflow.AgentOccupant{Task: task, Place: 1, Agent: "x", ClaimAgent: "tester"}
+			wantOccupant := workflow.AgentOccupant{Task: task, Place: 1, Agent: "implementer", ClaimAgent: "tester"}
 			if event.Kind != workflow.EventRetry || event.At != 200 || event.Retry.Role != workflow.Tester ||
 				event.Retry.Claim != string(worker) ||
 				before.Generation != generation || before.LastEffect != 5 || !before.RunningAgentsKnown ||
 				!reflect.DeepEqual(before.RunningAgents, []workflow.AgentOccupant{wantOccupant}) {
-				t.Fatalf("retry event %+v at %d and input generation=%d lastEffect=%d occupants=%+v; want retry of %s at 200 and (a,1,x,tester) in generation 3 at effect 5",
+				t.Fatalf("retry event %+v at %d and input generation=%d lastEffect=%d occupants=%+v; want retry of %s at 200 and (a,1,implementer,tester) in generation 3 at effect 5",
 					event.Retry, event.At, before.Generation, before.LastEffect, before.RunningAgents, worker)
 			}
 			if len(before.Tasks) != 1 {

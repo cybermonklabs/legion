@@ -2951,7 +2951,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
@@ -2978,6 +2978,7 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
 		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
 			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}

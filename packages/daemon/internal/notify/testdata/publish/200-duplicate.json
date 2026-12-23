@@ -3,7 +3,7 @@
   "listener": "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7",
   "base": "f50c3bb1d8ee10cb4f28fbd305cd37a8078f4f5e",
   "command": "capture.sh e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7 200-holder 200-duplicate",
-  "run": "job/infra-7348-capture-q6q9x",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",

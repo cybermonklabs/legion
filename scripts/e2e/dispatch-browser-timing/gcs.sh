@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The one Cloud Storage client of the driver and its Jobs, against the bucket $BUCKET names, with the
-# token of this machine's Google identity from the metadata server. drive.sh sources it, and puts it
-# first in each Job's one `bash -c` argument, before common.sh.
-#   gcs_put <file> <object>              writes the file and prints "<object> <generation> <size>"
-#   gcs_get <object> <file> [generation] reads the object, at that generation when one is given
-#   gcs_list <prefix>                    prints "<object> <generation> <size>" for each object under it
 
 gcs__enc() { printf '%s' "$1" | sed 's,/,%2F,g'; }
 

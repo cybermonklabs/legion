@@ -19,9 +19,10 @@ const coreRunnerVersion = 20261217084903
 // migration, delete each core_outage and core_point row and each of the three notices, take the
 // three keys off each queued start and keep every other row and key, the alert's message on its
 // issue among them, and leave the schema of the release before, with what
-// 20261221094715_project_release adds standing: it carries no way back, so a rollback leaves its
-// table, its check and its version row (applyVersion). The control is each way back without its
-// delete or its strip, under which that row or that key stays.
+// 20261221094715_project_release and 20261222161500_dismissed_reviews add standing: neither
+// carries a way back, so a rollback leaves their tables, columns, checks and version rows
+// (applyVersion). The control is each way back without its delete or its strip, under which that
+// row or that key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,6 +52,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
 	applyVersion(t, before, projectReleaseVersion)
+	applyVersion(t, before, DismissedReviewsVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
