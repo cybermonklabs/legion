@@ -1,0 +1,106 @@
+{
+  "project": "LEGION",
+  "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+  "at": "2026-01-01T00:00:00Z",
+  "events": [
+    {
+      "kind": "launch",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "model": "@default",
+      "release": "v1",
+      "start": "fresh"
+    },
+    {
+      "kind": "prompt",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
+      "reason": "implementing phase task"
+    },
+    {
+      "kind": "prompt_result",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
+      "outcome": "sent"
+    },
+    {
+      "kind": "prompt_refused",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
+      "reason": "agent_busy"
+    },
+    {
+      "kind": "prompt_result",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-2",
+      "send": "delivery-2.send-1",
+      "outcome": "timeout"
+    },
+    {
+      "kind": "prompt_confirmed",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "delivery": "delivery-2",
+      "send": "delivery-2.send-1"
+    },
+    {
+      "kind": "release",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "pod": "pod-1"
+    },
+    {
+      "kind": "end",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1"
+    },
+    {
+      "kind": "launch",
+      "issue": "LEGION-1",
+      "role": "implementer",
+      "session": "session-1",
+      "model": "@default",
+      "release": "v1",
+      "image": "worker:v1",
+      "start": "resume",
+      "resumes": "session-1"
+    },
+    {
+      "kind": "notice",
+      "issue": "LEGION-1",
+      "role": "architect",
+      "session": "session-2",
+      "notice": "phase-finished",
+      "reason": "phase finished",
+      "text_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "kind": "send_back",
+      "issue": "LEGION-1",
+      "role": "tester",
+      "from": "testing",
+      "to": "implementing",
+      "reason": "tester_failed",
+      "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "kind": "tick",
+      "state_seq": 42
+    }
+  ]
+}

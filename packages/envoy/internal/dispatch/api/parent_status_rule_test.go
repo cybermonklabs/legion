@@ -70,6 +70,8 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T, on bool) ruleRig {
 	t.Helper()
+	// No outbox beside this server: the rig reads which events a write left unpublished for the
+	// outbox, and an outbox running beside it would publish them (dispatch://INFRA-7343).
 	options := testServerOptions{documentClock: clocktest.Held()}
 	if on {
 		options.parentStatusRuleProjects = []string{ruleProject}
