@@ -397,7 +397,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
-		if err := (identity.GroupRule{}).End(context.Background(), people, peoplestore.NewPgSessionStore(pair.database.Pool), login, "", "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
+		if err := (identity.GroupRule{}).End(context.Background(), people, peoplestore.NewPgSessionStore(pair.database.Pool), login, "", "", auth.EndForget, "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
 			t.Fatalf("end the sign-in as Membership does: %v, want the sign-in ended", err)
 		}
 		row.revoked = time.Now()

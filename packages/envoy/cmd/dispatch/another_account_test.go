@@ -284,19 +284,30 @@ func requireEarlierAccountRefusal(t *testing.T, email, name string, got credenti
 
 func waitForEarlierAccountRefusal(t *testing.T, deadline time.Time, name, code string, read func() credentialAnswer) {
 	t.Helper()
-	for {
-		got := read()
-		if time.Now().After(deadline) {
+	var got credentialAnswer
+	var next time.Time
+	testwait.Until(t, name+" to answer with the expected membership result", func() (credentialAnswer, bool) {
+		now := time.Now()
+		if now.After(deadline) {
 			t.Fatalf("%s after the bound: %s, want %q before the bound", name, got, code)
 		}
-		if got.code == code && (code != "" || got.status == http.StatusOK) {
-			if code == "MEMBERSHIP_HELD" && got.status != http.StatusUnauthorized {
-				t.Fatalf("%s: %s, want 401 MEMBERSHIP_HELD", name, got)
-			}
-			return
+		if now.Before(next) {
+			return got, false
 		}
-		time.Sleep(time.Second)
-	}
+		got = read()
+		now = time.Now()
+		if now.After(deadline) {
+			t.Fatalf("%s after the bound: %s, want %q before the bound", name, got, code)
+		}
+		next = now.Add(time.Second)
+		if got.code != code || code == "" && got.status != http.StatusOK {
+			return got, false
+		}
+		if code == "MEMBERSHIP_HELD" && got.status != http.StatusUnauthorized {
+			t.Fatalf("%s: %s, want 401 MEMBERSHIP_HELD", name, got)
+		}
+		return got, true
+	})
 }
 
 func pendingEarlierAccountRequest(t *testing.T, r *credentialsRig, b *rigPerson, code string, dispatchSignIn bool) string {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -346,7 +347,7 @@ func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
 // the refresh token or forgets it, leaves held_since null. The boot's retirement of a refresh token
 // stored in plain text ends the unopenable rule's hold of its person and records none. A row with
 // no recorded Google account is not held by the 24-hour rule: its refresh forgets the token, and
-// nothing is recorded; and it is not held while that forget takes 3 seconds, or when it fails.
+// nothing is recorded; and it is not held while that forget is waiting, or when it fails.
 func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 	t.Parallel()
 	domain := DomainRule{Domain: holdDomain}
@@ -491,25 +492,40 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name   string
-		people func(r *holdRig) failingPeople
+		endErr error
 	}{
-		{"a row with no recorded Google account whose forget takes 3 seconds", func(r *holdRig) failingPeople {
-			return failingPeople{PgPeopleStore: r.people, endWait: 3 * time.Second}
-		}},
-		{"a row with no recorded Google account whose forget fails", func(r *holdRig) failingPeople {
-			return failingPeople{PgPeopleStore: r.people, endErr: errors.New("the database is down")}
-		}},
+		{"a row with no recorded Google account whose forget is waiting", nil},
+		{"a row with no recorded Google account whose forget fails", errors.New("the database is down")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newHoldRig(t, domain)
 			ada := r.signInWithNoAccount()
-			r.membership.People = tc.people(r)
-			r.confirmedAgo(ada, 25*time.Hour)
-			for _, call := range []string{"the first call", "a second call while the forget runs or after it failed"} {
-				if standing := r.standing(ada); standing.Held {
-					t.Errorf("%s at 25 hours: Standing = %+v, want not held", call, standing)
+			people := failingPeople{PgPeopleStore: r.people, endErr: tc.endErr}
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			if tc.endErr == nil {
+				people.beforeEnd = func(ctx context.Context) error {
+					close(entered)
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
+			}
+			r.membership.People = people
+			r.confirmedAgo(ada, 25*time.Hour)
+			if standing := r.standing(ada); standing.Held {
+				t.Errorf("the first call at 25 hours: Standing = %+v, want not held", standing)
+			}
+			if tc.endErr == nil {
+				testwait.Receive(t, "the refresh to reach the forget write", entered)
+			}
+			if standing := r.standing(ada); standing.Held {
+				t.Errorf("the second call while the forget waits or has failed: Standing = %+v, want not held", standing)
 			}
 			if row := r.row(ada); row.HeldSince != nil {
 				t.Errorf("ada's row = %+v, want no hold", row)
@@ -517,6 +533,7 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 			if calls := r.refresher.calls.Load(); calls != 0 {
 				t.Errorf("refreshes = %d, want none: the row records no account to check", calls)
 			}
+			resume()
 			testwait.Until(t, "the refresh that forgets ada's token to end", func() (bool, bool) {
 				_, running := r.membership.started.Load(ada)
 				return running, !running
@@ -530,16 +547,20 @@ type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
 
-// failingPeople is the real people store whose EndSubject waits endWait before it writes, and
-// whose EndSubject and ConfirmSubject answer endErr and confirmErr, when set, writing nothing.
+// failingPeople wraps the real people store. A test may pause EndSubject before it writes;
+// EndSubject and ConfirmSubject return endErr and confirmErr, when set, without writing.
 type failingPeople struct {
 	*peoplestore.PgPeopleStore
-	endWait            time.Duration
+	beforeEnd          func(context.Context) error
 	endErr, confirmErr error
 }
 
 func (p failingPeople) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
-	time.Sleep(p.endWait)
+	if p.beforeEnd != nil {
+		if err := p.beforeEnd(ctx); err != nil {
+			return false, err
+		}
+	}
 	if p.endErr != nil {
 		return false, p.endErr
 	}
@@ -653,7 +674,10 @@ func TestStandingAnswersTheRuleAfterTwoSecondsPastTwentyFourHours(t *testing.T) 
 			t.Fatalf("Standing at 25 hours while Google takes 4 seconds = %+v after %s, want held by the 24-hour rule within 3 seconds, not after the 4-second wait", standing, took)
 		}
 		started := testwait.Receive(t, "the refresh to begin", began)
-		time.Sleep(time.Until(started.Add(3 * time.Second)))
+		testwait.Until(t, "the refresh to be in flight for three seconds", func() (time.Duration, bool) {
+			elapsed := time.Since(started)
+			return elapsed, elapsed >= 3*time.Second
+		})
 		second := time.Now()
 		standing = r.standing(ada)
 		if took := time.Since(second); !standing.Held || standing.Rule != RuleGrace || took >= 500*time.Millisecond {
@@ -781,24 +805,32 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 		t.Fatalf("the answer of a fresh confirmation = %+v, want not held as of a read between %s and %s", fresh, before, after)
 	}
 
-	var asked time.Time
-	r.refresher.began = func() {
+	refreshAsked := make(chan time.Time, 1)
+	stampRefresh := func() {
+		var asked time.Time
 		if err := r.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&asked); err != nil {
 			t.Errorf("read the database's clock as the refresh began: %v", err)
 		}
-		time.Sleep(50 * time.Millisecond)
+		refreshAsked <- asked
 	}
+	r.refresher.began = stampRefresh
 	r.issuer.FailRefreshOf(ada, http.StatusServiceUnavailable)
 	r.confirmedAgo(ada, 2*time.Hour)
 	notHeld := r.standing(ada)
+	asked := testwait.Receive(t, "the first refresh's database time", refreshAsked)
 	if notHeld.Held || notHeld.AsOf.IsZero() || !notHeld.AsOf.Before(asked) {
 		t.Fatalf("the answer by the 24-hour rule = %+v, want not held as of the first read, before the refresh began at %s", notHeld, asked)
 	}
+	testwait.Until(t, "the first process's refresh to finish", func() (bool, bool) {
+		_, running := r.membership.started.Load(ada)
+		return running, !running
+	})
 
 	r.newProcess()
 	r.issuer.FailRefreshOf(ada, 0)
 	r.issuer.RefuseRefreshOf(ada)
 	held := r.standing(ada)
+	asked = testwait.Receive(t, "the second refresh's database time", refreshAsked)
 	if !held.Held || !held.AsOf.After(asked) || !held.AsOf.After(notHeld.AsOf) {
 		t.Fatalf("the answer after the refused refresh = %+v, want held as of the read after the refresh began at %s, later than %s", held, asked, notHeld.AsOf)
 	}
