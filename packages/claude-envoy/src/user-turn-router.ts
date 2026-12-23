@@ -338,9 +338,10 @@ export function nativeWritesUnread(error: unknown): string {
 }
 
 /** The error reply of a Send a Stop withdrew that no `stopped` answer Dispatch recorded names:
- *  one whose withdrawal the Stop could not record (`markWaitingPersonMessages`,
- *  `./envoy-channel-server`), and one whose Stop answer is owed, where Dispatch answers the
- *  attempt accepted and unsettled (`stopAnswerOwed`, `@legion/pi-shared/accept-user-turn`). */
+ *  one a Stop's answer left out, or every one of a Stop whose records were on disk only past its
+ *  switch point, which sends no answer (`markWaitingPersonMessages`, `./envoy-channel-server`),
+ *  and one whose Stop answer is owed, where Dispatch answers the attempt accepted and unsettled
+ *  (`stopAnswerOwed`, `@legion/pi-shared/accept-user-turn`). */
 export const STOP_WITHDREW_SEND =
   "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it."
 
@@ -744,9 +745,9 @@ export interface UserTurnRouterOptions {
    *  does not post because a Stop withdrew its attempt (`post`). */
   readonly log?: (text: string) => void
   /** Settles once every Stop of this session still waiting for the bridge's answer has finished
-   *  with it (`ChannelDeliveryPath.stopsSettled`): a refused line that says a Stop withdrew a
-   *  watched Send waits for it, so that Stop's answer, which may name the Send, comes first
-   *  (`lateRefusal`). Omitted, nothing is waited for. */
+   *  with it or passed its switch point (`ChannelDeliveryPath.stopsSettled`): a refused line that
+   *  says a Stop withdrew a watched Send waits for it, so that Stop's answer, which may name the
+   *  Send, comes first (`lateRefusal`). Omitted, nothing is waited for. */
   readonly stopsSettled?: () => Promise<void>
   readonly commandWaitingMs?: number
   /** The person's words Claude Code's transcript of this session holds (`readClaudeNativeSendTexts`

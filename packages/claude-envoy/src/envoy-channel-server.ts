@@ -111,6 +111,7 @@ import {
   actOnAttempt,
   frameOwnsHandoff,
   isUserTurnCandidate,
+  STOP_ANSWER_WINDOW_MS,
   stopAnswerOwed,
   UserTurnUndecidedError,
 } from "@legion/pi-shared/accept-user-turn"
@@ -548,8 +549,9 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): StopQueueMark
   /** Settles once every Stop that marked this queue and still waits for the bridge's answer has
-   *  finished with it (`StopQueueMark.finish`), so a refused line that says a Stop withdrew a
-   *  watched Send is read after the answer that may name it (`UserTurnRouterOptions.stopsSettled`). */
+   *  finished with it (`StopQueueMark.finish`) or passed its switch point, so a refused line that
+   *  says a Stop withdrew a watched Send is read after the answer that may name it
+   *  (`UserTurnRouterOptions.stopsSettled`). */
   stopsSettled(): Promise<void>
   /**
    * Shows a notice of Envoy's own, and resolves once the session has it: a notice the bridge
@@ -934,6 +936,30 @@ export async function userTurnDispatchClient(
       })
 }
 
+/** How long before Dispatch stops taking a Stop's answer a Stop of this session stops sending
+ *  one: the time the request takes to reach the session, and the answer to reach Dispatch.
+ *  Dispatch starts the answer's window before it reads the press time and sends the request
+ *  (`createAgentInterrupt`, `packages/envoy/internal/dispatch/api/agent_interrupts.go`), so the
+ *  window is already running when the request arrives. Each way is a NATS delivery of
+ *  milliseconds; the margin leaves seconds for one that is slow. */
+const STOP_ANSWER_DELIVERY_MARGIN_MS = 5_000
+
+/** A Stop's switch point, counted from when its request reached this session: Dispatch takes the
+ *  Stop's answer until `STOP_ANSWER_WINDOW_MS` after its request and drops a later one in silence
+ *  (`recordLateAgentStop`), so an answer sent before this point reaches it in time. */
+const STOP_ANSWER_SWITCH_MS = STOP_ANSWER_WINDOW_MS - STOP_ANSWER_DELIVERY_MARGIN_MS
+
+/** Arms the switch point of a Stop whose request has just reached this session, calling `passed`
+ *  there, and answers how to disarm it. From that point the Stop sends no answer, and nothing
+ *  waits for one (`markWaitingPersonMessages`). */
+export type StopAnswerSwitch = (passed: () => void) => () => void
+
+const stopAnswerTimer: StopAnswerSwitch = (passed) => {
+  const timer = setTimeout(passed, STOP_ANSWER_SWITCH_MS)
+  timer.unref()
+  return () => clearTimeout(timer)
+}
+
 interface WaitingPersonDelivery {
   readonly recipient: string
   readonly delivery: DispatchDelivery
@@ -1028,7 +1054,10 @@ export function createChannelDelivery(input: {
    *  notice queued before the stop is shown to nobody once the stop has begun. Omitted, the
    *  session never reads as stopping. */
   readonly stopping?: () => boolean
+  /** Arms each Stop's switch point; omitted, a timer of `STOP_ANSWER_SWITCH_MS`. */
+  readonly stopAnswerSwitch?: StopAnswerSwitch
 }): ChannelDeliveryPath {
+  const armStopSwitch = input.stopAnswerSwitch ?? stopAnswerTimer
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
   let preparing = Promise.resolve()
@@ -1040,10 +1069,11 @@ export function createChannelDelivery(input: {
   // card's attempt is never one of them, nor is a withdrawn Send's (`handOver`).
   const modHandoffs = new Map<string, string>()
   const stopHolds = new Set<Promise<void>>()
-  /** Each Stop of this server's that has not answered yet. The bridge answers a stop and the
-   *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
-   *  before the stop's own answer, and waits for these (`bridgeWithdrew`) until the answer's
-   *  names are known. */
+  /** Each Stop of this server's that has neither answered nor passed its switch point
+   *  (`StopAnswerSwitch`). The bridge answers a stop and the deliveries it withdrew on separate
+   *  connections, so a delivery's withdrawal can arrive before the stop's own answer, and waits
+   *  for these (`bridgeWithdrew`) until the answer's names are known, or until no answer will
+   *  come. */
   const stopsInFlight = new Set<Promise<void>>()
   /** The attempts of the Sends the bridge withdrew that this process's stopped answers named, each
    *  with the record of its withdrawal, on disk before the answer named it: Dispatch marks it Not
@@ -1281,13 +1311,17 @@ export function createChannelDelivery(input: {
    * from Dispatch's outcome of the attempt. The router's recovery reads both under the attempt's
    * owner and posts the Stop's error reply only where Dispatch holds no outcome once the answer is
    * owed, so where it is owed already a recovery pass starts once this action on the attempt has
-   * ended, and otherwise a later pass answers it. Any other withdrawal, which this process
-   * recorded from a stop line another client of the inbox socket wrote, from a stop whose answer
-   * came after this server stopped waiting for it, or from one whose answer left it out because
-   * the answer named as many as it can, is answered on Dispatch with the bridge's reason, as the
-   * queue bound is, as one action on the attempt's owner (`actOnAttempt`). A stop of this
-   * server's still waiting for its answer is waited out first: each waits for its records to be
-   * on disk, and for a bridge's answer only to its bound (`stopTurn`).
+   * ended, and otherwise a later pass answers it. A withdrawal a Stop of this process recorded
+   * that no answer of it named, one left out of an answer that named as many as it can or one
+   * whose Stop sent none past its switch point, is one Dispatch never recorded: it gets the
+   * Stop's error reply (`STOP_WITHDREW_SEND`), and once, since this confirms the refusal it posts
+   * and the router's recovery posts that reply only where Dispatch holds no outcome. A withdrawal
+   * no Stop of this process recorded, from a stop line another client of the inbox socket wrote
+   * or from a stop whose answer came after this server stopped waiting for it, is answered with
+   * the bridge's reason, as the queue bound is. Each is one action on the attempt's owner
+   * (`actOnAttempt`). A stop of this server's still waiting for its answer is waited out first,
+   * until it answers or passes its switch point: each waits for its records to be on disk, and
+   * for a bridge's answer only to its bound (`stopTurn`).
    */
   const bridgeWithdrew = async (
     delivery: DispatchDelivery,
@@ -1307,7 +1341,11 @@ export function createChannelDelivery(input: {
           const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
           return owed ? routing.router : "withdrawn"
         }
-        await refuse(delivery, recipient, "bridge's withdrawal", bridgeWithdrewReply(reason))
+        if (state?.withdrawal(key) !== undefined) {
+          await refuse(delivery, recipient, "Stop's withdrawal", STOP_WITHDREW_SEND)
+        } else {
+          await refuse(delivery, recipient, "bridge's withdrawal", bridgeWithdrewReply(reason))
+        }
         await state?.confirmRefusal(key)
         return "refused"
       },
@@ -1903,8 +1941,14 @@ export function createChannelDelivery(input: {
     markWaitingPersonMessages() {
       const captured: WaitingPersonDelivery[] = []
       const hold = Promise.withResolvers<void>()
-      /** Settles once this Stop's answer and the names it gives are known (`bridgeWithdrew`). */
+      /** Settles once this Stop's answer and the names it gives are known, or once it passes its
+       *  switch point, from which it sends no answer (`bridgeWithdrew`). */
       const answered = Promise.withResolvers<void>()
+      const leaveStopsInFlight = (): void => {
+        stopsInFlight.delete(answered.promise)
+        answered.resolve()
+      }
+      let pastSwitch = false
       for (const entry of waiting) {
         if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
         entry.marks ??= new Set()
@@ -1936,6 +1980,10 @@ export function createChannelDelivery(input: {
       const armedKeys = new Set<string>()
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       stopsInFlight.add(answered.promise)
+      const disarmSwitch = armStopSwitch(() => {
+        pastSwitch = true
+        leaveStopsInFlight()
+      })
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
@@ -2317,7 +2365,8 @@ export function createChannelDelivery(input: {
             // The answer waits for every record of this Stop to be on disk, a save that fails
             // going again until one lands (`UserTurnState.withdraw`): Dispatch marks Not run each
             // Send the answer names, and a restart after it must find each withdrawal, cover and
-            // mark. Where no save lands, no answer comes, and Dispatch's own Stop bound answers.
+            // mark. Where none lands by the Stop's switch point, nothing waits for its answer from
+            // then on (`stopsInFlight`), and Dispatch's own Stop bound answers.
             await Promise.all([
               ...ordered.flatMap((entry) => ("record" in entry ? [entry.record.saved] : [])),
               ...leftUnknown,
@@ -2325,6 +2374,9 @@ export function createChannelDelivery(input: {
             // Dispatch marks Not run every message the answer names, and takes no answer that names
             // more than `AGENT_STREAM_LIMITS.withdrawnMessages`: past that bound, each withdrawal
             // the answer could name is left out and answered with an error reply instead.
+            // Past the Stop's switch point an answer may reach Dispatch after it stopped taking
+            // one, which then marks nothing Not run: the Stop sends none, and each withdrawal is
+            // answered as one the answer leaves out.
             // A message the bridge withdrew that this session can tie to no attempt
             // (`unidentified`) is left out of the answer, and the Stop still answers its outcome
             // with every withdrawal it identified. It is not reported withdrawn: no record of this
@@ -2334,18 +2386,27 @@ export function createChannelDelivery(input: {
             // it withdrew itself, to the frame of it this process holds (`bridgeWithdrew`) or by
             // its refused line to the watch that holds the attempt, also after a restart
             // (`UserTurnRouter`'s late refusal), and that path posts the withdrawal's reply once.
+            const late = stopped !== undefined && pastSwitch
             const names: StopWithdrawal[] = []
+            /** The messages of the rows the host withdrew that no one attempt accounts for, which
+             *  only an answer names. */
+            const givenUnnamed: string[] = []
             const answer = new Set<string>()
             let unnamed = 0
             let answerOwed = false
             for (const entry of ordered) {
               if (!("record" in entry)) {
-                names.push(entry.given)
+                if (late) givenUnnamed.push(entry.given.id)
+                else names.push(entry.given)
                 continue
               }
               const { record } = entry
               const key = handledAttemptKey(record.id, record.attempt)
-              if (!answer.has(key) && names.length < AGENT_STREAM_LIMITS.withdrawnMessages) {
+              if (
+                !late &&
+                !answer.has(key) &&
+                names.length < AGENT_STREAM_LIMITS.withdrawnMessages
+              ) {
                 answer.add(key)
                 names.push({ id: record.id, attempt: record.attempt })
               }
@@ -2353,7 +2414,15 @@ export function createChannelDelivery(input: {
               if (!isNamed) unnamed += 1
               if (record.settle(isNamed)) answerOwed = true
             }
-            if (unnamed > 0) {
+            if (late) {
+              const rows =
+                givenUnnamed.length === 0
+                  ? ""
+                  : `, and no answer names the rows the mod withdrew of messages ${givenUnnamed.join(", ")}`
+              input.stderr(
+                `envoy-channel: a Stop's records were on disk only past its switch point, after which Dispatch may no longer take its answer, so it sends none; each of the ${unnamed} withdrawals it recorded is answered with the Stop's error reply${rows}\n`,
+              )
+            } else if (unnamed > 0) {
               input.stderr(
                 `envoy-channel: a Stop withdrew ${unnamed} more messages than the ${AGENT_STREAM_LIMITS.withdrawnMessages} its answer can name; each is answered with the Stop's error reply\n`,
               )
@@ -2369,12 +2438,12 @@ export function createChannelDelivery(input: {
                 `envoy-channel: the Legion bridge withdrew message ${id}, which no attempt this session holds accounts for; the Stop's answer leaves it out, and the bridge's own answer of its line settles it\n`,
               )
             }
-            return names
+            return late ? undefined : names
           } finally {
             stopHolds.delete(hold.promise)
             hold.resolve()
-            stopsInFlight.delete(answered.promise)
-            answered.resolve()
+            disarmSwitch()
+            leaveStopsInFlight()
           }
         },
       }
