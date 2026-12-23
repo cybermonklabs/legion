@@ -17,6 +17,6 @@ for (const script of ["today-chunks", "bundle-budget"]) {
     stderr: "inherit",
   });
   console.log(`${script} exit=${exitCode}`);
-  if (exitCode !== 0) status = exitCode;
+  if (exitCode !== 0) status = exitCode ?? 1;
 }
 process.exit(status);
