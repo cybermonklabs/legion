@@ -22,6 +22,10 @@ $record[0] as $work
 | ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
 | require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
     "expected one A2 implementer, retro and merger")
+| require($a1_audit[0].attempts == ["architect", "implementer", "merger", "retro"];
+    "A1 audit did not observe the four A2 session intents")
+| require($a1_audit[0].legacy | type == "array"; "A1 audit did not report legacy effects")
+| require($a1_audit[0].legacy == []; "A1 effects reached the A2 issue: \($a1_audit[0].legacy | join(", "))")
 | $before[0].custodian as $custodian
 | require($custodian != null and
     any($before[0].session_facts[]; .role == "architect" and .state == "running" and .session_id == $custodian) and

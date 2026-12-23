@@ -141,6 +141,16 @@ architect_a2_check_still_pending() {
     mv "$run_dir/issue-events-before-check.json.new" "$run_dir/issue-events-before-check.json"
 }
 
+architect_a2_audit() {
+  docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -tA -v ON_ERROR_STOP=1 -v issue="$issue" \
+    >"$run_dir/a1-audit.json" <<'SQL'
+select json_build_object(
+  'attempts', coalesce(json_agg(attempt_role order by attempt_role) filter (where effect = 'engine-attempt'), '[]'),
+  'legacy', coalesce(json_agg(distinct effect order by effect) filter (where effect <> 'engine-attempt'), '[]'))
+from a2_rig_activity where issue = :'issue';
+SQL
+}
+
 architect_a2_judge() {
   jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
@@ -148,6 +158,7 @@ architect_a2_judge() {
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
     --slurpfile before "$run_dir/work-record-before-report.json" \
     --slurpfile live_state "$run_dir/state-with-implementer.json" \
+    --slurpfile a1_audit "$run_dir/a1-audit.json" \
     -f "$root/scripts/e2e/lib/architect-a2.jq"
 }
 
@@ -192,6 +203,8 @@ EOF
 The file holds exactly the issue key {{ISSUE}} and the tested commit contains the merge.
 :::
 EOF
+  docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -v ON_ERROR_STOP=1 \
+    <"$root/scripts/e2e/lib/architect-a2-audit.sql" >/dev/null
   new_run architect-a2 "$work/spec.md" "$work/plan.md" "$work/verification.md"
   dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
   for name in spec.md verification.md; do
@@ -240,6 +253,7 @@ EOF
     fail "the issue was no longer done after reading its receipts"
   runner capture --label end >/dev/null
   architect_a2_events
+  architect_a2_audit
   jq '[.[] | select(.type != "work.task_terminal")]' "$run_dir/snapshots/end/events.json" >"$run_dir/without-task-terminal.json"
   if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then
     fail "the judge passed with the terminal event removed"

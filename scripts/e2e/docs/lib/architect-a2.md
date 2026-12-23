@@ -13,5 +13,7 @@ It then holds the after-merge result until Dispatch has finalized the protected 
 
 The judge joins requests, attempts, session facts, reports, obligations and decisions by their recorded identifiers.
 It requires the task terminal event before accepting the run, and runs against a copy with that event removed first.
+The scratch PostgreSQL audit retains committed legacy effects even if the daemon consumes their rows before close.
+The judge requires the four A2 session intents and rejects legacy worker starts or tasks, stall and silence notices, default steps, idle releases, close work, design gates, and armed phase reminders for this issue.
 The driver separately reads the merged pull request, its `gate` check, the recorded after-merge result and the fixture file at the result's tested commit.
 Read the output and scratch evidence before treating a failure as an agent failure: a source without the engine fact surface cannot prove these rows.
