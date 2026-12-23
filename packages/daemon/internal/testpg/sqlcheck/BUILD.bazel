@@ -2,8 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sqlcheck",
-    # It checks the statements a test's pools send, and testpg, which only tests may depend on,
-    # puts it on them.
     testonly = True,
     srcs = [
         "calls.go",

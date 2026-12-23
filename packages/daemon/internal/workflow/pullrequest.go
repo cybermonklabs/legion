@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -331,7 +332,14 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 	return e.samePullRequest(*own, pr), nil
 }
 
-func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
+func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized, askMergeState bool) (result intake.Result, err error) {
+	if askMergeState {
+		defer func() {
+			if askMergeState && err == nil && result.Refusal == nil {
+				err = e.askMergeState(ctx, tx, fact)
+			}
+		}()
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
@@ -349,6 +357,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	}
+	if classify.SynchronizeNeedsHeadRead(*pr, named) {
+		if askMergeState && e.cfg.ReadMergeState != nil {
+			read := keyOf(*pr)
+			read.RecheckClock = fact.UpdatedAt
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+		}
+		if fact.UpdatedAt.Equal(pr.HeadUpdatedAt) {
+			askMergeState = false
+			return intake.Result{}, nil
+		}
 	}
 	if fact.Base != "" {
 		pr.Base = fact.Base
@@ -672,12 +691,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
-	if err != nil {
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	pr.MergedIntoIssueBase = base != nil
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+	if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *pr, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
@@ -698,7 +715,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if own {
 		pr.Linked = false
 	}
-	if own && !pr.MergedIntoIssueBase {
+	if own {
 		pr.MergedAsOwn = true
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 			return intake.Result{}, err
@@ -707,44 +724,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
 		return intake.Result{}, err
 	}
-	if pr.MergedIntoIssueBase {
-		var path stackedCheckPath
-		if !pr.Linked {
-			path, err = e.stackedMergePath(ctx, tx, pr)
-			if err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
-			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
-			return intake.Result{}, err
-		}
-		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
-			return intake.Result{}, err
-		}
-		if pr.Linked || own {
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if pr.Linked {
-			if _, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
-	}
 	if !own {
-		if err := e.mergedNotOwn(ctx, tx, s, pr, prior); err != nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+		return intake.Result{}, e.mergedNotOwn(ctx, tx, s, pr, prior)
 	}
 	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
-		if err := e.takeHeldTaskMerge(ctx, tx, s, *pr); err != nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+		return intake.Result{}, e.takeHeldTaskMerge(ctx, tx, s, *pr)
 	}
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
@@ -764,6 +748,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, fmt.Errorf("record the merge of %s's pull request #%d at %s: the snapshot of #%d at %s refused it",
 				issue.Key, pr.Number, fact.MergeSHA, issue.Merge.Number, issue.Merge.SHA)
 		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, nil); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if s.awaitsMerge() {
 		if _, err := e.closeMerged(ctx, tx, s, pr, pr); err != nil {
@@ -778,7 +765,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
-	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+	return intake.Result{}, nil
 }
 
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
@@ -787,9 +774,6 @@ func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 }
 
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
-	if merged.MergedIntoIssueBase {
-		return nil
-	}
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
 	if err != nil {
 		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
@@ -797,32 +781,6 @@ func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merg
 	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
 		return nil
 	}
-	return e.queueOtherTaskCloses(ctx, tx, merged, issue)
-}
-
-func (e *Engine) stackedMergeOfRun(ctx context.Context, tx pgx.Tx, issue, branch string) (*record.PullRequest, error) {
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the merge pull request of %s: %w", issue, err)
-	}
-	if own == nil || own.State != record.PullRequestMerged || !own.MergedIntoIssueBase || own.Branch != branch {
-		return nil, nil
-	}
-	return own, nil
-}
-
-func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, branch string, path stackedCheckPath) error {
-	if path.carrier == nil {
-		return nil
-	}
-	own, err := e.stackedMergeOfRun(ctx, tx, issue.Key, branch)
-	if err != nil || own == nil {
-		return err
-	}
-	return e.queueOtherTaskCloses(ctx, tx, *own, issue)
-}
-
-func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
 	if err != nil {
 		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
@@ -838,522 +796,6 @@ func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged rec
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Numbers: open,
 		Comment: fmt.Sprintf("Merged in #%d.", merged.Number)})
-}
-
-func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
-	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, key, branch)
-	if err != nil || pr == nil {
-		return nil, err
-	}
-	return e.ownPullRequest(ctx, tx, pr, repo)
-}
-
-func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
-	if err != nil {
-		return nil, err
-	}
-	var carrier *record.PullRequest
-	for at := range recorded {
-		row := &recorded[at]
-		if row.State != record.PullRequestMerged || row.Base == "" || !row.MergedAt.After(mergedAt) {
-			continue
-		}
-		if carrier == nil || row.MergedAt.Before(carrier.MergedAt) {
-			carrier = row
-		}
-	}
-	if carrier != nil {
-		return carrier, nil
-	}
-	if key, named := claim.BranchIssue(branch); named {
-		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
-		if err != nil {
-			return nil, err
-		}
-		if own != nil && !mergedWithNoBase(own) {
-			return own, nil
-		}
-	}
-	for at := range recorded {
-		if !mergedWithNoBase(&recorded[at]) {
-			return &recorded[at], nil
-		}
-	}
-	return nil, nil
-}
-
-func mergedWithNoBase(pr *record.PullRequest) bool {
-	return pr.State == record.PullRequestMerged && pr.Base == ""
-}
-
-func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch string, after time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
-	if err != nil {
-		return nil, err
-	}
-	var next *record.PullRequest
-	for at := range recorded {
-		row := &recorded[at]
-		if row.State != record.PullRequestMerged || row.Base == "" || !row.MergedAt.After(after) || row.Base != branch && claim.JoinedBranch(row.Base) == branch {
-			continue
-		}
-		if next == nil || row.MergedAt.Before(next.MergedAt) {
-			next = row
-		}
-	}
-	return next, nil
-}
-
-type IssueBase struct {
-	Issue       string
-	PullRequest *record.PullRequest
-}
-
-func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*IssueBase, error) {
-	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
-		return nil, nil
-	}
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, pr.Repo, pr.Base)
-	if err != nil {
-		return nil, err
-	}
-	for at := range recorded {
-		if recorded[at].Issue != pr.Issue {
-			return &IssueBase{Issue: recorded[at].Issue, PullRequest: &recorded[at]}, nil
-		}
-	}
-	if key, named := claim.MadeBranchIssue(pr.Base); named && (key != pr.Issue || claim.JoinedBranch(pr.Base) != pr.Base) {
-		return &IssueBase{Issue: key}, nil
-	}
-	return nil, nil
-}
-
-type stackedCheckPath struct {
-	carrier   *record.PullRequest
-	waitFor   string
-	after     time.Time
-	older     bool
-	unordered bool
-	stranded  *record.PullRequest
-}
-
-func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
-	var reached time.Time
-	for pr.Base != "" && !pr.MergedAt.IsZero() {
-		if !pr.MergedIntoIssueBase {
-			return stackedCheckPath{carrier: pr}, nil
-		}
-		if joined := claim.JoinedBranch(pr.Base); joined != pr.Base {
-			if joined != pr.Branch {
-				return stackedCheckPath{stranded: pr}, nil
-			}
-			if reached.IsZero() {
-				reached = pr.MergedAt
-			}
-			next, err := e.laterMergeOf(ctx, tx, pr.Repo, pr.Branch, reached)
-			if err != nil {
-				return stackedCheckPath{}, err
-			}
-			if next == nil {
-				return stackedCheckPath{waitFor: pr.Branch, after: reached}, nil
-			}
-			pr = next
-			continue
-		}
-		next, err := e.stackedBaseRow(ctx, tx, pr.Repo, pr.Base, pr.MergedAt)
-		if err != nil {
-			return stackedCheckPath{}, err
-		}
-		if next == nil || next.State != record.PullRequestMerged {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
-		}
-		if !next.MergedAt.IsZero() && next.MergedAt.Before(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, older: true}, nil
-		}
-		if !next.MergedAt.After(pr.MergedAt) {
-			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, unordered: true}, nil
-		}
-		reached, pr = pr.MergedAt, next
-	}
-	return stackedCheckPath{}, nil
-}
-
-func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
-	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
-		return nil
-	}
-	if err := e.closeOtherTasksCarriedBy(ctx, tx, merged); err != nil {
-		return err
-	}
-	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
-	if err != nil {
-		return err
-	}
-	for _, base := range bases {
-		waits, err := e.stackedCheckWaitsOn(ctx, tx, project, merged.Repo, base)
-		if err != nil {
-			return err
-		}
-		for _, wait := range waits {
-			if !merged.MergedAt.After(wait.After) {
-				continue
-			}
-			issue, err := e.store.Issue(ctx, tx, wait.Issue)
-			if err != nil {
-				return err
-			}
-			if !e.checkCanOpen(issue, project, merged.Repo) {
-				continue
-			}
-			if wait.Base != merged.Branch {
-				if err := e.readStackedCarry(ctx, tx, *issue, wait, merged); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := e.carryWait(ctx, tx, *issue, wait, merged); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (e *Engine) stackedCheckWaitsOn(ctx context.Context, tx pgx.Tx, project, repo, base string) ([]record.StackedCheckWait, error) {
-	repos := []string{repo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
-		repos = append(repos, other.String())
-	}
-	var waits []record.StackedCheckWait
-	for _, repo := range repos {
-		on, err := e.store.StackedCheckWaits(ctx, tx, project, repo, base)
-		if err != nil {
-			return nil, err
-		}
-		waits = appendWaits(waits, on)
-	}
-	return waits, nil
-}
-
-func appendWaits(waits, more []record.StackedCheckWait) []record.StackedCheckWait {
-	for _, wait := range more {
-		if !slices.ContainsFunc(waits, func(held record.StackedCheckWait) bool {
-			return held.Issue == wait.Issue && held.Branch == wait.Branch && held.Base == wait.Base && held.After.Equal(wait.After)
-		}) {
-			waits = append(waits, wait)
-		}
-	}
-	return waits
-}
-
-func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
-	return issue != nil && issue.Project == project && StackedWaitsCanOpen(*issue) && e.sameRepository(issue.GitHubRepo, repo)
-}
-
-func StackedWaitsCanOpen(issue record.Issue) bool {
-	return issue.Phase == phase.Done && issue.Status == record.DoneStatus
-}
-
-func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, merged *record.PullRequest) error {
-	path, err := e.stackedMergePath(ctx, tx, merged)
-	if err != nil {
-		return err
-	}
-	if path.stranded != nil {
-		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, "", time.Time{}); err != nil {
-			return err
-		}
-		return e.strandedNotice(ctx, tx, issue, wait.Branch, path.stranded)
-	}
-	if path.carrier == nil && (path.waitFor == "" || path.waitFor == merged.Branch && path.after.Equal(merged.MergedAt)) {
-		return nil
-	}
-	wait.Base, wait.After = path.waitFor, path.after
-	if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, wait.Base, wait.After); err != nil {
-		return err
-	}
-	if path.carrier == nil {
-		return e.carryIfAlreadyMerged(ctx, tx, issue, wait)
-	}
-	wake := false
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if wake, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
-			return err
-		}
-	}
-	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
-}
-
-func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait) error {
-	base := wait.Base
-	key, ok := claim.BranchIssue(base)
-	if !ok {
-		return nil
-	}
-	owner, err := e.store.Issue(ctx, tx, key)
-	if err != nil || owner == nil {
-		return err
-	}
-	merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key)
-	if err != nil || merged == nil || merged.State != record.PullRequestMerged || merged.MergedIntoIssueBase ||
-		merged.Base != owner.DefaultBranch || merged.Branch == base || !merged.MergedAt.After(wait.After) ||
-		!e.sameRepository(issue.GitHubRepo, merged.Repo) {
-		return err
-	}
-	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
-	if err != nil || !slices.Contains(bases, base) {
-		return err
-	}
-	return e.readStackedCarry(ctx, tx, issue, wait, merged)
-}
-
-func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	repos := []string{issue.GitHubRepo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(issue.GitHubRepo); ok {
-		repos = append(repos, other.String())
-	}
-	var waits []record.StackedCheckWait
-	for _, repo := range repos {
-		of, err := e.store.StackedCheckWaitsOf(ctx, tx, issue.Key, repo)
-		if err != nil {
-			return err
-		}
-		waits = appendWaits(waits, of)
-	}
-	for _, wait := range waits {
-		next, err := e.laterMergeOf(ctx, tx, issue.GitHubRepo, wait.Base, wait.After)
-		if err != nil {
-			return err
-		}
-		if next == nil {
-			err = e.carryIfAlreadyMerged(ctx, tx, issue, wait)
-		} else {
-			err = e.carryWait(ctx, tx, issue, wait, next)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) ([]string, error) {
-	bases := []string{merged.Branch}
-	if merged.MergedIntoIssueBase || merged.Issue == "" {
-		return bases, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, merged.Issue)
-	if err != nil || issue == nil || merged.Base != issue.DefaultBranch {
-		return bases, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return bases, err
-	}
-	merging, ok := stored.MergingTask()
-	if !ok {
-		return bases, nil
-	}
-	if task, holds := stored.TaskOfBranch(*issue, merged.Repo, merged.Branch); !holds || task != merging {
-		return bases, nil
-	}
-	seen := map[string]bool{merged.Branch: true}
-	for _, task := range stored.Tasks {
-		if branch := task.BranchOf(issue.Key); !seen[branch] {
-			seen[branch] = true
-			bases = append(bases, branch)
-		}
-	}
-	return bases, nil
-}
-
-func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, merged *record.PullRequest) error {
-	base := wait.Base
-	commit, why, err := e.waitingMergeCommit(ctx, tx, merged.Repo, wait)
-	if err != nil {
-		return err
-	}
-	switch {
-	case commit == "":
-		return e.tellUnshownCarry(ctx, tx, issue, wait, merged.Repo, merged.Number, why)
-	case merged.HeadSHA == "":
-		return e.tellUnshownCarry(ctx, tx, issue, wait, merged.Repo, merged.Number,
-			fmt.Sprintf("the record holds no head of %s at its merge, so there is nothing to compare", prName(merged.Repo, merged.Number)))
-	}
-	read := record.StackedCarryRead{Repo: merged.Repo, Branch: wait.Branch, Base: base, After: wait.After,
-		Commit: commit, Number: merged.Number, Head: merged.HeadSHA}
-	if waiting, err := e.store.StackedCarryReadWaiting(ctx, tx, issue.Key, read); err != nil || waiting {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a stacked check waits on a branch of another task; GitHub is asked whether the head of the task that merges holds its change",
-		"issue", issue.Key, "base", base, "commit", commit, "pullRequest", merged.Number, "head", merged.HeadSHA)
-	return e.enqueue(ctx, tx, issue.Key, read)
-}
-
-func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string, wait record.StackedCheckWait) (string, string, error) {
-	base := wait.Base
-	repos := []string{repo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
-		repos = append(repos, other.String())
-	}
-	var merges []record.PullRequest
-	for _, repo := range repos {
-		on, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
-		if err != nil {
-			return "", "", err
-		}
-		merges = append(merges, on...)
-	}
-	var ownCommit string
-	owned, ambiguous := false, false
-	for _, merge := range merges {
-		if merge.Issue != wait.Issue || merge.Branch != wait.Branch || !merge.MergedAt.Equal(wait.After) {
-			continue
-		}
-		switch {
-		case merge.MergeSHA == "" || owned && merge.MergeSHA != ownCommit:
-			ambiguous = true
-		case !owned:
-			ownCommit = merge.MergeSHA
-		}
-		owned = true
-	}
-	switch {
-	case ambiguous:
-		return "", fmt.Sprintf("the record holds no one merge commit of %s's merge into `%s` at %s, so there is nothing to compare",
-			wait.Issue, base, wait.After.UTC().Format(time.RFC3339)), nil
-	case owned:
-		return ownCommit, "", nil
-	}
-	var newest time.Time
-	var commits []string
-	unrecorded := false
-	for _, merge := range merges {
-		if merge.MergedAt.IsZero() || merge.MergedAt.After(wait.After) || merge.MergedAt.Before(newest) {
-			continue
-		}
-		if merge.MergedAt.After(newest) {
-			newest, commits, unrecorded = merge.MergedAt, nil, false
-		}
-		switch {
-		case merge.MergeSHA == "":
-			unrecorded = true
-		case !slices.Contains(commits, merge.MergeSHA):
-			commits = append(commits, merge.MergeSHA)
-		}
-	}
-	switch {
-	case newest.IsZero():
-		return "", fmt.Sprintf("the record holds no merge into `%s` at or before %s, so there is nothing to compare", base, wait.After.UTC().Format(time.RFC3339)), nil
-	case unrecorded:
-		return "", fmt.Sprintf("the record holds a merge into `%s` at %s with no merge commit, so there is nothing to compare", base, newest.UTC().Format(time.RFC3339)), nil
-	case len(commits) > 1:
-		return "", fmt.Sprintf("the record holds more than one merge into `%s` at %s, so Legion cannot tell which holds the change", base, newest.UTC().Format(time.RFC3339)), nil
-	}
-	return commits[0], "", nil
-}
-
-func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.StackedCarryReadDone) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if issue == nil || !e.checkCanOpen(issue, issue.Project, fact.Repo) {
-		e.logOnCommit(ctx, "workflow: a stacked carry read is of an issue whose check no merge can open now; it changes nothing",
-			"issue", fact.Issue, "base", fact.Base, "pullRequest", fact.Number)
-		return intake.Result{}, nil
-	}
-	waits, err := e.stackedCheckWaitsOn(ctx, tx, issue.Project, fact.Repo, fact.Base)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	at := slices.IndexFunc(waits, func(wait record.StackedCheckWait) bool {
-		return wait.Issue == fact.Issue && wait.Branch == fact.Branch && wait.After.Equal(fact.After)
-	})
-	if at < 0 {
-		e.logOnCommit(ctx, "workflow: a stacked carry read found the wait it was asked for moved or spent; it changes nothing",
-			"issue", fact.Issue, "base", fact.Base, "after", fact.After, "pullRequest", fact.Number)
-		return intake.Result{}, nil
-	}
-	wait := waits[at]
-	carrier, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	var why string
-	switch {
-	case fact.Unread != "":
-		why = "the read of GitHub's compare of " + fact.Commit + " with " + fact.Head + " failed: " + fact.Unread
-	case fact.Status != "ahead" && fact.Status != "identical":
-		why = fmt.Sprintf("GitHub's compare of %s, the merge on `%s` the check waits from, with %s, the head of %s at its merge, is %q", fact.Commit, fact.Base, fact.Head,
-			prName(fact.Repo, fact.Number), fact.Status)
-	case carrier == nil || carrier.State != record.PullRequestMerged || carrier.HeadSHA != fact.Head:
-		why = fmt.Sprintf("the record no longer holds %s merged at the head %s", prName(fact.Repo, fact.Number), fact.Head)
-	default:
-		e.logOnCommit(ctx, "workflow: GitHub shows the head of the task that merges holding a stacked change; its merge carries the wait",
-			"issue", fact.Issue, "base", fact.Base, "commit", fact.Commit, "pullRequest", fact.Number, "status", fact.Status)
-		return intake.Result{}, e.carryWait(ctx, tx, *issue, wait, carrier)
-	}
-	return intake.Result{}, e.tellUnshownCarry(ctx, tx, *issue, wait, fact.Repo, fact.Number, why)
-}
-
-func (e *Engine) tellUnshownCarry(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, repo string, number int, why string) error {
-	path := stackedCheckPath{waitFor: wait.Base}
-	reason := fmt.Sprintf("The change of %s's pull request on `%s` waits on `%s`, and the merge of pull request %s into the default branch `%s` is not shown to hold it: %s.",
-		issue.Key, wait.Branch, wait.Base, prName(repo, number), issue.DefaultBranch, why) + stackedDefaultBranchClause(issue.DefaultBranch, path, e.checkRole() != "")
-	if e.checkRole() != "" {
-		reason += stackedCheckClause(issue.DefaultBranch, path)
-	}
-	e.logOnCommit(ctx, "workflow: the merge of the task that merges is not shown to hold a stacked change; the check still waits on its branch",
-		"issue", issue.Key, "branch", wait.Branch, "base", wait.Base, "pullRequest", number, "why", why)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: reason})
-}
-
-func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) error {
-	if merged.MergedIntoIssueBase {
-		return nil
-	}
-	repos := []string{merged.Repo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(merged.Repo); ok {
-		repos = append(repos, other.String())
-	}
-	seen := map[string]bool{merged.Branch: true}
-	for frontier := []string{merged.Branch}; len(frontier) > 0; {
-		base := frontier[0]
-		frontier = frontier[1:]
-		for _, repo := range repos {
-			stacked, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
-			if err != nil {
-				return err
-			}
-			for at := range stacked {
-				pr := &stacked[at]
-				if !seen[pr.Branch] {
-					seen[pr.Branch] = true
-					frontier = append(frontier, pr.Branch)
-				}
-				path, err := e.stackedMergePath(ctx, tx, pr)
-				if err != nil {
-					return err
-				}
-				if path.carrier == nil || !e.samePullRequest(*path.carrier, *merged) {
-					continue
-				}
-				issue, err := e.store.Issue(ctx, tx, pr.Issue)
-				if err != nil {
-					return err
-				}
-				if issue == nil {
-					continue
-				}
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest) error {
@@ -1376,107 +818,6 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 		}
 	}
 	return nil
-}
-
-func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
-	joined := claim.JoinedBranch(pr.Base)
-	join := joined != pr.Base
-	where := func() string {
-		switch {
-		case join && joined == pr.Branch:
-			return stackedBaseMergeClause(issue.DefaultBranch, pr.Branch)
-		case join:
-			return stackedJoinClause(issue.DefaultBranch, pr)
-		}
-		return ""
-	}
-	if pr.Linked && issue.Phase != phase.Done {
-		reason := fmt.Sprintf("Pull request %s, which %s links, merged into `%s`. The merge of a linked pull request holds the issue's close no longer, so the close of %s is judged again.",
-			prName(pr.Repo, pr.Number), issue.Key, pr.Base, issue.Key)
-		if join {
-			reason += where()
-		} else {
-			reason += fmt.Sprintf(" The change reaches the default branch only through the merge of `%s`, directly or through later base merges.", pr.Base)
-		}
-		if checksProduction {
-			reason += " This merge opens no production check of its own."
-		}
-		return reason
-	}
-	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
-	if join {
-		reason += where()
-	} else {
-		reason += stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
-	}
-	if issue.Phase == phase.Done {
-		return reason + " The issue was already done before this merge. Do not write its status."
-	}
-	if !join || joined == pr.Branch && path.stranded != nil {
-		reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
-	}
-	if checksProduction {
-		reason += stackedCheckClause(issue.DefaultBranch, path)
-	}
-	return reason + " " + mergeEndingOf(pr.Base, claim.IsTreeRoot(issue.Key, issue.Tree)).words()
-}
-
-func stackedBaseMergeClause(defaultBranch, base string) string {
-	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
-}
-
-func stackedJoinClause(defaultBranch string, stranded *record.PullRequest) string {
-	joined := claim.JoinedBranch(stranded.Base)
-	return fmt.Sprintf(" The change is on `%s`, the join branch of `%s`, which %s merged into, and nothing Legion records merges the join into `%s` again unless the task's join row runs again (a retry, a repair or a later join), so Legion counts no merge it records as carrying the change to `%s` or to the default branch `%s`.",
-		stranded.Base, joined, prName(stranded.Repo, stranded.Number), joined, joined, defaultBranch)
-}
-
-func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
-	switch {
-	case path.stranded != nil:
-		return stackedJoinClause(defaultBranch, path.stranded)
-	case path.carrier != nil && !checksProduction:
-		return fmt.Sprintf(" The change reached `%s` through pull request #%d's merge.", path.carrier.Base, path.carrier.Number)
-	case path.older:
-		return fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
-			defaultBranch, path.waitFor)
-	case path.unordered:
-		return fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
-			path.waitFor, defaultBranch)
-	case path.waitFor != "" && !checksProduction:
-		return fmt.Sprintf(" A later merge of `%s` can carry the change to the default branch `%s`, directly or through later base merges.", path.waitFor, defaultBranch)
-	case path.carrier == nil && path.waitFor == "":
-		return fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.", defaultBranch)
-	}
-	return ""
-}
-
-const strandedCheckWords = " No production check opens or waits for this change."
-
-func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
-	switch {
-	case path.stranded != nil:
-		return strandedCheckWords
-	case path.carrier != nil:
-		return fmt.Sprintf(" The production check uses pull request #%d's merge into `%s`.", path.carrier.Number, path.carrier.Base)
-	case path.older || path.unordered:
-		return fmt.Sprintf(" The production check waits for a later merge of `%s` that reaches `%s` or a branch that is not another issue's, directly or through later base merges.", path.waitFor, defaultBranch)
-	case path.waitFor != "":
-		return fmt.Sprintf(" The production check waits for `%s` to merge into `%s` or a branch that is not another issue's, directly or through later base merges.", path.waitFor, defaultBranch)
-	default:
-		return ""
-	}
-}
-
-func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Issue, branch string, stranded *record.PullRequest) error {
-	reason := fmt.Sprintf("The change of %s's pull request on `%s` went on with the merge of pull request %s into `%s`.",
-		issue.Key, branch, prName(stranded.Repo, stranded.Number), stranded.Base) + stackedJoinClause(issue.DefaultBranch, stranded)
-	if e.checkRole() != "" {
-		reason += strandedCheckWords
-	}
-	e.logOnCommit(ctx, "workflow: a stacked change is on a join branch, so no production check opens or waits for it",
-		"issue", issue.Key, "branch", branch, "pullRequest", stranded.Number, "joinBranch", stranded.Base)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
@@ -1522,7 +863,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 			"issue", s.issue.Key, "tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "mergedAt", pr.MergedAt)
 		merge = pr
 	}
-	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge, pr.Linked && pr.Task == ""); err != nil {
 		return nil, err
 	}
 	if !lingers {
@@ -1638,6 +979,11 @@ func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, numbe
 	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
 		return true, err
 	}
+	if left.State == record.PullRequestMerged {
+		if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *left, e.now()); err != nil {
+			return true, err
+		}
+	}
 	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
 }
 
@@ -1678,12 +1024,6 @@ func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.Pull
 	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task ||
 		e.samePullRequest(*own, closed) {
 		return nil, err
-	}
-	if own.MergedIntoIssueBase {
-		path, err := e.stackedMergePath(ctx, tx, own)
-		if err != nil || path.carrier == nil {
-			return nil, err
-		}
 	}
 	return own, nil
 }
