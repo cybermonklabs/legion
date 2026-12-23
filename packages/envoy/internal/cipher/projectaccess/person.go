@@ -43,6 +43,8 @@ type cachedPerson struct {
 	asOf     time.Time
 	until    time.Time
 	at       time.Time
+	// Only set on an answer handed back while its save is still in flight.
+	pendingHoldSave bool
 }
 
 // failedRead is a read of the person route that failed, and when the failure came back.
@@ -60,6 +62,8 @@ type personFlight struct {
 	startedAt time.Time
 	answer    cachedPerson
 	err       error
+	// A valid held answer, published before its save starts. Protected by Client.mu.
+	observedHold cachedPerson
 }
 
 // cachedOnlyKey marks a context whose person questions are answered from the cache alone
@@ -195,7 +199,9 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 		return PersonAnswer{}, fmt.Errorf("projectaccess: dispatch's answer for %s names held and no as_of", person)
 	}
 	read := PersonAnswer{MemberKind: answer.kind, Held: *answer.held, AsOf: answer.asOf, NotHeldUntil: answer.until, AskedAt: answer.at}
-	if read.Held {
+	if answer.pendingHoldSave {
+		read.Unkept = errNotKeptYet
+	} else if read.Held {
 		read.Unkept = c.keepHeldAgain(ctx, person)
 	}
 	return read, nil
@@ -237,6 +243,10 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		c.flights[person] = flight
 		go c.askPerson(context.WithoutCancel(ctx), person, flight)
 	case c.now().Sub(flight.startedAt) >= ttl:
+		if answer := flight.observedHold; answer.pendingHoldSave {
+			c.mu.Unlock()
+			return answer, nil
+		}
 		c.mu.Unlock()
 		return cachedPerson{}, fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, ttl)
 	}
@@ -249,6 +259,17 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 	case <-flight.done:
 		return flight.answer, flight.err
 	case <-ctx.Done():
+		select {
+		case <-flight.done:
+			return flight.answer, flight.err
+		default:
+		}
+		c.mu.Lock()
+		observed := flight.observedHold
+		c.mu.Unlock()
+		if observed.pendingHoldSave {
+			return observed, nil
+		}
 		return cachedPerson{}, fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
 	}
 }
@@ -284,13 +305,19 @@ func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(c
 	return answer, err
 }
 
-// askPerson makes flight's one call of the person route for person, keeps an answer (keepPerson)
-// and settles it (settleLocked). The flight leaves c.flights under the same lock, so a read that
-// finds no flight finds what this one settled, and every reader of the flight returns after its
-// answer is kept.
+// askPerson makes flight's one call of the person route for person. It publishes a valid
+// held answer before saving it, so a caller whose wait ends during the save still refuses it.
+// The ordinary result is settled after the save, and the flight leaves c.flights under the
+// same lock as that settlement.
 func (c *Client) askPerson(ctx context.Context, person string, flight *personFlight) {
 	answer, err := c.readPerson(ctx, person, c.now())
 	if err == nil {
+		if answer.held != nil && *answer.held && !answer.asOf.IsZero() && !answer.kindAsOf.IsZero() {
+			c.mu.Lock()
+			flight.observedHold = answer
+			flight.observedHold.pendingHoldSave = true
+			c.mu.Unlock()
+		}
 		c.keepPerson(ctx, person, answer)
 	}
 	c.mu.Lock()

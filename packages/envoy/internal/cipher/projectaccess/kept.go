@@ -325,7 +325,11 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 // a caller that hangs up stops no write, and settles by its outcome what c remembers of answers no
 // write took. c.kept is set.
 func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+	return c.writePersonWithin(context.WithoutCancel(ctx), person, answer)
+}
+
+func (c *Client) writePersonWithin(ctx context.Context, person string, answer cachedPerson) error {
+	writeCtx, cancel := context.WithTimeout(ctx, keepTimeout)
 	kindWritten, err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.kindAsOf, answer.held, answer.asOf, deadline(answer))
 	cancel()
 	c.mu.Lock()
@@ -382,7 +386,7 @@ func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
 	if !remembered {
 		return nil
 	}
-	return c.writePerson(ctx, person, answer)
+	return c.writePersonWithin(ctx, person, answer)
 }
 
 // KeptStanding is an answer of whether Dispatch holds a person, as the client keeps it (KeptHold):

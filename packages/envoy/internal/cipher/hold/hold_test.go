@@ -1037,6 +1037,54 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 	})
 }
 
+type heldSaveGate struct {
+	*store.Store
+	started, release, done chan struct{}
+	once                   sync.Once
+}
+
+func (s *heldSaveGate) KeepPersonAnswer(ctx context.Context, person, kind string, kindAt time.Time, held *bool, at time.Time, until *time.Time) (bool, error) {
+	blocked := false
+	if held != nil && *held {
+		s.once.Do(func() {
+			blocked = true
+			close(s.started)
+			<-s.release
+		})
+	}
+	if blocked {
+		defer close(s.done)
+	}
+	return s.Store.KeepPersonAnswer(ctx, person, kind, kindAt, held, at, until)
+}
+
+func TestAnAnswerThatHoldsAPersonIsNotLostWhileItsSaveWaits(t *testing.T) {
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+	ask := clocktest.New(rigStart)
+	r := newRig(dispatch.URL, dispatch.Account, st, askingOn(ask))
+	save := &heldSaveGate{Store: st, started: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
+	r.client.Keep(save, slog.New(r.logs), r.registry)
+	release := sync.OnceFunc(func() { close(save.release) })
+	defer release()
+	if got := r.gate.Decide(t.Context(), ada); got.Kind != hold.Served {
+		t.Fatalf("the initial not-held answer gave %v, want served", got.Kind)
+	}
+	r.clock.Advance(projectaccess.CacheTTL)
+	dispatch.SetHeld(ada, true)
+	verdict := make(chan hold.Verdict, 1)
+	go func() { verdict <- r.gate.Decide(t.Context(), ada) }()
+	testwait.Receive(t, "the timely held answer to reach its blocked save", (<-chan struct{})(save.started))
+	ask.Advance(hold.AskTimeout)
+	got := testwait.Receive(t, "the hold check at its ask deadline with the save still blocked", (<-chan hold.Verdict)(verdict))
+	release()
+	testwait.Receive(t, "the blocked save to leave its gate", (<-chan struct{})(save.done))
+	if got.Kind != hold.Held && got.Kind != hold.HeldUnkept {
+		t.Fatalf("the timely held answer became %v while its save waited, want a held refusal", got.Kind)
+	}
+	t.Logf("the timely held answer refused at the ask deadline with the save still blocked: %v", got.Kind)
+}
+
 // TestHoldGateRemembersNoFailureOfACallerThatHungUp: an ask that ends because its own caller hung
 // up is no failure of Dispatch's that the client remembers, so the next caller asks Dispatch rather
 // than answer from the kept row.
