@@ -206,8 +206,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				project.sharedOnly = cfg.hostWake
-				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval), project)
 				cfg.followedWakes.finish(key, pending, err)

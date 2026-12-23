@@ -780,9 +780,10 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			read := legionEntryRead{made: true, entry: &legionagents.Entry{LegionProject: "acme"}}
 			const delay = time.Millisecond
 			met := metrics.New()
+			store := wakeStore{sharedOnly: row.host}
 			cfg := listenerDeliveryHandlerConfig{
 				client: client, logger: logging.NewWithWriter("test", &lockedBuffer{}),
-				hostWake: row.host, deferredUnplaceable: newUnplaceableDeferrals(delay),
+				wakeStore: store, deferredUnplaceable: newUnplaceableDeferrals(delay),
 				unplaceableRetryWindow: delay, attemptCache: dedupe.New(time.Minute),
 				messagesDelivered: met.NewCounter("test_delivered", "Delivery outcomes"),
 				messagesNAKed:     met.NewCounter("test_naked", "Messages given back"),
@@ -817,6 +818,22 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			copies := storedWakeCopies(t, client, wakeKindAgent, target)
 			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
 				t.Fatalf("wakes = %v, want exactly one shared copy", copies)
+			}
+
+			const role = "legion-acme-acme-1-reviewer"
+			logs := &lockedBuffer{}
+			reporter := newWakeReporter(ctx, client)
+			reporter.store = store
+			reportRoleWake(&listenerDeps{wakes: reporter}, logging.NewWithWriter("test", logs), role, false)
+			want := "legion wake report not published"
+			if row.host {
+				want = "legion wake report published"
+			}
+			testwait.Eventually(t, "the route reports the wake outcome under the same policy", func() bool {
+				return strings.Contains(logs.String(), want)
+			})
+			if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
+				t.Fatalf("route wakes = %v, want one shared copy", copies)
 			}
 		})
 	}

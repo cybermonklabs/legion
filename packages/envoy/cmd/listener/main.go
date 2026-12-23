@@ -2299,10 +2299,11 @@ func main() {
 	// topic (natsgrant.Edge), so its send routes report no wake, and its agent path leaves the
 	// wake to the shared listeners (reportNoRecordWake).
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
-		wakes.hostWake = cfg.HostListener
+		wakes.store = wakeStorage
 	}
 
 	// Phase 6: Open the role lane and /v1 onto the stores, then bind the durable consumer.
@@ -2346,7 +2347,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		hostWake:                cfg.HostListener,
+		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		// The hold a copy on a session's agent subject takes for the session's own consumer
