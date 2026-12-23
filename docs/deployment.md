@@ -1060,8 +1060,7 @@ Before the pane opens, its launch:
   pane user's group under a pane user;
 - takes the session the pane runs: for a fresh pane a new Oh My Pi session id, which Oh My Pi is
   started with as `--session-id <id>`, and for a resumed pane the id of the session it resumes,
-  which a resume by id names, the claim recorded, or the session file's name
-  `<timestamp>_<id>.jsonl` gives; a resumed file whose name gives none fails the launch;
+  which the claim recorded with its session file;
 - registers that session, the key's RFC 7638 thumbprint and the launch's generation at the
   broker's `POST /v1/oauth/exchange/pane-sessions`, presenting the box's machine identity
   (`packages/daemon/internal/cipher/pane.go`). A registration the broker refuses fails the
@@ -1085,13 +1084,13 @@ write. The claim's prune removes the directory with the claim's other secret fil
 
 So under `dispatch_token_broker` the daemon's own environment must name the broker
 (`AGENT_SECRETS_URL`) and the box's machine identity (`AGENT_SECRETS_MACHINE_IDENTITY` and that
-kind's variables), as its own trade does, and the runtime refuses to start without either or
-without `dispatch_url`. The broker must list that machine identity in `BROKER_PANE_REGISTRARS`,
+kind's variables): the daemon's own trade needs them, and the boot refuses to start without
+either. The broker must list that machine identity in `BROKER_PANE_REGISTRARS`,
 and the identity's exchange entry must name a person and give no job list. List it before you run
 the daemon under tmux with `dispatch_token_broker: true`: until the list names it, the broker
 refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts. The
-panes' Oh My Pi must take `--session-id`, which the boot gate checks
-([The `runtime.tmux` block](#the-runtimetmux-block)).
+panes' Oh My Pi must take `--session-id`. The boot does not check it: a fresh pane whose Oh My Pi
+does not take it fails at its launch with Oh My Pi's own error.
 
 A Claude Code pane presents the shared bearer. The daemon reads `dispatch_token_file` once at
 boot (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and writes the value to
@@ -1557,12 +1556,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
   variable or secret pointer collides with a `pane_env` name is refused.
-  Under `dispatch_token_broker` the boot and `legion config check` also refuse a `pane_env` that
-  names a variable of the secrets broker (`AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`,
-  `AGENT_SECRETS_PANE_REGISTRAR`, `AGENT_SECRETS_KEY_DIR`, `DISPATCH_TOKEN_BROKER`,
-  `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_MACHINE_AUDIENCE`,
-  `AGENT_SECRETS_POOL_AUDIENCE`, `AGENT_SECRETS_POOL_ACCOUNT`), naming it: the runtime tells every
-  Oh My Pi pane the first five itself, and no pane the box's machine identity.
+  Under `dispatch_token_broker` the runtime also sets the broker variables on each Oh My Pi pane
+  (`AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_PANE_REGISTRAR`,
+  `AGENT_SECRETS_KEY_DIR`, `DISPATCH_TOKEN_BROKER`), so `pane_env` may not name them either: the
+  boot and `legion config check` refuse them as every other name the runtime sets.
   `PATH` and the four `XDG_*` directories are the operator's to set here; a `PATH` set here
   reaches the pane only inside the `PATH` the pane's own command exports, behind the launcher
   directory, and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
@@ -1633,11 +1630,6 @@ A name in no row of this table is the pane's as the daemon holds it.
   Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
   `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
   `omp_invocation` or `LEGION_OMP_PATH` at it.
-  Under `dispatch_token_broker` every fresh Oh My Pi pane starts with `--session-id <id>`, the
-  session its launch registered at the secrets broker, so the same read also refuses the boot
-  where the help lists no `--session-id` (`boot gate: the configured Oh My Pi invocation
-  <invocation>, version <version>, does not take --session-id …`); the releases from
-  `v18.18.6-sami.20261117-074351` take it.
 - **A role's system prompt is a file.** Each launch's composed system prompt — the role's prompt
   files, the sentence that says which claim it is, an owner's `plan_guidance` where the deployment
   sets one, the deployment's `instructions`, then each drawn arm's — is written to

@@ -87,8 +87,9 @@ func readProviderKeyNames(dir string) ([]string, error) {
 //
 // DISPATCH_URL and DISPATCH_TOKEN_FILE are the runtime's only where the deployment configured
 // Dispatch (dispatchConfigured): a daemon with no dispatch_url tells a pane neither, so neither
-// is a name every pane carries.
-func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
+// is a name every pane carries. The broker variables (paneBrokerNames) are the runtime's only
+// under dispatch_token_broker (broker).
+func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured, broker bool) map[string]bool {
 	carries := map[string]bool{}
 	for name := range PaneUserEnvironment(environ, account) {
 		carries[name] = true
@@ -100,6 +101,11 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 		delete(carries, "DISPATCH_URL")
 		delete(carries, "DISPATCH_TOKEN_FILE")
 	}
+	if broker {
+		for _, name := range paneBrokerNames {
+			carries[name] = true
+		}
+	}
 	return carries
 }
 
@@ -110,7 +116,7 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // check refuses what boot refuses, in the same words, before an operator starts a daemon that
 // will not start; the runtime runs it again at construction, over the names it read from the
 // directory itself. environ is the daemon's own environment and account the Unix user the panes
-// run as, the zero Account being no pane user.
+// run as, the zero Account being no pane user. broker is dispatch_token_broker.
 //
 // A provider key must name a variable no pane already carries (everyPaneCarries, and under a pane
 // user every name the sudo of a pane's own command sets there, sudoSets), and whose `<NAME>_FILE`
@@ -126,7 +132,8 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // it), so a provider key of that name is no collision and is refused nowhere.
 //
 // A pane variable may not change what a pane is told by anything but the operator: a name the
-// runtime sets on a tree or controller pane itself, and under a pane user the three of that
+// runtime sets on a tree or controller pane itself, under dispatch_token_broker the broker
+// variables it sets on each Oh My Pi pane, and under a pane user the three of that
 // user's account the runtime sets on every pane and every name the sudo of a pane's own command
 // sets there (theRuntimeSets, PaneUserEnvironment, sudoSets), a name only a pod's launcher sets
 // (launcherOwned), the git identity each launch sets for its role
@@ -142,8 +149,8 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // The loader refuses what it can see without a runtime, in its own words (config's readPaneEnv
 // and checkTmuxProviderKeyNames); this refuses that again and the rest. A refusal names the
 // variable and why, never its value.
-func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
-	carries := everyPaneCarries(environ, account, dispatchConfigured)
+func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured, broker bool) error {
+	carries := everyPaneCarries(environ, account, dispatchConfigured, broker)
 	carried := func(name string) bool { return carries[name] || sudoSets(name, account) }
 	for _, name := range providerKeys {
 		switch why := runtime.PaneVariableRefusal(name, ""); {
@@ -163,13 +170,13 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
-		case why != "" && theRuntimeSets(name, account):
+		case why != "" && theRuntimeSets(name, account, broker):
 			// A name the runtime sets itself that runtime.PaneVariableRefusal refuses too is refused
 			// for that refusal's reason: a session-placing name the runtime sets only under a
 			// session database (OMP_SESSION_STORAGE, OMP_SESSION_SQL_DSN_FILE), whatever store this
 			// daemon runs, and any of its names whose value is a URL carrying a password.
 			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
-		case theRuntimeSets(name, account):
+		case theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case launcherOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
@@ -191,12 +198,13 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 
 // theRuntimeSets reports whether the runtime gives every pane a value of name itself, whatever
 // the operator writes: the names of a tree pane (runtimeOwned) and of the controller's
-// (controllerOwned), and, under a pane user, the three of that user's account
+// (controllerOwned), under dispatch_token_broker (broker) the broker variables of each Oh My Pi
+// pane (paneBrokerNames), and, under a pane user, the three of that user's account
 // (paneUserAccountNames), which PaneUserEnvironment sets, and every name the `sudo -H -u` of a
 // pane's own command sets (sudoSets). account is the Unix user the panes run as, the zero Account
 // being no pane user.
-func theRuntimeSets(name string, account paneuser.Account) bool {
-	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) {
+func theRuntimeSets(name string, account paneuser.Account, broker bool) bool {
+	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) || (broker && slices.Contains(paneBrokerNames, name)) {
 		return true
 	}
 	return account != (paneuser.Account{}) && slices.Contains(paneUserAccountNames, name)

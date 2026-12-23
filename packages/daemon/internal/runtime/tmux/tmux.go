@@ -86,7 +86,9 @@ type Options struct {
 	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
 	// token its own `dispatch` trades at the secrets broker as the pane identity kind, for the Oh My
 	// Pi session the daemon registered there under the box's machine identity, proved with a key of
-	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL.
+	// the pane's own, and never the bearer DispatchTokenFile names (paneBroker). It needs DispatchURL,
+	// which the config loader requires beside it, and an Environ that names the broker and the box's
+	// machine identity, which the daemon's boot requires before it builds the runtime.
 	DispatchTokenBroker bool
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
 	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
@@ -371,8 +373,6 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: no connection directory")
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
-	case opts.DispatchTokenBroker && opts.DispatchURL == "":
-		return nil, errors.New("tmux runtime: dispatch_token_broker gives each Oh My Pi pane a Dispatch identity of its own, and no dispatch_url names the Dispatch it trades for")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -418,14 +418,11 @@ func New(opts Options) (*Runtime, error) {
 	// The names the operator gave, under the one rule the daemon's boot ran before it built this
 	// runtime (daemon's readTmux): a runtime built by anything else — a test, the skill-scenario
 	// rig — is held to it here, over the keys this directory actually holds.
-	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != "", opts.DispatchTokenBroker); err != nil {
 		return nil, err
 	}
 	var broker *paneBroker
 	if opts.DispatchTokenBroker {
-		if err := CheckBrokerPaneEnv(opts.PaneEnv); err != nil {
-			return nil, err
-		}
 		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
 			return nil, err
 		}

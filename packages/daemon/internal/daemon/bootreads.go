@@ -235,7 +235,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
 	// transition file only beside the broker under kubernetes: a launch into a pod built before the
 	// setting carries that shared token, and the daemon's own calls never present it. Under tmux the
-	// broker gives each Oh My Pi pane a session of its own to trade (readTmux), and
+	// broker gives each Oh My Pi pane a session of its own to trade (tmux's paneBroker), and
 	// dispatch_token_file stays the bearer of every other pane, which the loader requires there; the
 	// daemon's own calls never present it.
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
@@ -440,15 +440,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	// The runtime tells every Oh My Pi pane how it trades at the secrets broker under
-	// dispatch_token_broker, so a pane variable naming one of those is refused here, where `legion
-	// config check` reads it too, and not first at the runtime's build (tmux.New).
-	if cfg.DispatchTokenBroker {
-		if err := tmux.CheckBrokerPaneEnv(paneEnv); err != nil {
-			return tmuxReads{}, err
-		}
-	}
-	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != "", cfg.DispatchTokenBroker); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {

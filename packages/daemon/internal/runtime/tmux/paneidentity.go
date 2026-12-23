@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,25 +46,11 @@ const (
 	paneRegistrarVar = "AGENT_SECRETS_PANE_REGISTRAR"
 )
 
-// paneBrokerOwned are the variables that say how a pane trades at the secrets broker: those a broker
-// pane is told by the runtime, and those of the box's machine identity, which it is never told. No
-// operator's pane variable may name one under dispatch_token_broker (CheckBrokerPaneEnv).
-var paneBrokerOwned = []string{
+// paneBrokerNames are the variables the runtime tells each Oh My Pi pane under
+// dispatch_token_broker (pairs). They are names the runtime sets itself, so an operator's pane
+// variable may not name one under the setting (CheckOperatorNames, theRuntimeSets).
+var paneBrokerNames = []string{
 	cipherclient.BrokerURLVar, cipherclient.IdentityVar, paneRegistrarVar, cipherclient.KeyDirVar, shimwire.DispatchTokenBrokerVariable,
-	cipherclient.MachineTokenFileVar, cipherclient.MachineAudienceVar, cipherclient.PoolAudienceVar, cipherclient.PoolAccountVar,
-}
-
-// CheckBrokerPaneEnv refuses an operator's pane variables (runtime.tmux.pane_env) under
-// dispatch_token_broker when they name one of paneBrokerOwned: the runtime tells every Oh My Pi
-// pane how it trades at the secrets broker itself, and tells no pane the box's machine identity.
-// Boot's tmux read runs it, and so `legion config check` does, and New runs it again.
-func CheckBrokerPaneEnv(paneEnv map[string]string) error {
-	for _, name := range paneBrokerOwned {
-		if _, ok := paneEnv[name]; ok {
-			return fmt.Errorf("tmux runtime: runtime.tmux.pane_env names %s, which the runtime tells every Oh My Pi pane itself under dispatch_token_broker", name)
-		}
-	}
-	return nil
 }
 
 // paneCallBound bounds one registration write or release; paneRetryInitial and paneRetryMax bound
@@ -90,20 +77,16 @@ type paneBroker struct {
 
 // newPaneBroker is the pane broker of the daemon's environment environ: the broker
 // AGENT_SECRETS_URL names and the machine identity AGENT_SECRETS_MACHINE_IDENTITY names, which the
-// daemon's own trade presents. Either missing is an error naming it.
+// daemon's own trade presents. The daemon's boot requires both under dispatch_token_broker before
+// it builds the runtime (internal/daemon's daemonBrokerClient), so this reads them and checks
+// neither again.
 func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
 	getenv := environValue(environ)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
-		return nil, fmt.Errorf("tmux runtime: dispatch_token_broker registers each Oh My Pi pane at the secrets broker under the box's machine identity: %w", err)
-	}
-	if identity == nil {
-		return nil, fmt.Errorf("tmux runtime: dispatch_token_broker registers each Oh My Pi pane at the secrets broker under the box's machine identity, and %s names none", cipherclient.IdentityVar)
+		return nil, err
 	}
 	url := strings.TrimSuffix(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)), "/")
-	if url == "" {
-		return nil, fmt.Errorf("tmux runtime: dispatch_token_broker registers each Oh My Pi pane at the secrets broker, and %s names none", cipherclient.BrokerURLVar)
-	}
 	return &paneBroker{client: &cipher.Client{URL: url, HTTP: cipherclient.HTTPClient(), Machine: identity, Log: log}, url: url}, nil
 }
 
@@ -150,38 +133,25 @@ type paneIdentity struct {
 
 // newPaneIdentity makes the identity of spec's pane: a fresh key, and the session the pane runs —
 // for a fresh launch a new Oh My Pi session id (a UUIDv7, as the sandbox runtime chooses one), and
-// for a resume the session it resumes: byID, the id a resume by the id alone named, else the id the
-// claim recorded beside its file (runtime.SpawnSpec.ResumeSessionID), else the id the resumed
-// file's name `<timestamp>_<id>.jsonl` gives (supervise.HoldFileID's rule). A resumed file whose
-// name gives none is refused: the pane would trade under a session nobody registered.
+// for a resume the id the spec names: byID, the id a resume by the id alone named, else the id the
+// claim recorded beside its file (runtime.SpawnSpec.ResumeSessionID). Every resume the supervisor
+// asks for names one of the two: a claim records its session file only with the session's id
+// (the register route requires both).
 func newPaneIdentity(spec runtime.SpawnSpec, byID string) (paneIdentity, error) {
 	key, thumbprint, err := cipher.NewPaneKey()
 	if err != nil {
 		return paneIdentity{}, err
 	}
 	identity := paneIdentity{key: key, registration: paneRegistration{Thumbprint: thumbprint, Generation: int64(spec.Generation)}}
-	switch {
-	case spec.ResumeSessionFile == "":
-		id, err := uuid.NewV7()
-		if err != nil {
-			return paneIdentity{}, fmt.Errorf("choose the pane's Oh My Pi session id: %w", err)
-		}
-		identity.registration.Session, identity.fresh = id.String(), true
-	case byID != "":
-		identity.registration.Session = byID
-	case spec.ResumeSessionID != "":
-		identity.registration.Session = spec.ResumeSessionID
-	default:
-		if stem, ok := strings.CutSuffix(filepath.Base(spec.ResumeSessionFile), ".jsonl"); ok {
-			if _, id, ok := strings.Cut(stem, "_"); ok && id != "" {
-				identity.registration.Session = id
-			}
-		}
-		if identity.registration.Session == "" {
-			return paneIdentity{}, fmt.Errorf("the resumed session %s gives no Oh My Pi session id to register at the secrets broker: its name is not an Oh My Pi session file's, <timestamp>_<id>.jsonl",
-				spec.ResumeSessionFile)
-		}
+	if spec.ResumeSessionFile != "" {
+		identity.registration.Session = cmp.Or(byID, spec.ResumeSessionID)
+		return identity, nil
 	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return paneIdentity{}, fmt.Errorf("choose the pane's Oh My Pi session id: %w", err)
+	}
+	identity.registration.Session, identity.fresh = id.String(), true
 	return identity, nil
 }
 
