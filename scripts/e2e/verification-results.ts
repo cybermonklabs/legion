@@ -1,46 +1,3 @@
-// The driver of verification-results.sh: it drives a real envoy-dispatch over HTTP as one session
-// (the run's agent token, each write naming the session as `actor`, but for the role holders it
-// publishes as the Legion daemon of the issue's project, `publishRoleHolders`) and one person
-// (the dev sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
-// normalized `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery
-// intake reads, and reads two of its answers back through the `dispatch results` command as well
-// as through the API. Three more cases run the `dispatch` command as a process against the same
-// server: a bare `-` given to a text flag is refused, on every text flag the command's help
-// lists, and every other value of a text flag is kept byte for byte.
-//
-//   VERIFICATION_RESULTS_E2E_AGENT_TOKEN=<token> \
-//     VERIFICATION_RESULTS_E2E_DATABASE_URL=<dsn> \
-//     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
-//     [VERIFICATION_RESULTS_E2E_CASES=<case>[,<case>...]] \
-//     bun scripts/e2e/verification-results.ts <dispatch-url> <nats-url> <fake-github-url>
-//
-// The `dispatch` command is the bin/dispatch.ts VERIFICATION_RESULTS_E2E_DISPATCH_CLI names, an
-// absolute path the shell script made, else this checkout's packages/envoy-client/bin/dispatch.ts.
-//
-// VERIFICATION_RESULTS_E2E_CASES, where it names at least one case, is the comma-separated list
-// of the cases the run runs. Every other case is neither run nor counted, and prints one `not
-// selected <case>` line in place of its `== <case>`. The setup runs either way, since every case
-// needs it. A name that is no case of `caseNames` fails the run at its summary, which names it,
-// so a mistyped name never reads as a pass of nothing. It is how a negative control runs one case
-// alone: `live-subject` against a build that reads a check's `subject` and `program` but cannot
-// write them fails at its step 2, and a run of that case alone reads that failure and no other.
-//
-// The database URL is the run's own, which the shell script resets before the server migrates it.
-// SQL seeds and arms isolated fixtures in pull_request_heads and delivery_pull_requests, reads
-// their attribution and applied_deliveries barriers, and inserts a retained reason-less event
-// with its issue sequence. A separate psql connection holds the delivery reconcile's advisory
-// lease while another writer is tested. New attribution moves must come from the real writers,
-// not these fixture writes; their events are read through the API and the actual command.
-//
-// Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
-// follows, and the exit status is 1 when any case failed or the selection names no such case.
-// The first case, `the-results-route-is-served`, is the run's first result write, against a
-// plain issue whose spec marks nothing: when it runs and fails, as it does against a binary built
-// from the base commit, which serves no such route, the run stops there, since every later case
-// records a result too.
-// Each later case seeds the issue it drives, with the spec and the Verification document that
-// case needs. A step outside the cases that fails (the sign-in, the projects, the fake GitHub's
-// seed, the delivery intake's bind, the probe issue) exits 2 naming it.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,8 +10,6 @@ import type {
   IssueSummaryPage,
 } from "@legion/contracts";
 import { connect } from "nats";
-// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
-// it here. The type import above is erased before the driver runs.
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
 import {
   awaitDeliveryIntake,
@@ -87,112 +42,53 @@ if (
 }
 const origin = new URL(dispatchUrl).origin;
 
-/** How long a head a bus event teaches Dispatch may take to settle, and how often the results are
- *  read again. The intake, bound before any case publishes (the setup waits for it), takes the
- *  envelope and writes the pull request's head row; nothing else is waited on, since every other
- *  answer is computed while the results are read. */
 const headWaitMs = 30_000;
-/** How long the setup waits for the delivery intake to bind its durable after the server answers. */
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
 
-/** Mirrors delivery.AttributionRuleVersion in packages/envoy/internal/dispatch/delivery/attribution.go.
- *  Raise this version when that constant increases. */
 const attributionRuleVersion = 18;
 
 const person = "alice";
 const session = "verification-results-e2e";
-/** The proof's primary repository, one without an App installation, and a separate sweep repository. */
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
 
-/** The commits the proof's repository holds, which is every commit a case records against it:
- *  the record route asks GitHub whether the repository the check's issue resolves to holds a
- *  result's commit and refuses one it does not, and the seed below gives that repository these
- *  and nothing else. A result's commit is 40 lowercase hex characters, which is all Dispatch
- *  reads of it. */
 const heldCommits = {
-  /** The result read back under its check. */
   a2: "1".repeat(40),
-  /** The pull request's first head. */
   headOne: "2".repeat(40),
-  /** The pull request's second head, which ages the result at the first. */
   headTwo: "3".repeat(40),
-  /** The after-merge result the closed issue takes. */
   closed: "4".repeat(40),
-  /** One of the two commits the default-branch check records at, the one the compare calls
-   *  behind. The branch holds it as well, and it is named here so the fixture says what the case
-   *  needs rather than leaning on the compare's seed. */
   behind: "5".repeat(40),
-  /** The other of those two, the one the compare calls diverged. */
   diverged: "6".repeat(40),
-  /** The head of the stranger's pull request. */
   fork: "9".repeat(40),
-  /** The bases case's first open pull request's head, which the quoted check calls A. */
   comparedHeadA: "a1".repeat(20),
-  /** Its second open pull request's head, A2: the head of another pull request of the same
-   *  issue, which is what a run naming one head alone would miss. */
   comparedHeadA2: "a2".repeat(20),
-  /** The head the event moves the first pull request to, A3. */
   comparedHeadA3: "a3".repeat(20),
-  /** The head of that issue's merged pull request, whose base branch the fake holds no
-   *  commits for. */
   comparedMergedHead: "a4".repeat(20),
-  /** The commit GitHub made when that pull request merged, which the merge itself proves the
-   *  base branch held. */
   comparedMergeCommit: "a5".repeat(20),
-  /** The commit the default branch carries, which the after-merge result and the
-   *  default-branch result are both recorded at. */
   comparedOnMain: "a6".repeat(20),
-  /** The commit the third before-merge result is at, which heads no pull request. */
   comparedApart: "a7".repeat(20),
-  /** The commit the bases case names to the command and to the API, which no result is at. */
   comparedNamed: "a8".repeat(20),
-  /** The release branch's final head and its merge into main. */
   comparedLandingHead: "a9".repeat(20),
   comparedLandingMerge: "ab".repeat(20),
-  /** The merge, later result and deployed build the real commands drive. */
   answerMerge: "b1".repeat(20),
   answerLater: "b2".repeat(20),
   deployedBuild: "b3".repeat(20),
-  /** The merged work of the check of production the live-subject case marks. */
   liveMerge: "e1".repeat(20),
-  /** The first build of the program that check reads, deployed after the merge and holding it,
-   *  which the case's pass is recorded at. */
   liveFirstBuild: "e2".repeat(20),
-  /** The second build, deployed after the first and holding the merge too, which no result is
-   *  recorded at, so the pass at the first counts for nothing once it runs. */
   liveSecondBuild: "e3".repeat(20),
-  /** The head of the attribution case's first pull request, the one its branch credits to the
-   *  child. */
   attributionBranch: "c1".repeat(20),
-  /** The head that first pull request moves to, which moves no attribution with it. */
   attributionBranchMoved: "c2".repeat(20),
-  /** The head of the pull request its body credits. */
   attributionBody: "c3".repeat(20),
-  /** The head of the pull request a person's link credits, against its branch. */
   attributionLinkOverBranch: "c4".repeat(20),
-  /** The head of the pull request a person's link credits, against its title. */
   attributionLinkOverTitle: "c5".repeat(20),
-  /** The head of the stored open row the reconcile re-judges. */
   attributionStoredOpen: "c6".repeat(20),
-  /** The head of the stored merged row it re-judges with it. */
   attributionStoredMerged: "c7".repeat(20),
-  /** The commit the bare-`-` case records its results at: the result the refusal leads to, and
-   *  under a command built before the refusal, the result of the reported call, which would
-   *  otherwise be refused for its commit rather than stored with `-` in it. */
   dashRefused: "d1".repeat(20),
-  /** The commit the case of the kept values records its three results at. */
   valuesKept: "d2".repeat(20),
 };
 
-/** Every commit the cases name: the ones that repository holds, and three it does not.
- *  `mainHead` is nobody's result, only the end of the default branch, which the branch below
- *  holds; `unheld` is the commit the seed leaves out, so that GitHub's answer that the
- *  repository holds no such commit is what the refusal case drives; and `hidden` is recorded
- *  against the repository the App is not installed on, where the installation's 404 stops
- *  Dispatch before it can ask about a commit at all. */
 const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
@@ -202,7 +98,6 @@ const commits = {
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
 
-/** The session's request: the shared agent token, and on a write the session as its `actor`. */
 function asSession(method: string, path: string, body?: Json): Promise<unknown> {
   const headers = { Authorization: `Bearer ${agentToken}` };
   const payload =
@@ -210,9 +105,6 @@ function asSession(method: string, path: string, body?: Json): Promise<unknown> 
   return dispatchCall(dispatchUrl, method, path, headers, payload);
 }
 
-/** A write the server refuses, as the case that asserts the refusal reads it: `answer` is its
- *  status and its code, and `error` the words it carries, which a case may read for the commit
- *  and the repository they name. */
 interface Refusal {
   readonly answer: string;
   readonly error: string;
@@ -247,13 +139,10 @@ const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown)
   setupFailed("sign-in", error)
 );
 
-/** The person's request: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
-/** Mints an agent token of the run's person, scoped `person` and named `name`, so a `dispatch`
- *  command run with it acts as that person. */
 async function personToken(name: string): Promise<string> {
   const credential = (await asPerson("POST", "/api/v1/me/agent-tokens", {
     name,
@@ -262,10 +151,6 @@ async function personToken(name: string): Promise<string> {
   return credential.token;
 }
 
-/** The checks of an issue's Verification document, each with the commits and branches its results
- *  are compared with, whether a pass of it stands, and every result recorded against it, as
- *  `GET /api/v1/issues/{key}/results` answers. `at` names one commit (`?at=`), which becomes the
- *  one basis of every check of the issue. */
 async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]> {
   const query = at === undefined ? "" : `?at=${encodeURIComponent(at)}`;
   const body = (await asSession("GET", issuePath(key, `/results${query}`))) as {
@@ -274,38 +159,28 @@ async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]
   return body.checks;
 }
 
-/** One check of an issue, by its block id. */
 async function checkOf(key: string, blockID: string): Promise<CheckBlock> {
   const found = (await checksOf(key)).find((check) => check.block_id === blockID);
   if (found === undefined) throw new Error(`${key} has no check ${blockID}`);
   return found;
 }
 
-/** One answer in one word a case compares with: `answer`, with the reason it carries after a
- *  colon where it carries one. */
 function answerWord(stands: { answer: string; reason?: string }): string {
   const reason = stands.reason ?? "";
   return reason === "" ? stands.answer : `${stands.answer}:${reason}`;
 }
 
-/** Where one result's commit stands, in one word a case compares with: the `commit_stands`
- *  answer, with the reason an `unknown` carries after a colon (`answerWord`). */
 function standsOf(result: CheckResult): string {
   const stands = result.commit_stands;
   return stands === undefined ? "unset" : answerWord(stands);
 }
 
-/** Where the commit of the newest result recorded at `commit` against `blockID` stands, or
- *  "absent" where that check holds no result at that commit. */
 async function commitStandsAt(key: string, blockID: string, commit: string): Promise<string> {
   const rows = (await checkOf(key, blockID)).results ?? [];
   const result = rows.find((row) => row.commit_sha === commit);
   return result === undefined ? "absent" : standsOf(result);
 }
 
-/** Whether a pass of `blockID` stands, in one word with the roles it names, and with a session
- *  with no role of the issue where `no_role` says such a session's pass stands: the `pass_stands`
- *  answer the gate reads. */
 async function passStandsOf(key: string, blockID: string): Promise<string> {
   const pass = (await checkOf(key, blockID)).pass_stands;
   const from = [
@@ -315,9 +190,6 @@ async function passStandsOf(key: string, blockID: string): Promise<string> {
   return from.length === 0 ? pass.answer : `${pass.answer} (${from.join(", ")})`;
 }
 
-/** Waits, bounded, for the commit of the result at `commit` to stand where `want` says, and
- *  answers what it last read. Where a commit stands is computed while the results are read, so
- *  this writes nothing and polls the read. */
 async function awaitCommitStands(
   key: string,
   blockID: string,
@@ -333,17 +205,10 @@ async function awaitCommitStands(
   return seen;
 }
 
-/** Whether a pass of `blockID` stands, in one word with the reason it carries: the `pass_stands`
- *  answer, with its reason after a colon (`answerWord`), as `standsOf` writes where a commit
- *  stands. */
 async function passReasonOf(key: string, blockID: string): Promise<string> {
   return answerWord((await checkOf(key, blockID)).pass_stands);
 }
 
-/** Waits, bounded, for a pass of `blockID` to stand as `want` says, and answers what it last
- *  read. Whether a pass stands is computed while the results are read, from the merge the bus
- *  teaches Dispatch among the rest, so this writes nothing and polls the read, as
- *  `awaitCommitStands` does. */
 async function awaitPassReason(key: string, blockID: string, want: string): Promise<string> {
   const deadline = Date.now() + headWaitMs;
   let seen = await passReasonOf(key, blockID);
@@ -354,10 +219,6 @@ async function awaitPassReason(key: string, blockID: string, want: string): Prom
   return seen;
 }
 
-/** Records one result through `POST /api/v1/issues/{key}/results`, and answers what Dispatch
- *  says about it: the stored row and the line the pull-request body carries. It states a negative
- *  control, since Dispatch refuses a pass of a before_merge check that states none
- *  (400 NEGATIVE_CONTROL_REQUIRED); a case that sends its own replaces it. */
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
     negative_control: "Broke what the check proves and the run failed.",
@@ -367,9 +228,6 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-/** Publishes one normalized `pull_request` envelope, the shape Envoy relays and the shape
- *  Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject is
- *  `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. */
 async function publishPullRequest(
   payload: Record<string, string>,
   eventID?: string
@@ -383,8 +241,6 @@ async function publishPullRequest(
   );
 }
 
-/** Publishes the merge of pull request `number` of `repo`, whose head branch, body and title
- *  name `issue`, with `commit` as both its head and its merge commit, merged now. */
 async function publishMerge(issue: string, number: number, commit: string): Promise<string> {
   const mergedAt = new Date().toISOString();
   return publishPullRequest({
@@ -407,10 +263,6 @@ async function publishMerge(issue: string, number: number, commit: string): Prom
   });
 }
 
-/** One basis of a check, in the words a case compares with: the kind, the commit or the branch
- *  it names, the pull request it is the head of, and when Dispatch learned it with the kind of
- *  time that is (`read_at` is Dispatch's own read, `updated_at` is GitHub's update time as an
- *  event carried it). */
 function basisOf(basis: CheckBasis): string {
   const learned =
     basis.learned_at === undefined ? "" : ` (${basis.learned_at.kind} ${basis.learned_at.at})`;
@@ -419,30 +271,19 @@ function basisOf(basis: CheckBasis): string {
   return `${basis.kind} ${(basis.commit ?? "").slice(0, 12)}${number}${learned}`;
 }
 
-/** What one check compares its results with, as a case prints and compares it: every basis in
- *  the order the answer carries them, or the reason the check compared with nothing. */
 function comparedOf(check: CheckBlock): string {
   const bases = check.compared_with ?? [];
   if (bases.length > 0) return bases.map(basisOf).join(", ");
   return `nothing: ${check.compared_nothing ?? "no reason"}`;
 }
 
-/** The input that names the `dispatch` command to run, empty when it is unset. The shell script
- *  makes it an absolute path, since one case runs the command in a directory of its own. */
 const dispatchCommandInput = process.env.VERIFICATION_RESULTS_E2E_DISPATCH_CLI ?? "";
 
-/** The `dispatch` command the cases run: the bin/dispatch.ts the input names, else this
- *  checkout's (packages/envoy-client/bin/dispatch.ts). The bases case reads two of its answers
- *  through it, beside the API the rest of the proof reads, and the cases of a bare `-` drive it
- *  as a process. A negative control names another build's here, with no change to the checkout. */
 const dispatchCommand =
   dispatchCommandInput === ""
     ? join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")
     : dispatchCommandInput;
 
-/** Runs the `dispatch` command with `argv` against the run's own server, as the run's session
- *  (runDispatchCommand, which gives it a home of its own and nothing of the caller's), with
- *  `stdin` on its standard input, in `cwd` and with `token` where a step names them. */
 async function runDispatch(
   argv: readonly string[],
   {
@@ -460,21 +301,14 @@ async function runDispatch(
   });
 }
 
-/** One word of a command line as a shell reads it back: bare when it holds no character a shell
- *  reads, else in single quotes. */
 function shellWord(word: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-/** The command line `dispatch` with `argv`, each word as `shellWord` writes it. */
 function commandText(argv: readonly string[]): string {
   return `dispatch ${argv.map(shellWord).join(" ")}`;
 }
 
-/** The failure of one step of a case that runs the `dispatch` command: the step's number, its
- *  command line, the exit code it got and the one it wanted, what else went wrong when `why`
- *  names it, then its stdout and its stderr as JSON strings, so every byte of them reads in the
- *  FAIL line. */
 function stepFailed(
   step: number,
   argv: readonly string[],
@@ -489,14 +323,10 @@ function stepFailed(
   ].join("\n   ");
 }
 
-/** The argv of `dispatch result` recording a pass of `check` on `issue` at `commit`, which a step
- *  extends with the fields it sends. It names no role: Dispatch stores the role the run's session
- *  holds on the issue, tester (`seedIssue`). */
 function resultArgv(issue: string, check: string, commit: string): string[] {
   return ["result", "--issue", issue, "--check", check, "--verdict", "pass", "--commit", commit];
 }
 
-/** Runs `dispatch results --issue <key> [--at <commit>]` and answers what it printed. */
 async function resultsCommand(key: string, at?: string): Promise<string> {
   const run = await runDispatch([
     "results",
@@ -510,25 +340,14 @@ async function resultsCommand(key: string, at?: string): Promise<string> {
   return run.stdout;
 }
 
-/** The head line the command prints for each check: `- <block id> (<when>). Compared with …`,
- *  which names each branch or named commit it compares with, and counts the open pull requests
- *  whose heads each get a line of their own under it. */
 function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
 
-/** Runs one statement against the run's isolated database and answers what psql printed, rows
- *  bare and columns separated by `|` (`-tA`). Fixtures seed and arm head/delivery rows and insert
- *  one retained event with its issue sequence; reads inspect those rows, applied deliveries,
- *  events and fixture issue/link isolation. withoutDeliveryReconcile holds the advisory lease
- *  through a separate psql connection. */
 function sql(statement: string): Promise<string> {
   return psql(databaseUrl, statement);
 }
 
-/** One stored pull request row, as pull_request_heads holds it: the issue it credits, the
- *  source that decided that issue, its state, the head commit and the attribution rule that
- *  judged it. "absent" where no row is stored yet. */
 async function storedHead(number: number): Promise<string> {
   const row = await psql(
     databaseUrl,
@@ -540,8 +359,6 @@ async function storedHead(number: number): Promise<string> {
   return `${issue} by ${source} (${state} at ${String(head).slice(0, 12)}, rule ${rule})`;
 }
 
-/** Waits, bounded, for the stored row of `number` to read as `want`, and answers what it last
- *  read. The reconcile is the writer here, so this polls and writes nothing. */
 async function awaitStoredHead(number: number, want: string): Promise<string> {
   const deadline = Date.now() + headWaitMs;
   let seen = await storedHead(number);
@@ -552,9 +369,6 @@ async function awaitStoredHead(number: number, want: string): Promise<string> {
   return seen;
 }
 
-/** Every `issue.pull_request_attribution_changed` event on one issue, oldest first, in the
- *  words a case compares with: the pull request, the issue it left, the issue it reached and
- *  the source that decided the new one. */
 async function attributionMoves(key: string): Promise<string[]> {
   const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
     type: string;
@@ -568,8 +382,6 @@ async function attributionMoves(key: string): Promise<string[]> {
     );
 }
 
-/** Waits, bounded, for one issue to carry `want` attribution events, and answers what it last
- *  read. */
 async function awaitAttributionMoves(key: string, want: number): Promise<string[]> {
   const deadline = Date.now() + headWaitMs;
   let seen = await attributionMoves(key);
@@ -580,9 +392,6 @@ async function awaitAttributionMoves(key: string, want: number): Promise<string[
   return seen;
 }
 
-/** Every case the driver declares, in the order it runs them; `runCase` takes no other name. It
- *  is the one list VERIFICATION_RESULTS_E2E_CASES is read against, at the early stop as at the
- *  end, since at the early stop no case after the first has been reached yet. */
 const caseNames = [
   "the-results-route-is-served",
   "a2-record-and-read",
@@ -605,16 +414,12 @@ const caseNames = [
   "values-kept",
 ] as const;
 
-/** The cases VERIFICATION_RESULTS_E2E_CASES names, comma-separated. Where it names none, every
- *  case runs. */
 const selectedCases: readonly string[] = (process.env.VERIFICATION_RESULTS_E2E_CASES ?? "")
   .split(",")
   .map((name) => name.trim())
   .filter((name) => name !== "");
 const results: { name: string; ok: boolean }[] = [];
 
-/** Runs one case, unless VERIFICATION_RESULTS_E2E_CASES names cases and not this one: such a
- *  case is neither run nor counted, and prints `not selected <case>` alone. */
 async function runCase(
   name: (typeof caseNames)[number],
   body: () => Promise<string | undefined>
@@ -634,9 +439,6 @@ async function runCase(
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
-/** Prints the summary and exits: 1 when a case failed, or when VERIFICATION_RESULTS_E2E_CASES
- *  names a case `caseNames` does not hold, each such name printed, so a mistyped selection that
- *  ran nothing never reads as a pass. */
 function summarise(stopped?: string): never {
   const failed = results.filter((result) => !result.ok).map((result) => result.name);
   const declared: readonly string[] = caseNames;
@@ -654,24 +456,6 @@ function summarise(stopped?: string): never {
   process.exit(failed.length === 0 && unknown.length === 0 ? 0 : 1);
 }
 
-// --- setup ---------------------------------------------------------------------------------------
-
-// The fake GitHub answers for three repositories: the primary repository, whose default branch
-// holds the `behind` commit and the bases case's branch-check commit and ends at `mainHead`;
-// one the App is not installed on, whose every read is GitHub's 404; and a separate repository
-// for the sweep issue and its own pull request.
-//
-// The first is given `heldCommits` and no commit besides, so every commit a case records against
-// it is held and the one the refusal case drives earns the 422 GitHub answers for a commit a
-// repository does not hold. What each commit is for stands at its own declaration above, which
-// is the one list of them.
-//
-// Commit-pulls starts empty so the result cases learn heads only from envelopes.
-// The read-through cases add their own answers. Reseeds preserve every earlier PR and mapping,
-// including the sweep repository, because the fake's fixture route replaces its entire map.
-
-/** One pull request the fake answers for, as its single-pull-request route reads a fixture:
- *  the head commit, the repository the head branch is in, the state and the title. */
 interface FakePullRequest {
   readonly head_repo: string;
   readonly head_sha: string;
@@ -763,24 +547,10 @@ for (const [key, name, defaultRepo] of [
   }).catch((error: unknown) => setupFailed(`default repository ${defaultRepo} of ${key}`, error));
 }
 
-// The delivery intake binds its durable at boot, with no delivery settings saved, and its first
-// bind starts at the stream's next message, so an envelope published before that bind is never
-// delivered: the setup waits for the durable to be push-bound before any case publishes one.
 await awaitDeliveryIntake(nats, intakeBindWaitMs, pollMs).catch((error: unknown) =>
   setupFailed("the delivery intake's bind", error)
 );
 
-/** Seeds one issue with a spec that marks one requirement and a Verification document holding
- *  `checks`, whose `%KEY%` is the issue's own key — a `serves` is refused unless it names a block
- *  that exists, so the requirement is written with the issue, before any check points at it — and
- *  answers that key. `parent` makes it the child of another issue, which the attribution case
- *  needs: a child's pull request answers for the child's own checks and for no check above it.
- *  The run's session is given the tester role of the issue (`publishRoleHolders`), so each result
- *  it records there is stored as the tester's, which the cases read back.
- *
- *  `force` is what every seed here needs: the run's issues are all about checks and pull
- *  requests, so a create of the next one is answered 409 POSSIBLE_DUPLICATE naming the issues
- *  a case before it seeded. */
 async function seedIssue(
   project: string,
   title: string,
@@ -803,15 +573,10 @@ async function seedIssue(
   return key;
 }
 
-/** One check block for the `checks` of `seedIssue`: the check `id`, saying `what`, which serves
- *  the requirement every seeded spec marks and names this script as its run. */
 function checkFor(id: string, what: string): string {
   return `:::check{#${id} serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}\n${what}\n:::\n`;
 }
 
-// One issue with a plain spec, which every Dispatch serves: the route probe below writes its
-// result against this one, so the probe reaches the record route rather than a typed block the
-// server may not know.
 const probeIssue = String(
   (
     (await asPerson("POST", "/api/v1/issues", {
@@ -826,12 +591,6 @@ console.log(
   `setup: person ${person}; session ${session}; probe issue ${probeIssue}; repositories ${repo} (default branch main), ${hiddenRepo} (no installation) and ${sweepRepo} (separate sweep issue); dispatch command ${dispatchCommand} (${dispatchCommandInput === "" ? "this checkout's" : "VERIFICATION_RESULTS_E2E_DISPATCH_CLI"}); cases ${selectedCases.length === 0 ? "every one" : `${selectedCases.join(", ")} (VERIFICATION_RESULTS_E2E_CASES)`}. Each case seeds the issue it drives.`
 );
 
-// --- cases ---------------------------------------------------------------------------------------
-
-// The run's first result write, and the one every later case depends on: the record route takes a
-// result and judges the check it names. A binary that does not serve the route at all answers 404
-// and the run stops here, which is what this proof's negative control reads. The stop reads this
-// case by its name and only where it ran, so a run that selects later cases alone reaches them.
 await runCase("the-results-route-is-served", async () => {
   const { answer } = await refusal("POST", issuePath(probeIssue, "/results"), {
     check: "no-such-check",
@@ -846,7 +605,6 @@ if (results.find((result) => result.name === "the-results-route-is-served")?.ok 
   summarise("every later case records a result too, so the run stops at the first result write");
 }
 
-// A2. A recorded result is read back under its check, with the fields it was recorded with.
 await runCase("a2-record-and-read", async () => {
   const a2Issue = await seedIssue(
     "VRF",
@@ -885,14 +643,9 @@ The result read back under this check is the one that was recorded.
   if (recorded.observed !== "the record route answered 201") {
     return `the result's observed reads ${JSON.stringify(recorded.observed)}`;
   }
-  // The check has not been reworded since, which the read answers on its own: the words the
-  // result proved are the words the check carries now.
   if (recorded.check_words_moved !== false) {
     return `the result reads check_words_moved ${JSON.stringify(recorded.check_words_moved)}`;
   }
-  // The record's own answer carries the moment the row was stored, not the zero time: a reader
-  // of `dispatch result` takes it for when the run happened, and only the later read was ever
-  // right about it.
   const stored = Date.parse(answered.result.created_at);
   if (Number.isNaN(stored) || stored <= 0) {
     return `the record's answer carries created_at ${JSON.stringify(answered.result.created_at)}`;
@@ -903,9 +656,6 @@ The result read back under this check is the one that was recorded.
   return undefined;
 });
 
-// A4. The head a `before_merge` result is compared with is the one the bus taught Dispatch: a
-// push moves it with no write of anyone's to Dispatch, and the result at the head the push
-// replaced stands at another commit when it is next read.
 await runCase("a4-a-push-moves-the-head", async () => {
   const a4Issue = await seedIssue(
     "VRF",
@@ -989,10 +739,6 @@ A result stands while its commit is the pull request's head.
     : `at the new head a pass of a4 stands ${passAtNewHead}`;
 });
 
-// A fork's pull request is no basis for a result. Anyone may open one against a public
-// repository, at any commit and with any title, so the head a result is compared with is only
-// a pull request whose head branch lives in this repository. The same pull request reported with
-// its head here, which is the only difference between the two envelopes, is a basis.
 await runCase("a-fork-pull-request-is-no-basis", async () => {
   const forkIssue = await seedIssue(
     "VRF",
@@ -1036,8 +782,6 @@ A result stands while its commit is the head of a pull request of this repositor
     return `the check compared with nothing for ${JSON.stringify(compared.compared_nothing)}`;
   }
 
-  // The same pull request, now reported with its head in this repository, is a basis: the
-  // refusal above is the head's repository and nothing else.
   const owned = await publishPullRequest({
     action: "synchronize",
     base_ref: "main",
@@ -1061,7 +805,6 @@ A result stands while its commit is the head of a pull request of this repositor
     : `the result at this repository's head stands ${atOwnHead}`;
 });
 
-// A5. A closed issue takes an after-merge result, and still refuses a document write.
 await runCase("a5-a-closed-issue-takes-the-after-merge-result", async () => {
   const a5Issue = await seedIssue(
     "VRF",
@@ -1106,7 +849,6 @@ The pre-merge check runs before it.
   return document === "409 ISSUE_CLOSED" ? undefined : `the document write answers ${document}`;
 });
 
-// A10. A `default_branch` result stands while GitHub says the branch holds its commit.
 await runCase("a10-a-default-branch-result-follows-the-branch", async () => {
   const a10Issue = await seedIssue(
     "VRF",
@@ -1143,11 +885,6 @@ The default branch holds the commit this check ran at.
   return apart === "other_commit" ? undefined : `the result at the diverged commit stands ${apart}`;
 });
 
-// A commit the repository does not hold: the record route asks GitHub about every result's
-// commit before it writes anything, and the fake answers the 422 GitHub answers for a 40-hex
-// commit it was not seeded with. The refusal names the commit whole and the `owner/repo` the
-// check's issue resolves to, and the check keeps no row, since nothing is written before the
-// read.
 await runCase("a-result-at-a-commit-the-repository-does-not-hold-is-refused", async () => {
   const unheldIssue = await seedIssue(
     "VRF",
@@ -1183,11 +920,6 @@ A result is recorded only at a commit the repository holds.
     : `the refused result left ${held.length} row(s) under the check`;
 });
 
-// The unreadable repository: Dispatch cannot say where the commit stands, so it answers unknown
-// with the reason — for a `before_merge` check as well as a `default_branch` one. Nothing can
-// teach Dispatch the pull request heads of a repository it cannot read, so "this commit heads
-// none I know" is no evidence that the work has moved on, and a pass the reviewer reads is
-// held open rather than refused.
 await runCase("an-unreadable-repository-answers-unknown", async () => {
   const hiddenIssue = await seedIssue(
     "VRH",
@@ -1239,16 +971,6 @@ The pre-merge check of the same unreadable repository.
     : `a pass of the before_merge check stands ${passBeforeMerge}, want unknown`;
 });
 
-// k-compared-commit. What each check compares its results with, read through the `dispatch
-// results` command and through the API: a `before_merge` check names each open head, an
-// `after_merge` check names the branch the merge went to and its landing on the default branch,
-// and a `default_branch` check names the default branch alone. A named commit replaces them all.
-//
-// The case's negative control is the second open pull request: with no commit named, the result
-// at its head stands at that head, so a run that named one head alone would fail here.
-//
-// The last read is of an issue whose repository Dispatch cannot read, which says that rather
-// than saying it has nothing to compare with.
 await runCase("k-compared-commit-the-bases-each-check-names", async () => {
   const basesIssue = await seedIssue(
     "VRF",
@@ -1287,8 +1009,6 @@ A default-branch result is compared with the default branch alone.
       url: `https://github.com/${repo}/pull/${pull.number}`,
     });
   }
-  // The deleted release branch holds no result commit. Its landing on main must hold the
-  // issue's merge, and the result must hold that landing, not merely be a commit of main.
   const mergedAt = new Date().toISOString();
   await publishPullRequest({
     action: "closed",
@@ -1354,8 +1074,6 @@ A default-branch result is compared with the default branch alone.
   );
   if (atOwnHead !== "at_basis") return `the result at A2 stands ${atOwnHead} before any read`;
 
-  // The command, with no commit named. Its head line names the branches and counts the open
-  // pull requests; the line under it of each open head names that head's commit.
   const printed = await resultsCommand(basesIssue);
   for (const line of commandHeadLines(printed)) note(`dispatch results: ${line}`);
   const wantedLines = [
@@ -1369,7 +1087,6 @@ A default-branch result is compared with the default branch alone.
     if (!printed.includes(wanted)) return `the command named no ${wanted}`;
   }
 
-  // A merged head remains a comparison basis; only open heads are pass subjects.
   const before = await checkOf(basesIssue, "before");
   note(`the API's before check compares with ${comparedOf(before)}`);
   const bases = before.compared_with ?? [];
@@ -1476,7 +1193,6 @@ A default-branch result is compared with the default branch alone.
     return `the default_branch check compares with ${comparedOf(branchCheck)}`;
   }
 
-  // A commit named: every check of the issue compares with that commit and nothing else.
   for (const [named, what] of [
     [commits.comparedHeadA, "A, the first pull request's head"],
     [commits.comparedNamed, "B, a commit no result is at"],
@@ -1506,10 +1222,6 @@ A default-branch result is compared with the default branch alone.
     );
   }
 
-  // The event moves the first pull request's head. Its update time is a minute ahead of this
-  // write, so the row keeps the event's own time: the basis then names GitHub's update time and
-  // not a read of Dispatch's. Nothing reads GitHub between the two reads, since the new head is
-  // a head Dispatch holds.
   const movedAt = new Date(Date.now() + 60_000).toISOString();
   await publishPullRequest({
     action: "synchronize",
@@ -1549,7 +1261,6 @@ A default-branch result is compared with the default branch alone.
     `the basis of #21 names A3 at the event's own update time ${movedAt}, as the pull request's update time and not as a read of Dispatch's`
   );
 
-  // The repository Dispatch cannot read says so, and marks no result.
   const hiddenBases = await seedIssue(
     "VRH",
     "The bases of a check whose repository Dispatch cannot read",
@@ -1582,7 +1293,6 @@ A check of an issue whose repository Dispatch cannot read compares with nothing 
     : `a pass of it stands ${passUnreadable}, want unknown`;
 });
 
-// Both cases use the real command against this run's server, not the renderer as a substitute.
 await runCase("after-merge-answer", async () => {
   const issue = await seedIssue(
     "VRF",
@@ -1657,18 +1367,8 @@ await runCase("deploy-recorded", async () => {
     : `the deploy list omitted the build or its writer: ${listed.stdout}`;
 });
 
-// live-subject. A check of production read after the merge counts a result only at the build its
-// program runs now (readsTheLiveDeploy, withLiveDeploy and markNotCounted in
-// packages/envoy/internal/dispatch/api/results_deploys.go, liveResultStands in
-// results_pass_stands.go). The author marks the check `subject="production"` and names its program
-// through the real `dispatch artifact`, so a build that reads the two attributes but cannot write
-// them fails at step 2, which is this case's negative control. The real `dispatch results` then
-// says what each deploy leaves standing: nothing it can count with no deploy of the program, the
-// pass recorded at the first build once that build is deployed, and nothing again once a second
-// build replaces it, while the results route marks the first build's pass not counted.
 await runCase("live-subject", async () => {
   const program = "live-proof";
-  // Step 1: the check, which marks neither subject nor program, and its work merged.
   const issue = await seedIssue(
     "VRF",
     "A production check counts the result of the build deployed now",
@@ -1677,8 +1377,6 @@ await runCase("live-subject", async () => {
   await publishMerge(issue, 51, commits.liveMerge);
   note(`${issue} holds the after-merge check live, merged at ${commits.liveMerge} by #51`);
 
-  // Step 2: the whole Verification document again, with the check's opening line marking
-  // production and the program, over the version `dispatch doc-read` names.
   const readArgv = ["doc-read", "--issue", issue, "--artifact", "verification.md"];
   const read = await runDispatch(readArgv);
   if (read.code !== 0) return stepFailed(2, readArgv, read, 0);
@@ -1723,8 +1421,6 @@ await runCase("live-subject", async () => {
     return `step 2: the results route reads check live with subject ${JSON.stringify(markedCheck.subject)} and program ${JSON.stringify(markedCheck.program)}`;
   }
 
-  // Step 3: no deploy of the program, so no result can count, once the bus has taught Dispatch
-  // the merge; before that the check reads as unmerged work.
   const noDeploy = await awaitPassReason(issue, "live", "unknown:no_deploy");
   if (noDeploy !== "unknown:no_deploy") {
     return `step 3: with no deploy of ${program} a pass of live stands ${noDeploy}, want unknown:no_deploy`;
@@ -1734,7 +1430,6 @@ await runCase("live-subject", async () => {
   for (const line of commandHeadLines(noDeployOutput)) note(line);
   if (!noDeployOutput.includes(noDeployLine)) return `step 3: the command omitted ${noDeployLine}`;
 
-  // Steps 4 and 5 deploy as the run's person, as deploy-recorded does.
   const deployer = await personToken("verification-live-deploy");
   const deploy = async (step: number, commit: string): Promise<string> => {
     const argv = ["deploy", "--repo", repo, "--program", program, "--commit", commit, "--json"];
@@ -1749,7 +1444,6 @@ await runCase("live-subject", async () => {
     return answer.deploy.deployed_at;
   };
 
-  // Step 4: the first build deployed, then a pass recorded at it.
   await deploy(4, commits.liveFirstBuild);
   const recordArgv = [
     ...resultArgv(issue, "live", commits.liveFirstBuild),
@@ -1764,14 +1458,11 @@ await runCase("live-subject", async () => {
     (row) => row.verdict === "pass" && row.commit_sha === commits.liveFirstBuild
   );
   if (pass === undefined) return `step 4: the command stored no pass at ${commits.liveFirstBuild}`;
-  // Dispatch stores the pass under the role the run's session holds on the seeded issue, tester
-  // (`seedIssue`), not the role `resultArgv` names.
   const firstLine = `A pass stands: yes, from tester, as the newest result is pass ${pass.id} at ${commits.liveFirstBuild}.`;
   const firstOutput = await resultsCommand(issue);
   for (const line of commandHeadLines(firstOutput)) note(line);
   if (!firstOutput.includes(firstLine)) return `step 4: the command omitted ${firstLine}`;
 
-  // Step 5: the second build deployed, which no result is recorded at.
   const secondDeployedAt = await deploy(5, commits.liveSecondBuild);
   const secondLine = `A pass stands: not known, as no result counts for ${program} at ${commits.liveSecondBuild}, deployed ${secondDeployedAt}.`;
   const secondOutput = await resultsCommand(issue);
@@ -1788,22 +1479,7 @@ await runCase("live-subject", async () => {
     : `step 5: pass ${pass.id} reads not_counted ${JSON.stringify(replaced?.not_counted)}, want ${JSON.stringify(notCounted)}`;
 });
 
-// k-attribution. What decides a pull request's issue: the seven ranks within five persisted
-// sources (delivery/attribution.go), of which a person's link to the pull request's own URL ranks
-// above the head branch, and the head branch above a key in the title or the body. Five pull requests
-// drive it: one its branch credits to a child while its title names the parent first, one its
-// body credits, one whose link beats its branch, one whose link beats its title, and two stored
-// rows of the rule before this build's, which the reconcile re-judges.
-//
-// The case's negative controls are in it: the pull request whose body decides is on a branch
-// that names no issue, so the branch rule swallows no other source; the pull request a person
-// linked is on the child's own branch, so the link stands above it; and the last envelope moves
-// a head without moving its attribution, which appends no event, so an event marks a change and
-// never a pass.
 await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
-  // A check's id must be one among the issue and the issues above it: a result naming an id the
-  // child and the parent both carry is refused 409 CHECK_AMBIGUOUS, so each issue's check is
-  // named for the issue it proves.
   const parent = await seedIssue(
     "VRF",
     "The parent whose child carries the work",
@@ -1839,8 +1515,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     `parent ${parent}, child ${child} of it; ${bodied}, ${linkedOverBranch}, ${titled} and ${linkedOverTitle} beside them`
   );
 
-  // The two links a person wrote, before any envelope is published: the attribution reads them
-  // as it writes the row.
   for (const [issue, number] of [
     [linkedOverBranch, 43],
     [linkedOverTitle, 44],
@@ -1885,8 +1559,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       want: `${linkedOverTitle} by external_link`,
     },
   ];
-  // The body fallback needs a whole commit list: one commit, at the head, whose message names no
-  // issue, as GitHub lists every pull request's commits up to its head.
   await seedRepositories(
     Object.fromEntries(
       envelopes.map((envelope) => [
@@ -1936,7 +1608,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     return "a single-PR GitHub read answered an envelope that the live intake attributes alone";
   }
 
-  // The child's own pull request answers for the child's checks and for none of the parent's.
   await record(child, {
     check: "child",
     commit: commits.attributionBranch,
@@ -1975,12 +1646,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   note(`the parent's result at the child's head stands ${parentStands}`);
   if (parentStands !== "other_commit") return `the parent's result stands ${parentStands}`;
 
-  // Two stored rows the rule before this build's credited to the parent, which no route of
-  // Dispatch can write: every write stamps the rule this build judges by. The reconcile takes
-  // the open one because no read has reached it and the merged one because an older rule judged
-  // it, reads each pull request from GitHub, and moves both to the child the answer names. Each
-  // lists one commit, at its head and naming no issue, so its history is whole and the title
-  // decides.
   await seedRepositories({
     "45": {
       head_repo: repo,
@@ -2022,8 +1687,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     if (seen !== wanted) return `#${row.number} reads ${seen} after the reconcile, want ${wanted}`;
   }
 
-  // One pass re-judges both rows, in an order of the reconcile's own, so the moves are compared
-  // sorted: which of the two it read first says nothing about the rule.
   const parentMoves = await awaitAttributionMoves(parent, 2);
   for (const move of parentMoves) note(`${parent} records ${move}`);
   const childMoves = await awaitAttributionMoves(child, 3);
@@ -2040,8 +1703,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     return `${child} records ${childMoves.join("; ")}, want ${wantedChild.join("; ")}`;
   }
 
-  // An attribution that does not move appends no event: the same pull request at a new head,
-  // credited to the child as before, is written and recorded nowhere.
   await publishPullRequest({
     action: "synchronize",
     base_ref: "main",
@@ -2067,8 +1728,6 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     ? undefined
     : `${child} records ${afterPush.length} moves after the push, want ${childMoves.length}`;
 });
-
-// --- explicit and quoted attribution through the real writers ----------------------------------
 
 function requireProof(holds: boolean, why: string): asserts holds {
   if (!holds) throw new Error(why);
@@ -2120,8 +1779,6 @@ async function awaitSQL(statement: string, holds: (value: string) => boolean): P
   return value;
 }
 
-/** Hold the real loop's lease, not its row locks, while a particular intake/API writer is tested.
- *  This also waits for any pass already running to finish before the fixture is armed. */
 async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
   const child = Bun.spawn(["psql", databaseUrl, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
     stderr: "pipe",
@@ -2431,7 +2088,6 @@ function fixtureKeys(...texts: readonly string[]): string[] {
   ];
 }
 
-/** Inputs are printed and compared with the real complete read before seeding the bulk resolver. */
 function fixtureInputs(pull: FakePullRequest): Record<string, string[]> {
   const trailers = (text: string) =>
     fixtureKeys(
@@ -2466,11 +2122,6 @@ async function deliveryRow(number: number): Promise<Json> {
   return JSON.parse(raw) as Json;
 }
 
-/** These SQL-only owners append no attribution event in this setup: the head row already credits
- *  the wanted owner, so the completion and the walk of the stored rows only copy its issue to the
- *  delivery row. The walk does append an event, and moves the head row too, where the stored
- *  inputs credit another issue than the head row.
- *  Each path is observed independently; an incorrect owner does not hide the next path. */
 async function deliveryProof(
   number: number,
   pull: FakePullRequest,
@@ -2633,8 +2284,6 @@ await runCase("k-explicit-trailer-ownership", async () => {
 });
 
 await runCase("k-attribution-move-explains-text", async () => {
-  // The three canonical-write families are intake, complete PR reads, and commit-pulls.
-  // API entry points have different gates, so each is forced before any other results read.
   const paths = [
     "envelope-intake",
     "complete-github-refresh",
@@ -2680,7 +2329,6 @@ await runCase("k-attribution-move-explains-text", async () => {
         merged: false,
       });
       await standingProof(b, "head", initial.head_sha, { stands: "other_commit" });
-      // Only the deciding body line changes. The real PR's identity, head and other text stay.
       const moved: FakePullRequest = {
         ...initial,
         body: `Dispatch: ${b}`,
@@ -2700,8 +2348,6 @@ await runCase("k-attribution-move-explains-text", async () => {
             );
           } else if (path.includes("read-through")) {
             await seedRepositories({ [number]: moved }, { [initial.head_sha]: [number] });
-            // Change only the stored copy's SHA. The real fixed head is now absent in SQL,
-            // so neither POST's HeadAttributedTo nor GET's headStoredAt can skip the read.
             await sql(
               `update pull_request_heads set head_sha = '${proofSHA(number, 1)}', attribution_whole_read_at = clock_timestamp(),
                  attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
@@ -2786,8 +2432,6 @@ await runCase("k-attribution-move-explains-text", async () => {
 
       const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
       await withoutDeliveryReconcile(async () => {
-        // Replay the exact envelope twice (same source delivery ID), then a distinct prose edit.
-        // A final acknowledged delivery is the barrier, not a fixed sleep.
         const current = githubPulls[String(number)] as FakePullRequest;
         await deliverProof(number, current, `${path}-replay`);
         await deliverProof(number, current, `${path}-replay`);
@@ -2819,8 +2463,6 @@ await runCase("k-attribution-move-explains-text", async () => {
       note(`FAIL canonical write path ${failure}`);
     }
   }
-  // A retained event carries no reason. Insert one such payload, never use it as evidence that a
-  // real writer emitted a new move, and read it through both actual readers.
   const retainedIssue = await seedIssue(
     "VRF",
     "The retained attribution event",
@@ -2968,7 +2610,6 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   const failures: string[] = [];
   const active = new Set<number>();
   const invariants = async (path: string) => {
-    // Collect, rather than throw: the merge-base control must name BOTH wrong owners and events.
     for (const index of active) {
       const number = 501 + index;
       const head = await proofHead(number);
@@ -3063,36 +2704,20 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   return failures.length === 0 ? undefined : failures.join("; ");
 });
 
-// --- a bare `-` given to a text flag -----------------------------------------------------------
-//
-// The three cases of dispatch://INFRA-2618. Each runs the `dispatch` command as a process against
-// the run's own server (runDispatch) and judges each step by its exit code and what it printed.
-// Their negative controls name another build's bin/dispatch.ts in
-// VERIFICATION_RESULTS_E2E_DISPATCH_CLI (scripts/e2e/docs/verification-results.md, "Negative control").
-
-/** The first text of R1 of dispatch://INFRA-2618/spec, which `dispatch result` prints for the
- *  reported call. Its example is the command's own help example, not a value of this run. It is
- *  written out here and not built with the code it checks. */
 const reportedCallRefusal = `dispatch result was not called: 3 problems
 - --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.
 - --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.
 - --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.
 - Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'`;
 
-/** The second text of that requirement, which `dispatch issue --title -` prints, written out the
- *  same way. */
 const titleRefusal = `dispatch issue was not called: 1 problem
 - --title - sends the one character "-". --title-file <path> reads --title from a file, and --title-file - reads it from stdin. One flag of a call may read stdin.
 - Example: dispatch issue --project DSP --title 'Native workspace'`;
 
-/** The problem line that requirement gives for a bare `-` on the text flag `flag`, as a refusal
- *  lists it. */
 function dashLine(flag: string): string {
   return `- ${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
 }
 
-/** The lines a refusal the command printed lists between its `was not called` line and its
- *  `- Example:` line, or undefined when it printed no such pair. */
 function problemLines(printed: string): string[] | undefined {
   const lines = printed.split("\n");
   const head = lines.findIndex((line) => line.includes(" was not called: "));
@@ -3100,13 +2725,10 @@ function problemLines(printed: string): string[] | undefined {
   return head === -1 || example <= head ? undefined : lines.slice(head + 1, example);
 }
 
-/** The three text fields of a result, in the words a case prints and compares. */
 function fieldsOf(result: Pick<CheckResult, "run" | "observed" | "negative_control">): string {
   return `run ${JSON.stringify(result.run)}, observed ${JSON.stringify(result.observed)}, negative_control ${JSON.stringify(result.negative_control)}`;
 }
 
-/** How many issues `project` holds, counted over every page of
- *  `GET /api/v1/issues?project=<key>&limit=&offset=`, up to the total the pages name. */
 async function issueCount(project: string): Promise<number> {
   let counted = 0;
   let offset = 0;
@@ -3123,9 +2745,6 @@ async function issueCount(project: string): Promise<number> {
   return counted;
 }
 
-/** The bytes of one version of an issue's uploaded file, as
- *  `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{n}` serves them: under the file's own
- *  content type, else `application/octet-stream`. `call` parses JSON, so it cannot read them. */
 async function artifactBytes(key: string, slug: string, version: number): Promise<Uint8Array> {
   const path = issuePath(key, `/artifacts/${encodeURIComponent(slug)}/versions/${version}`);
   const response = await fetch(new URL(path, dispatchUrl), {
@@ -3135,9 +2754,6 @@ async function artifactBytes(key: string, slug: string, version: number): Promis
   return new Uint8Array(await response.arrayBuffer());
 }
 
-// k-refused. The reported call and the other forms of a bare `-` are refused before any request:
-// none of them leaves a result, a comment, a message or an issue. The calls the refusal leads to
-// still record what a file and stdin hold, and `--path -` still uploads a local file named `-`.
 await runCase("dash-refused", async () => {
   const issue = await seedIssue(
     "VRF",
@@ -3149,11 +2765,8 @@ await runCase("dash-refused", async () => {
   );
   note(`${issue} holds the before_merge check k1`);
   const result = resultArgv(issue, "k1", commits.dashRefused);
-  // The here-document the reported call put its evidence in.
   const hereDocument = "bun test packages/envoy-client\n412 pass\n0 fail\n";
 
-  // Step 1, the reported call. A command that takes it records a result with `-` in each of the
-  // three fields, which the failure names.
   const reported = [...result, "--run", "-", "--observed", "-", "--negative-control", "-"];
   const first = await runDispatch(reported, { stdin: hereDocument });
   if (first.code === 0) {
@@ -3171,7 +2784,6 @@ await runCase("dash-refused", async () => {
   }
   note("step 1, the reported call: exit 2, the first text of R1 exactly, and nothing on stderr");
 
-  // Steps 2 to 5: the other form of the flag, a dry run, and two other commands.
   for (const [step, argv, flag] of [
     [2, [...result, "--run=-"], "--run"],
     [3, [...result, "--observed", "-", "--dry-run"], "--observed"],
@@ -3197,7 +2809,6 @@ await runCase("dash-refused", async () => {
     note(`step ${step}, ${commandText(argv)}: exit 2, the one problem line for ${flag}`);
   }
 
-  // Step 6, which would create an issue: the project holds as many issues after it as before.
   const before = await issueCount("VRF");
   const titled = ["issue", "--project", "VRF", "--title", "-"];
   const sixth = await runDispatch(titled);
@@ -3216,8 +2827,6 @@ await runCase("dash-refused", async () => {
   );
 
   const held = ((await checkOf(issue, "k1")).results ?? []).length;
-  // Go writes an empty list as null. Anything else that is not a list is no answer to count, so a
-  // read whose shape moved fails here rather than reading as none.
   const listed = async (rest: string): Promise<unknown[]> => {
     const answer = await asSession("GET", issuePath(issue, rest));
     if (answer === null) return [];
@@ -3234,7 +2843,6 @@ await runCase("dash-refused", async () => {
 
   const scratch = mkdtempSync(join(tmpdir(), "verification-results-dash-"));
   try {
-    // Step 7, the call the refusal of step 1 leads to: two files and the here-document.
     const runText = "bun test packages/envoy-client/src/__tests__/dispatch-command.test.ts\n";
     const controlText =
       "The command built before the refusal takes the reported call and stores -.\n";
@@ -3268,8 +2876,6 @@ await runCase("dash-refused", async () => {
       return stepFailed(7, led, seventh, 0, `k1 must hold one result, with ${fieldsOf(wanted)}`);
     }
 
-    // Step 8: `--path` names a local file, so `--path -` uploads the file named `-` of the
-    // directory the command runs in.
     const upload = join(scratch, "upload");
     mkdirSync(upload);
     const dashBytes = Buffer.from("The file named -, which dispatch artifact --path - uploads.\n");
@@ -3277,8 +2883,6 @@ await runCase("dash-refused", async () => {
     const uploaded = ["artifact", "--issue", issue, "--name", "dash.txt", "--path", "-"];
     const eighth = await runDispatch(uploaded, { cwd: upload });
     if (eighth.code !== 0) return stepFailed(8, uploaded, eighth, 0);
-    // dash-txt is the slug Dispatch gives the name dash.txt (artifactSlug,
-    // packages/envoy/internal/dispatch/api/artifacts.go).
     const bytes = Buffer.from(await artifactBytes(issue, "dash-txt", 1));
     note(
       `step 8, ${commandText(uploaded)} beside a file named -: exit 0, and dash.txt version 1 holds ${JSON.stringify(bytes.toString())}`
@@ -3297,14 +2901,7 @@ await runCase("dash-refused", async () => {
   }
 });
 
-// k-every-flag. Every text flag the command's help lists refuses a bare `-`. The case finds the
-// flags as a reader does, from `dispatch --help` and each command's own `--help`: each
-// `--X-file <path>` row whose `--X` the help lists with a value other than `<json>`, which leaves
-// the JSON flags out, and not `--path-file` of `dispatch artifact`, whose `--path` names a local
-// file to upload. A dry run sends nothing. The case judges the line as well as the exit, since a
-// dry run that lacks a required flag exits 2 too.
 await runCase("dash-refused-every-flag", async () => {
-  // The floors k-every-flag names: a help that lists fewer text flags calls fewer of them.
   const fewestCommands = 28;
   const fewestFlags = 112;
   let step = 0;
@@ -3312,8 +2909,6 @@ await runCase("dash-refused-every-flag", async () => {
   step += 1;
   const listed = await runDispatch(listing);
   if (listed.code !== 0) return stepFailed(step, listing, listed, 0);
-  // A command's name is one word or more, one blank between two words (`issue blocker add`), and
-  // two blanks or more after its last word.
   const commands = listed.stdout
     .split("\n")
     .flatMap((line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []);
@@ -3325,7 +2920,6 @@ await runCase("dash-refused-every-flag", async () => {
     step += 1;
     const help = await runDispatch(helping);
     if (help.code !== 0) return stepFailed(step, helping, help, 0);
-    // Each flag row of the help, with its value's placeholder: `--run <text>`, `--force`.
     const rows = new Map(
       help.stdout.split("\n").flatMap((line) => {
         const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
@@ -3368,10 +2962,6 @@ await runCase("dash-refused-every-flag", async () => {
   return undefined;
 });
 
-// k-roundtrip. Every other value of a text flag reaches the stored result byte for byte: a value
-// longer than `-` that starts with `-`, values that hold `|`, a value written
-// `--<field>=<value>`, and a `-` that a file or stdin gives. A value that starts with `--` and is
-// a word of its own still reads as a flag, as before.
 await runCase("values-kept", async () => {
   const issue = await seedIssue(
     "VRF",
@@ -3392,7 +2982,6 @@ await runCase("values-kept", async () => {
   try {
     const dashFile = join(scratch, "dash");
     writeFileSync(dashFile, "-");
-    // Steps 1 to 3, each with what its result must hold. A field a step does not send is empty.
     const steps = [
       {
         argv: [
@@ -3439,7 +3028,6 @@ await runCase("values-kept", async () => {
       );
     }
 
-    // Step 4: the value as a word of its own starts with `--`, so it reads as a flag.
     const split = [...resultArgv(issue, "v3", commits.valuesKept), "--observed", passLine];
     const fourth = await runDispatch(split);
     if (fourth.code !== 2 || !fourth.stdout.split("\n").includes("- --observed needs a value")) {
@@ -3453,7 +3041,6 @@ await runCase("values-kept", async () => {
     }
     note(`step 4, ${commandText(split)}: exit 2, - --observed needs a value`);
 
-    // Step 5: each stored field, byte for byte.
     const checks = await checksOf(issue);
     for (const [index, step] of steps.entries()) {
       const stored = checks.find((check) => check.block_id === step.check)?.results ?? [];

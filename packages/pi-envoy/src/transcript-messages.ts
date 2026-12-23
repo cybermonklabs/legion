@@ -8,10 +8,8 @@ import {
   isAnswersSentRecord,
 } from "./session-answers-context";
 
-/** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
-/** Transcript-only metadata for the two inputs that Oh My Pi does not journal as messages. */
 export const RUNTIME_CONTEXT_ENTRY = "envoy-runtime-context";
 
 const SYSTEM_PROMPT_CHANGE = "system-prompt-change";
@@ -21,7 +19,6 @@ type RuntimeContextKind = "prewalk-plan" | "vibe-mode-context";
 interface RuntimeContextRecord {
   readonly kind: RuntimeContextKind;
   readonly text: string;
-  /** The preceding host message's fingerprint, only when its journal write is still pending. */
   readonly after?: string;
 }
 
@@ -61,7 +58,6 @@ function addImages(parts: ConversationPart[], value: unknown): void {
   }
 }
 
-/** Copy only conversation text and image placeholders, never the image data or other fields. */
 function conversationContent(content: unknown): ConversationContent {
   if (!Array.isArray(content)) return text(content);
   const parts: ConversationPart[] = [];
@@ -128,8 +124,6 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
-/** A runtime note's record, read once per process: each projection of the branch reads it, and
- *  its data sits behind an accessor that reads the stored record again. */
 const runtimeContextRecordOnce = readOnce((value: object) => {
   const entry = fields(value);
   return entry === undefined ? undefined : runtimeContextRecord(entry);
@@ -150,9 +144,6 @@ function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRec
   return { kind, text, ...(typeof after === "string" && { after }) };
 }
 
-/** Join a native notification to its host journal entry without recording the message's data.
- * Use the host's timestamp as identity, not as order. Custom entries store that same timestamp
- * in ISO form. Assistant content can differ on the display and persistence paths. */
 export function nativeMessageFingerprint(raw: unknown): string | undefined {
   const message = fields(raw);
   if (message === undefined) return undefined;
@@ -176,7 +167,6 @@ function messageFingerprint(
     case "custom":
     case "hookMessage": {
       const { customType, tag } = message;
-      // The prompt change notice is matched without reading the prompt it quotes.
       const content = customType === SYSTEM_PROMPT_CHANGE ? undefined : message.content;
       identity = [customType, content, tag];
       break;
@@ -203,11 +193,6 @@ export function journalMessageFingerprint(raw: unknown): string | undefined {
   return messageFingerprint(entry, "custom", entryTime(entry));
 }
 
-/** The host commits ordinary message ends on its own queue. If a runtime note was appended before
- * its predecessor committed, project it just after that predecessor. For a growing branch, do not
- * expose the unsettled suffix before its predecessor arrives. Replay uses the physical position if
- * the host never wrote the predecessor, for example a dropped error response. The returned end
- * is the first uninspected physical index, regardless of the visible order. */
 export function runtimeTranscriptOrder(
   branch: readonly unknown[],
   start: number,
@@ -255,12 +240,10 @@ export function runtimeTranscriptOrder(
   return { entries, end: branch.length };
 }
 
-/** Visible Envoy cards use their existing sender and Dispatch message deduplication path. */
 function isDisplayedEnvoyCard(message: Record<string, unknown>): boolean {
   return message.customType === "envoy-message" && message.display === true;
 }
 
-/** Host roles handled by the ordinary publisher, not the branch-event reader. */
 export function ordinaryStreamMessage(raw: unknown): boolean {
   const message = fields(raw);
   if (message === undefined) return false;
@@ -279,7 +262,6 @@ export function ordinaryStreamMessage(raw: unknown): boolean {
 
 export interface NativeUserTurn {
   readonly role: "user" | "custom";
-  /** The host's stamp; a turn with none stands a millisecond after the row before it. */
   readonly timestamp?: unknown;
   readonly content: unknown;
   readonly tag?: string;
@@ -289,7 +271,6 @@ function isTypedSkill(message: Record<string, unknown>): boolean {
   return message.customType === "skill-prompt" && message.attribution === "user";
 }
 
-/** An actual user message, not the host's synthetic or agent-attributed context. */
 export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   const value = fields(message);
   return (
@@ -302,8 +283,6 @@ export function isControllerStartTurn(turn: NativeUserTurn): boolean {
   return turn.role === "user" && storedTag(turn) === CONTROLLER_START_TAG;
 }
 
-/** A typed `/skill:` invocation's turn, one object per entry, which names the entry
- *  (`STORED_SOURCE`) and reads its content only when asked. */
 const typedSkillTurn = readOnce((value: object): NativeUserTurn | undefined => {
   const entry = fields(value);
   if (entry === undefined) return undefined;
@@ -333,16 +312,12 @@ function userTurnKey(message: NativeUserTurn): string {
   return `${message.role}:${String(message.timestamp)}:${storedTag(message) ?? ""}`;
 }
 
-/** Join notifications to committed records by the host's message timestamp and optional tag.
- * The durable key is the entry id, which survives branch moves and detached notifications. */
 export class UserTurnOrigins {
   readonly #written = new Map<string, UserTurnOrigin>();
   readonly #observed = new Map<string, { origin: UserTurnOrigin; bound: boolean }>();
   #historicalTerminalTurns: Set<string> | undefined;
 
   restore(entries: readonly unknown[], managedTerminal: boolean): void {
-    // The watcher can see a new terminal turn before its notifications arrive. Treat it as
-    // interactive by default, but leave the origin of already loaded turns as recorded.
     const historical =
       managedTerminal && this.#historicalTerminalTurns === undefined
         ? new Set<string>()
@@ -411,7 +386,6 @@ export class UserTurnOrigins {
       this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
     if (observed !== undefined) observed.bound = true;
     const existing = this.#written.get(id);
-    // The controller tag is already durable; it needs no second journal record.
     if (!dispatch && existing !== "dispatch" && isControllerStartTurn(message)) {
       return "legion-controller";
     }
@@ -448,7 +422,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
   if (isDisplayedEnvoyCard(message)) return undefined;
   switch (message.customType) {
     case "instruction-section-notice":
-      // The host copies changed sections of its base system prompt into this notice.
       return undefined;
     case "async-result":
       return "Oh My Pi background result";
@@ -457,7 +430,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
     case "tool-roster-notice":
       return "Oh My Pi tool roster notice";
     case "envoy-message":
-      // Dispatch already draws a stored delivery or the report it produced.
       return text(fields(message.details)?.dispatchMessageId) === undefined
         ? "Envoy notice"
         : undefined;
@@ -580,7 +552,6 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
     }
     return names.length === 0 ? undefined : `Added tools: ${names.join(", ")}.`;
   }
-  // The bridge stores the sender's words separately from the model's escaped IRC envelope.
   if (customType === "irc:incoming") {
     const words = text(fields(message.details)?.message);
     if (words !== undefined) return words;
@@ -588,8 +559,6 @@ function customMessageContent(message: Record<string, unknown>): ConversationCon
   return conversationContent(message.content);
 }
 
-/** The host marks direct /skill: invocations with attribution "user" and stores the typed
- * prompt separately from the expanded skill. Older records have only the name and arguments. */
 function typedSkillMessage(entry: Record<string, unknown>, message: Record<string, unknown>) {
   if (!isTypedSkill(message)) return undefined;
   const id = transcriptEntryId(entry);
@@ -620,8 +589,6 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-/** A host transcript entry with no ordinary stream frame. Use the journal entry's id both live
- * and after a process restart. Read the message text only when the publisher takes the row. */
 function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
@@ -639,7 +606,6 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           readContent = () => conversationContent(message.content);
           break;
         case "custom": {
-          // Native migration keeps the entry id but changes the nested hook role to `custom`.
           const source = customEventOrigin(message);
           if (source === undefined) return undefined;
           origin = source;
@@ -724,13 +690,10 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
       return undefined;
   }
   const id = transcriptEntryId(entry);
-  // A queued execution can finish in one turn and enter the transcript in a later turn.
   const timestamp = entryTime(entry);
   if (id === undefined || !Number.isFinite(timestamp)) {
     return undefined;
   }
-  // Dispatch-first has one wire row per conversation. The host still supplies its journal
-  // identity and time, just as it does for other event rows.
   const event = {
     id:
       entry.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY
@@ -748,15 +711,11 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   };
 }
 
-/** Each entry's projection that is not the host's own message object, by entry, with the origin it
- *  was made for: making one reads some of its entry's fields, and every walk of a long session's
- *  branch projects every entry again. */
 const projections = new WeakMap<
   object,
   { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
 >();
 
-/** Project one journal record, sharing the ordinary message keys with live notifications. */
 export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
@@ -808,26 +767,16 @@ function projectEntry(
   return transcriptEvent(entry);
 }
 
-/** Whether `entry` is one `transcriptMessages` places by the whole branch, not where it stands: a
- *  runtime note that names the message it goes after (`after`). A projection of a branch's entries
- *  from its last reset on that holds none grows with the branch as the entries it gained, projected
- *  alone (`transcriptMessages` of those entries), appended. */
 export function placedByWholeBranch(entry: unknown): boolean {
   const value = fields(entry);
   return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
 }
 
-/** What a projection of a branch says beside its messages: whether the branch holds the Dispatch
- *  instructions marker, and whether an entry it projected is one the whole branch places
- *  (`placedByWholeBranch`). */
 export interface TranscriptProjection {
   readonly hasDispatchFirst: boolean;
   readonly placedByWholeBranch: boolean;
 }
 
-/** Project the retained branch oldest first, a message at a time, so that its reader can spread
- *  the work over turns of the event loop. Compaction may cut off the instructions marker, but it
- *  does not start a new conversation. Read only marker metadata before the cut. */
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
@@ -854,7 +803,6 @@ export function* transcriptMessageStream(
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
 }
 
-/** `transcriptMessageStream`'s messages, read in one call. */
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
