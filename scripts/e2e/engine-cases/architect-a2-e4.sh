@@ -25,9 +25,21 @@ e4_record() {
 }
 
 e4_fixture() {
-  local name=$1
+  local name=$1 artifact id
   printf '# %s\n\nCarry out the scratch lifecycle proof described in the deployment instructions.\n' "$name" >"$work/e4-spec.md"
-  new_run "$name" "$work/e4-spec.md"
+  cat >"$work/e4-verification.md" <<'EOF'
+# Verification
+
+:::check{#fixture-record run="Read this issue in Dispatch at its original fixture key." when="before_merge"}
+The original fixture issue remains readable. Use its Dispatch link as evidence that the document-only part passed.
+:::
+EOF
+  new_run "$name" "$work/e4-spec.md" "" "$work/e4-verification.md"
+  dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
+  for artifact in spec.md verification.md; do
+    id=$(jq -er --arg name "$artifact" '.[] | select(.name == $name) | .id' "$run_dir/artifacts.json")
+    architect_a2_approve "$id"
+  done
 }
 
 e4_ask_wait() {
